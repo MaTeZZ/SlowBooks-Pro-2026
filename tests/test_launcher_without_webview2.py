@@ -197,3 +197,59 @@ def test_no_shows_the_message_and_starts_nothing(monkeypatch, browser_run):
 def test_the_question_only_gets_asked_on_windows(monkeypatch):
     monkeypatch.setattr(dl.sys, "platform", "linux")
     assert dl._ask_yes_no("anything") is False
+
+
+# A window that never loads: the watchdog (observed on a customer machine, the
+# app left one idle background process and an empty log).
+
+
+def test_watchdog_stays_quiet_once_the_window_has_loaded(monkeypatch):
+    import threading
+
+    loaded = threading.Event()
+    loaded.set()
+    monkeypatch.setattr(
+        dl, "_ask_yes_no", lambda *a, **k: pytest.fail("no question when it loaded")
+    )
+    dl._window_watchdog(loaded, 3001, timeout=5)
+
+
+def test_watchdog_logs_the_stacks_and_asks_when_the_window_never_loads(
+    monkeypatch, tmp_path, capsys
+):
+    import threading
+
+    log = (tmp_path / "launcher.log").open("w+")
+    asked = []
+    monkeypatch.setattr(
+        dl, "_ask_yes_no", lambda msg, title="": asked.append(msg) or False
+    )
+    monkeypatch.setattr(
+        dl, "run_in_browser", lambda *a, **k: pytest.fail("No means no browser")
+    )
+    dl._window_watchdog(threading.Event(), 3001, log, timeout=0.05)
+    log.flush()
+    log.seek(0)
+    text = log.read()
+    assert "did not load within" in capsys.readouterr().out  # stdout is the log when frozen
+    assert "thread 0x" in text.lower()  # faulthandler's stacks, written to the log file
+    assert asked and "web browser" in asked[0]
+
+
+def test_watchdog_yes_serves_in_the_browser_and_ends_the_process(monkeypatch):
+    import threading
+
+    calls = []
+    monkeypatch.setattr(dl, "_ask_yes_no", lambda msg, title="": True)
+    monkeypatch.setattr(dl, "run_in_browser", lambda port, fh=None: calls.append(port))
+
+    class Ended(Exception):
+        pass
+
+    def fake_exit(code):
+        raise Ended(code)
+
+    monkeypatch.setattr(dl.os, "_exit", fake_exit)
+    with pytest.raises(Ended):
+        dl._window_watchdog(threading.Event(), 3001, None, timeout=0.05)
+    assert calls == [3001]

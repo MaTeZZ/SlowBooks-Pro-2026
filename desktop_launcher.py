@@ -1720,6 +1720,35 @@ def _announce_serve_lan(port: int) -> None:
         threading.Thread(target=_popup, daemon=True).start()
 
 
+WINDOW_LOAD_TIMEOUT = 30  # seconds
+
+
+def _window_watchdog(
+    loaded, port: int, log_fh=None, timeout: float = WINDOW_LOAD_TIMEOUT
+) -> None:
+    """Runs on a thread of its own while the window starts. Returns quietly
+    once the page has loaded. Otherwise it logs where every thread is, and
+    on Windows offers the app in the system browser (then ends the process,
+    stuck window and all)."""
+    if loaded.wait(timeout):
+        return
+    print(f"window: the app window did not load within {timeout:g} s; stacks follow")
+    try:
+        import faulthandler
+
+        faulthandler.dump_traceback(file=log_fh or sys.stderr, all_threads=True)
+    except Exception:  # noqa: BLE001 -- diagnostics only
+        pass
+    if not _ask_yes_no(
+        "The PraxeumBooks window did not open.\n"
+        "Details were written to launcher.log in the PraxeumBooks data folder.\n\n"
+        "Open PraxeumBooks in your web browser instead?"
+    ):
+        return
+    run_in_browser(port, log_fh)
+    os._exit(0)
+
+
 def run_window(port: int, log_fh=None) -> int:
     try:
         import webview
@@ -1763,6 +1792,32 @@ def run_window(port: int, log_fh=None) -> int:
         height=860,
         min_size=(900, 600),
     )
+    # A window that never loads leaves only an idle background process and
+    # nothing in the log. Record what the window layer does, and if the page
+    # has not loaded in WINDOW_LOAD_TIMEOUT seconds say so, write every
+    # thread's stack to the log, and offer the system browser.
+    import threading
+
+    loaded = threading.Event()
+    try:
+        api._window.events.loaded += lambda *a, **k: loaded.set()
+    except Exception:  # noqa: BLE001 -- diagnostics only
+        pass
+    if log_fh is not None:
+        try:
+            import faulthandler
+            import logging
+
+            faulthandler.enable(file=log_fh, all_threads=True)
+            os.environ.setdefault("PYWEBVIEW_LOG", "debug")
+            logging.getLogger("pywebview").addHandler(logging.StreamHandler(log_fh))
+        except Exception:  # noqa: BLE001 -- diagnostics only
+            pass
+        print("window: starting the WebView2 window")
+    threading.Thread(
+        target=_window_watchdog, args=(loaded, port, log_fh), daemon=True
+    ).start()
+
     try:
         # Require the WebView2 (Chromium) renderer on Windows. Without this,
         # pywebview silently falls back to the legacy IE/MSHTML control on
