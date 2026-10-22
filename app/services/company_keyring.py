@@ -75,7 +75,7 @@ WRONG_PASSWORD_MESSAGE = "Incorrect username or password."
 WRONG_RECOVERY_MESSAGE = "That recovery key does not open this company file."
 HEADLESS_MESSAGE = (
     "This company file is encrypted and unlocks from an administrator's "
-    "sign-in at the SlowBooks Pro window. To run it without a window, set "
+    "sign-in at the PraxeumBooks window. To run it without a window, set "
     "COMPANY_FILE_ENCRYPTION_SECRET where it starts instead, and encrypt "
     "the file under that secret."
 )
@@ -124,14 +124,14 @@ def key_from_recovery(text: str) -> bytes:
 def recovery_file_text(company_name: str, recovery_key: str) -> str:
     """The text file the person downloads, with the words that matter."""
     return (
-        f"SlowBooks Pro recovery key for {company_name or 'this company'}\n"
+        f"PraxeumBooks recovery key for {company_name or 'this company'}\n"
         f"\n"
         f"    {recovery_key}\n"
         f"\n"
         f"This key opens the encrypted company file, and every backup of it, if\n"
         f"every administrator's password is lost. Keep it where the books'\n"
         f"backups are not: a safe, a password manager, a sealed envelope.\n"
-        f"Anyone holding it can read the books. SlowBooks Pro does not keep a\n"
+        f"Anyone holding it can read the books. PraxeumBooks does not keep a\n"
         f"copy; an administrator can make a new one under Settings, which\n"
         f"retires this one.\n"
         f"\n"

@@ -657,8 +657,8 @@ def test_settings_offers_the_switch_to_an_administrator_only():
 
 def test_the_installers_carry_the_driver_and_the_smoke_test_proves_it():
     for spec in (
-        "packaging/windows/SlowBooksPro.spec",
-        "packaging/macos/SlowBooksPro-mac.spec",
+        "packaging/windows/PraxeumBooks.spec",
+        "packaging/macos/PraxeumBooks-mac.spec",
     ):
         assert '"sqlcipher3",' in (ROOT / spec).read_text(encoding="utf-8"), spec
     req = (ROOT / "requirements.txt").read_text(encoding="utf-8")

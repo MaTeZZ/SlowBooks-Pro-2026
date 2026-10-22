@@ -1,30 +1,30 @@
 # Installation Guide
 
-Ways to run Slowbooks Pro 2026.
+Ways to run PraxeumBooks.
 
 ---
 
 ## Option 0: Windows installer
 
 **Recommended for Windows users.** No Docker, no WSL2, no command line —
-Slowbooks Pro runs as a normal desktop app in its own window (no browser
+PraxeumBooks runs as a normal desktop app in its own window (no browser
 tab). The installer is digitally signed, so Windows shows a verified
 publisher instead of a SmartScreen warning.
 
 ### Steps
 
-1. Download **`SlowBooksPro-Setup-x64.exe`** from the
+1. Download **`PraxeumBooks-Setup-x64.exe`** from the
    [latest release](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest)
    (or from [slowbookspro.com](https://www.slowbookspro.com)).
 2. Double-click it and follow the wizard. Everything installs into
    `Program Files`; a Start Menu entry (and optional Desktop shortcut) is
    created.
-3. Launch **SlowBooks Pro 2026** — you'll be asked to create your first
+3. Launch **PraxeumBooks** — you'll be asked to create your first
    company, and the app opens in its own window.
 
 The app is fully self-contained — **no Docker, no WSL2, no database server,
 no Python install**. Your books are stored in ordinary files on your own
-machine, under `%LOCALAPPDATA%\SlowBooksPro`, which upgrades and even
+machine, under `%LOCALAPPDATA%\PraxeumBooks`, which upgrades and even
 uninstalls leave untouched.
 
 When a new version is released, the footer of the app shows an
@@ -34,21 +34,21 @@ the old install; your companies and settings are kept.
 ### Working with multiple companies
 
 This install manages companies the way QuickBooks Desktop does: each company
-is its own file, stored under `%LOCALAPPDATA%\SlowBooksPro\data\companies\`.
-Every time you open SlowBooks Pro you're asked which company to open (or to
+is its own file, stored under `%LOCALAPPDATA%\PraxeumBooks\data\companies\`.
+Every time you open PraxeumBooks you're asked which company to open (or to
 create a new one). To switch companies, close the app and open it again.
 
 ### Stopping the app
 
 Just close the window — the server shuts down with it. If something ever gets
-stuck, end the **SlowBooksPro** process from Task Manager.
+stuck, end the **PraxeumBooks** process from Task Manager.
 
 ### Troubleshooting
 
 The app runs with no console window — quietly in the background like any
 other desktop app. If something goes wrong before the app window can open, a
 small popup explains it, and full details are written to
-`%LOCALAPPDATA%\SlowBooksPro\data\launcher.log`.
+`%LOCALAPPDATA%\PraxeumBooks\data\launcher.log`.
 
 ### Windows Defender "Controlled folder access"
 
@@ -56,25 +56,25 @@ Off by default on Windows 11, but some people (and most managed PCs) turn it
 on. When it is on, Defender blocks any app it does not know from writing
 into Documents, Downloads and the other protected folders — including a
 OneDrive-redirected Documents — and a code signature earns no exception.
-SlowBooks writes there in two places: **Save PDF / Save CSV** on reports go
-to `Documents\SlowBooks Pro\Reports`, and **Save backup** copies the backup
+PraxeumBooks writes there in two places: **Save PDF / Save CSV** on reports go
+to `Documents\PraxeumBooks\Reports`, and **Save backup** copies the backup
 to `Downloads`. If the write is refused, the app does not fail silently: the
-PDF or CSV lands in `%LOCALAPPDATA%\SlowBooksPro\data\Reports` instead and
+PDF or CSV lands in `%LOCALAPPDATA%\PraxeumBooks\data\Reports` instead and
 the notice says so (with a *Show in folder* button), and the backup notice
 tells you it is still in the app's own `backups` folder. Defender's own toast
 may or may not appear.
 
-To let SlowBooks use your Documents and Downloads folders directly:
+To let PraxeumBooks use your Documents and Downloads folders directly:
 **Windows Security → Virus & threat protection → Ransomware protection →
 Manage Controlled folder access → Allow an app through Controlled folder
 access → Add an allowed app → Recently blocked apps**, and pick
-`SlowBooksPro.exe` (or browse to `C:\Program Files\SlowBooks Pro 2026\`).
+`PraxeumBooks.exe` (or browse to `C:\Program Files\PraxeumBooks\`).
 
 ### Backups
 
 Backups created from the Settings UI are simply snapshots of the open
 company's `.db` file (stored in the app's `backups` folder). You can also copy
-the company files in `%LOCALAPPDATA%\SlowBooksPro\data\companies\` anywhere
+the company files in `%LOCALAPPDATA%\PraxeumBooks\data\companies\` anywhere
 you like while the app is closed — each file is a complete, self-contained
 company.
 
@@ -91,14 +91,14 @@ administer — no `pg_dump`, no containers, no background services.
 **Recommended for Apple Silicon Macs running macOS 14 or newer.** No Docker,
 Python, or database server is required.
 
-1. Download `SlowBooksPro-<version>-macos-arm64.dmg` from the
+1. Download `PraxeumBooks-<version>-macos-arm64.dmg` from the
    [latest release](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest).
-2. Open the disk image and drag **SlowBooks Pro** to Applications.
-3. Eject the image, then launch **SlowBooks Pro** from Applications.
+2. Open the disk image and drag **PraxeumBooks** to Applications.
+3. Eject the image, then launch **PraxeumBooks** from Applications.
 
 The app is signed with an Apple Developer ID and notarized by Apple. Each
 company is an ordinary SQLite file under
-`~/Library/Application Support/SlowBooksPro/data/companies/`. Settings,
+`~/Library/Application Support/PraxeumBooks/data/companies/`. Settings,
 backups, uploads, and `launcher.log` live under the same `data` directory and
 remain outside the app bundle during upgrades.
 

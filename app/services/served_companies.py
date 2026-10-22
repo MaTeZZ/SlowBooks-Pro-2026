@@ -37,7 +37,7 @@ SESSION_OPENS_FP_KEY = "company_files_fp"
 
 ENCRYPTED_ON_ITS_OWN_KEY = (
     "This company file is encrypted under a key of its own, which only opens "
-    "at the SlowBooks Pro window. To serve it with the others, set "
+    "at the PraxeumBooks window. To serve it with the others, set "
     "COMPANY_FILE_ENCRYPTION_SECRET on the host and encrypt the file under "
     "that secret."
 )
@@ -176,7 +176,7 @@ def open_engine(filename: str):
         engine.dispose()
         logger.error("not serving %s: %s", filename, exc)
         raise CompanyUnavailable(
-            "That company's file is from another version of SlowBooks Pro: "
+            "That company's file is from another version of PraxeumBooks: "
             "restart the server on the host so it can bring the file up to "
             "date."
         ) from exc

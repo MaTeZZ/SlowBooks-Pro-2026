@@ -68,7 +68,7 @@ datas += _tree("scripts/windows", "scripts/windows")
 datas += [(os.path.join(ROOT, "scripts", "repair-schema.py"), "scripts")]
 
 # The WeasyPrint DLL set staged by CI (empty when building without it, so a
-# local `pyinstaller SlowBooksPro.spec` still produces a testable bundle).
+# local `pyinstaller PraxeumBooks.spec` still produces a testable bundle).
 binaries = [
     (p, "gtk") for p in glob.glob(os.path.join(SPECPATH, "gtk-dlls", "*.dll"))
 ]
@@ -104,7 +104,7 @@ hiddenimports = (
 
 # Built-in OCR: the WinRT projection (packaging/windows/requirements-ocr.txt)
 # is imported lazily inside WinRTEngine._bridge, invisible to the scanner.
-# Guarded so a local `pyinstaller SlowBooksPro.spec` without winrt installed
+# Guarded so a local `pyinstaller PraxeumBooks.spec` without winrt installed
 # still produces a testable (tesseract-fallback) bundle.
 try:
     hiddenimports += collect_submodules("winrt")
@@ -130,7 +130,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="SlowBooksPro",
+    name="PraxeumBooks",
     debug=False,
     strip=False,
     upx=False,
@@ -144,5 +144,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="SlowBooksPro",
+    name="PraxeumBooks",
 )

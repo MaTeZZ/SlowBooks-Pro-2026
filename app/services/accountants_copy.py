@@ -1,4 +1,4 @@
-"""SlowBooks' own Accountant's Copy (#346): the QBX/QBY round trip with no
+"""PraxeumBooks' own Accountant's Copy (#346): the QBX/QBY round trip with no
 server at all.
 
 Send to accountant (an administrator, desktop or server on a company
@@ -359,7 +359,7 @@ def open_copy(
     except (zipfile.BadZipFile, KeyError, ValueError):
         raise HTTPException(
             status_code=400,
-            detail="This is not an accountant's copy file (the .sbacopy SlowBooks Pro makes).",
+            detail="This is not an accountant's copy file (the .sbacopy PraxeumBooks makes).",
         )
     if (
         not isinstance(meta, dict)
@@ -521,7 +521,7 @@ def _read_changes(content: bytes) -> dict:
     except (UnicodeDecodeError, ValueError):
         raise HTTPException(
             status_code=400,
-            detail="This is not an accountant's changes file (the .sbchanges SlowBooks Pro makes).",
+            detail="This is not an accountant's changes file (the .sbchanges PraxeumBooks makes).",
         )
     if (
         not isinstance(body, dict)

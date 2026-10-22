@@ -1,5 +1,5 @@
 # ============================================================================
-# Slowbooks Pro 2026 — "It's like QuickBooks, but we own the source code"
+# PraxeumBooks — "It's like QuickBooks, but we own the source code"
 # An independent, from-scratch replacement for Intuit QuickBooks Pro 2003.
 # No Intuit source code or binaries were decompiled, disassembled, or used.
 # Everything derives from published SDK documentation (QBFC 5.0, qbXML 4.0),
@@ -151,7 +151,7 @@ from app.services.served_companies import CompanyUnavailable
 
 # An API token's request names the company it works in with this header
 # (#358); a signed-in person's session carries its company instead.
-_COMPANY_HEADER = "X-SlowBooks-Company"
+_COMPANY_HEADER = "X-PraxeumBooks-Company"
 
 
 def _run_startup_security_checks():
@@ -437,7 +437,7 @@ async def lifespan(app: FastAPI):
 # (fast, and the reason ORJSONResponse was deprecated in 0.136). We let it use
 # its default response class rather than pinning the now-deprecated ORJSON one.
 app = FastAPI(
-    title="Slowbooks Pro 2026",
+    title="PraxeumBooks",
     version=__version__,
     lifespan=lifespan,
     description=(
@@ -734,7 +734,7 @@ async def security_headers(request: Request, call_next):
     # requests; every other CSV and PDF producer had to remember to, and
     # the nonprofit report CSVs did not (2.9.0 gate: Save CSV → "Could not
     # load the document: Load failed" on macOS). Done once here instead.
-    if request.headers.get("X-Slowbooks-Desktop"):
+    if request.headers.get("X-PraxeumBooks-Desktop"):
         disposition = response.headers.get("Content-Disposition", "")
         if disposition.lower().startswith("attachment"):
             response.headers["Content-Disposition"] = "inline" + disposition[10:]
@@ -943,13 +943,13 @@ async def _require_session(request: Request, call_next):
     token_principal = None
     if request.session.get("authenticated") is True:
         if _signed_in_before_this_start(request.session):
-            # Settings -> "Ask for the password each time SlowBooks Pro
+            # Settings -> "Ask for the password each time PraxeumBooks
             # starts": this session dates from before the app last started.
             request.session.clear()
             return JSONResponse(
                 status_code=401,
                 content={
-                    "detail": "SlowBooks Pro was restarted. Enter the password "
+                    "detail": "PraxeumBooks was restarted. Enter the password "
                     "to continue."
                 },
             )
@@ -1095,7 +1095,7 @@ class ActingUserContextMiddleware:
 def _request_company(scope, session) -> str | None:
     """The company file a request works in: the one its session chose, or,
     for an API token's request (no sign-in), the one its
-    X-SlowBooks-Company header names, where the token is then looked up.
+    X-PraxeumBooks-Company header names, where the token is then looked up.
     None is the company the server was started for."""
     from app.services import served_companies
 

@@ -1,6 +1,6 @@
 # Migrating from MYOB
 
-SlowBooks imports MYOB **exports**, not `.MYO` company files — the `.MYO`
+PraxeumBooks imports MYOB **exports**, not `.MYO` company files — the `.MYO`
 format is MYOB's proprietary binary database and can only be opened by
 MYOB itself. The good news: three quick exports from inside MYOB are all
 the importer needs, and the dry-run verifies everything against your
@@ -45,7 +45,7 @@ Tab-separated `.TXT` exports and comma `.CSV` exports both import.
 "trial" in the names — the importer recognizes each file's role by
 filename.
 
-## Step 2 — Dry-run in SlowBooks
+## Step 2 — Dry-run in PraxeumBooks
 
 Open **Migrate Data** in the sidebar, choose **MYOB**, select all three
 files, and click **Dry Run**. Nothing is written; you'll get a report:

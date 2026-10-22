@@ -1,6 +1,6 @@
 # TLS Proxy Setup
 
-SlowBooks doesn't terminate TLS itself. It expects to sit behind a
+PraxeumBooks doesn't terminate TLS itself. It expects to sit behind a
 reverse proxy that handles the HTTPS handshake and forwards plain HTTP
 to the app on a private network. This is the standard pattern for
 self-hosted Python apps — uvicorn is great at serving HTTP, not great
@@ -18,7 +18,7 @@ This guide covers three options. Pick one.
   inside the host / Docker network and never touches the internet.
 
 ```
-   Browser <──HTTPS──> [Proxy: nginx / Caddy / Traefik]  <──HTTP──> SlowBooks
+   Browser <──HTTPS──> [Proxy: nginx / Caddy / Traefik]  <──HTTP──> PraxeumBooks
                                                                     (port 3001)
 ```
 
@@ -40,7 +40,7 @@ sudo systemctl reload caddy
 ```
 
 Caddy automatically requests a Let's Encrypt cert for `books.example.com`,
-renews it forever, and forwards everything to SlowBooks on port 3001.
+renews it forever, and forwards everything to PraxeumBooks on port 3001.
 Done.
 
 Requirements: port 80 and port 443 must be reachable from the public
@@ -72,7 +72,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        # SlowBooks downloads (pay stubs, tax-form PDFs) can be large.
+        # PraxeumBooks downloads (pay stubs, tax-form PDFs) can be large.
         client_max_body_size 50M;
         proxy_read_timeout 300s;
     }
@@ -171,8 +171,8 @@ If you're behind AWS ALB / GCP Load Balancer / Azure Application Gateway:
 
 - Provision a cert in the cloud's cert manager (ACM, etc.)
 - Configure the LB to listen on 443 with that cert
-- Forward to the SlowBooks instance on port 3001 over plain HTTP
-- Make sure the LB sets `X-Forwarded-Proto: https` so SlowBooks knows
+- Forward to the PraxeumBooks instance on port 3001 over plain HTTP
+- Make sure the LB sets `X-Forwarded-Proto: https` so PraxeumBooks knows
   the original scheme
 
 The app reads `X-Forwarded-For` and `X-Forwarded-Proto` correctly when
@@ -187,7 +187,7 @@ work as expected.
 | `ERR_TOO_MANY_REDIRECTS` | The proxy is forwarding HTTPS to the app, and the app's `HTTPSRedirectMiddleware` is bouncing it again. Either set `FORCE_HTTPS=false` (the proxy is the TLS terminator) or make sure the proxy sets `X-Forwarded-Proto: https`. |
 | HSTS won't go away after disable | The browser cached it for `HSTS_MAX_AGE` seconds (2 years by default). Use a private window to test cert changes. |
 | Let's Encrypt rate-limited | You hit 5 cert requests per week for the same domain. Wait, or use the staging environment (`--staging` flag) while iterating. |
-| 502 Bad Gateway from nginx | SlowBooks isn't running, or it's bound to `127.0.0.1` and nginx is in a different namespace. Check `ss -tlnp \| grep 3001`. |
+| 502 Bad Gateway from nginx | PraxeumBooks isn't running, or it's bound to `127.0.0.1` and nginx is in a different namespace. Check `ss -tlnp \| grep 3001`. |
 
 ## Once it's up
 

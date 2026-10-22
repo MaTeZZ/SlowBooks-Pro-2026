@@ -1,12 +1,12 @@
-# Slowbooks Pro 2026 — Cloudflare Workers AI Gateway
+# PraxeumBooks — Cloudflare Workers AI Gateway
 
 Optional per-installation AI gateway. Runs inside your own Cloudflare
-account so the actual AI credentials never touch Slowbooks' database.
+account so the actual AI credentials never touch PraxeumBooks' database.
 
 ## Why bother?
 
-- **Your keys stay in Cloudflare.** Slowbooks only ever holds a shared
-  secret scoped to your one Worker. Even if someone dumps the Slowbooks
+- **Your keys stay in Cloudflare.** PraxeumBooks only ever holds a shared
+  secret scoped to your one Worker. Even if someone dumps the PraxeumBooks
   SQLite file, they can't talk to Workers AI as you.
 - **Free tier.** Cloudflare Workers AI gives every account 10,000
   neurons per day for free — plenty for hundreds of AI Insights runs
@@ -42,11 +42,11 @@ openssl rand -hex 32
 ```
 
 Copy the 64-char hex string. You'll paste it twice: once into
-Cloudflare (step 4), once into Slowbooks (step 6). Never commit it.
+Cloudflare (step 4), once into PraxeumBooks (step 6). Never commit it.
 
 ### 4. Store the secret in Cloudflare
 
-From the `cloudflare/` directory of your Slowbooks checkout:
+From the `cloudflare/` directory of your PraxeumBooks checkout:
 
 ```bash
 cd cloudflare
@@ -66,11 +66,11 @@ wrangler deploy
 Wrangler prints your Worker URL, e.g.
 `https://slowbooks-ai.yourname.workers.dev`. Copy it.
 
-### 6. Wire Slowbooks to the Worker
+### 6. Wire PraxeumBooks to the Worker
 
-1. Open Slowbooks → Analytics → **⚙ AI**
+1. Open PraxeumBooks → Analytics → **⚙ AI**
 2. Provider: **Cloudflare Workers AI** (or the dedicated
-   _Cloudflare Worker Gateway_ option if your version of Slowbooks
+   _Cloudflare Worker Gateway_ option if your version of PraxeumBooks
    ships one separately)
 3. Cloudflare account ID: your 32-char hex ID from the top right of
    https://dash.cloudflare.com/
@@ -80,7 +80,7 @@ Wrangler prints your Worker URL, e.g.
 
 ## Smoke test from the command line
 
-You can verify the Worker without touching Slowbooks:
+You can verify the Worker without touching PraxeumBooks:
 
 ```bash
 curl -sS https://slowbooks-ai.yourname.workers.dev/v1/chat/completions \
@@ -104,7 +104,7 @@ All are optional except `AUTH_TOKEN`.
 
 ### AUTH_TOKEN (required)
 
-The shared secret that Slowbooks sends as a Bearer token. Generate it with
+The shared secret that PraxeumBooks sends as a Bearer token. Generate it with
 `openssl rand -hex 32` and store it in Cloudflare as a secret:
 
 ```bash
@@ -121,7 +121,7 @@ Comma-separated list of model IDs to permit. If not set, defaults to:
 @cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/meta/llama-3.1-8b-instruct,@cf/mistral/mistral-7b-instruct-v0.2-lora
 ```
 
-To restrict which models Slowbooks can invoke:
+To restrict which models PraxeumBooks can invoke:
 
 ```bash
 wrangler deploy --env production
@@ -131,7 +131,7 @@ wrangler deploy --env production
 
 ### DEFAULT_MODEL (optional)
 
-Which model to use if Slowbooks' request doesn't specify one. Must be a model
+Which model to use if PraxeumBooks' request doesn't specify one. Must be a model
 in `ALLOWED_MODELS`. Defaults to `@cf/meta/llama-3.3-70b-instruct-fp8-fast`.
 
 Set via wrangler.toml or Cloudflare dashboard.
@@ -168,8 +168,8 @@ cd cloudflare
 wrangler secret put AUTH_TOKEN   # paste a fresh `openssl rand -hex 32`
 ```
 
-Then update Slowbooks → ⚙ AI → API key with the new value and click
-**Save**. Old Slowbooks installs using the old secret will get `401`s
+Then update PraxeumBooks → ⚙ AI → API key with the new value and click
+**Save**. Old PraxeumBooks installs using the old secret will get `401`s
 immediately.
 
 ## Operational notes
@@ -187,7 +187,7 @@ immediately.
 
 ## What this does _not_ protect against
 
-- A compromised Slowbooks install still has the shared secret, so it
+- A compromised PraxeumBooks install still has the shared secret, so it
   can still invoke _your_ Worker. Mitigation: rotate the secret if you
   suspect compromise; you'll detect unexpected Worker traffic in the
   Cloudflare dashboard.
@@ -201,6 +201,6 @@ cd cloudflare
 wrangler delete
 ```
 
-That tears down the Worker. Slowbooks will start returning 502s on AI
+That tears down the Worker. PraxeumBooks will start returning 502s on AI
 requests until you either redeploy or switch to a different provider
 in ⚙ AI settings.

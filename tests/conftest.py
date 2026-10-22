@@ -1,5 +1,5 @@
 # ============================================================================
-# Slowbooks Pro 2026 — pytest configuration
+# PraxeumBooks — pytest configuration
 #
 # One in-memory SQLite database for the whole run, built once; each test
 # runs inside a transaction on it that is rolled back at the end (issue
@@ -18,9 +18,9 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
-# ---- The machine's own SlowBooks files stay out of the suite ----
+# ---- The machine's own PraxeumBooks files stay out of the suite ----
 # Without SLOWBOOKS_DATA_DIR, company_service.data_dir() is the real per-user
-# folder (~/Library/Application Support/SlowBooksPro/data on a Mac), so the
+# folder (~/Library/Application Support/PraxeumBooks/data on a Mac), so the
 # suite saw the tester's own companies: a test that renames its company to
 # "Harbor Light Bakery" got a 409 from a real company of that name (2.18.0
 # gate, macbase1). And storage.files_root() is app/static, so attachments,

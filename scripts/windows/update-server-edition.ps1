@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro - Server Edition in-place updater (Windows)
+# PraxeumBooks - Server Edition in-place updater (Windows)
 #
 # One command to swap the server's program files from a GitHub Actions
 # artifact and restart the scheduled task. Data is never touched.
@@ -8,7 +8,7 @@
 #   powershell -ExecutionPolicy Bypass -File update-server-edition.ps1 -RunId 31651056187
 #
 #   # or with a manually downloaded artifact zip:
-#   powershell -ExecutionPolicy Bypass -File update-server-edition.ps1 -ZipPath "$env:USERPROFILE\Downloads\SlowBooksPro-windows-x64.zip"
+#   powershell -ExecutionPolicy Bypass -File update-server-edition.ps1 -ZipPath "$env:USERPROFILE\Downloads\PraxeumBooks-windows-x64.zip"
 #
 # ASCII only in this file - Windows PowerShell 5.1 parses BOM-less
 # scripts as ANSI and em-dashes break the parser.
@@ -17,7 +17,7 @@
 param(
     [string]$RunId = "",
     [string]$ZipPath = "",
-    [string]$InstallDir = "C:\SlowBooksServer\SlowBooksPro-windows-x64",
+    [string]$InstallDir = "C:\PraxeumBooksServer\PraxeumBooks-windows-x64",
     [string]$Repo = "VonHoltenCodes/SlowBooks-Pro-2026",
     [int]$Port = 3001
 )
@@ -33,7 +33,7 @@ try {
             throw "GitHub CLI (gh) not found - download the artifact manually and use -ZipPath"
         }
         Write-Host ">> Downloading artifact from run $RunId"
-        gh run download $RunId -R $Repo -n SlowBooksPro-windows-x64 -D $stage
+        gh run download $RunId -R $Repo -n PraxeumBooks-windows-x64 -D $stage
         if ($LASTEXITCODE -ne 0) { throw "gh run download failed" }
     }
     elseif ($ZipPath) {
@@ -46,14 +46,14 @@ try {
 
     # Artifacts arrive as zip-in-zip; keep extracting until an exe appears.
     foreach ($round in 1..3) {
-        $exe = Get-ChildItem $stage -Recurse -Filter SlowBooksPro.exe -ErrorAction SilentlyContinue |
+        $exe = Get-ChildItem $stage -Recurse -Filter PraxeumBooks.exe -ErrorAction SilentlyContinue |
             Select-Object -First 1
         if ($exe) { break }
         $inner = Get-ChildItem $stage -Recurse -Filter *.zip | Select-Object -First 1
         if (-not $inner) { break }
         Expand-Archive $inner.FullName (Join-Path $stage "x$round") -Force
     }
-    if (-not $exe) { throw "SlowBooksPro.exe not found in the artifact" }
+    if (-not $exe) { throw "PraxeumBooks.exe not found in the artifact" }
 
     $srcDir = Split-Path $exe.FullName
     if (-not (Test-Path (Join-Path $srcDir "_internal"))) {
@@ -62,7 +62,7 @@ try {
 
     # ---- Swap -------------------------------------------------------------
     Write-Host ">> Stopping server"
-    Get-Process -Name SlowBooksPro -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process -Name PraxeumBooks -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Seconds 2
 
     Write-Host ">> Swapping program files in $InstallDir"
@@ -71,12 +71,12 @@ try {
     Copy-Item "$srcDir\*" $InstallDir -Recurse
 
     $check = Get-ChildItem $InstallDir
-    if (-not (Test-Path "$InstallDir\SlowBooksPro.exe") -or -not (Test-Path "$InstallDir\_internal")) {
-        throw "Post-swap layout check failed - expected SlowBooksPro.exe + _internal"
+    if (-not (Test-Path "$InstallDir\PraxeumBooks.exe") -or -not (Test-Path "$InstallDir\_internal")) {
+        throw "Post-swap layout check failed - expected PraxeumBooks.exe + _internal"
     }
 
     Write-Host ">> Restarting server task"
-    schtasks /Run /TN SlowBooksProServer | Out-Null
+    schtasks /Run /TN PraxeumBooksServer | Out-Null
 
     # ---- Verify -----------------------------------------------------------
     Write-Host ">> Waiting for /health"
@@ -91,7 +91,7 @@ try {
         } catch { }
     }
     if (-not $ok) {
-        throw "Server did not become healthy within 60s - check C:\ProgramData\SlowBooksPro\launcher.log"
+        throw "Server did not become healthy within 60s - check C:\ProgramData\PraxeumBooks\launcher.log"
     }
 }
 finally {

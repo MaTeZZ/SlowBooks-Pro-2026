@@ -2,7 +2,7 @@
 
 Owner, 2026-09-13: signing out only reloaded the same company's password
 prompt; to open another company, or even to see who the users were, you
-closed SlowBooks and opened it again — and the Companies page said so.
+closed PraxeumBooks and opened it again — and the Companies page said so.
 Now: sign out in the desktop window goes back to the picker (the launcher
 stops the company's server and reloads the picker page); the sign-in
 screen on a multi-user install lists the users; the Companies page has a
@@ -126,7 +126,7 @@ def test_the_sign_in_screen_lists_users_and_offers_another_company():
 
 def test_the_companies_page_no_longer_tells_people_to_close_the_app():
     comp = JS["companies.js"]
-    assert "close SlowBooks Pro and open it again" not in comp
+    assert "close PraxeumBooks and open it again" not in comp
     assert "switchCompany" in comp and "show_picker" in comp
 
 

@@ -4,7 +4,7 @@ bill payments and journal entries joined the IIF), the ledger blocks come
 back in once (a second upload posts nothing), an accountant's General
 Journal report posts as adjusting entries and a report holding anything
 else is refused whole. Nobody on the fleet runs QuickBooks, so the round
-trip is tested SlowBooks to SlowBooks: a company's export imported into a
+trip is tested PraxeumBooks to PraxeumBooks: a company's export imported into a
 fresh company gives the same Trial Balance."""
 
 import io

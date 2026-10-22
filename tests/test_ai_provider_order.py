@@ -1,5 +1,5 @@
 """Claude and Grok come first in the AI provider picker, side by side: the two
-agents SlowBooks is built for, as the README, the docs and the website list
+agents PraxeumBooks is built for, as the README, the docs and the website list
 them (#200). The settings page pre-selects the first provider on an install
 that hasn't chosen one; a saved choice is kept."""
 

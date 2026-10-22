@@ -13,7 +13,7 @@ clinic or a law office, turn it on the first day.
 
 **Settings → Company File Encryption → Turn on…**, or the *Encrypt this
 company file* box on first-run setup. An administrator types the company's
-name to confirm, and their own password. SlowBooks Pro then:
+name to confirm, and their own password. PraxeumBooks then:
 
 1. makes a **recovery key**: eight groups of four letters and digits, shown
    once, with *Copy* and *Save as a text file*;
@@ -28,7 +28,7 @@ takes a few seconds for most books.
 **Keep the recovery key where the backups are not**: a safe, a password
 manager, a sealed envelope. It opens the file, and every backup of it, on
 any machine, if every administrator's password is lost; and anyone holding
-it can read the books. SlowBooks Pro keeps no copy.
+it can read the books. PraxeumBooks keeps no copy.
 
 ## Opening the books from then on
 
@@ -71,7 +71,7 @@ file as plain SQLite and retires the recovery key.
 
 A server has nobody at the picker, so it unlocks from an operator-set
 credential at startup: set `COMPANY_FILE_ENCRYPTION_SECRET` where
-SlowBooks Pro starts (the way `PAYROLL_ENCRYPTION_SECRET` is set), start
+PraxeumBooks starts (the way `PAYROLL_ENCRYPTION_SECRET` is set), start
 it again, and turn encryption on under Settings; the file is keyed from
 the secret and no recovery key is made. A file encrypted on a desktop
 under a recovery key does not open headless: open it at the window, turn
@@ -84,6 +84,6 @@ disk encryption, or the volume it sits on), and the page says so.
 
 Covered: the company file on disk, its WAL and sidecars, every backup of
 it. Not covered: a report or export you saved (a PDF, a CSV, an IIF file)
-is a plain file where you put it, and the books in a running SlowBooks
+is a plain file where you put it, and the books in a running PraxeumBooks
 Pro are readable by whoever is signed in. The technical notes are in
 [security-hardening.md](security-hardening.md).

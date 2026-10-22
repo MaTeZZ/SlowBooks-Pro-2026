@@ -324,7 +324,7 @@ def test_an_api_token_names_its_company(served):
     headers = {"Authorization": f"Bearer {token}"}
     # without the header the token is looked up in Alpha, which never made it
     assert agent.get("/api/settings", headers=headers).status_code == 401
-    headers["X-SlowBooks-Company"] = "bravo.db"
+    headers["X-PraxeumBooks-Company"] = "bravo.db"
     r = agent.get("/api/settings", headers=headers)
     assert r.status_code == 200
     assert r.json()["company_name"] == "Bravo Food Pantry"

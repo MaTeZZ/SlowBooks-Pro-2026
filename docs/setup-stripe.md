@@ -1,13 +1,13 @@
 # Stripe Online Payments Setup
 
-Accept online payments on invoices via Stripe Checkout. Customers receive a "Pay Online" link in emailed invoices, pay on Stripe's hosted page, and the payment auto-records in Slowbooks with proper journal entries.
+Accept online payments on invoices via Stripe Checkout. Customers receive a "Pay Online" link in emailed invoices, pay on Stripe's hosted page, and the payment auto-records in PraxeumBooks with proper journal entries.
 
 ---
 
 ## Prerequisites
 
 - A Stripe account (free to create at [stripe.com](https://stripe.com))
-- Slowbooks Pro running and accessible
+- PraxeumBooks running and accessible
 
 ---
 
@@ -33,7 +33,7 @@ Accept online payments on invoices via Stripe Checkout. Customers receive a "Pay
 
 ## Step 3: Set Up a Webhook
 
-Stripe uses webhooks to notify Slowbooks when a payment is completed.
+Stripe uses webhooks to notify PraxeumBooks when a payment is completed.
 
 1. In the Stripe Dashboard, go to **Developers > Webhooks**
 2. Click **Add endpoint**
@@ -47,9 +47,9 @@ Stripe uses webhooks to notify Slowbooks when a payment is completed.
 
 ---
 
-## Step 4: Configure Slowbooks
+## Step 4: Configure PraxeumBooks
 
-1. Open Slowbooks and go to **Settings** (sidebar > System > Settings)
+1. Open PraxeumBooks and go to **Settings** (sidebar > System > Settings)
 2. Scroll down to the **Online Payments (Stripe)** section
 3. Fill in:
    - **Enable Online Payments**: `Enabled`
@@ -68,14 +68,14 @@ new value over the `********` actually replaces them.
 
 ## Step 5: Test It
 
-1. Create an invoice in Slowbooks
+1. Create an invoice in PraxeumBooks
 2. Click on the invoice to view it
 3. Click **Copy Payment Link** — this copies the public payment URL
 4. Open the link in a browser — you'll see the invoice summary with a **Pay with Stripe** button
 5. Click the button — you'll be redirected to Stripe Checkout
 6. Use Stripe's test card: `4242 4242 4242 4242`, any future expiry, any CVC
 7. Complete the payment
-8. Back in Slowbooks, the invoice should now show as **Paid** with a payment recorded
+8. Back in PraxeumBooks, the invoice should now show as **Paid** with a payment recorded
 
 ---
 
@@ -87,7 +87,7 @@ When you're ready to accept real payments:
 2. Complete Stripe's account activation (requires business details and bank account)
 3. Copy your **live** API keys (`pk_live_...`, `sk_live_...`)
 4. Create a new webhook endpoint with your production URL and copy the live signing secret
-5. Update Slowbooks Settings with the live keys
+5. Update PraxeumBooks Settings with the live keys
 6. **Important**: Your server must be accessible via HTTPS for production Stripe webhooks
 
 ---
@@ -96,10 +96,10 @@ When you're ready to accept real payments:
 
 1. Customer clicks "Pay Online" link in an emailed invoice (or you copy the payment link)
 2. The public payment page at `/pay/{token}` shows the invoice summary
-3. Customer clicks "Pay with Stripe" — Slowbooks creates a Stripe Checkout session
-4. Customer pays on Stripe's hosted page (Slowbooks never sees card numbers)
-5. Stripe sends a `checkout.session.completed` webhook to Slowbooks
-6. Slowbooks verifies the webhook signature, records the payment, and updates the invoice status
+3. Customer clicks "Pay with Stripe" — PraxeumBooks creates a Stripe Checkout session
+4. Customer pays on Stripe's hosted page (PraxeumBooks never sees card numbers)
+5. Stripe sends a `checkout.session.completed` webhook to PraxeumBooks
+6. PraxeumBooks verifies the webhook signature, records the payment, and updates the invoice status
 7. Journal entry: DR Undeposited Funds, CR Accounts Receivable
 
 ---

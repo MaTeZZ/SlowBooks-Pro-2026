@@ -1,4 +1,4 @@
-"""Generate the PyInstaller VSVersionInfo file for SlowBooksPro.exe (issue #106).
+"""Generate the PyInstaller VSVersionInfo file for PraxeumBooks.exe (issue #106).
 
 The frozen exe carried no version resource, so Properties → Details and
 inventory tools (SCCM/Intune/Lansweeper) read nothing; only the Inno
@@ -13,12 +13,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-PRODUCT_NAME = "SlowBooks Pro 2026"
-COMPANY_NAME = "VonHoltenCodes"
-INTERNAL_NAME = "SlowBooksPro"
-ORIGINAL_FILENAME = "SlowBooksPro.exe"
-DESCRIPTION = "SlowBooks Pro 2026 — bookkeeping"
-COPYRIGHT = "Copyright © VonHoltenCodes. MIT License."
+PRODUCT_NAME = "PraxeumBooks"
+COMPANY_NAME = "BEEON.NET LLC"
+INTERNAL_NAME = "PraxeumBooks"
+ORIGINAL_FILENAME = "PraxeumBooks.exe"
+DESCRIPTION = "PraxeumBooks — bookkeeping"
+COPYRIGHT = "Copyright © 2026 Trent Von Holten; modified by BEEON.NET LLC. See LICENSE.txt."
 
 
 def read_version(app_init: Path) -> str:

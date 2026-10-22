@@ -80,12 +80,12 @@ def still_needed_message(companies: list[str]) -> str:
     """The sentence a person reads when the folder can't be cleared yet."""
     if len(companies) == 1:
         return (
-            f"{companies[0]} hasn't been opened since SlowBooks Pro was updated, "
+            f"{companies[0]} hasn't been opened since PraxeumBooks was updated, "
             "and still needs to copy its files from the shared folder. Open it "
             "once, then remove the files."
         )
     return (
-        f"{_names(companies)} haven't been opened since SlowBooks Pro was "
+        f"{_names(companies)} haven't been opened since PraxeumBooks was "
         "updated, and still need to copy their files from the shared folder. "
         "Open each of them once, then remove the files."
     )

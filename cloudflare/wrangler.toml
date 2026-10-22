@@ -1,4 +1,4 @@
-# Slowbooks Pro 2026 — Cloudflare Worker AI Gateway
+# PraxeumBooks — Cloudflare Worker AI Gateway
 #
 # Per-installation deploy config. Each LAN owner gets their own Worker,
 # their own secret, their own quota.
@@ -9,7 +9,7 @@
 #
 # Rotate the shared secret:
 #   wrangler secret put AUTH_TOKEN     # paste a new one
-#   (then update Slowbooks → ⚙ AI → API key)
+#   (then update PraxeumBooks → ⚙ AI → API key)
 #
 # Tail live logs:
 #   wrangler tail
@@ -24,7 +24,7 @@ compatibility_date = "2026-04-01"
 binding = "AI"
 
 # Secrets (set via `wrangler secret put`, NOT committed here):
-#   AUTH_TOKEN — shared-secret string Slowbooks sends as Bearer token.
+#   AUTH_TOKEN — shared-secret string PraxeumBooks sends as Bearer token.
 #                Generate with: openssl rand -hex 32
 #                REQUIRED. Set it before deploying: wrangler secret put AUTH_TOKEN
 

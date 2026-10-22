@@ -217,7 +217,7 @@ async def import_iif(
     adjusting: bool = Form(False),
     db: Session = Depends(get_db),
 ):
-    """Upload and import an IIF file into Slowbooks.
+    """Upload and import an IIF file into PraxeumBooks.
 
     Processes accounts, customers, vendors, items, and transactions.
     Skips duplicates and collects per-row errors. ``retitle_names``: import

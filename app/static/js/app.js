@@ -1303,7 +1303,7 @@ const App = {
         fd.append('file', form.file.files[0]);
         const replace = form.replace.checked ? 1 : 0;
         const resp = await fetch(`/api/csv/import/accounts?dry_run=${dryRun ? 1 : 0}&replace=${replace}`,
-            { method: 'POST', body: fd, headers: { 'X-Slowbooks-Desktop': '1' } });
+            { method: 'POST', body: fd, headers: { 'X-PraxeumBooks-Desktop': '1' } });
         if (!resp.ok) throw new Error(await API.responseError(resp, 'Import failed'));
         return resp.json();
     },
@@ -1780,8 +1780,8 @@ const App = {
     async switchServedCompany(file) {
         try {
             const r = await API.post('/auth/company', { file });
-            if (!r.authenticated && window.SlowbooksAuth) {
-                window.SlowbooksAuth.rememberUsername(r.username || App.username || '');
+            if (!r.authenticated && window.PraxeumBooksAuth) {
+                window.PraxeumBooksAuth.rememberUsername(r.username || App.username || '');
             }
         } catch (err) {
             toast(err.message, 'error');
@@ -1800,7 +1800,7 @@ const App = {
         const companyEl = $('#status-company');
         if (companyEl) companyEl.textContent = `Company: ${name}`;
         // the window / tab title and the topbar brand say whose books these are
-        document.title = `${name} — Slowbooks Pro 2026`;
+        document.title = `${name} — PraxeumBooks`;
         const brand = $('#topbar-company');
         if (brand) brand.textContent = name;
     },

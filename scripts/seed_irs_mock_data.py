@@ -1,5 +1,5 @@
 """
-Seed Slowbooks with mock data from IRS Publication 583 (Rev. December 2024).
+Seed PraxeumBooks with mock data from IRS Publication 583 (Rev. December 2024).
 
 Source: "Starting a Business and Keeping Records"
         https://www.irs.gov/pub/irs-pdf/p583.pdf

@@ -1,4 +1,4 @@
-"""Settings -> "Ask for the password each time SlowBooks Pro starts"
+"""Settings -> "Ask for the password each time PraxeumBooks starts"
 (explore 2.17.3, macbase1 S-j).
 
 The session cookie outlives the app (the desktop window keeps a persistent
@@ -104,7 +104,7 @@ def test_settings_offers_it_on_the_desktop():
         js.index('id="settings-sign-in"') : js.index('id="settings-closing-date"')
     ]
     assert "hidden" in section[:40]
-    assert "Ask for the password each time SlowBooks Pro starts" in section
+    assert "Ask for the password each time PraxeumBooks starts" in section
     assert '<select id="ask-password-on-start" name="ask_password_on_start">' in section
     # "No" unless the company chose "Yes"
     assert "${s.ask_password_on_start !== 'true' ? 'selected' : ''}>No:" in section

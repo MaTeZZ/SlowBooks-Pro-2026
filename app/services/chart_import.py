@@ -4,7 +4,7 @@ Issue #139 / #161 (tresero, coming from hledger): a company that arrives with
 a chart of its own should not have to retype it over ours. Two shapes are
 accepted, both measured against real files rather than guessed at:
 
-1. **A CSV with a header** — the columns SlowBooks' own export writes
+1. **A CSV with a header** — the columns PraxeumBooks' own export writes
    (Number, Name, Type, ...) or any spreadsheet with those words in its header
    row, plus optional Parent and Description. hledger's `balance -O csv`
    ("account","balance") is a CSV too; its `total` row is ignored and the

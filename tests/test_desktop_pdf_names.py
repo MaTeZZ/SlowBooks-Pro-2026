@@ -3,7 +3,7 @@
 
 * An invoice saved as "Invoice_1002-pdf.pdf": the server's filename was
   made safe with its extension still on, so the dot became a dash.
-* Invoices and statements landed in Documents/SlowBooks Pro/Reports beside
+* Invoices and statements landed in Documents/PraxeumBooks/Reports beside
   the P&L. A document someone is sent now goes to a Documents folder beside
   Reports; reports stay where they were.
 * The Financial Statements Pack said it "opened in a new tab" — in the
@@ -71,7 +71,7 @@ def test_a_saved_pdf_is_named_once_and_filed_by_kind(home, title, saved):
     root, windows = home
     result = _open(title)
     assert result["success"], result
-    expected = root / "Documents" / "SlowBooks Pro" / saved
+    expected = root / "Documents" / "PraxeumBooks" / saved
     assert Path(result["path"]) == expected
     assert expected.read_bytes() == b"%PDF-1.7 test"
     assert "-pdf" not in expected.name

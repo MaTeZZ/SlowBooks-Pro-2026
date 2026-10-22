@@ -62,9 +62,9 @@ def data_dir() -> Path:
         return Path(override)
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(base) / "SlowBooksPro" / "data"
+        return Path(base) / "PraxeumBooks" / "data"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "SlowBooksPro" / "data"
+        return Path.home() / "Library" / "Application Support" / "PraxeumBooks" / "data"
     return Path.home() / ".slowbookspro" / "data"
 
 

@@ -1,9 +1,9 @@
 # Migrating from QuickBooks
 
-SlowBooks imports QuickBooks data two ways, depending on which
+PraxeumBooks imports QuickBooks data two ways, depending on which
 QuickBooks you're leaving:
 
-| You're on | Use | Where in SlowBooks |
+| You're on | Use | Where in PraxeumBooks |
 |---|---|---|
 | **QuickBooks Online** | Its own Export data zip (no Intuit app) | sidebar → **Migrate Data** → QuickBooks Online export |
 | **QuickBooks Desktop** (2003–current) | IIF file import | sidebar → **Interoperability** |
@@ -11,7 +11,7 @@ QuickBooks you're leaving:
 The Desktop path imports accounts, customers, vendors, items, invoices,
 payments, and **sales receipts**. Sales receipts come across as what
 they are underneath: a paid invoice plus its payment, flagged so they
-show up on SlowBooks' own Sales Receipts page. The Online path brings
+show up on PraxeumBooks' own Sales Receipts page. The Online path brings
 the chart, every transaction as a journal entry, and the customer and
 vendor lists; documents start fresh from the cut-over date.
 
@@ -35,7 +35,7 @@ QuickBooks Online's own export is enough, and needs no Intuit app at all.
    with a note.
 2. QuickBooks downloads a zip named for the company and the date. Keep it
    as it is.
-3. In SlowBooks: sidebar → **Migrate Data** → source **QuickBooks Online
+3. In PraxeumBooks: sidebar → **Migrate Data** → source **QuickBooks Online
    export** → upload the zip (or the workbooks inside it, or those saved as
    CSV) → **Dry run**, read the result, then **Import**.
 
@@ -102,7 +102,7 @@ result names any account it created that carries a balance in the file, so
 you can enter the real ones by hand.
 
 An IIF that carries transaction blocks imports those too (a file another
-program wrote, or SlowBooks' own export brought back): invoices, payments,
+program wrote, or PraxeumBooks' own export brought back): invoices, payments,
 sales receipts, estimates, bills and deposits as documents, and since 2.24.0
 checks, card charges, transfers, bill payments and general journal entries
 as the journal-only entries they are here (a BILLPMT lands on the bank
@@ -306,7 +306,7 @@ then moves that money from Undeposited Funds to the bank.
 
 QuickBooks writes each sales receipt as a `CASH SALE` transaction
 block: the header line carries the deposit account (bank or Undeposited
-Funds), the split lines carry income and sales-tax credits. SlowBooks
+Funds), the split lines carry income and sales-tax credits. PraxeumBooks
 imports each one as:
 
 - an **invoice** flagged as a sales receipt, status **Paid**, with the
@@ -326,7 +326,7 @@ Details worth knowing:
   Those import against an auto-created **"Walk-In Customer"** (the
   import report notes each one).
 - **Unnumbered receipts** — receipts without a `DOCNUM` get the next
-  SlowBooks invoice number. Numbered receipts keep their numbers.
+  PraxeumBooks invoice number. Numbered receipts keep their numbers.
 - **Duplicates** — re-importing the same file skips receipts whose
   document number already exists (or, for unnumbered ones, an existing
   receipt with the same customer + date + total).

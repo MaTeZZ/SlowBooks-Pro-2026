@@ -1,9 +1,9 @@
 # ============================================================================
-# SlowBooks Pro - Server Edition install (Windows)
+# PraxeumBooks - Server Edition install (Windows)
 #
 # Registers a scheduled task that runs the server at machine startup as
 # SYSTEM (no login required), stores books machine-wide under
-# C:\ProgramData\SlowBooksPro, and opens the firewall port. Run from an
+# C:\ProgramData\PraxeumBooks, and opens the firewall port. Run from an
 # elevated PowerShell:
 #
 #   powershell -ExecutionPolicy Bypass -File serveredition-install.ps1
@@ -14,23 +14,23 @@
 param(
     [int]$Port = 3001,
     [string]$ExePath = "",
-    [string]$DataDir = "$env:ProgramData\SlowBooksPro"
+    [string]$DataDir = "$env:ProgramData\PraxeumBooks"
 )
 
 $ErrorActionPreference = "Stop"
-$TaskName = "SlowBooksProServer"
-$RuleName = "SlowBooks Pro Server Edition"
+$TaskName = "PraxeumBooksServer"
+$RuleName = "PraxeumBooks Server Edition"
 
 # The script ships inside the bundle at _internal\scripts\windows\ -
 # the exe is three levels up. Explicit -ExePath overrides.
 if (-not $ExePath) {
-    $ExePath = Join-Path $PSScriptRoot "..\..\..\SlowBooksPro.exe"
+    $ExePath = Join-Path $PSScriptRoot "..\..\..\PraxeumBooks.exe"
 }
 # Existence check must come first: Resolve-Path throws its own opaque
 # error on a missing path under ErrorActionPreference=Stop, which aborted
 # the whole install before the firewall/task steps with no guidance (#65).
 if (-not (Test-Path $ExePath)) {
-    throw ("SlowBooksPro.exe not found at $ExePath - run this script from " +
+    throw ("PraxeumBooks.exe not found at $ExePath - run this script from " +
         "the installed app's _internal\scripts\windows\ folder, or pass -ExePath")
 }
 $ExePath = (Resolve-Path $ExePath).Path
@@ -43,7 +43,7 @@ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 # be decrypted), uploads, and backups - not the webview cache or logs.
 # Only runs when the server data dir has no company files yet, so it can
 # never clobber an active server's books.
-$DesktopDir = Join-Path $env:LOCALAPPDATA "SlowBooksPro"
+$DesktopDir = Join-Path $env:LOCALAPPDATA "PraxeumBooks"
 # Company files live in the data home's companies\ subfolder (root-level
 # .db checked too, for older layouts).
 function Test-HasBooks([string]$dir) {
@@ -81,9 +81,9 @@ netsh advfirewall firewall add rule name="$RuleName" dir=in action=allow `
 
 Write-Host ">> Registering startup task $TaskName (runs as SYSTEM, no login needed)"
 # PowerShell 5.1 mangles embedded double quotes when handing arguments to
-# native commands: with the app in "C:\Program Files\SlowBooks Pro 2026",
+# native commands: with the app in "C:\Program Files\PraxeumBooks",
 # schtasks saw /TR split at the first space and rejected it (Invalid
-# argument/option - 'Files\SlowBooks'), so the task was never created from
+# argument/option - 'Files\PraxeumBooks'), so the task was never created from
 # a normal installed location. Backslash-quote is the one form PS passes
 # through literally.
 $TaskCmd = "\`"$ExePath\`" --serve-lan --port $Port --data-dir \`"$DataDir\`""
@@ -104,7 +104,7 @@ $ips = Get-NetIPAddress -AddressFamily IPv4 |
     Select-Object -ExpandProperty IPAddress
 
 Write-Host ""
-Write-Host "SlowBooks Pro Server Edition is installed." -ForegroundColor Green
+Write-Host "PraxeumBooks Server Edition is installed." -ForegroundColor Green
 Write-Host "Books live in: $DataDir"
 Write-Host "Your team connects at:"
 Write-Host "    http://$($env:COMPUTERNAME):$Port"

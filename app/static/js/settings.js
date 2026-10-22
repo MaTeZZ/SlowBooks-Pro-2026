@@ -203,7 +203,7 @@ const SettingsPage = {
                     <h3 id="settings-h-sign-in">Sign-in</h3>
                     <div class="form-grid">
                         <div class="form-group full-width">
-                            <label for="ask-password-on-start">Ask for the password each time SlowBooks Pro starts</label>
+                            <label for="ask-password-on-start">Ask for the password each time PraxeumBooks starts</label>
                             <select id="ask-password-on-start" name="ask_password_on_start">
                                 <option value="false" ${s.ask_password_on_start !== 'true' ? 'selected' : ''}>No: stay signed in until you sign out</option>
                                 <option value="true" ${s.ask_password_on_start === 'true' ? 'selected' : ''}>Yes: quitting the app signs this company out</option>
@@ -727,7 +727,7 @@ const SettingsPage = {
                     ? (st.desktop_key
                         ? 'Turning it on makes a recovery key, shown once, and your sign-in unlocks the books from then on.'
                         : 'A key is set, so encryption can be turned on.')
-                    : 'To turn it on, set COMPANY_FILE_ENCRYPTION_SECRET where SlowBooks Pro starts, then start it again.');
+                    : 'To turn it on, set COMPANY_FILE_ENCRYPTION_SECRET where PraxeumBooks starts, then start it again.');
             actions.innerHTML = `<button type="button" class="btn btn-primary" ${st.can_turn_on ? '' : 'disabled'} onclick="SettingsPage.confirmEncryption(true)">Turn on…</button>`;
         }
         section.hidden = false;
@@ -774,9 +774,9 @@ const SettingsPage = {
         const asksPassword = desktopKey || (!enable && App.username);
         const what = enable
             ? `<p style="margin:0 0 8px;"><strong>This rewrites the company file encrypted.</strong> From then on the file, and every backup
-                of it, opens only with the key; without the key the books are unreadable, including to SlowBooks Pro.</p>`
+                of it, opens only with the key; without the key the books are unreadable, including to PraxeumBooks.</p>`
               + (desktopKey
-                ? `<p style="margin:0 0 8px;">SlowBooks Pro makes a <strong>recovery key</strong> and shows it once: write it down or save the file,
+                ? `<p style="margin:0 0 8px;">PraxeumBooks makes a <strong>recovery key</strong> and shows it once: write it down or save the file,
                     and keep it where the backups are not. Your sign-in unlocks the books from then on; every other administrator's does
                     after their next sign-in.</p>`
                 : '')
@@ -867,7 +867,7 @@ const SettingsPage = {
             return;
         }
         const blob = new Blob([text], { type: 'text/plain' });
-        if (window.SlowbooksDesktop && await window.SlowbooksDesktop.saveFile(blob, name)) return;
+        if (window.PraxeumBooksDesktop && await window.PraxeumBooksDesktop.saveFile(blob, name)) return;
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url; a.download = name;
@@ -1474,10 +1474,10 @@ const SettingsPage = {
         const count = `${state.files} ${state.files === 1 ? 'file' : 'files'} (${formatFileSize(state.bytes)})`;
         let wait = '';
         if (pending.length === 1) {
-            wait = `${pending[0]} hasn't been opened since SlowBooks Pro was updated, and still needs to copy its files`
+            wait = `${pending[0]} hasn't been opened since PraxeumBooks was updated, and still needs to copy its files`
                 + ' from this folder. Open it once, then come back here to remove them.';
         } else if (pending.length) {
-            wait = `${SettingsPage._andList(pending)} haven't been opened since SlowBooks Pro was updated, and still need`
+            wait = `${SettingsPage._andList(pending)} haven't been opened since PraxeumBooks was updated, and still need`
                 + ' to copy their files from this folder. Open each of them once, then come back here to remove them.';
         }
         section.innerHTML = `
@@ -1811,8 +1811,8 @@ const SettingsPage = {
                 <p class="ai-worker-help">
                     Deploy <code>cloudflare/worker.js</code> in your own
                     Cloudflare account — the real AI credentials live inside
-                    Cloudflare as a Worker secret, not in Slowbooks' database.
-                    Slowbooks only holds the shared Bearer token. See
+                    Cloudflare as a Worker secret, not in PraxeumBooks' database.
+                    PraxeumBooks only holds the shared Bearer token. See
                     <code>cloudflare/README.md</code> for the 5-minute setup.
                 </p>
                 <label class="form-field">
@@ -1833,7 +1833,7 @@ const SettingsPage = {
                       style="${needsEndpoint ? '' : 'display:none'}">
                 <legend>Custom OpenAI-Compatible Endpoint</legend>
                 <p class="ai-worker-help">
-                    Point Slowbooks at any OpenAI-compatible chat API on the
+                    Point PraxeumBooks at any OpenAI-compatible chat API on the
                     public internet — another vendor's <code>/v1</code> base URL,
                     or a gateway you host. <code>/chat/completions</code> is
                     appended automatically if you don't include it. A model on

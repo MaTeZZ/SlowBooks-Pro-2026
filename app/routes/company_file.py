@@ -38,7 +38,7 @@ router = APIRouter(prefix="/api/company-file", tags=["company-file"])
 
 NO_KEY_SOURCE_MESSAGE = (
     "No key is set for this company file: set COMPANY_FILE_ENCRYPTION_SECRET "
-    "where SlowBooks Pro starts and start it again, then turn encryption on."
+    "where PraxeumBooks starts and start it again, then turn encryption on."
 )
 NAME_MISMATCH_MESSAGE = (
     "Type the company's name exactly as it appears in Settings to confirm."

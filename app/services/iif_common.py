@@ -31,7 +31,7 @@ IIF_TO_ACCOUNT_TYPE = {
     "INC": AccountType.INCOME,
     "EXP": AccountType.EXPENSE,
     "COGS": AccountType.COGS,
-    # Additional QB types mapped to closest Slowbooks equivalent
+    # Additional QB types mapped to closest PraxeumBooks equivalent
     "EXINC": AccountType.INCOME,
     "EXEXP": AccountType.EXPENSE,
     "NONPOSTING": AccountType.ASSET,
@@ -58,11 +58,11 @@ def _account_number_value(raw) -> int:
 
 
 def account_to_iif_type(acct: Account) -> str:
-    """Map Slowbooks AccountType + account_number to IIF ACCNTTYPE.
+    """Map PraxeumBooks AccountType + account_number to IIF ACCNTTYPE.
 
     QB2003 has finer-grained account types than our 6 enums.
     We use account_number ranges to distinguish sub-types within
-    each Slowbooks category.
+    each PraxeumBooks category.
     """
     num = _account_number_value(acct.account_number)
     atype = acct.account_type.value
@@ -94,7 +94,7 @@ def account_to_iif_type(acct: Account) -> str:
 
 
 def item_to_iif_type(item: Item) -> str:
-    """Map Slowbooks ItemType to IIF INVITEMTYPE."""
+    """Map PraxeumBooks ItemType to IIF INVITEMTYPE."""
     return {
         "service": "SERV",
         "product": "PART",

@@ -1,27 +1,27 @@
 # Bank Feeds (SimpleFIN) — pull transactions straight from your bank
 
-SlowBooks can sync bank transactions automatically using
+PraxeumBooks can sync bank transactions automatically using
 [SimpleFIN](https://www.simplefin.org/), an open protocol where **you**
-hold the bank credential — not SlowBooks, and not any middleman server we
-run. There is no SlowBooks cloud in the loop: your machine talks directly
+hold the bank credential — not PraxeumBooks, and not any middleman server we
+run. There is no PraxeumBooks cloud in the loop: your machine talks directly
 to your SimpleFIN bridge over HTTPS.
 
 ## How it works
 
 1. You sign up for a SimpleFIN bridge — the reference one is
    [bridge.simplefin.org](https://bridge.simplefin.org/) (about **$1.50/month**,
-   paid by you to them; SlowBooks takes nothing). Any other service that
-   issues SimpleFIN setup tokens works the same way: SlowBooks follows the
+   paid by you to them; PraxeumBooks takes nothing). Any other service that
+   issues SimpleFIN setup tokens works the same way: PraxeumBooks follows the
    claim URL inside the token, whatever server it names, as long as it is
    HTTPS and not a private or local address.
 2. On the bridge's site, you connect your bank(s). The bridge handles the
    bank login, MFA, and aggregation.
 3. The bridge gives you a one-time **setup token**. Paste it into
    **Banking → Bank Feeds (SimpleFIN) → Connect**.
-4. SlowBooks exchanges the token once for a permanent read-only access
+4. PraxeumBooks exchanges the token once for a permanent read-only access
    credential, stored encrypted-at-rest in your company file and never
    shown again (Settings displays `********`).
-5. Map each bridge account to a SlowBooks bank account, then click
+5. Map each bridge account to a PraxeumBooks bank account, then click
    **Sync Now** whenever you want fresh transactions.
 
 Synced transactions land in the same review flow as OFX/CSV imports:
@@ -46,7 +46,7 @@ never missed.
 (the API takes `POST /api/simplefin/sync {"history_months": N}`, up to 24).
 How much there is depends on your SimpleFIN provider: the SimpleFIN Bridge
 keeps about 90 days, while others, such as BankSync, keep up to a year. The
-Bridge refuses a request spanning more than 90 days, so SlowBooks asks for
+Bridge refuses a request spanning more than 90 days, so PraxeumBooks asks for
 the range in slices of 85 days, oldest first; transactions already imported
 are skipped, and the rest wait in *To review* like any other line, where
 anything from before your books began can be excluded.
@@ -71,12 +71,12 @@ sample transactions to play with. Disconnect afterward to clear it.
   covers most US and Canadian institutions.
 - If a mapped account stops appearing in syncs, the bank connection
   usually needs re-authentication **on the bridge's site**, not in
-  SlowBooks.
+  PraxeumBooks.
 
 ## Why SimpleFIN and not Plaid?
 
 Plaid requires the application developer to hold API credentials and run
 a server that proxies every user's bank data. That's the opposite of the
-SlowBooks design (your data, your machine, no phone-home). SimpleFIN
+PraxeumBooks design (your data, your machine, no phone-home). SimpleFIN
 inverts the relationship: each user brings their own credential, and the
 data flows straight to their computer.

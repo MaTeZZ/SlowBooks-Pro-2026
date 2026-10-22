@@ -1,8 +1,8 @@
 // ============================================================================
-// Slowbooks Pro 2026 — Cloudflare Worker AI Gateway (Hardened)
+// PraxeumBooks — Cloudflare Worker AI Gateway (Hardened)
 // ============================================================================
 //
-// Runs inside each LAN owner's own Cloudflare account. Slowbooks points at
+// Runs inside each LAN owner's own Cloudflare account. PraxeumBooks points at
 // this Worker instead of talking to an AI provider directly, so the real
 // credentials never leave Cloudflare. Every installation gets its own
 // Worker, its own shared secret, and its own usage quota.
@@ -22,7 +22,7 @@
 //   - Correct usage tracking
 //
 // Architecture:
-//   Slowbooks (your LAN)                  Cloudflare (worldwide edge)
+//   PraxeumBooks (your LAN)                  Cloudflare (worldwide edge)
 //   ────────────────────                  ───────────────────────────
 //   POST /v1/chat/completions   ───────►  Worker (this file)
 //   Authorization: Bearer <T>                │
@@ -63,7 +63,7 @@
 //   3. Generate shared secret:   openssl rand -hex 32
 //   4. Store it in Cloudflare:   wrangler secret put AUTH_TOKEN  (paste it)
 //   5. Deploy:                   wrangler deploy
-//   6. Slowbooks → ⚙ AI          Provider: cloudflare_worker
+//   6. PraxeumBooks → ⚙ AI          Provider: cloudflare_worker
 //                                Worker URL: <printed by wrangler deploy>
 //                                API key: the shared secret from step 3
 //

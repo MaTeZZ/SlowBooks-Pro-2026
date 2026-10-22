@@ -28,9 +28,9 @@ const API = {
             } catch (err) {
                 // The browser's bare "Failed to fetch" means the local server is
                 // gone (desktop shell still showing the page). Say so.
-                throw new Error("SlowBooks isn't responding (network error) — if this keeps happening, close and relaunch SlowBooks Pro.");
+                throw new Error("PraxeumBooks isn't responding (network error) — if this keeps happening, close and relaunch PraxeumBooks.");
             }
-            if (res.status === 401 && window.SlowbooksAuth) {
+            if (res.status === 401 && window.PraxeumBooksAuth) {
                 // Session expired, never authed, or fresh install -- let auth.js
                 // re-check status and pick setup vs. login. Hardcoding promptLogin
                 // here races with the DOMContentLoaded check on first install.
@@ -39,7 +39,7 @@ const API = {
                 // and nothing behind the dialog reports a failure that is not
                 // one ("Error loading page" behind a new company's setup —
                 // explore 2.17.3, M18).
-                const waiting = await window.SlowbooksAuth.promptAuth();
+                const waiting = await window.PraxeumBooksAuth.promptAuth();
                 if (waiting === true) return new Promise(() => {});
                 const err = new Error('Not authenticated');
                 err.status = 401;

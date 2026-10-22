@@ -1350,7 +1350,7 @@ async function copyToClipboard(text, label = 'Text', el = null) {
         toast(
             `Copying needs a secure connection, and this page was opened over `
             + `plain HTTP on a network address. ${manual} `
-            + `(Opening SlowBooks on this machine copies normally.)`,
+            + `(Opening PraxeumBooks on this machine copies normally.)`,
             'error',
         );
         return false;

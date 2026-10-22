@@ -123,7 +123,7 @@ const BankingPage = {
                     Connect your bank at any SimpleFIN provider — the reference one is
                     <a href="https://bridge.simplefin.org" target="_blank" rel="noopener">bridge.simplefin.org</a> —
                     then paste the <strong>setup token</strong> it gives you below.
-                    Your credential stays on this machine; SlowBooks has no middleman server.
+                    Your credential stays on this machine; PraxeumBooks has no middleman server.
                 </p>
                 <form onsubmit="BankingPage.connectSimpleFIN(event)" data-write>
                     <div class="form-group">
@@ -153,7 +153,7 @@ const BankingPage = {
                 </tr>`).join('');
             body = `
                 <p style="font-size:12px; margin-bottom:8px;">
-                    Connected. Choose which SlowBooks bank account each feed lands in, then sync —
+                    Connected. Choose which PraxeumBooks bank account each feed lands in, then sync —
                     duplicates are skipped, bank rules suggest categories, and matches to postings you
                     already made are found. Everything else waits in the account's <em>To review</em> list.
                     ${feed.last_sync ? `Last sync: ${escapeHtml(feed.last_sync.replace('T', ' '))}` : 'Not synced yet.'}

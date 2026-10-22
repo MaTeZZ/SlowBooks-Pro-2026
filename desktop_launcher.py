@@ -1,4 +1,4 @@
-"""SlowBooks Pro 2026 — native desktop launcher.
+"""PraxeumBooks — native desktop launcher.
 
 Entry point for the no-Docker desktop install (Windows and macOS, but runs
 anywhere Python does). What it does, in order:
@@ -31,7 +31,7 @@ again. Flags:
 
 The installed Windows build is this same file frozen by PyInstaller: the
 read-only app files live in the install dir, everything writable lives
-under %LOCALAPPDATA%\\SlowBooksPro, and the server child is this exe
+under %LOCALAPPDATA%\\PraxeumBooks, and the server child is this exe
 re-executed with the internal --_serve flag (no separate Python needed).
 """
 
@@ -64,9 +64,9 @@ def get_data_dir() -> Path:
         return Path(override)
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(base) / "SlowBooksPro" / "data"
+        return Path(base) / "PraxeumBooks" / "data"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "SlowBooksPro" / "data"
+        return Path.home() / "Library" / "Application Support" / "PraxeumBooks" / "data"
     return Path.home() / ".slowbookspro" / "data"
 
 
@@ -512,8 +512,8 @@ def launch_company(
     # for the port and fail confusingly -- say what's actually wrong.
     if _server_already_running(port):
         raise RuntimeError(
-            "SlowBooks Pro is already running (another window is open). "
-            "Close it first -- or end the SlowBooksPro process in Task "
+            "PraxeumBooks is already running (another window is open). "
+            "Close it first -- or end the PraxeumBooks process in Task "
             "Manager if no window is visible -- then try again."
         )
 
@@ -544,7 +544,7 @@ PICKER_HTML = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>SlowBooks Pro 2026</title>
+<title>PraxeumBooks</title>
 <style>
   body { font-family: "Segoe UI", system-ui, sans-serif; background: #f4f6f8;
          margin: 0; display: flex; justify-content: center; }
@@ -586,7 +586,7 @@ PICKER_HTML = """<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>SlowBooks Pro 2026</h1>
+  <h1>PraxeumBooks</h1>
   <div class="sub">Choose a company to open, or create a new one.</div>
   <div id="list"></div>
   <div class="newco">
@@ -852,11 +852,11 @@ def _folder_permission_remedy(folder: Path) -> str:
     if sys.platform == "darwin":
         return (
             "To allow it, open System Settings > Privacy & Security > "
-            f"Files and Folders > SlowBooks Pro and turn on {folder.name} Folder."
+            f"Files and Folders > PraxeumBooks and turn on {folder.name} Folder."
         )
     if sys.platform == "win32":
         return (
-            "If Controlled Folder Access is on, allow SlowBooks Pro under "
+            "If Controlled Folder Access is on, allow PraxeumBooks under "
             "Windows Security > Virus & threat protection > Ransomware protection."
         )
     return f"Check the permissions on {folder}."
@@ -867,7 +867,7 @@ def _save_report(
 ) -> tuple[Path, str | None]:
     """Save a report PDF where the user can find it.
 
-    Documents/SlowBooks Pro/<folder> first — Reports, or Documents for an
+    Documents/PraxeumBooks/<folder> first — Reports, or Documents for an
     invoice or statement (_folder_for). Existence of the Documents
     folder says nothing about permission -- on macOS the system decides
     per application (a consent prompt on first use; a denial is
@@ -877,13 +877,13 @@ def _save_report(
     the user saying so, naming both folders and the remedy. Any other
     failure propagates.
     """
-    preferred = _documents_dir() / "SlowBooks Pro" / folder
+    preferred = _documents_dir() / "PraxeumBooks" / folder
     try:
         return _write_unique(preferred, name, data), None
     except PermissionError:
         dest = _write_unique(_fallback_reports_dir(folder), name, data)
         note = (
-            f"SlowBooks Pro was not allowed to write to {preferred}, so the "
+            f"PraxeumBooks was not allowed to write to {preferred}, so the "
             f"file was saved to {dest.parent} instead. "
             + _folder_permission_remedy(_documents_dir())
         )
@@ -902,11 +902,11 @@ def _safe_temp_filename(title: str, suffix: str) -> str:
 
 
 def _saved_document_roots() -> tuple[Path, ...]:
-    """The folders the app saves into when asked to: Documents/SlowBooks Pro
+    """The folders the app saves into when asked to: Documents/PraxeumBooks
     (its Reports and Documents), and the app-data folders a refused
     Documents write falls back to."""
     return (
-        (_documents_dir() / "SlowBooks Pro").resolve(),
+        (_documents_dir() / "PraxeumBooks").resolve(),
         _fallback_reports_dir().resolve(),
         _fallback_reports_dir("Documents").resolve(),
     )
@@ -1184,7 +1184,7 @@ class PickerApi:
         try:
             import webview
 
-            webview.create_window(title or "SlowBooks Pro 2026", html=html)
+            webview.create_window(title or "PraxeumBooks", html=html)
         except Exception as exc:
             return {"success": False, "error": str(exc)}
         return {"success": True}
@@ -1206,7 +1206,7 @@ class PickerApi:
 
     def open_document_pdf(self, title: str, base64_data: str, folder: str = "") -> dict:
         """Save an already-fetched PDF (base64-encoded by the caller) under
-        Documents/SlowBooks Pro/Reports — or .../Documents for an invoice,
+        Documents/PraxeumBooks/Reports — or .../Documents for an invoice,
         estimate, statement or other document someone is sent — and show it
         in a new native window.
         The platform web view renders a file:// PDF with its own viewer
@@ -1250,7 +1250,7 @@ class PickerApi:
                 url, api = _write_viewer(dest, title).as_uri(), DocumentViewerApi(dest)
             except OSError:
                 url, api = dest.as_uri(), None
-            webview.create_window(title or "SlowBooks Pro 2026", url, js_api=api)
+            webview.create_window(title or "PraxeumBooks", url, js_api=api)
         except Exception as exc:
             return {"success": False, "error": str(exc)}
         result = {"success": True, "path": str(dest)}
@@ -1262,7 +1262,7 @@ class PickerApi:
         self, title: str, base64_data: str, folder: str = ""
     ) -> dict:
         """Save an already-fetched export (a CSV, or anything the page would
-        otherwise hand to a download link) under Documents/SlowBooks Pro/
+        otherwise hand to a download link) under Documents/PraxeumBooks/
         Reports, with the same fallback and "note" contract as
         open_document_pdf, and without opening a viewer. The shell prefers
         this over a blob <a download>: both WebView2 and WKWebView route a
@@ -1290,7 +1290,7 @@ class PickerApi:
     def save_secret_file(self, name: str, text: str) -> dict:
         """Save a text the person must keep (the company file's recovery
         key, #290) where they choose, through a native Save panel. Not
-        save_document_file: that lands in Documents/SlowBooks Pro/Reports
+        save_document_file: that lands in Documents/PraxeumBooks/Reports
         with every export, which iCloud or OneDrive sync on many machines
         (2.24.0 gate: both agents saw the key go to a cloud folder).
         Returns {"success", "path"}, {"cancelled": True} when the panel is
@@ -1377,7 +1377,7 @@ class PickerApi:
                 return {
                     "success": False,
                     "error": (
-                        f"SlowBooks Pro was not allowed to write to {downloads}. "
+                        f"PraxeumBooks was not allowed to write to {downloads}. "
                         f"The backup is still at {src}. "
                         + _folder_permission_remedy(downloads)
                     ),
@@ -1535,7 +1535,7 @@ def _webview2_installed() -> bool:
 
 
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
-WINDOWS_INSTALLER = "SlowBooksPro-Setup-x64.exe"
+WINDOWS_INSTALLER = "PraxeumBooks-Setup-x64.exe"
 
 
 def _no_webview2_message() -> str:
@@ -1550,12 +1550,12 @@ def _no_webview2_message() -> str:
     """
     if FROZEN:
         return (
-            "SlowBooks Pro needs the Microsoft Edge WebView2 runtime to show "
+            "PraxeumBooks needs the Microsoft Edge WebView2 runtime to show "
             "its window, and this computer does not have it.\n"
             "\n"
             "Two ways to fix that:\n"
             f"  1. Install the runtime from Microsoft: {WEBVIEW2_URL}\n"
-            f"  2. Or install SlowBooks Pro with its installer, {WINDOWS_INSTALLER}, "
+            f"  2. Or install PraxeumBooks with its installer, {WINDOWS_INSTALLER}, "
             "which sets the runtime up for you.\n"
         )
     return (
@@ -1567,7 +1567,7 @@ def _no_webview2_message() -> str:
     )
 
 
-def _ask_yes_no(message: str, title: str = "SlowBooks Pro 2026") -> bool:
+def _ask_yes_no(message: str, title: str = "PraxeumBooks") -> bool:
     """A native Yes/No box (Windows only; False anywhere it cannot ask)."""
     if sys.platform != "win32":
         return False
@@ -1585,7 +1585,7 @@ def _ask_yes_no(message: str, title: str = "SlowBooks Pro 2026") -> bool:
         return False
 
 
-def _hold_until_dismissed(message: str, title: str = "SlowBooks Pro 2026") -> None:
+def _hold_until_dismissed(message: str, title: str = "PraxeumBooks") -> None:
     """Block on a native OK box (Windows); elsewhere, wait for Ctrl+C."""
     if sys.platform == "win32":
         try:
@@ -1612,7 +1612,7 @@ def _run_without_webview2(port: int, log_fh=None) -> int:
     (issue #149) and is recorded as uncovered, not as passed."""
     msg = _no_webview2_message()
     print(msg)
-    if not _ask_yes_no(msg + "\nOpen SlowBooks Pro in your web browser instead?"):
+    if not _ask_yes_no(msg + "\nOpen PraxeumBooks in your web browser instead?"):
         _show_error_box(msg)
         return 1
     return run_in_browser(port, log_fh)
@@ -1626,13 +1626,13 @@ def run_in_browser(port: int, log_fh=None) -> int:
     if proc is None:
         return 1
     url = f"http://127.0.0.1:{port}"
-    print(f"SlowBooks Pro is running at {url}")
+    print(f"PraxeumBooks is running at {url}")
     webbrowser.open(url)
     try:
         _hold_until_dismissed(
-            f"SlowBooks Pro is open in your web browser at {url}\n"
+            f"PraxeumBooks is open in your web browser at {url}\n"
             "\n"
-            "Keep this box open while you work. Click OK to stop SlowBooks Pro."
+            "Keep this box open while you work. Click OK to stop PraxeumBooks."
         )
     finally:
         stop_server(proc)
@@ -1651,7 +1651,7 @@ def _show_error_box(message: str) -> None:
                     "-e",
                     "on run argv",
                     "-e",
-                    'display alert "SlowBooks Pro 2026" message (item 1 of argv) as critical',
+                    'display alert "PraxeumBooks" message (item 1 of argv) as critical',
                     "-e",
                     "end run",
                     "--",
@@ -1668,7 +1668,7 @@ def _show_error_box(message: str) -> None:
 
             MB_ICONERROR = 0x10
             ctypes.windll.user32.MessageBoxW(
-                0, message, "SlowBooks Pro 2026", MB_ICONERROR
+                0, message, "PraxeumBooks", MB_ICONERROR
             )
     except Exception:
         pass
@@ -1677,7 +1677,7 @@ def _show_error_box(message: str) -> None:
 def _compose_serve_banner(port: int, addresses: list[str]) -> str:
     """The 'your team connects at ...' text — shared by the console print,
     the connect-urls.txt drop, and the frozen build's popup."""
-    lines = ["SlowBooks Pro — SERVER EDITION mode is running.", ""]
+    lines = ["PraxeumBooks — SERVER EDITION mode is running.", ""]
     lines.append("Your team connects at:")
     for addr in addresses or ["<this machine's IP>"]:
         lines.append(f"    http://{addr}:{port}")
@@ -1712,7 +1712,7 @@ def _announce_serve_lan(port: int) -> None:
 
                 MB_ICONINFORMATION = 0x40
                 ctypes.windll.user32.MessageBoxW(
-                    0, banner, "SlowBooks Pro — Server Edition", MB_ICONINFORMATION
+                    0, banner, "PraxeumBooks — Server Edition", MB_ICONINFORMATION
                 )
             except Exception:
                 pass
@@ -1756,7 +1756,7 @@ def run_window(port: int, log_fh=None) -> int:
 
     api = PickerApi(port, log_fh)
     api._window = webview.create_window(
-        "SlowBooks Pro 2026",
+        "PraxeumBooks",
         html=PICKER_HTML,
         js_api=api,
         width=1280,
@@ -1918,7 +1918,7 @@ def run_headless(port: int, bind_host: str = "127.0.0.1") -> int:
         return 1
 
     if bind_host == "127.0.0.1":
-        print(f"SlowBooks Pro is running at http://127.0.0.1:{port}")
+        print(f"PraxeumBooks is running at http://127.0.0.1:{port}")
     else:
         _announce_serve_lan(port)
     print("Press Ctrl+C to stop.")
@@ -2200,7 +2200,7 @@ def run_smoke_test(port: int = 3999) -> int:
     import weasyprint
 
     pdf = weasyprint.HTML(
-        string="<h1>SlowBooks Pro</h1><p>PDF rendering works.</p>"
+        string="<h1>PraxeumBooks</h1><p>PDF rendering works.</p>"
     ).write_pdf()
     if not pdf or not pdf.startswith(b"%PDF"):
         print("smoke: FAIL WeasyPrint did not produce a PDF")
@@ -2259,7 +2259,7 @@ def run_smoke_test(port: int = 3999) -> int:
 
 
 def _repair_schema(argv) -> int:
-    """`SlowBooksPro --_repair-schema --database-url <url> [--dry-run]`.
+    """`PraxeumBooks --_repair-schema --database-url <url> [--dry-run]`.
 
     Runs the repair in-process so it works from a frozen bundle, where a
     separate interpreter is neither present nor able to import `app`.
@@ -2272,7 +2272,7 @@ def _repair_schema(argv) -> int:
             url = a.split("=", 1)[1]
     if not url:
         print(
-            "usage: SlowBooksPro --_repair-schema --database-url <url> [--dry-run]",
+            "usage: PraxeumBooks --_repair-schema --database-url <url> [--dry-run]",
             file=sys.stderr,
         )
         return 2
@@ -2306,7 +2306,7 @@ def _repair_schema(argv) -> int:
 def main() -> int:
     # Make every stdio write total BEFORE argparse can print anything.
     # A frozen console=False build launched with redirected stdio (any
-    # pipe: `SlowBooksPro.exe --help | ...`, CI, an agent) gets whatever
+    # pipe: `PraxeumBooks.exe --help | ...`, CI, an agent) gets whatever
     # encoding the handle reports — cp1252 on US Windows — and this
     # module docstring, which argparse prints for --help, contains
     # characters cp1252 cannot encode. print_help() then raised
@@ -2474,7 +2474,7 @@ def main() -> int:
         if log_fh:
             log_fh.write(tb + "\n")
         _show_error_box(
-            "SlowBooks Pro hit an unexpected error and could not start.\n\n"
+            "PraxeumBooks hit an unexpected error and could not start.\n\n"
             f"Details were written to:\n{log_path}"
         )
         return 1

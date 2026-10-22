@@ -12,7 +12,7 @@ BACKUP_FILE="${BACKUP_DIR}/bookkeeper_${TIMESTAMP}.sql.gz"
 
 mkdir -p "$BACKUP_DIR"
 
-echo "Slowbooks Pro 2026 — Backup Utility"
+echo "PraxeumBooks — Backup Utility"
 echo "===================================="
 echo "Database: $DB_NAME"
 echo "Backup to: $BACKUP_FILE"

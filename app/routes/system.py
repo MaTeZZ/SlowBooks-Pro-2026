@@ -22,7 +22,9 @@ from app import __version__
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
-LATEST_URL = "https://dl.slowbookspro.com/latest.json"
+# PraxeumBooks has no update manifest yet (the upstream project's belongs to it):
+# with no URL the check is off and nothing is requested.
+LATEST_URL = ""
 _CHECK_TTL_SECONDS = 12 * 60 * 60
 
 # Process-lifetime cache: the desktop app runs for a session at a time, so
@@ -44,7 +46,7 @@ def _update_check_enabled() -> bool:
     the new one; SLOWBOOKS_UPDATE_CHECK=0 in .env turns it off (the request
     tells dl.slowbookspro.com the install's IP address and version)."""
     setting = os.environ.get("SLOWBOOKS_UPDATE_CHECK", "1").strip().lower()
-    return _is_desktop() and setting not in _OFF
+    return bool(LATEST_URL) and _is_desktop() and setting not in _OFF
 
 
 def _is_server_mode() -> bool:
@@ -96,7 +98,7 @@ async def update_check():
         async with httpx.AsyncClient(timeout=6) as client:
             resp = await client.get(
                 LATEST_URL,
-                headers={"User-Agent": f"SlowBooksPro/{__version__}"},
+                headers={"User-Agent": f"PraxeumBooks/{__version__}"},
             )
             resp.raise_for_status()
             data = resp.json()

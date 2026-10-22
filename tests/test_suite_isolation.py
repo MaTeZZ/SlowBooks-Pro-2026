@@ -1,9 +1,9 @@
-"""The suite runs in a folder of its own, never on the machine's SlowBooks
+"""The suite runs in a folder of its own, never on the machine's PraxeumBooks
 files (2.18.0 gate, macbase1).
 
 tests/conftest.py never set SLOWBOOKS_DATA_DIR, so company_service.data_dir()
 fell back to the real per-user folder — on the Mac that ran the gate,
-~/Library/Application Support/SlowBooksPro/data, where a real company named
+~/Library/Application Support/PraxeumBooks/data, where a real company named
 "Harbor Light Bakery" made test_settings_validation's rename answer 409 — and
 storage.files_root() fell back to app/static, so every attachment a test
 uploaded (a "secret.pdf" among them) was written into the source tree. The

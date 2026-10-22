@@ -1,4 +1,4 @@
-# SlowBooks Pro Server Edition — setup guide
+# PraxeumBooks Server Edition — setup guide
 
 One download, two products: the same signed Windows build that runs as a
 single-user desktop app can serve your whole office. Add a second user
@@ -28,8 +28,8 @@ separate download, free either way.
 On the machine that will host:
 
 ```powershell
-cd <folder containing SlowBooksPro.exe>
-.\SlowBooksPro.exe --serve-lan
+cd <folder containing PraxeumBooks.exe>
+.\PraxeumBooks.exe --serve-lan
 ```
 
 A popup shows the connect URLs (also written to `connect-urls.txt` in the
@@ -46,15 +46,15 @@ powershell -ExecutionPolicy Bypass -File _internal\scripts\windows\serveredition
 
 This registers a startup task (runs as SYSTEM before anyone logs in),
 opens the firewall port, sets the data home to
-`C:\ProgramData\SlowBooksPro` (machine-wide, not one user's profile),
+`C:\ProgramData\PraxeumBooks` (machine-wide, not one user's profile),
 starts the server, and prints your team's connect URLs. If you already
-have desktop-mode books in `%LOCALAPPDATA%\SlowBooksPro`, the script
+have desktop-mode books in `%LOCALAPPDATA%\PraxeumBooks`, the script
 copies them (company files, encryption key, uploads, backups) into the
 new data home the first time — your desktop copies are left untouched.
 
 Run it from an **elevated** PowerShell (right-click → Run as
 Administrator) and from the installed app's folder — a wrong location
-stops with a "SlowBooksPro.exe not found" message before anything is
+stops with a "PraxeumBooks.exe not found" message before anything is
 changed.
 
 Undo it any time:
@@ -118,12 +118,12 @@ and two people can work in two companies at the same time.
   once. The administrator who made it opens it (Companies → Open) and sets it
   up. Nobody else on the network can set up a company nobody has set up yet.
 - **API tokens** belong to the company they were made in. A token's request
-  names that company with an `X-SlowBooks-Company: <file>.db` header; without
+  names that company with an `X-PraxeumBooks-Company: <file>.db` header; without
   it, the request goes to the company the server was started for.
 - **Starting the server** brings every company in the list up to this version
   before it serves any of them. A company that cannot be brought up (a failed
   migration, or a file encrypted under its own recovery key, which only opens
-  at the SlowBooks Pro window) is named in `launcher.log` and is not served. To
+  at the PraxeumBooks window) is named in `launcher.log` and is not served. To
   serve encrypted company files, set `COMPANY_FILE_ENCRYPTION_SECRET` on the
   host; every company is opened with it.
 
@@ -141,7 +141,7 @@ host).
 - The update badge appears in-app as usual: opening the app asks
   dl.slowbookspro.com for the latest version, which tells that host the
   install's IP address and version. Set `SLOWBOOKS_UPDATE_CHECK=0` in the
-  host's SlowBooks `.env` file and restart to turn it off. Updating means
+  host's PraxeumBooks `.env` file and restart to turn it off. Updating means
   running the new installer on the host machine.
 
 ## Troubleshooting

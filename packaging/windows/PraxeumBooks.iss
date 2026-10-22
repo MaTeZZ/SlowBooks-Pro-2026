@@ -1,9 +1,9 @@
-; Inno Setup script for SlowBooks Pro 2026 (Windows installer).
-; Built in CI: iscc /DAppVersion=<x.y.z> SlowBooksPro.iss
+; Inno Setup script for PraxeumBooks (Windows installer).
+; Built in CI: iscc /DAppVersion=<x.y.z> PraxeumBooks.iss
 ; Paths are relative to this .iss file (packaging/windows).
 ;
 ; All user data (.env, company databases, uploads, backups, logs) lives in
-; %LOCALAPPDATA%\SlowBooksPro — this installer never writes there, upgrades
+; %LOCALAPPDATA%\PraxeumBooks — this installer never writes there, upgrades
 ; replace only {app}, and the uninstaller leaves the data intact.
 
 #ifndef AppVersion
@@ -11,16 +11,16 @@
 #endif
 
 [Setup]
-AppId={{f67ccf1c-2072-4f4a-9102-4e3897758a97}
-AppName=SlowBooks Pro 2026
+AppId={{8B1D6F3A-4C52-4E8B-9A7D-2F5E0C6B91D4}
+AppName=PraxeumBooks
 AppVersion={#AppVersion}
-AppPublisher=VonHoltenCodes
-AppPublisherURL=https://github.com/VonHoltenCodes/SlowBooks-Pro-2026
-DefaultDirName={autopf}\SlowBooks Pro 2026
-DefaultGroupName=SlowBooks Pro 2026
-UninstallDisplayIcon={app}\SlowBooksPro.exe
+AppPublisher=BEEON.NET LLC
+AppPublisherURL=https://beeon.net/craft
+DefaultDirName={autopf}\PraxeumBooks
+DefaultGroupName=PraxeumBooks
+UninstallDisplayIcon={app}\PraxeumBooks.exe
 OutputDir=.
-OutputBaseFilename=SlowBooksPro-Setup-x64
+OutputBaseFilename=PraxeumBooks-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64
@@ -44,7 +44,7 @@ CloseApplications=yes
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "dist\SlowBooksPro\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
+Source: "dist\PraxeumBooks\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
 ; The license the wizard showed, kept beside the program.
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 ; Microsoft's Evergreen WebView2 bootstrapper (~2 MB), downloaded by CI.
@@ -53,9 +53,9 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "MicrosoftEdgeWebView2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{group}\SlowBooks Pro 2026"; Filename: "{app}\SlowBooksPro.exe"
-Name: "{group}\Uninstall SlowBooks Pro 2026"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\SlowBooks Pro 2026"; Filename: "{app}\SlowBooksPro.exe"; Tasks: desktopicon
+Name: "{group}\PraxeumBooks"; Filename: "{app}\PraxeumBooks.exe"
+Name: "{group}\Uninstall PraxeumBooks"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\PraxeumBooks"; Filename: "{app}\PraxeumBooks.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
@@ -64,7 +64,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Filename: "{tmp}\MicrosoftEdgeWebView2Setup.exe"; Parameters: "/silent /install"; \
   StatusMsg: "Installing the Microsoft WebView2 runtime (app window component)..."; \
   Check: not IsWebView2Installed; Flags: waituntilterminated
-Filename: "{app}\SlowBooksPro.exe"; Description: "Launch SlowBooks Pro 2026"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PraxeumBooks.exe"; Description: "Launch PraxeumBooks"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // WebView2 Evergreen runtime detection — same registry keys Microsoft
@@ -85,15 +85,15 @@ begin
       'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
 end;
 
-// The server runs as a second, windowless SlowBooksPro.exe process
+// The server runs as a second, windowless PraxeumBooks.exe process
 // (--_serve). CloseApplications can't reach it (no window, no message
-// loop), so stop every SlowBooksPro.exe by name before install/uninstall
+// loop), so stop every PraxeumBooks.exe by name before install/uninstall
 // — otherwise file-in-use errors block the upgrade.
 procedure KillAppProcesses();
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SlowBooksPro.exe /T',
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM PraxeumBooks.exe /T',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 

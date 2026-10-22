@@ -1,4 +1,4 @@
-# Contributing to SlowBooks Pro 2026
+# Contributing to PraxeumBooks
 
 Thanks for considering a contribution. This is a small project — the
 process is light, but a few conventions keep the codebase coherent.
