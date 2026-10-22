@@ -1723,6 +1723,18 @@ def _announce_serve_lan(port: int) -> None:
 WINDOW_LOAD_TIMEOUT = 30  # seconds
 
 
+def _window_loaded(loaded) -> None:
+    """The page is up: the watchdogs have nothing left to report."""
+    loaded.set()
+    try:
+        import faulthandler
+
+        faulthandler.cancel_dump_traceback_later()
+    except Exception:  # noqa: BLE001 -- diagnostics only
+        pass
+    print("window: the page loaded")
+
+
 def _window_watchdog(
     loaded, port: int, log_fh=None, timeout: float = WINDOW_LOAD_TIMEOUT
 ) -> None:
@@ -1750,6 +1762,19 @@ def _window_watchdog(
 
 
 def run_window(port: int, log_fh=None) -> int:
+    # From the very start: if anything below blocks (even before the window
+    # exists) every thread's stack lands in launcher.log after the timeout.
+    # Cancelled once the page has loaded (see the watchdog below).
+    if log_fh is not None:
+        try:
+            import faulthandler
+
+            faulthandler.dump_traceback_later(
+                WINDOW_LOAD_TIMEOUT, repeat=False, file=log_fh
+            )
+        except Exception:  # noqa: BLE001 -- diagnostics only
+            pass
+        print("window: start")
     try:
         import webview
     except ImportError:
@@ -1763,8 +1788,10 @@ def run_window(port: int, log_fh=None) -> int:
         _show_error_box(msg)
         return 1
 
+    print("window: pywebview imported")
     if not _webview2_installed():
         return _run_without_webview2(port, log_fh)
+    print("window: the WebView2 runtime is installed")
 
     # pywebview CANCELS downloads by default -- without this, saving a PDF,
     # a CSV export, or a backup from inside the app silently does nothing.
@@ -1783,6 +1810,7 @@ def run_window(port: int, log_fh=None) -> int:
 
     _purge_stale_webview_cache(storage_dir, app_version)
 
+    print("window: creating the window")
     api = PickerApi(port, log_fh)
     api._window = webview.create_window(
         "PraxeumBooks",
@@ -1800,7 +1828,7 @@ def run_window(port: int, log_fh=None) -> int:
 
     loaded = threading.Event()
     try:
-        api._window.events.loaded += lambda *a, **k: loaded.set()
+        api._window.events.loaded += lambda *a, **k: _window_loaded(loaded)
     except Exception:  # noqa: BLE001 -- diagnostics only
         pass
     if log_fh is not None:
