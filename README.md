@@ -9,12 +9,14 @@ cloud, no account, no telemetry, no caps, no paid tiers. **Multi-user
 Server Edition is built into the same signed installer — no Docker
 required** (Docker remains an optional path for Linux servers).
 
-**Get started:**
-[Windows installer](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-Setup-x64.exe) ·
-[macOS DMG](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-macos-arm64.dmg) ·
-[Docker / Linux](#quick-start) ·
-[slowbookspro.com](https://www.slowbookspro.com) ·
-[🐢 Support PraxeumBooks](https://ko-fi.com/Y7G628VSJ3)
+> **PraxeumBooks is the Beeon.net edition of SlowBooks Pro 2026 — originally
+> created by Trent Von Holten**, renamed as its license requires. It is built
+> for Windows and signed by BEEON.NET LLC. It stays free (see [LICENSE](LICENSE)).
+> The upstream project is at
+> [VonHoltenCodes/SlowBooks-Pro-2026](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026).
+
+**Get started:** the signed Windows installer is on
+[beeon.net/craft](https://beeon.net/craft) · [Docker / Linux](#quick-start)
 
 ![PraxeumBooks Edition and Server Edition](screenshots/hero-abouts.png)
 
@@ -22,7 +24,7 @@ required** (Docker remains an optional path for Linux servers).
 
 ---
 
-## The Story
+## The Story (by the original author)
 
 I ran QuickBooks 2003 Pro for 14 years for side-business invoicing and
 bookkeeping. Then the hard drive died. Intuit's activation servers have

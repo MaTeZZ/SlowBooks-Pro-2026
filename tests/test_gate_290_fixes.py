@@ -1,4 +1,4 @@
-"""Regressions for the 2.9.0 release-gate findings (PraxeumBooks-Pro-Testing,
+"""Regressions for the 2.9.0 release-gate findings (SlowBooks-Pro-Testing,
 reports/2.9.0). Each test names the finding it pins."""
 
 from decimal import Decimal

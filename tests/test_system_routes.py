@@ -14,6 +14,13 @@ from app.routes import system as system_routes
 
 
 @pytest.fixture(autouse=True)
+def _manifest_url(monkeypatch):
+    """PraxeumBooks ships with no update manifest (LATEST_URL empty, check off);
+    these tests exercise the check itself, so give it one."""
+    monkeypatch.setattr(system_routes, "LATEST_URL", "https://updates.example.test/latest.json")
+
+
+@pytest.fixture(autouse=True)
 def _fresh_cache():
     """The module caches one update-check result per process — reset it so
     tests don't see each other's answers."""
@@ -140,3 +147,17 @@ def test_version_comparison():
     assert not system_routes.is_newer("2.1.0", "2.1.0")
     assert not system_routes.is_newer("2.0.9", "2.1.0")
     assert not system_routes.is_newer("", "2.1.0")
+
+
+def test_no_manifest_url_means_no_check_and_no_request(client, monkeypatch):
+    # The shipped default: nothing is requested, even on a desktop install.
+    monkeypatch.setattr(system_routes, "LATEST_URL", "")
+    monkeypatch.setenv("SLOWBOOKS_DESKTOP", "1")
+    monkeypatch.delenv("SLOWBOOKS_UPDATE_CHECK", raising=False)
+
+    def boom(*a, **k):
+        raise AssertionError("no request may be made")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", boom)
+    assert client.get("/api/system").json()["update_check_enabled"] is False
+    assert client.get("/api/system/update-check").json() == {"update_available": False}

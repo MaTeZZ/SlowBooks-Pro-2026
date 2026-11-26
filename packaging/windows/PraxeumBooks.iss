@@ -11,11 +11,11 @@
 #endif
 
 [Setup]
-AppId={{f67ccf1c-2072-4f4a-9102-4e3897758a97}
+AppId={{8B1D6F3A-4C52-4E8B-9A7D-2F5E0C6B91D4}
 AppName=PraxeumBooks
 AppVersion={#AppVersion}
-AppPublisher=VonHoltenCodes
-AppPublisherURL=https://github.com/VonHoltenCodes/SlowBooks-Pro-2026
+AppPublisher=BEEON.NET LLC
+AppPublisherURL=https://beeon.net/craft
 DefaultDirName={autopf}\PraxeumBooks
 DefaultGroupName=PraxeumBooks
 UninstallDisplayIcon={app}\PraxeumBooks.exe

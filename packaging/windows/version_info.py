@@ -16,11 +16,11 @@ import subprocess
 from pathlib import Path
 
 PRODUCT_NAME = "PraxeumBooks"
-COMPANY_NAME = "VonHoltenCodes"
+COMPANY_NAME = "BEEON.NET LLC"
 INTERNAL_NAME = "PraxeumBooks"
 ORIGINAL_FILENAME = "PraxeumBooks.exe"
 DESCRIPTION = "PraxeumBooks — bookkeeping"
-COPYRIGHT = "Copyright © VonHoltenCodes. MIT License."
+COPYRIGHT = "Copyright © 2026 Trent Von Holten; modified by BEEON.NET LLC. See LICENSE.txt."
 
 
 def read_version(app_init: Path) -> str:

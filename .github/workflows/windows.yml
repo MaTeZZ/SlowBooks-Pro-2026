@@ -9,9 +9,9 @@ name: Windows
 # only a DLL donor — WeasyPrint's Pango/GObject/Fontconfig natives are
 # staged into the bundle and loaded via WEASYPRINT_DLL_DIRECTORIES.
 
+# NOT USED in this fork: it signs with the upstream author's Azure account. PraxeumBooks is
+# built and signed by the BeeonPDF repository's beeon-books.yml workflow. Kept for reference.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:

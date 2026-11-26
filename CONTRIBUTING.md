@@ -21,7 +21,7 @@ pytest, CodeQL, pip-audit) must be green before review.
 
 A merged PR ships with the next release, not on merge. Every release goes
 through a three-platform gate in the QA repo,
-[PraxeumBooks-Pro-Testing](https://github.com/VonHoltenCodes/PraxeumBooks-Pro-Testing):
+[SlowBooks-Pro-Testing](https://github.com/VonHoltenCodes/SlowBooks-Pro-Testing):
 a `release/<version>` PR there records the exact commit under test, each
 platform (Windows 11, macOS on Apple Silicon, Linux + Docker/PostgreSQL)
 installs the build from that commit and posts findings, and the tag is cut
