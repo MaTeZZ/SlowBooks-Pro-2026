@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>SlowBooks Analytics — {{ period.name|upper }}</title>
+    <title>PraxeumBooks Analytics — {{ period.name|upper }}</title>
     <style>
 {% include '_print_text.html' %}
         @page {
             size: {{ 'A4' if paper_size == 'a4' else 'letter' }};
             margin: 0.75in 0.6in;
             @bottom-center {
-                content: "SlowBooks Pro 2026 · Page " counter(page) " of " counter(pages);
+                content: "PraxeumBooks · Page " counter(page) " of " counter(pages);
                 font-family: "Helvetica Neue", Arial, sans-serif;
                 font-size: 8pt;
                 color: #888;
@@ -72,7 +72,7 @@
             text-transform: uppercase;
             letter-spacing: 0.5pt;
         }
-        /* SlowBooks Pro 2026 wordmark — text-based, no asset required */
+        /* PraxeumBooks wordmark — text-based, no asset required */
         .sb-brand {
             display: inline-block;
             padding: 3pt 7pt;
@@ -201,7 +201,7 @@
         </div>
         <div class="pdf-header-right">
             <span class="sb-brand">
-                <span class="sb-brand-mark">SlowBooks Pro</span>
+                <span class="sb-brand-mark">PraxeumBooks</span>
                 <span class="sb-brand-tag">2026</span>
             </span>
             <div class="pdf-period">

@@ -167,7 +167,7 @@ MOVED = {
         'Automatically apply late fees to overdue invoices. Use "Apply Late Fees" on the AR Aging report.',
     ),
     31: ("business", "is coming due or is overdue. Run them from the Collections page"),
-    32: ("business", "Once a day, when SlowBooks Pro is opened. Needs email set up."),
+    32: ("business", "Once a day, when PraxeumBooks is opened. Needs email set up."),
     33: (
         "business",
         "A tenant billed with its property, say. Whoever is written to must have an email",
@@ -300,11 +300,11 @@ MOVED = {
     81: ("business", "Deploy cloudflare/worker.js in your own Cloudflare account"),
     82: (
         "business",
-        "Point SlowBooks at any OpenAI-compatible chat API on the public internet",
+        "Point PraxeumBooks at any OpenAI-compatible chat API on the public internet",
     ),
     84: (
         "business",
-        "SlowBooks Switchboard lets Claude Desktop, Claude Code and other agents",
+        "PraxeumBooks Switchboard lets Claude Desktop, Claude Code and other agents",
     ),
     85: (
         "business",

@@ -64,8 +64,8 @@ const PayrollPage = {
     showOpeningImport() {
         openModal('Import opening balances', `
             <form onsubmit="PayrollPage.previewOpeningImport(event)">
-                <div class="form-group"><label>File ${hint(`What each employee was paid this year before the first SlowBooks pay run: the
-                    <a href="/api/payroll/opening-ytd/template" download>SlowBooks template</a>
+                <div class="form-group"><label>File ${hint(`What each employee was paid this year before the first PraxeumBooks pay run: the
+                    <a href="/api/payroll/opening-ytd/template" download>PraxeumBooks template</a>
                     (one row per employee; a second state on a row with only the state columns).
                     No journal entry is made.`, 'File')}</label>
                     <input type="file" name="file" accept=".csv,.txt" required></div>
@@ -87,7 +87,7 @@ const PayrollPage = {
         const q = new URLSearchParams({ dry_run: dryRun ? '1' : '0' });
         if (form.reason.value.trim()) q.append('reason', form.reason.value.trim());
         const resp = await fetch(`/api/payroll/opening-ytd/import?${q.toString()}`,
-            { method: 'POST', body: fd, headers: { 'X-Slowbooks-Desktop': '1' } });
+            { method: 'POST', body: fd, headers: { 'X-PraxeumBooks-Desktop': '1' } });
         if (!resp.ok) throw new Error(await API.responseError(resp, 'Import failed'));
         return resp.json();
     },
@@ -349,13 +349,13 @@ const PayrollPage = {
     // fetches rather than opening the address in a window.
     async downloadDirectDeposit(id) {
         try {
-            const res = await fetch(`/api/payroll/${id}/nacha`, { headers: { 'X-Slowbooks-Desktop': '1' } });
+            const res = await fetch(`/api/payroll/${id}/nacha`, { headers: { 'X-PraxeumBooks-Desktop': '1' } });
             if (!res.ok) throw new Error(await API.responseError(res, 'Direct deposit file failed'));
             const disposition = res.headers.get('Content-Disposition') || '';
             const match = disposition.match(/filename="?([^";]+)"?/);
             const filename = match ? match[1] : `Direct-Deposit_${id}.ach`;
             const blob = await res.blob();
-            const desktop = window.SlowbooksDesktop;
+            const desktop = window.PraxeumBooksDesktop;
             if (!(desktop && await desktop.saveFile(blob, filename))) {
                 const a = document.createElement('a');
                 a.href = URL.createObjectURL(blob);

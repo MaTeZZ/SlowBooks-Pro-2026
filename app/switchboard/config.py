@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/config.py
+# Vendored from PraxeumBooks Switchboard: sbplive/config.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # Settings: where the app is and which token to use. They come from the
@@ -72,7 +72,7 @@ class Config:
     base_url: str
     token: str = ""
     timeout: float = 120.0
-    # The company file the token is sent for (X-SlowBooks-Company), "" for
+    # The company file the token is sent for (X-PraxeumBooks-Company), "" for
     # setup's single token, which names none.
     company: str = ""
     # handle -> Book, for a store of several companies; empty otherwise.
@@ -257,7 +257,7 @@ def _timeout(raw: str) -> float:
 
 
 NOT_SET_UP = (
-    "SlowBooks Switchboard is not set up on this computer for this user: no "
+    "PraxeumBooks Switchboard is not set up on this computer for this user: no "
     "API token is stored. Run: sbplive setup (or set "
     "SBPLIVE_TOKEN_FILE to a file that holds the token)."
 )
@@ -268,7 +268,7 @@ NOT_SET_UP = (
 # The handle: the company file's stem, "~", and six random characters of
 # lowercase base32, made when the company is added and new each time.
 HANDLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}~[a-z2-7]{6}")
-# A company file as SlowBooks Pro names one (company_service's rule).
+# A company file as PraxeumBooks names one (company_service's rule).
 FILE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\.db")
 MAX_BOOKS = 200
 
@@ -351,7 +351,7 @@ def load_books(folder: Path | None = None) -> dict:
 
 
 def _kept_for(stored: str | None, base_url: str) -> None:
-    """The companies' books were added for one SlowBooks Pro: their tokens
+    """The companies' books were added for one PraxeumBooks: their tokens
     go to no other address (an office server and a copy of it on a laptop
     hold the same token rows, so a write would land in the copy)."""
     if not stored:
@@ -360,7 +360,7 @@ def _kept_for(stored: str | None, base_url: str) -> None:
     if kept != base_url:
         raise ConfigError(
             f"The companies' books here were added for {kept}, and SBPLIVE_URL "
-            f"names {base_url}. One connection reaches one SlowBooks Pro, so no "
+            f"names {base_url}. One connection reaches one PraxeumBooks, so no "
             "token is sent to another address. Take SBPLIVE_URL out of the "
             "environment, or run sbplive disconnect --forget and add the books "
             "again for that address."

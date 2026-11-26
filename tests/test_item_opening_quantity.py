@@ -1,4 +1,4 @@
-"""An item created with stock on hand posts that stock (SlowBooks-Pro-Testing
+"""An item created with stock on hand posts that stock (PraxeumBooks-Pro-Testing
 #101, found in PNWImport's fork).
 
 Before, POST /api/items with track_inventory and quantity_on_hand 10 wrote

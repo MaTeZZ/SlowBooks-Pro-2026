@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# Publish the update manifest for SlowBooks Pro desktop installs.
+# Publish the update manifest for PraxeumBooks desktop installs.
 #
 # Writes latest.json for the given release tag and rsyncs it to the static
 # host at dl.slowbookspro.com (starbase1). Desktop installs poll it (via

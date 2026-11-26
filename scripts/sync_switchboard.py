@@ -1,7 +1,7 @@
-"""Copy SlowBooks Switchboard's line client into app/switchboard (#1087).
+"""Copy PraxeumBooks Switchboard's line client into app/switchboard (#1087).
 
-The client is written and tested in SlowBooks Switchboard's private
-source repository (package ``sbplive``); SlowBooks Pro carries a copy of
+The client is written and tested in PraxeumBooks Switchboard's private
+source repository (package ``sbplive``); PraxeumBooks carries a copy of
 the modules the line needs, so Settings can connect Claude with no second
 program. A copy is the source file with three mechanical changes and
 nothing else:
@@ -51,7 +51,7 @@ FILES = (
 )
 
 _IMPORT = re.compile(r"^(\s*)(from|import) sbplive\b", re.M)
-_HEADER_FIRST = "# Vendored from SlowBooks Switchboard: sbplive/{name}"
+_HEADER_FIRST = "# Vendored from PraxeumBooks Switchboard: sbplive/{name}"
 _HEADER_SECOND = (
     "# (see app/switchboard/SOURCE.md). Do not edit here: change the source and run "
     "scripts/sync_switchboard.py.\n"

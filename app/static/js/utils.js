@@ -1117,7 +1117,7 @@ const QuickMath = {
         const { box, tape } = open;
         if (!box.isConnected) { QuickMath.close(false); return; }
         // in the page's pixels, as the type-ahead's list (Combobox._place)
-        const z = typeof SlowbooksTextSize !== 'undefined' ? SlowbooksTextSize.ratio() : 1;
+        const z = typeof PraxeumBooksTextSize !== 'undefined' ? PraxeumBooksTextSize.ratio() : 1;
         const raw = box.getBoundingClientRect();
         const r = { left: raw.left / z, top: raw.top / z, bottom: raw.bottom / z };
         const winW = window.innerWidth / z, winH = window.innerHeight / z;
@@ -2638,7 +2638,7 @@ async function copyToClipboard(text, label = 'Text', el = null) {
         toast(
             `Copying needs a secure connection, and this page was opened over `
             + `plain HTTP on a network address. ${manual} `
-            + `(Opening SlowBooks on this machine copies normally.)`,
+            + `(Opening PraxeumBooks on this machine copies normally.)`,
             'error',
         );
         return false;
@@ -3097,7 +3097,7 @@ const PendingFiles = {
         try {
             let resp;
             try { resp = await fetch('/api/attachments/pending', { method: 'POST', body: fd }); }
-            catch (err) { throw new Error("SlowBooks isn't responding (network error) — if this keeps happening, close and relaunch SlowBooks Pro."); }
+            catch (err) { throw new Error("PraxeumBooks isn't responding (network error) — if this keeps happening, close and relaunch PraxeumBooks."); }
             if (!resp.ok) throw new Error(await API.responseError(resp, 'Upload failed'));
             PendingFiles._files.push(await resp.json());
             input.value = '';

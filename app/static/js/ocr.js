@@ -103,7 +103,7 @@ const ScanHelper = {
         try {
             let resp;
             try { resp = await fetch('/api/ocr/receipt', { method: 'POST', body: fd }); }
-            catch (err) { throw new Error("SlowBooks isn't responding (network error) — if this keeps happening, close and relaunch SlowBooks Pro."); }
+            catch (err) { throw new Error("PraxeumBooks isn't responding (network error) — if this keeps happening, close and relaunch PraxeumBooks."); }
             if (!resp.ok) throw new Error(await API.responseError(resp, 'Scan failed'));
             const result = await resp.json();
             if (!result.ocr_available) {

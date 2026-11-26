@@ -13,7 +13,7 @@
  *     (the DOMContentLoaded handlers in auth.js and app.js) is then not run,
  *     so nothing draws over it.
  *   - It starts a watchdog that shows the same message when no first screen
- *     has been drawn in WATCHDOG_MS. The app calls SlowBooksBoot.drawn() the
+ *     has been drawn in WATCHDOG_MS. The app calls PraxeumBooksBoot.drawn() the
  *     moment it draws one: the sign-in or setup screen (auth.js renderView),
  *     or the first page (app.js App.init). If the watchdog fired on a start
  *     that was only slow, the screen drawn after it takes the message away.
@@ -106,13 +106,13 @@
             'font-size:15px;line-height:1.5;text-align:left;');
         var wrap = add(box, 'div', 'max-width:560px;margin:0 auto;');
         addText(add(wrap, 'h1', 'font-size:20px;margin:0 0 16px;'),
-            'SlowBooks Pro could not start in this window.');
+            'PraxeumBooks could not start in this window.');
         var help;
         if (inWebView2()) {
             var runtime = add(wrap, 'p', 'margin:0 0 12px;');
             addText(runtime, 'The Microsoft Edge WebView2 runtime on this computer may be out of date. Update it from ');
             addLink(runtime, WEBVIEW2_URL, WEBVIEW2_URL);
-            addText(runtime, ' and open SlowBooks again.');
+            addText(runtime, ' and open PraxeumBooks again.');
             help = add(wrap, 'p', 'margin:0 0 12px;');
             addText(help, 'If that does not help, write to ');
         } else {
@@ -188,7 +188,7 @@
         if (!drawn) show();
     }, WATCHDOG_MS);
 
-    window.SlowBooksBoot = {
+    window.PraxeumBooksBoot = {
         WATCHDOG_MS: WATCHDOG_MS,
         // The app drew a first screen: the sign-in or setup screen, or its
         // first page. Called again later, it does nothing.

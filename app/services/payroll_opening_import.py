@@ -1,7 +1,7 @@
 # ============================================================================
 # Opening YTD import (#433) — every employee's opening balance from one CSV.
 #
-# One reader: the SlowBooks template (opening_template_csv): one row per
+# One reader: the PraxeumBooks template (opening_template_csv): one row per
 # employee per quarter (Quarter blank = the quarter As of falls in), a
 # further state for that quarter on a row with only the state columns. A
 # reader for
@@ -238,7 +238,7 @@ def _plan_row(db, line, name, employee, payload, errors, notes, reason):
 
 
 # ---------------------------------------------------------------------------
-# The SlowBooks template
+# The PraxeumBooks template
 # ---------------------------------------------------------------------------
 def _is_template(header: list[str]) -> bool:
     names = {_norm(h) for h in header}
@@ -439,7 +439,7 @@ def plan_import(db: Session, text: str, reason: str | None = None) -> dict:
         "format": None,
         "rows": [],
         "errors": [
-            "The file is not the SlowBooks opening-balance template (an "
+            "The file is not the PraxeumBooks opening-balance template (an "
             "Employee and a Gross column). Download the template and fill it "
             "in."
         ],

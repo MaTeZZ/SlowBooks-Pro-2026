@@ -154,7 +154,7 @@ def test_ctrl_f_finds_only_in_the_desktop_window():
     )
     shim = _src("desktop_shim.js")
     assert "inShell: inDesktopShell," in shim
-    assert "window.SlowbooksDesktop.inShell()" in app
+    assert "window.PraxeumBooksDesktop.inShell()" in app
     assert "search.setAttribute('aria-keyshortcuts', `${mod}+K /`);" in app
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     assert html.index("/static/js/find.js") < html.index("/static/js/app.js")

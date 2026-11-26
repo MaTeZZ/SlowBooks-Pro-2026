@@ -2039,7 +2039,7 @@ Job all stay, as they do in QuickBooks' Contractor Edition. The one that
 changes is **Subcontractor → Sub**, on screens and in prose. Nothing in the
 API, the database or the export formats changes name.
 
-Customer:Job in QuickBooks prints with no space around the colon; SlowBooks
+Customer:Job in QuickBooks prints with no space around the colon; PraxeumBooks
 prints "Customer: Job" (with a space) everywhere today, and that is left
 unchanged in Phase 2 — see *What this mode does not do yet*.
 

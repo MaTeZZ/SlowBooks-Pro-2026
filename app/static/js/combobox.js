@@ -411,7 +411,7 @@ class ComboBox {
         if (!box.isConnected || box.offsetParent === null) { this._revert(); return; }
         // measured in the window's pixels, set in the page's: at a text
         // size above 100% (text_size.js) one of the page's covers more
-        const z = typeof SlowbooksTextSize !== 'undefined' ? SlowbooksTextSize.ratio() : 1;
+        const z = typeof PraxeumBooksTextSize !== 'undefined' ? PraxeumBooksTextSize.ratio() : 1;
         const raw = box.getBoundingClientRect();
         const r = { left: raw.left / z, top: raw.top / z, bottom: raw.bottom / z, width: raw.width / z };
         const winW = window.innerWidth / z, winH = window.innerHeight / z;

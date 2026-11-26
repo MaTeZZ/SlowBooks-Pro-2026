@@ -1,7 +1,7 @@
 # ============================================================================
 # Connect to AI assistant from Settings (#1087; "Connect Claude" until
-# 2.32.0's rename): SlowBooks Pro holds the line to the
-# SlowBooks relay itself, with SlowBooks Switchboard's own line client
+# 2.32.0's rename): PraxeumBooks holds the line to the
+# PraxeumBooks relay itself, with PraxeumBooks Switchboard's own line client
 # (app/switchboard, vendored), so Claude on the web or a phone, and Grok,
 # can work the books with no second program and no tunnel.
 #
@@ -161,7 +161,7 @@ LINE_RETRY = 30.0
 # a connection reaches at most this many companies
 MAX_COMPANIES = 200
 TOKEN_LABEL = "AI assistant (relay)"
-DEVICE_NAME = "SlowBooks Pro"
+DEVICE_NAME = "PraxeumBooks"
 # Under the relay's 110 seconds for a tool call, so the answer is the app's.
 API_TIMEOUT = 100.0
 # The line client's timings; the tests shorten them.
@@ -200,7 +200,7 @@ EDIT_BUSY = (
     "done. Try again in a moment."
 )
 NOT_ADDED = (
-    "SlowBooks Pro could not add this company to the AI assistant connection, so "
+    "PraxeumBooks could not add this company to the AI assistant connection, so "
     "nothing was changed. Check that the data folder can be written to, then try "
     "again."
 )
@@ -232,40 +232,40 @@ BOOKS_LOST = (
     "connection, adds it again in {name}'s Settings, under Connections. " + NOTHING_DONE
 )
 BOOKS_NOT_OPEN = (
-    "{name} is not open in SlowBooks Pro on this computer. Ask the person to open "
+    "{name} is not open in PraxeumBooks on this computer. Ask the person to open "
     "it there, then try again. " + NOTHING_DONE
 )
 BOOKS_OTHER_WINDOW = (
-    "{name} is open in another SlowBooks Pro window; this connection runs in the "
+    "{name} is open in another PraxeumBooks window; this connection runs in the "
     "window that has {here} open. Ask the person to open {name} in that window, "
     "then try again. " + NOTHING_DONE
 )
 BOOKS_NOT_SERVED = (
-    "{name} is not served by this SlowBooks Pro server right now. Ask its "
+    "{name} is not served by this PraxeumBooks server right now. Ask its "
     "administrator. " + NOTHING_DONE
 )
 # who turns off a leftover token, in that company's audit log
 SWEEP_ACTOR = "system: AI connection ended"
-UNREACHABLE = "SlowBooks Pro keeps trying on its own; the books work as before."
+UNREACHABLE = "PraxeumBooks keeps trying on its own; the books work as before."
 # What a press says when the relay does not give what was asked (rule 2):
 # one sentence for each class of answer, never the OS's error text, an
 # address or a status code; the detail goes to the log (no credential,
 # token or code is in it).
 # AWAY: no answer at all (W-208)
 RELAY_AWAY = (
-    "The relay could not be reached. SlowBooks Pro is working normally; try "
+    "The relay could not be reached. PraxeumBooks is working normally; try "
     "again in a few minutes."
 )
 # BUSY: a 5xx (the relay was just updated: it restarts for a moment) or a 429
 RELAY_BUSY = "The relay was just updated or is busy. Try again in a couple of minutes."
 # REFUSED: a 4xx; the relay's own sentence follows when it gave one
 RELAY_REFUSED = (
-    "The relay did not accept the request. SlowBooks Pro is working normally; "
+    "The relay did not accept the request. PraxeumBooks is working normally; "
     f"if this keeps happening, write to {account.SUPPORT}."
 )
 # ODD: what came back is not an answer to what was asked
 RELAY_ODD = (
-    "The relay's answer could not be read. SlowBooks Pro is working normally; "
+    "The relay's answer could not be read. PraxeumBooks is working normally; "
     "try again in a few minutes, and if it keeps happening write to "
     f"{account.SUPPORT}."
 )
@@ -276,18 +276,18 @@ PRESS_BUSY = (
 )
 # Connect could not keep what it made (the token, the file): nothing is left
 NOT_KEPT = (
-    "SlowBooks Pro could not keep the connection in its data folder, so "
+    "PraxeumBooks could not keep the connection in its data folder, so "
     "nothing was connected. Check that the data folder can be written to, "
     "then try again."
 )
 NOT_WRITTEN = (
-    "SlowBooks Pro could not write to its data folder, so nothing was changed. "
+    "PraxeumBooks could not write to its data folder, so nothing was changed. "
     "Check that the data folder can be written to, then try again."
 )
 # Disconnect did what it could and one step could not be done (rule 4): said
 # after what was done, never in place of it
 FILE_KEPT = (
-    " SlowBooks Pro could not remove the connection from its data folder. "
+    " PraxeumBooks could not remove the connection from its data folder. "
     "Check that the data folder can be written to, then press Disconnect again."
 )
 TOKEN_KEPT = (
@@ -295,7 +295,7 @@ TOKEN_KEPT = (
 )
 # a fault of our own on one of these routes: a sentence, never an HTTP 500
 UNFINISHED = (
-    "SlowBooks Pro could not finish that. The books are not affected; try "
+    "PraxeumBooks could not finish that. The books are not affected; try "
     f"again, and if it keeps happening write to {account.SUPPORT}."
 )
 # the most of an answer that is read; the relay's answers are a few hundred
@@ -1307,7 +1307,7 @@ def pending_sentence(
     slug: str, why: str = WHY_AWAY, *, connect: bool = False, kept: bool = True
 ) -> str:
     """The notice for a record the relay still holds: why it does, the
-    relay name, and what happens next. SlowBooks Pro keeps trying by itself
+    relay name, and what happens next. PraxeumBooks keeps trying by itself
     (NEW-269), so the name is there in case support is ever needed, not as a
     step for the person to take. The exceptions say to send the name: a
     refusal (asking again cannot help), and a note that could not be kept
@@ -1315,7 +1315,7 @@ def pending_sentence(
     name = slug or "(unknown)"
     retried = kept and why != WHY_REFUSED
     then = (
-        "SlowBooks Pro will keep trying to remove that record itself; the name "
+        "PraxeumBooks will keep trying to remove that record itself; the name "
         f"is here in case you ever need to ask {account.SUPPORT} about it."
         if retried
         else f"Send that name to {account.SUPPORT} to have it removed."
@@ -1436,7 +1436,7 @@ def retry_pending_once(stop: threading.Event | None = None) -> int:
     if refused:
         logger.warning(
             "the relay refused to delete %d record(s) left by a disconnect "
-            "(relay name %s); not asked again until SlowBooks Pro starts again",
+            "(relay name %s); not asked again until PraxeumBooks starts again",
             len(refused),
             ", ".join(refused),
         )
@@ -1559,7 +1559,7 @@ def _on_postgres() -> bool:
 
 def _books_transport(entry: dict):
     """The requests of one company's token to this app: that token only,
-    naming that company's file in X-SlowBooks-Company (never another
+    naming that company's file in X-PraxeumBooks-Company (never another
     spelling of it, and none on PostgreSQL, where the company is not a
     file), with the connection's own header, without which the gate turns
     a connection token away (api_token_service.LINK_ORIGIN_HEADER)."""

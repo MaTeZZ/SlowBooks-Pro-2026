@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/server.py
+# Vendored from PraxeumBooks Switchboard: sbplive/server.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The server: every tool registered with its description, input schema and
@@ -37,7 +37,7 @@ from app.switchboard.registry import (
 log = logging.getLogger("sbplive")
 
 INSTRUCTIONS = (
-    "Tools for working the books of a running SlowBooks Pro company through "
+    "Tools for working the books of a running PraxeumBooks company through "
     "its own API. Call `context` first. The named tools cover everyday work; "
     "for anything else, `find_operations` finds the API operation and "
     "`describe_operation` says what it takes; `api_get` reads, and "
@@ -50,7 +50,7 @@ INSTRUCTIONS = (
     "Never invent a value for a record. A create with little on it comes back "
     "with ask_first and the empty fields: ask the person for them before "
     "calling again. After a create, tell the person what left_blank lists "
-    "(still empty) and what defaulted lists (not given, so SlowBooks Pro used "
+    "(still empty) and what defaulted lists (not given, so PraxeumBooks used "
     "its default: the value is there). A sales document sent without "
     "tax_rate takes the company's default rate, as the app's form does; pass "
     "tax_note on. A connection can reach several companies' books. Call "
@@ -65,7 +65,7 @@ _ASKS = (
     " {what} with little on it is not created at first: the answer lists the "
     "empty fields worth asking the user for (ask_first), and a second call "
     "with asked_user creates it. A created record's answer lists what is "
-    "still empty in left_blank, and in defaulted what SlowBooks Pro filled "
+    "still empty in left_blank, and in defaulted what PraxeumBooks filled "
     "with its default."
 )
 
@@ -297,7 +297,7 @@ def build_registry(client) -> Registry:
             operations.delete_operation,
             ONCE_WRITE,
             "DELETE through one operation of " + _API + ", as the token, and "
-            "return the API's answer: remove a record, or, where SlowBooks Pro "
+            "return the API's answer: remove a record, or, where PraxeumBooks "
             "keeps its history (a customer, vendor or item), make it inactive; "
             "the answer's result says which (deleted or deactivated). Posted "
             "documents are voided with post_operation instead; the API answers "

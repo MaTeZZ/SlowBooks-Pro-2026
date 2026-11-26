@@ -26,7 +26,7 @@ def test_macos_data_dir_uses_application_support(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop_launcher.sys, "platform", "darwin")
     monkeypatch.setattr(desktop_launcher.Path, "home", lambda: tmp_path)
 
-    expected = tmp_path / "Library" / "Application Support" / "SlowBooksPro" / "data"
+    expected = tmp_path / "Library" / "Application Support" / "PraxeumBooks" / "data"
     assert desktop_launcher.get_data_dir() == expected
     assert company_service.data_dir() == expected
 
@@ -35,7 +35,7 @@ def test_prepare_env_persists_settings_key_outside_bundle(tmp_path, monkeypatch)
     import desktop_launcher
     from cryptography.fernet import Fernet
 
-    env_file = tmp_path / "Application Support" / "SlowBooksPro" / ".env"
+    env_file = tmp_path / "Application Support" / "PraxeumBooks" / ".env"
     data_dir = env_file.parent / "data"
     monkeypatch.setattr(desktop_launcher, "env_file", lambda: env_file)
     monkeypatch.setattr(desktop_launcher, "ENV_EXAMPLE", tmp_path / "missing.example")
@@ -62,7 +62,7 @@ def test_prepare_env_keeps_an_env_file_already_named(tmp_path, monkeypatch):
     server child is handed the same one."""
     import desktop_launcher
 
-    env_file = tmp_path / "SlowBooksPro" / ".env"
+    env_file = tmp_path / "PraxeumBooks" / ".env"
     named = tmp_path / "rig.env"
     monkeypatch.setattr(desktop_launcher, "env_file", lambda: env_file)
     monkeypatch.setattr(desktop_launcher, "ENV_EXAMPLE", tmp_path / "missing.example")
@@ -88,8 +88,8 @@ def test_macos_frozen_runtime_uses_bundle_dylibs_and_writable_font_cache(
 ):
     import desktop_launcher
 
-    executable = tmp_path / "SlowBooks Pro.app" / "Contents" / "MacOS" / "SlowBooksPro"
-    config_dir = tmp_path / "Application Support" / "SlowBooksPro"
+    executable = tmp_path / "PraxeumBooks.app" / "Contents" / "MacOS" / "PraxeumBooks"
+    config_dir = tmp_path / "Application Support" / "PraxeumBooks"
     monkeypatch.setattr(desktop_launcher.sys, "executable", str(executable))
     monkeypatch.setattr(desktop_launcher, "_config_dir", lambda: config_dir)
     monkeypatch.setattr(desktop_launcher.Path, "home", lambda: tmp_path)

@@ -94,7 +94,7 @@ def test_the_sign_in_status_refuses_every_token_the_gate_refuses(three, relay):
     _id, secret = _hand_token("harbor.db", "office script")
     lower = TestClient(app)
     lower.headers["Authorization"] = f"bearer {secret}"
-    lower.headers["X-SlowBooks-Company"] = "harbor.db"
+    lower.headers["X-PraxeumBooks-Company"] = "harbor.db"
     _same_refusal(*_both(lower))
     lower.headers["Authorization"] = "bearer sbp_" + secrets.token_urlsafe(32)
     _same_refusal(*_both(lower))

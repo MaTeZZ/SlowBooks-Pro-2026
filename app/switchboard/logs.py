@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/logs.py
+# Vendored from PraxeumBooks Switchboard: sbplive/logs.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The log: standard error (which a host such as Claude Desktop keeps in its

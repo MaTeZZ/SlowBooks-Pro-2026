@@ -615,7 +615,7 @@ def _figure_em(token: str) -> float:
 
 # An amount as a report sets it: a sign, a currency, digits in groups of
 # three or with cents, a percent. An amount prints whole on one line up to
-# the largest one SlowBooks keeps (thirteen figures and cents); anything
+# the largest one PraxeumBooks keeps (thirteen figures and cents); anything
 # else, a bare run of digits (a trace number) or a reference of numbers
 # with commas, points or a sign in it, is judged by its width.
 _AMOUNT = re.compile(
@@ -1133,7 +1133,7 @@ def render_deposit_html(deposit: dict, company_settings: dict) -> str:
 
 
 def deposit_slip_stock(company_settings: dict) -> str:
-    """What the deposit slip prints on (#798): "plain" paper, SlowBooks'
+    """What the deposit slip prints on (#798): "plain" paper, PraxeumBooks'
     own slip (the default), or the bank's "preprinted" slip."""
     stock = company_settings.get("deposit_slip_stock")
     return "preprinted" if stock == "preprinted" else "plain"

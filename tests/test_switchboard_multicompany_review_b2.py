@@ -77,7 +77,7 @@ def test_a_company_with_no_password_is_not_set_up_by_its_header(three):
     r = anon.post(
         "/api/auth/setup",
         json={"password": pw, "company_name": "Fresh Co"},
-        headers={"X-SlowBooks-Company": "fresh.db"},
+        headers={"X-PraxeumBooks-Company": "fresh.db"},
     )
     assert r.status_code == 403, r.text
     assert anon.get("/api/auth/status").json()["authenticated"] is False

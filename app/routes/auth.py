@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro 2026 — Auth routes
+# PraxeumBooks — Auth routes
 #
 #   GET  /api/auth/status  → {setup_needed, authenticated, multi_user, desktop, user?}
 #   POST /api/auth/setup   → first-time password set (409 if already set)
@@ -240,7 +240,7 @@ def _auth_status(request: Request, db: Session) -> dict:
         signed_in_before_this_start(request.session)
         or signed_in_to_another_company(request.session)
     ):
-        # "Ask for the password each time SlowBooks Pro starts": a session
+        # "Ask for the password each time PraxeumBooks starts": a session
         # from before this start is signed out here too, or the page would
         # be told it is signed in while every request answers 401.
         request.session.clear()
@@ -271,7 +271,7 @@ def _auth_status(request: Request, db: Session) -> dict:
             .all()
         ]
     # Whose books these are. The sign-in screen names them (with several
-    # companies on one machine, "Unlock SlowBooks" did not say whose
+    # companies on one machine, "Unlock PraxeumBooks" did not say whose
     # password it wanted — explore 2.17.3, macbase1 F2), and first-run setup
     # prefills the name, so setup neither re-asks for the name typed in the
     # New Company dialog (F3) nor silently renames a file that already holds
@@ -348,7 +348,7 @@ FORGOT_HERE_OR_ASK = (
     "company file is on this computer and is not encrypted."
 )
 WINDOW_ONLY_MESSAGE = (
-    "A new administrator password can be set only in the SlowBooks Pro "
+    "A new administrator password can be set only in the PraxeumBooks "
     "window, on the computer that holds the company file."
 )
 # What a browser on the same computer is told where the window would be
@@ -822,7 +822,7 @@ def _encrypt_at_setup(db: Session, admin, password: str, company_name) -> dict:
                 "encrypted": False,
                 "encryption_note": (
                     "The books are set up plain: set COMPANY_FILE_ENCRYPTION_SECRET "
-                    "where SlowBooks Pro starts, then turn encryption on under "
+                    "where PraxeumBooks starts, then turn encryption on under "
                     "Settings."
                 ),
             }

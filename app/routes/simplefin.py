@@ -280,7 +280,7 @@ def refresh(request: Request, db: Session = Depends(get_db)):
 def move_mapping(payload: MoveRequest, request: Request, db: Session = Depends(get_db)):
     """Move one mapping to another SimpleFIN account (#905) — a reissued
     card that came through under a new id: the old id is unmapped and the
-    new one imports into the same SlowBooks account, with the old one's
+    new one imports into the same PraxeumBooks account, with the old one's
     Reverse signs choice. The new id has synced nothing, so its first sync
     takes the first-sync window."""
     require_admin(request)  # the feed's wiring is a connection setting
@@ -336,7 +336,7 @@ def move_mapping(payload: MoveRequest, request: Request, db: Session = Depends(g
 
 @router.post("/map")
 def save_mapping(payload: MapRequest, request: Request, db: Session = Depends(get_db)):
-    """Store which bridge account feeds which SlowBooks bank account."""
+    """Store which bridge account feeds which PraxeumBooks bank account."""
     require_admin(request)  # the feed's wiring is a connection setting
     _connected(db)
     # seeded from the map as it was, before this save changes it (#905)

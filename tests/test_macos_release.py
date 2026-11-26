@@ -61,8 +61,8 @@ def test_verify_checksums_rejects_tampered_artifact(tmp_path):
 
 
 def test_sign_app_signs_nested_code_inside_out(monkeypatch, tmp_path):
-    app = tmp_path / "SlowBooks Pro.app"
-    executable = app / "Contents" / "MacOS" / "SlowBooksPro"
+    app = tmp_path / "PraxeumBooks.app"
+    executable = app / "Contents" / "MacOS" / "PraxeumBooks"
     dylib = app / "Contents" / "Frameworks" / "libexample.dylib"
     plugin = app / "Contents" / "PlugIns" / "Example.bundle"
     plugin_binary = plugin / "Contents" / "MacOS" / "Example"
@@ -160,7 +160,7 @@ def test_pre_notary_policy_allows_only_lone_unnotarized_rejection():
 
 @pytest.mark.parametrize("issues", [[], None])
 def test_notarize_inspects_accepted_log_and_staples(monkeypatch, tmp_path, issues):
-    dmg = tmp_path / "SlowBooksPro.dmg"
+    dmg = tmp_path / "PraxeumBooks.dmg"
     dmg.write_bytes(b"dmg")
     submission_id = "11111111-2222-3333-4444-555555555555"
     calls = []
@@ -194,7 +194,7 @@ def test_notarize_inspects_accepted_log_and_staples(monkeypatch, tmp_path, issue
 
 
 def test_staple_fails_when_validate_keeps_failing(monkeypatch, tmp_path):
-    app = tmp_path / "SlowBooks Pro.app"
+    app = tmp_path / "PraxeumBooks.app"
     app.mkdir()
     calls = []
 
@@ -211,7 +211,7 @@ def test_staple_fails_when_validate_keeps_failing(monkeypatch, tmp_path):
 
 
 def test_notarize_rejects_log_with_errors(monkeypatch, tmp_path):
-    dmg = tmp_path / "SlowBooksPro.dmg"
+    dmg = tmp_path / "PraxeumBooks.dmg"
     dmg.write_bytes(b"dmg")
     submission_id = "11111111-2222-3333-4444-555555555555"
 
@@ -244,7 +244,7 @@ def test_notarize_rejects_log_with_errors(monkeypatch, tmp_path):
 
 def test_dmg_contents_check_uses_the_staged_bundle_name(monkeypatch, tmp_path):
     """#100: the mounted-DMG stapler check must look for the bundle by the
-    name that was actually staged, not a hardcoded 'SlowBooks Pro.app'."""
+    name that was actually staged, not a hardcoded 'PraxeumBooks.app'."""
     calls = []
 
     def fake_record_run(report_path, *args, check=True):
@@ -254,7 +254,7 @@ def test_dmg_contents_check_uses_the_staged_bundle_name(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(release, "_record_run", fake_record_run)
-    dmg = tmp_path / "SlowBooksPro.dmg"
+    dmg = tmp_path / "PraxeumBooks.dmg"
     dmg.write_bytes(b"dmg")
     release._verify_dmg_contents_stapled(
         dmg, tmp_path / "ev.txt", tmp_path, "Renamed.app"
@@ -277,7 +277,7 @@ def test_dmg_contents_check_retries_validate_like_the_staple(monkeypatch, tmp_pa
     def fake_record_run(report_path, *args, check=True):
         calls.append(args)
         if args[:2] == ("hdiutil", "attach"):
-            (Path(args[4]) / "SlowBooks Pro.app").mkdir(parents=True)
+            (Path(args[4]) / "PraxeumBooks.app").mkdir(parents=True)
         rc = validates.pop(0) if args[1:3] == ("stapler", "validate") else 0
         return subprocess.CompletedProcess(
             args, rc, stdout="", stderr="CloudKit query failed\n" if rc else ""
@@ -285,10 +285,10 @@ def test_dmg_contents_check_retries_validate_like_the_staple(monkeypatch, tmp_pa
 
     monkeypatch.setattr(release, "_record_run", fake_record_run)
     monkeypatch.setattr(release, "_sleep", slept.append)
-    dmg = tmp_path / "SlowBooksPro.dmg"
+    dmg = tmp_path / "PraxeumBooks.dmg"
     dmg.write_bytes(b"dmg")
     release._verify_dmg_contents_stapled(
-        dmg, tmp_path / "ev.txt", tmp_path, "SlowBooks Pro.app"
+        dmg, tmp_path / "ev.txt", tmp_path, "PraxeumBooks.app"
     )
     assert sum(c[1:3] == ("stapler", "validate") for c in calls) == 3
     assert slept == [20, 40]
@@ -305,7 +305,7 @@ def test_dmg_contents_check_retries_validate_like_the_staple(monkeypatch, tmp_pa
         match="is not stapled, after 6 looks; the last: validate failed \\(exit 65\\)",
     ):
         release._verify_dmg_contents_stapled(
-            dmg, tmp_path / "ev.txt", again, "SlowBooks Pro.app"
+            dmg, tmp_path / "ev.txt", again, "PraxeumBooks.app"
         )
     assert len(slept) == release.STAPLE_ATTEMPTS - 1
     assert calls[-1][:2] == ("hdiutil", "detach")
@@ -319,7 +319,7 @@ def test_dmg_contents_check_fails_when_bundle_is_missing(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(release, "_record_run", fake_record_run)
-    dmg = tmp_path / "SlowBooksPro.dmg"
+    dmg = tmp_path / "PraxeumBooks.dmg"
     dmg.write_bytes(b"dmg")
     with pytest.raises(RuntimeError, match="is not inside"):
         release._verify_dmg_contents_stapled(

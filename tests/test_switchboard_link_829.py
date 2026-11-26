@@ -1,4 +1,4 @@
-"""SlowBooks Switchboard's link and words in the product (#829).
+"""PraxeumBooks Switchboard's link and words in the product (#829).
 
 Switchboard (`sbplive`) is its own public repository; the product carries
 only words and links to it:
@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "app/static/js/settings.js").read_text(encoding="utf-8")
 
-REPO = "https://github.com/VonHoltenCodes/SlowBooks-Switchboard"
+REPO = "https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard"
 RELEASES = REPO + "/releases"
 GUIDE = REPO + "/blob/main/docs/GUIDE.md"
 REMOTE = REPO + "/blob/main/docs/REMOTE.md"
@@ -76,7 +76,7 @@ def test_the_block_says_what_it_does_and_what_stays_on_this_computer():
         "<code>token:&lt;label&gt;</code>",
         "Run <code>sbplive setup</code>",
         "The token stays on this computer",
-        "sends nothing anywhere but this SlowBooks Pro",
+        "sends nothing anywhere but this PraxeumBooks",
         "<code>sbplive serve-http</code>",
         "behind your own Cloudflare Tunnel",
         "unless you set that door up",
@@ -91,7 +91,7 @@ def test_the_block_links_the_download_the_guide_and_the_door_outside_the_app():
     # the local program's links sit in the section's note, not in the open:
     # the section is about one button (the owner's call)
     assert [(h, t) for h, _, t in links] == [
-        (RELEASES, "Download SlowBooks Switchboard"),
+        (RELEASES, "Download PraxeumBooks Switchboard"),
         (GUIDE, "The guide"),
         (REMOTE, "Claude on the web: the self-hosted door"),
         # the relay's caution (#1087), in the open
@@ -101,7 +101,7 @@ def test_the_block_links_the_download_the_guide_and_the_door_outside_the_app():
     note = block[block.index("hintList(") : block.index("])}</div>")]
     for href in (RELEASES, GUIDE, REMOTE):
         assert href in note and href not in block[block.index("])}</div>") :]
-    assert "<strong>Without the relay: SlowBooks Switchboard.</strong>" in note
+    assert "<strong>Without the relay: PraxeumBooks Switchboard.</strong>" in note
     # external: opened in the system browser, like the sidebar's links
     assert all('target="_blank" rel="noopener"' in attrs for _, attrs, _ in links)
 
@@ -145,7 +145,7 @@ def test_the_api_tokens_paragraph_says_a_bookkeeper_token_is_what_setup_asks_for
     para = _flat(JS[start : JS.index("</p>", start)])
     assert (
         "A bookkeeper token is what <code>sbplive setup</code> asks for, "
-        "to let Claude work the books through SlowBooks Switchboard"
+        "to let Claude work the books through PraxeumBooks Switchboard"
     ) in para
     assert "make a read-only one for an agent that only reports" in para
 
@@ -155,7 +155,7 @@ def test_features_md_names_switchboard_as_the_way_an_agent_works_the_books():
     assert "### AI assistants" in doc
     assert "is the way Claude Desktop, Claude Code and any other agent" in doc
     assert "a **bookkeeper token** is what `sbplive setup` asks for" in doc
-    assert "An AI agent works the books through **SlowBooks Switchboard**" in doc
+    assert "An AI agent works the books through **PraxeumBooks Switchboard**" in doc
     for link in (RELEASES, GUIDE, REMOTE):
         assert f"]({link})" in doc, link
 
@@ -165,11 +165,11 @@ def test_the_agent_docs_name_switchboard_with_its_links():
     tokens = server[
         server.index("## API tokens") : server.index("What a token can do:")
     ]
-    assert "works the books through **SlowBooks Switchboard**" in tokens
+    assert "works the books through **PraxeumBooks Switchboard**" in tokens
     assert "A **bookkeeper token** is what `sbplive setup` asks for" in tokens
     for link in (RELEASES, GUIDE, REMOTE):
         assert f"({link})" in tokens, link
     for name in ("working-with-your-accountant.md", "nonprofit-module.md"):
         doc = _flat((ROOT / "docs" / name).read_text(encoding="utf-8"))
-        assert f"[SlowBooks Switchboard]({GUIDE})" in doc, name
+        assert f"[PraxeumBooks Switchboard]({GUIDE})" in doc, name
         assert f"[download]({RELEASES})" in doc, name

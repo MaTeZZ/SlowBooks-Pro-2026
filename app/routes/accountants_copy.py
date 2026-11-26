@@ -1,4 +1,4 @@
-"""SlowBooks' own Accountant's Copy (#346): send, open, send back, apply."""
+"""PraxeumBooks' own Accountant's Copy (#346): send, open, send back, apply."""
 
 from __future__ import annotations
 

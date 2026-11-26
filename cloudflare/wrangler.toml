@@ -1,4 +1,4 @@
-# SlowBooks Pro 2026 — Cloudflare Worker AI Gateway
+# PraxeumBooks — Cloudflare Worker AI Gateway
 #
 # Per-installation deploy config. Each LAN owner gets their own Worker,
 # their own secret, their own quota.
@@ -10,7 +10,7 @@
 #
 # Rotate the shared secret:
 #   wrangler secret put AUTH_TOKEN     # paste a new one
-#   (then paste it into SlowBooks → Settings → AI Insights → API key)
+#   (then paste it into PraxeumBooks → Settings → AI Insights → API key)
 #
 # Tail live logs:
 #   wrangler tail
@@ -25,7 +25,7 @@ compatibility_date = "2026-04-01"
 binding = "AI"
 
 # Secrets (set via `wrangler secret put`, NOT committed here):
-#   AUTH_TOKEN — shared-secret string SlowBooks sends as Bearer token.
+#   AUTH_TOKEN — shared-secret string PraxeumBooks sends as Bearer token.
 #                Generate with: openssl rand -hex 32
 #                REQUIRED. Set it before deploying: wrangler secret put AUTH_TOKEN
 
@@ -33,7 +33,7 @@ binding = "AI"
 # Set these via this [vars] section OR via the Cloudflare dashboard.
 [vars]
 # Comma-separated list of allowed model IDs, which GET /v1/models answers
-# (SlowBooks' model picker). If not set, defaults to:
+# (PraxeumBooks' model picker). If not set, defaults to:
 #   @cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/mistral/mistral-7b-instruct-v0.2-lora
 # Cloudflare's current list: https://developers.cloudflare.com/workers-ai/models/
 # ALLOWED_MODELS = ""

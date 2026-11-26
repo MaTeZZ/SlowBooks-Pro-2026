@@ -1,7 +1,7 @@
-# SlowBooks Pro 2026 — Cloudflare Worker AI Gateway
+# PraxeumBooks — Cloudflare Worker AI Gateway
 
 Optional. Runs inside your own Cloudflare account so the AI credential never
-touches SlowBooks' company file: SlowBooks holds only a shared secret that
+touches PraxeumBooks' company file: PraxeumBooks holds only a shared secret that
 opens your one Worker, and the Worker calls Cloudflare's Workers AI models
 with the account's own binding.
 
@@ -12,7 +12,7 @@ endpoint. This page is for the Worker.
 
 ## Why bother?
 
-- **Your keys stay in Cloudflare.** SlowBooks only ever holds a shared
+- **Your keys stay in Cloudflare.** PraxeumBooks only ever holds a shared
   secret scoped to your one Worker. Even if someone copies the company
   file, they can't talk to Workers AI as you.
 - **Per-installation lockdown.** Every office installs its own Worker in
@@ -38,7 +38,7 @@ The free plan is enough: https://dash.cloudflare.com/sign-up
 Wrangler, Cloudflare's command-line tool, needs **Node.js 22 or later**
 (Ubuntu 24.04's packaged Node is 18, which it refuses). Install Node from
 https://nodejs.org or your package manager's current channel, then, from the
-`cloudflare/` folder of your SlowBooks checkout:
+`cloudflare/` folder of your PraxeumBooks checkout:
 
 ```bash
 cd cloudflare
@@ -57,7 +57,7 @@ openssl rand -hex 32
 ```
 
 Copy the 64-character string. You'll paste it twice: once into Cloudflare
-(step 4), once into SlowBooks (step 6). Never commit it.
+(step 4), once into PraxeumBooks (step 6). Never commit it.
 
 ### 4. Store the secret in Cloudflare
 
@@ -77,12 +77,12 @@ npx wrangler deploy
 
 Plain `deploy`: this `wrangler.toml` has no environments, so `--env
 production` would create a second Worker named `slowbooks-ai-production`
-with no secret, which SlowBooks never calls. Wrangler prints your Worker
+with no secret, which PraxeumBooks never calls. Wrangler prints your Worker
 URL, e.g. `https://slowbooks-ai.yourname.workers.dev`. Copy it.
 
-### 6. Wire SlowBooks to the Worker
+### 6. Wire PraxeumBooks to the Worker
 
-1. Open SlowBooks → **Settings → AI Insights** (an administrator's setting).
+1. Open PraxeumBooks → **Settings → AI Insights** (an administrator's setting).
 2. Provider: **Cloudflare Worker Gateway (self-hosted)**.
 3. Worker URL: the one `wrangler deploy` printed.
 4. API key: the shared secret from step 3.
@@ -125,13 +125,13 @@ dashboard is overwritten by the next deploy unless `wrangler.toml` has
 
 ### AUTH_TOKEN (required)
 
-The shared secret SlowBooks sends as a Bearer token. Set it with
+The shared secret PraxeumBooks sends as a Bearer token. Set it with
 `npx wrangler secret put AUTH_TOKEN`, never in `wrangler.toml`.
 
 ### ALLOWED_MODELS (optional)
 
 Comma-separated model IDs the Worker will run, and the list `GET /v1/models`
-answers (what SlowBooks' model picker shows). Default:
+answers (what PraxeumBooks' model picker shows). Default:
 
 ```
 @cf/meta/llama-3.3-70b-instruct-fp8-fast,@cf/mistral/mistral-7b-instruct-v0.2-lora
@@ -145,7 +145,7 @@ models.
 ### DEFAULT_MODEL (optional)
 
 The model used when a request names none. Must be in `ALLOWED_MODELS`.
-Default `@cf/meta/llama-3.3-70b-instruct-fp8-fast`. SlowBooks always names
+Default `@cf/meta/llama-3.3-70b-instruct-fp8-fast`. PraxeumBooks always names
 the model it was given, so this only matters for other callers.
 
 ### LOG_VERBOSE (optional)
@@ -156,7 +156,7 @@ Set to `"1"` to log each request's model, message count and token usage
 
 ### ALLOWED_ORIGINS (optional)
 
-Browser origins allowed for CORS. SlowBooks calls the Worker from its own
+Browser origins allowed for CORS. PraxeumBooks calls the Worker from its own
 server, not from the browser, so this is only for other clients of yours.
 Unset, no CORS headers are sent.
 
@@ -166,7 +166,7 @@ Unset, no CORS headers are sent.
 npx wrangler secret put AUTH_TOKEN   # paste a fresh `openssl rand -hex 32`
 ```
 
-Then paste the new value into SlowBooks → Settings → AI Insights → API key
+Then paste the new value into PraxeumBooks → Settings → AI Insights → API key
 and **Save AI settings**. Anything still using the old secret gets `401`
 at once.
 
@@ -175,7 +175,7 @@ at once.
 - **Live logs:** `npx wrangler tail` streams every request to your terminal
   (the Authorization header is never logged).
 - **Custom domain:** bind the Worker to a domain you own from the Worker's
-  settings in the Cloudflare dashboard, then put that address in SlowBooks.
+  settings in the Cloudflare dashboard, then put that address in PraxeumBooks.
 - **Limits:** the Worker refuses bodies over 512 KB, more than 64 messages,
   and models not on the allowlist, and clamps `max_tokens` to 4,096. The
   `[limits]` section of `wrangler.toml` caps CPU time per request (paid
@@ -186,12 +186,12 @@ at once.
 
 ## What this does _not_ protect against
 
-- A compromised SlowBooks install still has the shared secret, so it can
+- A compromised PraxeumBooks install still has the shared secret, so it can
   still invoke _your_ Worker. Rotate the secret if you suspect compromise;
   unexpected traffic shows in the Worker's metrics.
 - Workers AI is a third-party service. Cloudflare's terms and privacy
   policy apply to what you send through it, as with every AI provider
-  SlowBooks offers.
+  PraxeumBooks offers.
 
 ## Uninstalling
 
@@ -199,5 +199,5 @@ at once.
 npx wrangler delete
 ```
 
-That removes the Worker. SlowBooks' AI features then fail with a 502 until
+That removes the Worker. PraxeumBooks' AI features then fail with a 502 until
 you redeploy or choose another provider under Settings → AI Insights.

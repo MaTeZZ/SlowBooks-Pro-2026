@@ -160,8 +160,8 @@ def test_the_minimum_is_one_dotted_version():
 # ---------------------------------------------------------------------------
 
 FIRST_SENTENCE = (
-    "SlowBooks Pro needs a newer Microsoft Edge WebView2 runtime to show its "
-    "window. This computer has version 92.0.902.84; SlowBooks needs {} or later."
+    "PraxeumBooks needs a newer Microsoft Edge WebView2 runtime to show its "
+    "window. This computer has version 92.0.902.84; PraxeumBooks needs {} or later."
 )
 
 
@@ -267,7 +267,7 @@ def test_an_old_runtime_is_told_why_and_the_window_never_opens(
     # the missing runtime's dialog, with the old runtime's message in it
     (asked,) = calls["asked"]
     assert "92.0.902.84" in asked and dl.MIN_WEBVIEW2 in asked
-    assert asked.endswith("Open SlowBooks Pro in your web browser instead?")
+    assert asked.endswith("Open PraxeumBooks in your web browser instead?")
     (shown,) = calls["shown"]
     assert shown == dl._old_webview2_message("92.0.902.84")
     assert dl.WEBVIEW2_URL in shown

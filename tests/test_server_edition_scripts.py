@@ -4,7 +4,7 @@ an update, a battery and three days (2.31.3).
 
 Read as text, so they run on every platform. What they guard:
 
-- The script copies desktop books from %LOCALAPPDATA%\\SlowBooksPro\\data
+- The script copies desktop books from %LOCALAPPDATA%\\PraxeumBooks\\data
   (the launcher's data dir) and passes `--data-dir <home>\\data`, so the .env
   the launcher writes beside the data dir lands in the home, not in
   C:\\ProgramData itself. The 2.31.2 script looked one folder too high and
@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts" / "windows"
 INSTALL = SCRIPTS / "serveredition-install.ps1"
-ISS = ROOT / "packaging" / "windows" / "SlowBooksPro.iss"
+ISS = ROOT / "packaging" / "windows" / "PraxeumBooks.iss"
 
 
 def test_the_scripts_are_ascii():
@@ -47,7 +47,7 @@ def test_the_server_data_dir_is_the_launchers_layout():
     ), "the task must pass --data-dir <home>\\data"
     # desktop books are looked for where the launcher keeps them
     assert '$DesktopData = Join-Path $DesktopHome "data"' in text
-    assert 'Join-Path $env:LOCALAPPDATA "SlowBooksPro"' in text
+    assert 'Join-Path $env:LOCALAPPDATA "PraxeumBooks"' in text
     # the 2.31.2 layout is moved into place, keys included
     assert 'Join-Path $env:ProgramData ".env"' in text
     assert "Move-Item $oldEnv" in text
@@ -106,12 +106,12 @@ def _run_entries():
 
 def test_the_installer_restarts_the_server_task_and_skips_the_window_on_a_server_host():
     entries = _run_entries()
-    launch = [e for e in entries if "SlowBooksPro.exe" in e and "postinstall" in e]
+    launch = [e for e in entries if "PraxeumBooks.exe" in e and "postinstall" in e]
     assert len(launch) == 1 and "Check: not ServerTaskExists" in launch[0], launch
     start = [e for e in entries if "schtasks.exe" in e]
     assert len(start) == 1, start
     assert (
-        "/Run /TN SlowBooksProServer" in start[0]
+        "/Run /TN PraxeumBooksServer" in start[0]
         # only an all-users install starts the SYSTEM task again (#699)
         and "Check: IsAdminInstallMode and ServerTaskExists" in start[0]
     ), start[0]
@@ -119,7 +119,7 @@ def test_the_installer_restarts_the_server_task_and_skips_the_window_on_a_server
     assert "function ServerTaskExists(): Boolean;" in text
     assert (
         "'/Query /TN ' + ServerTask" in text
-        and "ServerTask = 'SlowBooksProServer'" in text
+        and "ServerTask = 'PraxeumBooksServer'" in text
     )
 
 

@@ -23,7 +23,7 @@ const IIFPage = {
             <div class="iif-sections">
                 <!-- Export Section -->
                 <div class="iif-section">
-                    <div class="iif-h-row"><h3><img class="hare-mark" src="/static/img/hare-mark.png" srcset="/static/img/hare-mark@2x.png 2x" width="22" height="24" alt="" aria-hidden="true">&#9660; Export to IIF</h3>${hint(`Download SlowBooks data as .iif files for import into QuickBooks Desktop
+                    <div class="iif-h-row"><h3><img class="hare-mark" src="/static/img/hare-mark.png" srcset="/static/img/hare-mark@2x.png 2x" width="22" height="24" alt="" aria-hidden="true">&#9660; Export to IIF</h3>${hint(`Download PraxeumBooks data as .iif files for import into QuickBooks Desktop
                         via File &gt; Utilities &gt; Import &gt; IIF Files.`, 'Export to IIF')}</div>
 
                     <div style="margin-bottom:10px;">
@@ -169,7 +169,7 @@ const IIFPage = {
         return html + '</div>';
     },
 
-    // The desktop app saves it to Documents/SlowBooks Pro/Reports and says
+    // The desktop app saves it to Documents/PraxeumBooks/Reports and says
     // where; a browser downloads it.
     async saveErrors(box) {
         const errors = IIFPage._errors[box] || [];
@@ -177,7 +177,7 @@ const IIFPage = {
         const day = todayISO();  // the local date: UTC is tomorrow on a US evening
         const filename = `Import-problems_${day}.txt`;
         const blob = new Blob([errors.join('\n') + '\n'], { type: 'text/plain' });
-        const desktop = window.SlowbooksDesktop;
+        const desktop = window.PraxeumBooksDesktop;
         if (!(desktop && await desktop.saveFile(blob, filename))) {
             const a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
@@ -680,7 +680,7 @@ const IIFPage = {
             // "attachment" answer to a page's own fetch() for a download and
             // never hands it back ("Failed to fetch"). This page saves the
             // file itself either way.
-            const res = await fetch(url, { headers: { 'X-Slowbooks-Desktop': '1' } });
+            const res = await fetch(url, { headers: { 'X-PraxeumBooks-Desktop': '1' } });
             if (!res.ok) throw new Error(await API.responseError(res, 'Export failed'));
 
             // Get filename from Content-Disposition header if available
@@ -692,9 +692,9 @@ const IIFPage = {
             }
 
             const blob = await res.blob();
-            // The desktop app saves it to Documents/SlowBooks Pro/Reports and
+            // The desktop app saves it to Documents/PraxeumBooks/Reports and
             // says where, as Save CSV does; a browser downloads it.
-            const desktop = window.SlowbooksDesktop;
+            const desktop = window.PraxeumBooksDesktop;
             if (!(desktop && await desktop.saveFile(blob, filename))) {
                 const a = document.createElement('a');
                 a.href = URL.createObjectURL(blob);

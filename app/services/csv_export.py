@@ -82,7 +82,7 @@ def _csv_safe(value: str) -> str:
     with an apostrophe forces plain text without changing the displayed value.
     A customer named `=HYPERLINK(...)` otherwise executes on open.
     A plain signed number ("-1234.56") is left alone so a loss still sums
-    (SlowBooks-Pro-Testing#101); "-1+1" or "-SUM(A1)" is still prefixed. An
+    (PraxeumBooks-Pro-Testing#101); "-1+1" or "-SUM(A1)" is still prefixed. An
     _Identifier cell (a phone number, a reference) is always kept as text so
     "+15551234567" does not open as 1.5551e10 (reviewer, #410)."""
     if isinstance(value, _Verbatim):

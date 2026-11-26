@@ -253,7 +253,7 @@ class YTDResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Opening YTD balances (#433) — what was paid before the first SlowBooks run
+# Opening YTD balances (#433) — what was paid before the first PraxeumBooks run
 # ---------------------------------------------------------------------------
 class OpeningStateInput(StrictModel):
     """One state's figures for one quarter. SUTA is a state's own: its
@@ -298,7 +298,7 @@ class OpeningQuarterInput(StrictModel):
 
 class PayrollOpeningInput(StrictModel):
     """An employee's opening balance for a year: the old system's figures
-    quarter by quarter through `as_of`, the day before the first SlowBooks
+    quarter by quarter through `as_of`, the day before the first PraxeumBooks
     pay run. Benefit amounts are for the year. Once a run in the year is
     processed for the employee a change needs `reason` (it is a
     correction, and the audit trail keeps it)."""

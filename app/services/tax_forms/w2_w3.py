@@ -124,7 +124,7 @@ def _employee_box_totals(
     (payroll_service.stub_taxable_wages): box 1 drops the pre-tax amounts
     that reduce income tax, boxes 3 and 5 only those that reduce FICA
     (Section 125, HSA; never a 401(k)), box 16 those that reduce state
-    income tax. `legacy` figures it as SlowBooks did before 2.29.0 (box 1
+    income tax. `legacy` figures it as PraxeumBooks did before 2.29.0 (box 1
     and 16 gross less every pre-tax amount, boxes 3 and 5 gross, the 2026
     Social Security base): Form history's Check uses it (document_check)."""
     gross = Decimal("0")

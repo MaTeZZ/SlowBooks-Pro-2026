@@ -71,7 +71,7 @@ class _App:
 
 def test_the_window_menu_has_minimize_on_command_m():
     bar, app = _Menu(), _App()
-    bar.addItem_(_Item("SlowBooks Pro"))
+    bar.addItem_(_Item("PraxeumBooks"))
     dl._add_mac_window_menu(_AppKit, bar, app)
     window = bar.items[-1]
     assert window.title() == "Window"
@@ -85,7 +85,7 @@ def test_the_window_menu_has_minimize_on_command_m():
     assert app.windows_menu is window.submenu
     # a bar built again with its Window menu gets no second one
     dl._add_mac_window_menu(_AppKit, bar, app)
-    assert [i.title() for i in bar.items] == ["SlowBooks Pro", "Window"]
+    assert [i.title() for i in bar.items] == ["PraxeumBooks", "Window"]
 
 
 def test_off_a_mac_nothing_is_installed(monkeypatch):

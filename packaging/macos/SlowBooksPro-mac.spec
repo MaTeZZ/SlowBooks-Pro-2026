@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec for the native macOS build (.app bundle).
 #
-# STARTING POINT — adapted from packaging/windows/SlowBooksPro.spec and
+# STARTING POINT — adapted from packaging/windows/PraxeumBooks.spec and
 # not yet validated on real Apple hardware. Expected iteration areas:
 #   * WeasyPrint natives: on macOS these come from Homebrew (pango,
 #     fontconfig, gobject-introspection). PyInstaller's hooks usually pick
@@ -229,7 +229,7 @@ exe = EXE(
     pyz,
     a.scripts,
     exclude_binaries=True,
-    name="SlowBooksPro",
+    name="PraxeumBooks",
     console=False,
     icon=os.path.join(SPECPATH, "slowbookspro-sbp.icns"),
 )
@@ -238,7 +238,7 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    name="SlowBooksPro",
+    name="PraxeumBooks",
 )
 
 def _bundle_version() -> str:
@@ -247,7 +247,7 @@ def _bundle_version() -> str:
 
 app = BUNDLE(
     coll,
-    name="SlowBooks Pro.app",
+    name="PraxeumBooks.app",
     icon=os.path.join(SPECPATH, "slowbookspro-sbp.icns"),
     bundle_identifier="com.vonholtencodes.slowbookspro",
     info_plist={
@@ -266,7 +266,7 @@ app = BUNDLE(
         "NSHighResolutionCapable": True,
         # The app runs a local web server for its own UI
         "NSLocalNetworkUsageDescription": (
-            "SlowBooks Pro runs a loopback server for its desktop interface."
+            "PraxeumBooks runs a loopback server for its desktop interface."
         ),
         # TCC usage strings. macOS shows these in the consent prompt the
         # first time the app writes to a protected folder; without them
@@ -275,11 +275,11 @@ app = BUNDLE(
         # Downloads. Keep them in step with desktop_launcher._reports_dir
         # and save_backup_file.
         "NSDocumentsFolderUsageDescription": (
-            "SlowBooks Pro saves the reports you export to "
-            "Documents/SlowBooks Pro/Reports."
+            "PraxeumBooks saves the reports you export to "
+            "Documents/PraxeumBooks/Reports."
         ),
         "NSDownloadsFolderUsageDescription": (
-            "SlowBooks Pro saves company backups to your Downloads folder."
+            "PraxeumBooks saves company backups to your Downloads folder."
         ),
     },
 )

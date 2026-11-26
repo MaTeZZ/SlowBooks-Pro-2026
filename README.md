@@ -1,4 +1,4 @@
-# SlowBooks Pro 2026
+# PraxeumBooks
 
 **A personal bookkeeping application raised from the ashes of QuickBooks 2003 Pro.**
 
@@ -10,13 +10,13 @@ Server Edition is built into the same signed installer — no Docker
 required** (Docker remains an optional path for Linux servers).
 
 **Get started:**
-[Windows installer](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-Setup-x64.exe) ·
-[macOS DMG](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-macos-arm64.dmg) ·
+[Windows installer](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-Setup-x64.exe) ·
+[macOS DMG](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-macos-arm64.dmg) ·
 [Docker / Linux](#quick-start) ·
 [slowbookspro.com](https://www.slowbookspro.com) ·
-[🐢 Support SlowBooks Pro](https://ko-fi.com/Y7G628VSJ3)
+[🐢 Support PraxeumBooks](https://ko-fi.com/Y7G628VSJ3)
 
-![SlowBooks Pro 2026 Edition and Server Edition](screenshots/hero-abouts.png)
+![PraxeumBooks Edition and Server Edition](screenshots/hero-abouts.png)
 
 *One free product, two shapes: your desktop — or the whole office from one PC.*
 
@@ -45,7 +45,7 @@ source code or binaries were available, decompiled, or used.
 
 ## Accessibility
 
-SlowBooks Pro strives to conform to WCAG 2.1 AA: every form field has a
+PraxeumBooks strives to conform to WCAG 2.1 AA: every form field has a
 name a screen reader can say, AA contrast in both themes on every page and
 dialog, real dialogs, announced notifications, and every generated PDF
 tagged (PDF/UA-1) so tax forms read to a screen reader.
@@ -183,13 +183,13 @@ Full catalog in **[docs/features.md](docs/features.md)**. Highlights:
 
 ### Windows — signed installer
 
-Download **[SlowBooksPro-Setup-x64.exe](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-Setup-x64.exe)**
+Download **[PraxeumBooks-Setup-x64.exe](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-Setup-x64.exe)**
 and double-click. Fully self-contained (64-bit Windows 10/11); a portable
 .zip is on the [releases page](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest)
 — it needs the Microsoft Edge WebView2 runtime, 101 or later, which Windows 11
 has and the installer sets up or updates; without it, or with an older one,
 the app says so and offers to open in your browser instead.
-Each company is one SQLite file under `%LOCALAPPDATA%\SlowBooksPro` —
+Each company is one SQLite file under `%LOCALAPPDATA%\PraxeumBooks` —
 upgrades and even uninstalls never touch your books.
 
 **Serve the office (Server Edition):** on the host PC, run the bundled
@@ -199,8 +199,8 @@ startup task, and machine-wide data location handled. Details in
 
 ### macOS — signed Apple Silicon app
 
-Download **[SlowBooksPro-macos-arm64.dmg](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-macos-arm64.dmg)**,
-drag **SlowBooks Pro** to Applications, launch. Signed and notarized with
+Download **[PraxeumBooks-macos-arm64.dmg](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-macos-arm64.dmg)**,
+drag **PraxeumBooks** to Applications, launch. Signed and notarized with
 the project's Apple Developer ID on every release; macOS 15+, Apple
 Silicon. Intel Macs: Docker.
 
@@ -241,7 +241,7 @@ Production checklist: **[docs/release-checklist.md](docs/release-checklist.md)**
 | [docs/operations.md](docs/operations.md) | Backups, restore, key rotation, monitoring |
 | [docs/payroll-hr-module.md](docs/payroll-hr-module.md) | Payroll / HR module reference |
 | [docs/release-checklist.md](docs/release-checklist.md) | Production deployment checklist |
-| [docs/tls-proxy-setup.md](docs/tls-proxy-setup.md) | Real certs in front of SlowBooks (Caddy, nginx, Traefik) |
+| [docs/tls-proxy-setup.md](docs/tls-proxy-setup.md) | Real certs in front of PraxeumBooks (Caddy, nginx, Traefik) |
 | [docs/cloud-hosting.md](docs/cloud-hosting.md) | Your own books on a cloud server: VPS, Docker, Caddy, backups off the box, what it does and does not give you |
 | [docs/working-with-your-accountant.md](docs/working-with-your-accountant.md) | The Accountant role, adjusting entries, the package, the IIF round trip and the Accountant's Copy |
 | [docs/security-hardening.md](docs/security-hardening.md) | Security pass — what changed, why, how it's tested |

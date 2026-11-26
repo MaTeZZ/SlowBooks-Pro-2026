@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ISS = ROOT / "packaging" / "windows" / "SlowBooksPro.iss"
+ISS = ROOT / "packaging" / "windows" / "PraxeumBooks.iss"
 WINDOWS_YML = ROOT / ".github" / "workflows" / "windows.yml"
 
 # The AppId every release so far was installed under: a changed one would
@@ -125,7 +125,7 @@ def test_the_app_id_is_the_one_every_release_was_installed_under():
 
 
 def test_the_install_folder_follows_the_mode():
-    assert _directives().get("DefaultDirName") == r"{autopf}\SlowBooks Pro 2026"
+    assert _directives().get("DefaultDirName") == r"{autopf}\PraxeumBooks"
 
 
 def test_no_path_is_fixed_to_one_mode():
@@ -162,7 +162,7 @@ def test_the_server_task_is_started_again_only_by_an_all_users_install():
     check = task[0]["Check"]
     assert "IsAdminInstallMode" in check and "ServerTaskExists" in check, check
     # and the desktop window still is not offered on a Server Edition host
-    launch = [e for e in entries if e.get("Filename") == r"{app}\SlowBooksPro.exe"]
+    launch = [e for e in entries if e.get("Filename") == r"{app}\PraxeumBooks.exe"]
     assert len(launch) == 1 and launch[0]["Check"] == "not ServerTaskExists", launch
 
 
@@ -213,12 +213,12 @@ def test_the_install_mode_page_reads_plainly():
 def test_ci_still_builds_and_signs_the_installer_the_same_way():
     yml = WINDOWS_YML.read_text(encoding="utf-8")
     assert (
-        r'& $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\SlowBooksPro.iss'
+        r'& $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\PraxeumBooks.iss'
         in yml
     )
-    assert "Sign installer SlowBooksPro-Setup-x64.exe (Trusted Signing)" in yml
+    assert "Sign installer PraxeumBooks-Setup-x64.exe (Trusted Signing)" in yml
     assert "trusted-signing-account-name: easyamp-signing" in yml
-    assert _directives().get("OutputBaseFilename") == "SlowBooksPro-Setup-x64"
+    assert _directives().get("OutputBaseFilename") == "PraxeumBooks-Setup-x64"
 
 
 def test_no_line_begins_with_a_hash_character_constant():
@@ -228,7 +228,7 @@ def test_no_line_begins_with_a_hash_character_constant():
     import re
     from pathlib import Path
 
-    iss = Path(__file__).resolve().parents[1] / "packaging/windows/SlowBooksPro.iss"
+    iss = Path(__file__).resolve().parents[1] / "packaging/windows/PraxeumBooks.iss"
     known = (
         "#define",
         "#if",

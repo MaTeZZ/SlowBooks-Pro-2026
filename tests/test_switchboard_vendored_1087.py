@@ -1,4 +1,4 @@
-"""The vendored line client is SlowBooks Switchboard's own (#1087).
+"""The vendored line client is PraxeumBooks Switchboard's own (#1087).
 
 app/switchboard holds copies of the sbplive modules the line needs, each
 the source with a two-line header, its private blocks left out and its

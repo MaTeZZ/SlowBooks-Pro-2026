@@ -28,7 +28,7 @@ OPENED = (
 )
 
 ELSEWHERE = (
-    "A new administrator password can be set only in the SlowBooks Pro window, "
+    "A new administrator password can be set only in the PraxeumBooks window, "
     "on the computer that holds the company file. Open the company in the app "
     "there and choose Forgot your password?"
 )

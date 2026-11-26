@@ -133,11 +133,11 @@ const BankingPage = {
             <a href="https://docs.mercury.com/reference/createwebhook" target="_blank" rel="noopener">Mercury webhook registration</a>
             returns a signing secret; save it here. Registering requires Mercury permission to manage webhooks.` },
         ] : [
-            { text: `See payments arriving in your Mercury account in SlowBooks.
+            { text: `See payments arriving in your Mercury account in PraxeumBooks.
             Create a <strong>Read Only</strong> token in
             <a href="https://app.mercury.com/settings/tokens" target="_blank" rel="noopener">Mercury’s API token settings</a>,
             then connect here. Your token is stored encrypted on this server.` },
-            { text: 'SlowBooks Pro is not affiliated with, endorsed by, or sponsored by Mercury; Mercury is a trademark of Mercury Technologies, Inc.' },
+            { text: 'PraxeumBooks is not affiliated with, endorsed by, or sponsored by Mercury; Mercury is a trademark of Mercury Technologies, Inc.' },
         ])}</div>${body}</div>`;
     },
 
@@ -179,7 +179,7 @@ const BankingPage = {
         const registration = JSON.stringify({ url, eventTypes: webhook.event_types }, null, 2);
         // its two teaching lines are in the card's note (#977)
         return `<details style="margin-top:16px;"><summary>Balance webhooks</summary>
-            ${location.protocol !== 'https:' ? '<p>Open SlowBooks at your public HTTPS address before copying this registration. Mercury cannot deliver to a LAN address.</p>' : ''}
+            ${location.protocol !== 'https:' ? '<p>Open PraxeumBooks at your public HTTPS address before copying this registration. Mercury cannot deliver to a LAN address.</p>' : ''}
             <div class="form-group"><label for="mercury-webhook-url">Webhook URL</label>
                 <input id="mercury-webhook-url" readonly value="${escapeHtml(url)}" aria-describedby="mercury-webhook-url-help"></div>
             <div class="form-group"><label for="mercury-webhook-registration">Mercury registration JSON</label>
@@ -499,7 +499,7 @@ const BankingPage = {
                     Connect your bank at any SimpleFIN provider — the reference one is
                     <a href="https://bridge.simplefin.org" target="_blank" rel="noopener">bridge.simplefin.org</a> —
                     then paste the <strong>setup token</strong> it gives you below.
-                    Your credential stays on this machine; SlowBooks has no middleman server.`, 'Bank Feeds (SimpleFIN)')}`;
+                    Your credential stays on this machine; PraxeumBooks has no middleman server.`, 'Bank Feeds (SimpleFIN)')}`;
             body = `
                 <p class="form-hint hidden" data-admin-note>An administrator connects the bank feed.</p>
                 <form onsubmit="BankingPage.connectSimpleFIN(event)" data-admin>
@@ -539,7 +539,7 @@ const BankingPage = {
                 </tr>`).join('');
             body = `
                 <p style="font-size:12px; margin-bottom:8px;">
-                    Connected. Choose which SlowBooks bank account each feed lands in, then sync —
+                    Connected. Choose which PraxeumBooks bank account each feed lands in, then sync —
                     duplicates are skipped, bank rules suggest categories, and matches to postings you
                     already made are found. Everything else waits in the account's <em>To review</em> list.
                     ${feed.last_sync ? `Last sync: ${escapeHtml(feed.last_sync.replace('T', ' '))}` : 'Not synced yet.'}
@@ -654,7 +654,7 @@ const BankingPage = {
         } catch (err) { toast(err.message, 'error'); }
     },
 
-    // Move this mapping to… (#905): a mapped row's SlowBooks account and its
+    // Move this mapping to… (#905): a mapped row's PraxeumBooks account and its
     // Reverse signs choice go to another SimpleFIN account in one step, the
     // old one unmapped (a reissued card under a new account id).
     showSimpleFINMove(btn) {
@@ -672,7 +672,7 @@ const BankingPage = {
         openModal('Move this mapping', `
             <form onsubmit="BankingPage.moveSimpleFIN(event)" data-sfid="${escapeHtml(sfid)}">
                 <p>${escapeHtml(rowName)} stops importing. The SimpleFIN account you choose imports into the same
-                    SlowBooks account from now on, with the same Reverse signs choice. Its first sync brings in
+                    PraxeumBooks account from now on, with the same Reverse signs choice. Its first sync brings in
                     about the last three months; anything already imported is skipped.</p>
                 <div class="form-group"><label for="simplefin-move-to">Move to</label>
                     <select id="simplefin-move-to" name="to_id" required>

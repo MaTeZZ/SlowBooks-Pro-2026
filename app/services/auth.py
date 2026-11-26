@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro 2026 — Authentication
+# PraxeumBooks — Authentication
 #
 # Passwords hashed with argon2id, sessions via Starlette SessionMiddleware
 # (signed cookie). Two shapes, one code path:
@@ -394,7 +394,7 @@ def require_auth(request: Request) -> None:
 
 
 # ---------------------------------------------------------------------------
-# "Ask for the password each time SlowBooks Pro starts" (explore 2.17.3,
+# "Ask for the password each time PraxeumBooks starts" (explore 2.17.3,
 # macbase1 S-j). The session cookie outlives the app — the desktop window
 # keeps a persistent profile so that print windows and downloads share the
 # sign-in — so quitting and relaunching reopened the company signed in. A

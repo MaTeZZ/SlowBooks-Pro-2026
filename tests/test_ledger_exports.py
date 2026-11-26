@@ -140,7 +140,7 @@ def test_profit_loss_and_balance_sheet_save_as_spreadsheets(client, books):
 
 def test_the_desktop_shell_gets_the_file_inline(client, books):
     r = client.get(
-        f"/api/reports/trial-balance/csv?{PERIOD}", headers={"X-Slowbooks-Desktop": "1"}
+        f"/api/reports/trial-balance/csv?{PERIOD}", headers={"X-PraxeumBooks-Desktop": "1"}
     )
     assert r.headers["content-disposition"].startswith("inline")
     r = client.get(f"/api/reports/trial-balance/csv?{PERIOD}")

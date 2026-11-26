@@ -41,7 +41,7 @@ Status: **SHIPPED** in v2.9.0 (2026-09-06, `feat/nonprofit`). User guide:
 
 ## Why
 
-A small nonprofit with one bookkeeper can run SlowBooks today: classes on
+A small nonprofit with one bookkeeper can run PraxeumBooks today: classes on
 every posted line already do fund tracking, jobs are grants with the serial
 numbers filed off (budget, actual, committed, variance, drill-down to the
 line), a sales receipt is a donation, a recurring invoice is a pledge, the

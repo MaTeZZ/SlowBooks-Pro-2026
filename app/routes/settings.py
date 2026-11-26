@@ -101,7 +101,7 @@ ENUM_SETTINGS = {
     "check_memo": _check_memo.CHOICES,
     "check_blank_stock": frozenset({"true", "false"}),
     "check_micr_amount": frozenset({"true", "false"}),
-    # The deposit slip (#798): plain paper prints SlowBooks' own slip;
+    # The deposit slip (#798): plain paper prints PraxeumBooks' own slip;
     # preprinted lays the figures onto the bank's slip by
     # deposit_slip_layout.
     "deposit_slip_stock": frozenset({"plain", "preprinted"}),
@@ -128,7 +128,7 @@ COMPANY_TYPE_WORDS = {
     "construction": "construction",
 }
 COMPANY_TYPE_RESTART_NOTE = (
-    "The company is now a {kind} company. An open SlowBooks Pro window keeps "
+    "The company is now a {kind} company. An open PraxeumBooks window keeps "
     "its old words and pages until it is started again; restart it to see "
     "the {kind} ones."
 )
@@ -610,8 +610,8 @@ def test_email(request: Request, db: Session = Depends(get_db)):
         sent = send_email(
             db=db,
             to_email=settings.get("smtp_from_email") or settings.get("smtp_user", ""),
-            subject="SlowBooks Pro 2026 — Test Email",
-            html_body="<p>This is a test email from SlowBooks Pro 2026. SMTP is configured correctly.</p>",
+            subject="PraxeumBooks — Test Email",
+            html_body="<p>This is a test email from PraxeumBooks. SMTP is configured correctly.</p>",
             entity_type="settings_test",
         )
         if not sent:

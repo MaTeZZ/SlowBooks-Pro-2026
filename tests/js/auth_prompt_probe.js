@@ -52,7 +52,7 @@ vm.runInContext(fs.readFileSync('app/static/js/hint.js', 'utf8'), ctx);  // hint
 vm.runInContext(fs.readFileSync('app/static/js/auth.js', 'utf8'), ctx);
 
 (async () => {
-  const auth = ctx.window.SlowbooksAuth;
+  const auth = ctx.window.PraxeumBooksAuth;
   // Two callers at once (the boot check and a page's first request) share
   // one status check and one overlay.
   const [a, b] = await Promise.all([auth.promptAuth(), auth.promptAuth()]);

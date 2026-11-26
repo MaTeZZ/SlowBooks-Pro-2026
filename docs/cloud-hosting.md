@@ -1,22 +1,22 @@
-# Hosting SlowBooks on a cloud server
+# Hosting PraxeumBooks on a cloud server
 
 One small Linux VPS, Docker, a reverse proxy with a real certificate, and
 backups that leave the machine. This is the whole recipe. It takes about an
-hour, and nothing in it is specific to SlowBooks except the last section.
+hour, and nothing in it is specific to PraxeumBooks except the last section.
 
 Read the two-sentence licence note first, then the list of what the desktop
 build is not for.
 
 ## Before you start
 
-**Whose books.** LICENSE section 2 lets you run SlowBooks on a server for
+**Whose books.** LICENSE section 2 lets you run PraxeumBooks on a server for
 yourself, your business, or your own clients' books. Section 3(b) does not let
 you offer it to other people as a hosted service — giving people outside your
 organization access to the interface or the API as the thing they pay for.
 A cloud box for your own company is the first case. Hosting it for strangers
 is the second, and this guide is not for that.
 
-**Not the desktop build.** `SlowBooksPro.exe --serve-lan` and the macOS app
+**Not the desktop build.** `PraxeumBooks.exe --serve-lan` and the macOS app
 serve plain HTTP on a trusted office network. They have no TLS and the docs
 say not to port-forward them; a VPN or an access-controlled tunnel to the
 office host is the way to reach one from outside
@@ -34,7 +34,7 @@ one door, one key, and a copy somewhere else.
 
 Any provider with a plain Linux virtual machine works: DigitalOcean, Hetzner,
 Linode, Vultr, a small EC2 or Lightsail instance, a Compute Engine e2-small.
-SlowBooks is not demanding.
+PraxeumBooks is not demanding.
 
 | | |
 |---|---|
@@ -288,7 +288,7 @@ sudo apt update && sudo apt upgrade -y     # monthly, for the host itself
 
 ## What it does not give you
 
-- **Two-factor sign-in.** SlowBooks does not have it. The password and the
+- **Two-factor sign-in.** PraxeumBooks does not have it. The password and the
   key-only SSH are the perimeter. If you want a second factor, put the site
   behind a VPN (Tailscale is the easiest) or an identity-aware proxy such as
   Cloudflare Access, and open 443 only to that.

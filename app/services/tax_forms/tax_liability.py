@@ -71,7 +71,7 @@ def compute_tax_liability(db, year: int, quarter: int) -> dict:
     # Opening balances (#433): the old system's share of this quarter. The
     # 941 for the quarter reports it (line 12), so the schedule carries it
     # too, and names it: it was deposited through the old system, or the
-    # opening balance sheet carries it, so it is not due through SlowBooks.
+    # opening balance sheet carries it, so it is not due through PraxeumBooks.
     from app.services.payroll_opening import amount, openings_for_year, state_total
 
     q = {quarter}
@@ -142,7 +142,7 @@ def compute_tax_liability(db, year: int, quarter: int) -> dict:
         "quarter_end": end.isoformat(),
         "num_stubs": len(stubs),
         "liabilities": liabilities,
-        # what is left to deposit through SlowBooks
+        # what is left to deposit through PraxeumBooks
         "total_due": float(total_due),
         # the old payroll's share of the quarter (#433), and both together
         "total_prior_system": float(total_prior),

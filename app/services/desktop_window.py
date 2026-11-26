@@ -30,7 +30,7 @@ import os
 SECRET_ENV = "SLOWBOOKS_WINDOW_SECRET"
 RECOVERY_OPENED_ENV = "SLOWBOOKS_OPENED_WITH_RECOVERY_KEY"
 # The header the launcher sends it in.
-SECRET_HEADER = "X-SlowBooks-Window"
+SECRET_HEADER = "X-PraxeumBooks-Window"
 
 
 def secret() -> str:

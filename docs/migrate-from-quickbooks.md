@@ -1,11 +1,11 @@
 # Migrating from QuickBooks
 
-![A hare with a Q-shaped ear: the mark SlowBooks Pro puts on its From QuickBooks pages](img/hare-mark.png)
+![A hare with a Q-shaped ear: the mark PraxeumBooks puts on its From QuickBooks pages](img/hare-mark.png)
 
-SlowBooks imports QuickBooks data two ways, depending on which
+PraxeumBooks imports QuickBooks data two ways, depending on which
 QuickBooks you're leaving:
 
-| You're on | Use | Where in SlowBooks |
+| You're on | Use | Where in PraxeumBooks |
 |---|---|---|
 | **QuickBooks Online** | Its own Export data zip (no Intuit app) | sidebar → **Migrate Data** → QuickBooks Online export |
 | **QuickBooks Desktop** (2003 through 2024 / Enterprise 24.0, the current release) | IIF file import | sidebar → **Interoperability** |
@@ -13,7 +13,7 @@ QuickBooks you're leaving:
 The Desktop path imports accounts, customers, vendors, items, invoices,
 payments, and **sales receipts**. Sales receipts come across as what
 they are underneath: a paid invoice plus its payment, flagged so they
-show up on SlowBooks' own Sales Receipts page. The Online path brings
+show up on PraxeumBooks' own Sales Receipts page. The Online path brings
 the chart, every transaction as a journal entry, and the customer and
 vendor lists; documents start fresh from the cut-over date.
 
@@ -39,7 +39,7 @@ QuickBooks Online's own export is enough, and needs no Intuit app at all.
    told some files were too big to export; export shorter ranges then.
 2. QuickBooks downloads a zip named for the company and the date. Keep it
    as it is.
-3. In SlowBooks: sidebar → **Migrate Data** → source **QuickBooks Online
+3. In PraxeumBooks: sidebar → **Migrate Data** → source **QuickBooks Online
    export** → upload the zip (or the workbooks inside it, or those saved as
    CSV) → **Dry run**, read the result, then **Import**.
 
@@ -62,7 +62,7 @@ What comes across:
   write the account's own number in front of the whole path ("1010
   Operating:Operating Checking"): the number comes across as the account's
   number and the rest as its name. A number the books already use on
-  another account, or one SlowBooks keeps for a control account (2000
+  another account, or one PraxeumBooks keeps for a control account (2000
   Accounts Payable, 2200 Sales Tax Payable …), is left off and the dry run
   names it; number those accounts in Chart of Accounts afterwards if you
   like. An account with no balance that QuickBooks marked "(deleted)" is
@@ -130,7 +130,7 @@ say); each **Bill Payment (Check)** or **Bill Payment (Credit Card)** not
 yet applied as a bill payment applied to no bill. They post nothing of their
 own (the history already put their balance on 2000), so A/P Aging equals
 2000, every vendor's balance is their aging row, and Pay Bills offers the
-bills. A bill the report gives no number gets the number SlowBooks Pro
+bills. A bill the report gives no number gets the number PraxeumBooks
 would give it, from the vendor and the date. The report's aging headings,
 its "Total for" rows and its TOTAL row are not carried. The totals are
 formulas in the download; the import works TOTAL out from the sheet's own
@@ -188,7 +188,7 @@ result names any account it created that carries a balance in the file, so
 you can enter the real ones by hand.
 
 An IIF that carries transaction blocks imports those too (a file another
-program wrote, or SlowBooks' own export brought back): invoices, payments,
+program wrote, or PraxeumBooks' own export brought back): invoices, payments,
 sales receipts, estimates, bills and deposits as documents, and since 2.24.0
 checks, card charges, transfers, bill payments and general journal entries
 as the journal-only entries they are here (a BILLPMT lands on the bank
@@ -415,7 +415,7 @@ and named in the result. CSV or Excel.
 
 Each employee's year-to-date payroll comes across as an **opening balance**
 (#433): what the old payroll paid this year, quarter by quarter, through the
-day before the first SlowBooks pay run. Enter it the way QuickBooks takes a
+day before the first PraxeumBooks pay run. Enter it the way QuickBooks takes a
 YTD adjustment: for each quarter, gross, federal withholding, the Social
 Security, Medicare and FUTA wages and tax, deductions and net, and for each
 state the wages, withholding, SUTA wages and SUTA tax. The 941s and state
@@ -428,7 +428,7 @@ employee per quarter). No journal entry is made; the opening balance sheet
 carries what was still owed. Once a pay run in the year is processed, a
 change is a correction with a reason.
 
-SlowBooks does not read the Payroll Summary report itself yet: every
+PraxeumBooks does not read the Payroll Summary report itself yet: every
 importer here was built around a real export, and that one is waiting for
 one. If you can share a Payroll Summary export (change the names), open an
 issue with it.
@@ -568,7 +568,7 @@ then moves that money from Undeposited Funds to the bank.
 
 QuickBooks writes each sales receipt as a `CASH SALE` transaction
 block: the header line carries the deposit account (bank or Undeposited
-Funds), the split lines carry income and sales-tax credits. SlowBooks
+Funds), the split lines carry income and sales-tax credits. PraxeumBooks
 imports each one as:
 
 - an **invoice** flagged as a sales receipt, status **Paid**, with the
@@ -588,7 +588,7 @@ Details worth knowing:
   Those import against an auto-created **"Walk-In Customer"** (the
   import report notes each one).
 - **Unnumbered receipts** — receipts without a `DOCNUM` get the next
-  SlowBooks invoice number. Numbered receipts keep their numbers.
+  PraxeumBooks invoice number. Numbered receipts keep their numbers.
 - **Duplicates** — re-importing the same file skips receipts whose
   document number already exists (or, for unnumbered ones, an existing
   receipt with the same customer + date + total).
@@ -683,7 +683,7 @@ QuickBooks had no class on either.
 ## Leaving QuickBooks Contractor Edition
 
 If your file is a QuickBooks Desktop **Contractor Edition** company, set
-SlowBooks to the matching mode after you import: **Settings → Company → Company
+PraxeumBooks to the matching mode after you import: **Settings → Company → Company
 Information → Company Type → Construction**. It changes no data and can be switched back at any time. What
 it does:
 
@@ -702,9 +702,9 @@ it does:
   Subcontractor a trade-license and certificate-of-insurance record. Mark
   your subs after the import; QuickBooks does not export the COI.
 
-The seed chart SlowBooks starts a brand-new company with is already the
+The seed chart PraxeumBooks starts a brand-new company with is already the
 Contractor template (Materials, Labor and Subcontractor Costs on the COGS
 side), so a fresh contractor file and an imported one converge on the same
-accounts. QuickBooks' **Customer:Job** list imports as SlowBooks jobs under
+accounts. QuickBooks' **Customer:Job** list imports as PraxeumBooks jobs under
 their customers (or as sub-customers, when you tick that on the Validate
 report); the name prints as "Customer: Job" here.

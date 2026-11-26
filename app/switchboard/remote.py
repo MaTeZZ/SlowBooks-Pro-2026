@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/remote.py
+# Vendored from PraxeumBooks Switchboard: sbplive/remote.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The remote door: the same core (protocol.Session over the same tool
@@ -13,7 +13,7 @@
 # its source):
 #
 # - One path, /mcp. Every other path is 404: no pages, no listing, nothing of
-#   SlowBooks Pro's own; the books are reached only through the tools.
+#   PraxeumBooks's own; the books are reached only through the tools.
 # - POST: one JSON-RPC message, answered with one application/json body.
 #   Never an SSE stream: neither revision requires one for a request, and this
 #   server sends no notifications or requests of its own.
@@ -73,7 +73,7 @@ from app.switchboard.protocol import (
 log = logging.getLogger("sbplive")
 
 DEFAULT_HOST = "127.0.0.1"
-# Not 3000, 3001 (SlowBooks Pro itself), 8000, 8080, 8123 or 8765.
+# Not 3000, 3001 (PraxeumBooks itself), 8000, 8080, 8123 or 8765.
 DEFAULT_PORT = 8743
 ENDPOINT = "/mcp"
 

@@ -330,7 +330,7 @@ def clean_payload(db: Session, data: dict) -> tuple[dict, list[str]]:
     if not isinstance(year, int):
         errors.append("year is required.")
     if not isinstance(as_of, date):
-        errors.append("as_of (the day before the first SlowBooks pay run) is required.")
+        errors.append("as_of (the day before the first PraxeumBooks pay run) is required.")
         as_of = None
     elif isinstance(year, int) and as_of.year != year:
         errors.append(f"as_of {as_of.isoformat()} is not in {year}.")
@@ -376,7 +376,7 @@ def clean_payload(db: Session, data: dict) -> tuple[dict, list[str]]:
 
     # The old system's taxable wages are capped wages: more than the base
     # is a typing slip, and would leave the paychecks and the forms apart.
-    # The Social Security base is the opening's own year's; a year SlowBooks
+    # The Social Security base is the opening's own year's; a year PraxeumBooks
     # has no base for is checked against the nearest one, and says so
     # (clean["warnings"]) rather than refusing the switch.
     tax_year = year if isinstance(year, int) else None
@@ -454,7 +454,7 @@ def plain(clean: dict) -> dict:
 
 def as_of_refusal(clean_as_of: date, first: date | None, year: int) -> str | None:
     """Why as_of cannot stand: an opening balance is what was paid before
-    SlowBooks, so it ends before the first processed pay run. A correction
+    PraxeumBooks, so it ends before the first processed pay run. A correction
     that moved it to or past that run would drop the opening out of the
     YTD that run (and every later one) was figured from."""
     if first is None or clean_as_of < first:
@@ -462,7 +462,7 @@ def as_of_refusal(clean_as_of: date, first: date | None, year: int) -> str | Non
     return (
         f"as_of {clean_as_of.isoformat()} must be before the first processed "
         f"pay run of {year} ({first.isoformat()}): an opening balance is what "
-        "was paid before SlowBooks."
+        "was paid before PraxeumBooks."
     )
 
 

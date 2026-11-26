@@ -185,7 +185,7 @@ def test_the_desktop_shell_gets_the_file_inline(client, seed_accounts):
     r = _csv(
         client,
         f"/api/reports/ar-aging/csv?as_of_date={AS_OF}",
-        **{"X-Slowbooks-Desktop": "1"},
+        **{"X-PraxeumBooks-Desktop": "1"},
     )
     assert r.headers["content-disposition"].startswith("inline; filename=")
 

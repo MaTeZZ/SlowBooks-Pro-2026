@@ -8,7 +8,7 @@
 # Check memo field shows it and stays editable before the check prints; a
 # memo typed on the payment is never replaced.
 #
-# A bill has no reference when its number was left blank and SlowBooks
+# A bill has no reference when its number was left blank and PraxeumBooks
 # numbered it (date + the vendor's initials, "20260902-GK"): that number is
 # ours, not the vendor's, and means nothing on the vendor's side of the
 # check. Under the reference choice such a bill falls back to its memo, and
@@ -52,7 +52,7 @@ def choice(db) -> str:
 
 def bill_reference(bill, vendor_name) -> str | None:
     """The vendor's invoice number the bill was entered under, or None when
-    it has none: blank, or the number SlowBooks gave a bill left blank."""
+    it has none: blank, or the number PraxeumBooks gave a bill left blank."""
     number = (bill.bill_number or "").strip()
     if not number:
         return None

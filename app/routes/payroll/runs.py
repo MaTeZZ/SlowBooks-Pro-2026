@@ -305,7 +305,7 @@ def create_pay_run(data: PayRunCreate, db: Session = Depends(get_db)):
             ),
         )
 
-    # every table is the pay date's year's (#818): a year SlowBooks keeps
+    # every table is the pay date's year's (#818): a year PraxeumBooks keeps
     # none for is refused before anything is written
     if not has_tables(data.pay_date.year):
         raise HTTPException(

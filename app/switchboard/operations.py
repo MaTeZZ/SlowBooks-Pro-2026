@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/operations.py
+# Vendored from PraxeumBooks Switchboard: sbplive/operations.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The general tools: every operation in the app's own /openapi.json is
@@ -18,7 +18,7 @@
 # the person hears. It refuses only what it cannot send (an unknown
 # operation, a missing path value, a stray parameter, a key that is not a
 # key, a file upload), what is not data (a PDF, a CSV or IIF file, a print
-# page), and the two things client.refusal() keeps to SlowBooks Pro.
+# page), and the two things client.refusal() keeps to PraxeumBooks.
 # ============================================================================
 
 import difflib
@@ -54,7 +54,7 @@ KEYED = {
 }
 _KEY_HEADER = "idempotency-key"
 # Headers the client sets itself; a parameter never overrides them.
-# X-SlowBooks-Company names the books, which only the client sets.
+# X-PraxeumBooks-Company names the books, which only the client sets.
 _OWN_HEADERS = {
     "authorization",
     "cookie",
@@ -205,7 +205,7 @@ def lookup(client: ApiClient, method, path) -> tuple:
     close = difflib.get_close_matches(path, list(paths), n=3, cutoff=0.6)
     hint = f" Closest: {', '.join(close)}." if close else ""
     raise ValueError(
-        f"SlowBooks Pro has no {m.upper()} {path}.{hint} "
+        f"PraxeumBooks has no {m.upper()} {path}.{hint} "
         "Use find_operations to look it up."
     )
 
@@ -383,7 +383,7 @@ def describe_operation(client: ApiClient, method: str, path: str) -> dict:
         if "application/json" not in content and content:
             out["request_body"]["note"] = (
                 f"This operation takes {', '.join(content)}, which "
-                "cannot be sent from here; do it in SlowBooks Pro."
+                "cannot be sent from here; do it in PraxeumBooks."
             )
     schemas = _spec(client).get("components", {}).get("schemas", {})
     resolved: dict = {}
@@ -404,7 +404,7 @@ def describe_operation(client: ApiClient, method: str, path: str) -> dict:
     if kind:
         out["returns"] = (
             f"{kind}, which is not returned here: the person opens it in "
-            "SlowBooks Pro."
+            "PraxeumBooks."
         )
     out["idempotency_key"] = (
         "required: pass a stable idempotency_key so a retry books it once"
@@ -445,7 +445,7 @@ def _refuse_files(client: ApiClient, m: str, template: str, op: dict) -> None:
     )
     raise ValueError(
         f"{m.upper()} {template} returns {kind} for a person to open, which "
-        f"is not returned here; they can open it in SlowBooks Pro.{hint}"
+        f"is not returned here; they can open it in PraxeumBooks.{hint}"
     )
 
 
@@ -482,7 +482,7 @@ def build_request(
     if content and "application/json" not in content:
         raise ValueError(
             f"{m.upper()} {template} takes a file upload ({', '.join(content)}), "
-            "which cannot be sent from here: the person does it in SlowBooks Pro."
+            "which cannot be sent from here: the person does it in PraxeumBooks."
         )
     if params is None:
         params = {}
@@ -666,7 +666,7 @@ def update_operation(
 
 def delete_operation(client: ApiClient, path: str, params: dict | None = None):
     """DELETE through one API operation: remove a record, or, where
-    SlowBooks Pro keeps history (customers, vendors, items), make it
+    PraxeumBooks keeps history (customers, vendors, items), make it
     inactive. The answer's result says which, from the app's own answer."""
     answer = _send(client, "delete", path, params, None, None)
     outcome = delete_outcome(answer)

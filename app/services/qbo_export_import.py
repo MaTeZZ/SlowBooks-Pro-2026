@@ -323,11 +323,11 @@ def _chart_numbered(
       St:Roof" under "123 Main St" and "Roof"): that reading;
     - the Account List names an account by the whole label ("123 Main St"
       beside the Balance Sheet's "123 Main St"): not numbered;
-    - an earlier import of these files says which: SlowBooks' chart
+    - an earlier import of these files says which: PraxeumBooks' chart
       (``here``, from _chart_here) holds a statement label as a numbered
       account ("1010 Checking" is Checking, number 1010) or as a whole
       name with no number ("88 Larkspur Ln"), and not both ways;
-    - SlowBooks' own Settings → Use account numbers is off: not numbered;
+    - PraxeumBooks' own Settings → Use account numbers is off: not numbered;
     - else the labels as before (uses_numbers), leaving out a book name
       whose parent is a statement account spelled whole, which an
       unnumbered company writes too."""
@@ -388,7 +388,7 @@ def chart_numbered(
 
 
 def _chart_here(db: Session) -> tuple[frozenset, frozenset]:
-    """SlowBooks' top-level accounts as _chart_numbered weighs them,
+    """PraxeumBooks' top-level accounts as _chart_numbered weighs them,
     lowercased: (a numbered one's number and name, "1010 checking"; an
     unnumbered one's name, "88 larkspur ln") (#1220)."""
     by_number: set[str] = set()
@@ -890,7 +890,7 @@ def parse_coa(
         by_name.setdefault(path.lower(), spec)
         by_key.setdefault(strip_code_suffix(name), spec)
         by_bare.setdefault(bare.lower(), spec)
-    # A QuickBooks number SlowBooks keeps for a control account (2000
+    # A QuickBooks number PraxeumBooks keeps for a control account (2000
     # Accounts Payable, 2200 Sales Tax Payable …) would make the account
     # the one the posting codes find by that number: it is left off, and
     # the account comes across unnumbered, named in one note. The
@@ -911,7 +911,7 @@ def parse_coa(
     if kept_off:
         one = len(kept_off) == 1
         notes.append(
-            f"{'A number' if one else 'Numbers'} SlowBooks keeps for its control "
+            f"{'A number' if one else 'Numbers'} PraxeumBooks keeps for its control "
             f"accounts {'is' if one else 'are'} left off, so {'that account comes' if one else 'those accounts come'} "
             f"across without one: {', '.join(kept_off)}. Number them in Chart of "
             f"Accounts if you like."
@@ -2479,7 +2479,7 @@ def parse_ap_aging(csv_text: str) -> tuple[list[dict], list[str], list[str]]:
             if day_first:
                 errors.append(
                     f"A/P Aging Detail row {n}: the date {day_first[0].group(0).strip()} "
-                    "reads day first. SlowBooks Pro reads this report's dates month "
+                    "reads day first. PraxeumBooks reads this report's dates month "
                     "first (MM/DD/YYYY), as QuickBooks Online writes them for a US "
                     "company: set the company's date format to MM/DD/YYYY and export "
                     "the report again"

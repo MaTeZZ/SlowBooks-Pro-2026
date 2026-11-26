@@ -8,7 +8,7 @@
 # no state income tax rather than a wrong guess.
 #
 # Engines are stateless, so the registry holds module-level singletons, one
-# set per year SlowBooks keeps tables for (#818): get_engine(code, year)
+# set per year PraxeumBooks keeps tables for (#818): get_engine(code, year)
 # returns the engine with that year's figures. Washington, California and
 # Oregon keep 2025's and 2026's; every other state keeps 2026's only, and a
 # run dated 2025 there uses them and says so (state_tables_year).
@@ -64,7 +64,7 @@ _GENERIC = GenericStateEngine()
 
 def state_tables_year(state_code: str | None, year: int | None) -> int | None:
     """The year whose figures a run dated in `year` is figured with for the
-    state: `year` itself when SlowBooks keeps the state's tables for it,
+    state: `year` itself when PraxeumBooks keeps the state's tables for it,
     else the nearest year it keeps them for. None for a blank or unknown
     code (no figures to be dated)."""
     code = (state_code or "").strip().upper()

@@ -1,4 +1,4 @@
-"""The CSV invoice import (#882): invoices from any program, in SlowBooks'
+"""The CSV invoice import (#882): invoices from any program, in PraxeumBooks'
 own column layout. The template downloads with the exact columns; a file
 of two invoices posts two invoices through the invoice form's own path
 (journal and customer balance as a typed invoice's); an unknown customer,

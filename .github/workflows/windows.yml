@@ -141,7 +141,7 @@ jobs:
         shell: pwsh
         run: |
           cd packaging/windows
-          pyinstaller --noconfirm --clean SlowBooksPro.spec
+          pyinstaller --noconfirm --clean PraxeumBooks.spec
 
       - name: Smoke test the frozen bundle
         timeout-minutes: 8
@@ -150,7 +150,7 @@ jobs:
           # console=False exe: no stdout — verdict is the exit code, details
           # land in launcher.log under the isolated data dir.
           $env:SLOWBOOKS_DATA_DIR = "$env:RUNNER_TEMP\slowbooks-smoke\data"
-          $exe = "packaging\windows\dist\SlowBooksPro\SlowBooksPro.exe"
+          $exe = "packaging\windows\dist\PraxeumBooks\PraxeumBooks.exe"
           $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru -Wait -NoNewWindow
           $log = "$env:SLOWBOOKS_DATA_DIR\launcher.log"
           if (Test-Path $log) { Get-Content $log } else { Write-Host "no launcher.log written" }
@@ -166,7 +166,7 @@ jobs:
       - name: Verify the exe's version resource (issue #106)
         shell: pwsh
         run: |
-          $exe = "packaging\windows\dist\SlowBooksPro\SlowBooksPro.exe"
+          $exe = "packaging\windows\dist\PraxeumBooks\PraxeumBooks.exe"
           $expected = (Select-String -Path app\__init__.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
           $vi = (Get-Item $exe).VersionInfo
           Write-Host "FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion) ProductName=$($vi.ProductName)"
@@ -174,7 +174,7 @@ jobs:
             Write-Error "version resource missing or wrong (expected $expected)"; exit 1
           }
 
-      # Sign SlowBooksPro.exe BEFORE zipping so the portable archive
+      # Sign PraxeumBooks.exe BEFORE zipping so the portable archive
       # contains the signed binary. OIDC login; no client secret stored.
       - name: Azure login (OIDC for Trusted Signing)
         uses: azure/login@v2
@@ -183,13 +183,13 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Sign portable SlowBooksPro.exe (Trusted Signing)
+      - name: Sign portable PraxeumBooks.exe (Trusted Signing)
         uses: azure/trusted-signing-action@v0.5.1
         with:
           endpoint: https://cus.codesigning.azure.net/
           trusted-signing-account-name: easyamp-signing
           certificate-profile-name: easyamp-public-trust
-          files-folder: ${{ github.workspace }}/packaging/windows/dist/SlowBooksPro
+          files-folder: ${{ github.workspace }}/packaging/windows/dist/PraxeumBooks
           files-folder-filter: exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com/
@@ -198,7 +198,7 @@ jobs:
       - name: Package the portable .zip
         shell: pwsh
         run: |
-          Compress-Archive -Path packaging\windows\dist\SlowBooksPro\* -DestinationPath SlowBooksPro-windows-x64.zip -Force
+          Compress-Archive -Path packaging\windows\dist\PraxeumBooks\* -DestinationPath PraxeumBooks-windows-x64.zip -Force
 
       - name: Fetch WebView2 Evergreen bootstrapper
         shell: pwsh
@@ -213,10 +213,10 @@ jobs:
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\SlowBooksPro.iss
-          Copy-Item packaging\windows\SlowBooksPro-Setup-x64.exe .\SlowBooksPro-Setup-x64.exe
+          & $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\PraxeumBooks.iss
+          Copy-Item packaging\windows\PraxeumBooks-Setup-x64.exe .\PraxeumBooks-Setup-x64.exe
 
-      - name: Sign installer SlowBooksPro-Setup-x64.exe (Trusted Signing)
+      - name: Sign installer PraxeumBooks-Setup-x64.exe (Trusted Signing)
         uses: azure/trusted-signing-action@v0.5.1
         with:
           endpoint: https://cus.codesigning.azure.net/
@@ -235,7 +235,7 @@ jobs:
           # (the stronger control, but no published digest to compare a
           # download against — 2.9.0 gate, skytech). Same format as the
           # macOS file so one `sha256sum -c` idiom covers both.
-          $lines = foreach ($f in 'SlowBooksPro-Setup-x64.exe', 'SlowBooksPro-windows-x64.zip') {
+          $lines = foreach ($f in 'PraxeumBooks-Setup-x64.exe', 'PraxeumBooks-windows-x64.zip') {
             "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f
           }
           [IO.File]::WriteAllText("$PWD\SHA256SUMS.windows", ($lines -join "`n") + "`n")
@@ -244,10 +244,10 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SlowBooksPro-windows-x64
+          name: PraxeumBooks-windows-x64
           path: |
-            SlowBooksPro-windows-x64.zip
-            SlowBooksPro-Setup-x64.exe
+            PraxeumBooks-windows-x64.zip
+            PraxeumBooks-Setup-x64.exe
             SHA256SUMS.windows
 
       - name: Attach to release
@@ -258,6 +258,6 @@ jobs:
           # as the latest, and the site's latest.json is not touched by it
           prerelease: ${{ contains(github.ref_name, '-beta.') }}
           files: |
-            SlowBooksPro-windows-x64.zip
-            SlowBooksPro-Setup-x64.exe
+            PraxeumBooks-windows-x64.zip
+            PraxeumBooks-Setup-x64.exe
             SHA256SUMS.windows

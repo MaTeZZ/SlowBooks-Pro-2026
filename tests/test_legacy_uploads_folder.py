@@ -237,7 +237,7 @@ def _shared_files_left(uploads: Path) -> dict:
 
 BETA_WAITS = (
     "Beta Bakery still needs to copy its files from the shared folder; remove "
-    "them once it has. This company file is from before SlowBooks Pro 2.29.0. "
+    "them once it has. This company file is from before PraxeumBooks 2.29.0. "
     "Open it once with 2.31.14, then upgrade: "
     "https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/tag/v2.31.14"
 )
@@ -662,7 +662,7 @@ def test_books_from_before_2_18_are_sent_to_2_31_14_and_unread_ones_to_try_again
 
     one = legacy_uploads.still_needed_message(["Acme"])
     assert one.endswith(BELOW_FLOOR_MESSAGE)
-    assert "SlowBooks Pro was updated" not in one
+    assert "PraxeumBooks was updated" not in one
     two = legacy_uploads.still_needed_message(["Acme", "Beta", "Cole"], ["Dune"])
     assert two.startswith("Acme, Beta and Cole still need to copy their files")
     assert "Open each of them once with 2.31.14, then upgrade: " in two

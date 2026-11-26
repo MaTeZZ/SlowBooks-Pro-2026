@@ -492,7 +492,7 @@ def test_any_other_fault_says_it_is_not_the_servers_and_where_its_cause_is(
     mine = _read(db_session, row, admin=True)
     assert mine.reason() == f"The email could not be sent. {SEE_WHY}"
     assert mine.reply == (
-        "Unexpected error in SlowBooks Pro, not an answer from the mail "
+        "Unexpected error in PraxeumBooks, not an answer from the mail "
         "server (the server log has the cause)"
     )
     assert mine.with_reply() == mine.sentence  # not called a reply
@@ -577,7 +577,7 @@ def test_a_starttls_answer_with_no_reply_code_is_not_called_a_reply(
     said = r.json()["detail"]
     assert "reply" not in said and "-1" not in said and canary not in said
     assert said.startswith(
-        "Test email failed to send. SlowBooks Pro could not set up a secure "
+        "Test email failed to send. PraxeumBooks could not set up a secure "
         "connection to the mail server, so nothing was sent"
     )
     row = db_session.query(EmailLog).order_by(EmailLog.id.desc()).first()

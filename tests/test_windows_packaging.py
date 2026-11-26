@@ -3,7 +3,7 @@ reinstall (issue #643).
 
 Every build of one version is stamped x.y.z.0 (packaging/windows/
 version_info.py pads the version to four numbers), so Inno Setup's version
-comparison took the SlowBooksPro.exe already installed for the one it was
+comparison took the PraxeumBooks.exe already installed for the one it was
 shipping and skipped it ("Same version. Skipping.") while replacing every
 file around it. The ignoreversion flag on the bundle entry turns that
 comparison off. These read the Inno Setup script as text, so they run on
@@ -18,10 +18,10 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ISS = ROOT / "packaging" / "windows" / "SlowBooksPro.iss"
+ISS = ROOT / "packaging" / "windows" / "PraxeumBooks.iss"
 
-# The PyInstaller output: SlowBooksPro.exe beside its _internal\ tree.
-BUNDLE_SOURCE = r"dist\SlowBooksPro\*"
+# The PyInstaller output: PraxeumBooks.exe beside its _internal\ tree.
+BUNDLE_SOURCE = r"dist\PraxeumBooks\*"
 
 
 def _section(text, name):
@@ -61,7 +61,7 @@ def test_the_bundle_entry_replaces_files_whatever_their_version():
     flags = _bundle_entry().get("Flags", "").split()
     assert "ignoreversion" in flags, (
         f"{BUNDLE_SOURCE} has no ignoreversion flag (got {flags}): a reinstall "
-        "of the same version would skip SlowBooksPro.exe (#643)"
+        "of the same version would skip PraxeumBooks.exe (#643)"
     )
 
 

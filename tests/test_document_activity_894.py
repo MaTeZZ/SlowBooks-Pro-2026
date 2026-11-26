@@ -491,7 +491,7 @@ def test_an_unknown_type_or_id_is_a_404_sentence(client, seed_accounts):
     assert r.status_code == 404
     assert (
         r.json()["detail"]
-        == "SlowBooks Pro keeps no activity for a record of type 'spaceship'."
+        == "PraxeumBooks keeps no activity for a record of type 'spaceship'."
     )
     r = client.get("/api/activity?type=invoice&id=999")
     assert r.status_code == 404

@@ -1,6 +1,6 @@
 # Nonprofit mode
 
-SlowBooks is free and source-available, and always will be. Small nonprofits — churches,
+PraxeumBooks is free and source-available, and always will be. Small nonprofits — churches,
 clubs, PTOs, community arts groups, small foundations — are the people it
 can help most, and they pay for a "nonprofit edition" of everything else.
 Nonprofit mode is one switch in Settings. Nothing in your data changes name;
@@ -241,7 +241,7 @@ year earlier appear as two more columns (prior year, change) on screen, in
 the PDF and in the CSV (`?compare=prior_year` on the API).
 
 **Where a PDF goes.** In the desktop app, Save PDF writes the file to
-*Documents → SlowBooks Pro → Reports*, opens it in a viewer window, and shows
+*Documents → PraxeumBooks → Reports*, opens it in a viewer window, and shows
 a "Saved to …" notice with a *Show in folder* button. Filenames carry the
 period, so two runs never overwrite each other. Saved report *definitions*
 (the "Add to Saved Reports…" button) are a different thing: they are listed under
@@ -252,8 +252,8 @@ Saved Reports on the Report Center, below the starred reports, as a collapsible 
 Everything above is an API call, so a bring-your-own-AI agent with a scoped
 token can do the month-end and year-end work unattended. Claude and other
 agents that speak the Model Context Protocol reach the API through
-[SlowBooks Switchboard](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/GUIDE.md)
-(`sbplive`, [download](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/releases)),
+[PraxeumBooks Switchboard](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/GUIDE.md)
+(`sbplive`, [download](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/releases)),
 whose `find_operations` and `call_operation` tools reach these paths under the token's role. The order:
 
 1. `GET /openapi.json` — every nonprofit path is described.

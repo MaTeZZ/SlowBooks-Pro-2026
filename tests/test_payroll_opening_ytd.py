@@ -1,6 +1,6 @@
 """Opening YTD balances per employee for a mid-year switch (#433).
 
-A company that switches to SlowBooks mid-year enters what the old system
+A company that switches to PraxeumBooks mid-year enters what the old system
 already paid, once per employee per year. The readers named in the issue
 count it on purpose (employee_ytd and the wage bases, the stub's YTD, the
 941 for its quarter, the 940's FUTA wages, the W-2/W-3, the benefit caps);
@@ -354,7 +354,7 @@ def test_remittances_and_the_run_list_do_not_see_it_deposits_name_it(
     before = compute_tax_liability(db_session, 2026, 2)
     assert _put(client, emp["id"], _opening()).status_code == 200
     after = compute_tax_liability(db_session, 2026, 2)
-    # what is left to deposit through SlowBooks is unchanged; the old
+    # what is left to deposit through PraxeumBooks is unchanged; the old
     # payroll's share of the quarter is named beside it
     assert after["total_due"] == before["total_due"]
     assert [x["due"] for x in after["liabilities"]] == [

@@ -174,7 +174,7 @@ def test_the_launcher_calls_it_before_the_server_child_and_the_smoke_checks_it()
     main = src[src.index("def main() -> int:") :]
     assert main.index("use_bundled_ca_if_needed()") < main.index('"--_serve" in')
     assert "default_context_has_cas()" in src
-    spec = (ROOT / "packaging/macos/SlowBooksPro-mac.spec").read_text(encoding="utf-8")
+    spec = (ROOT / "packaging/macos/PraxeumBooks-mac.spec").read_text(encoding="utf-8")
     assert 'collect_data_files("certifi")' in spec
 
 

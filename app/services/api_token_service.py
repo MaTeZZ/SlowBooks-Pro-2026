@@ -53,8 +53,8 @@ def is_link_label(label: str | None) -> bool:
 # could sign themselves in as anyone already. It is never logged, stored or
 # sent in an answer; only the connection's own transport sends it, to this
 # app's own address.
-LINK_ORIGIN_HEADER = "X-SlowBooks-Link-Origin"
-_LINK_ORIGIN_CONTEXT = b"SlowBooks Pro AI assistant connection origin v1"
+LINK_ORIGIN_HEADER = "X-PraxeumBooks-Link-Origin"
+_LINK_ORIGIN_CONTEXT = b"PraxeumBooks AI assistant connection origin v1"
 _link_origin: str | None = None
 
 
@@ -87,7 +87,7 @@ def from_the_link_itself(headers) -> bool:
 
 # A token whose name starts with this (in any letter case) is an AI
 # assistant's: the built-in connection's own, or one made by hand for
-# SlowBooks Switchboard ("AI assistant (Switchboard)"). Such a token works
+# PraxeumBooks Switchboard ("AI assistant (Switchboard)"). Such a token works
 # only while the administrator who made it is still one in its company.
 AI_TOKEN_PREFIX = "AI assistant"
 
@@ -186,7 +186,7 @@ def resolve(bearer: str) -> dict | None:
     connection token renamed before names were locked is still one).
     "ends_with_maker": it works only while its maker is an administrator
     here (every AI assistant's token: the connection's, and one named for
-    an AI assistant, as SlowBooks Switchboard's are)."""
+    an AI assistant, as PraxeumBooks Switchboard's are)."""
     if not bearer or not bearer.startswith(TOKEN_PREFIX):
         return None
     from app.database import SessionLocal

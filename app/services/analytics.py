@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro 2026 — Analytics Engine
+# PraxeumBooks — Analytics Engine
 # Built 2026-04-14; integrated 2026-04-15.
 #
 # Net-new for 2026 — QuickBooks 2003's "Company Snapshot" was a handful of
@@ -435,7 +435,7 @@ class AnalyticsEngine:
         before sales tax and in home currency, as `revenue_by_customer`.
 
         Real COGS attribution would require per-customer cost tagging, which
-        SlowBooks doesn't model yet — so for now this is revenue-only.
+        PraxeumBooks doesn't model yet — so for now this is revenue-only.
         """
         from app.services.contact_balances import home_amount
 

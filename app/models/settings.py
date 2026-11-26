@@ -186,7 +186,7 @@ DEFAULT_SETTINGS = {
     # differs from today's face (settings_service._clean_check_field_layout).
     # "" is today's layout, so a company that never sets it sees no change.
     "check_field_layout": "",
-    # Deposit slip stock (#798): "plain" prints SlowBooks' own deposit slip
+    # Deposit slip stock (#798): "plain" prints PraxeumBooks' own deposit slip
     # (#260) on plain paper, as it always has. "preprinted" prints only the
     # figures — the date, the account, the cash, each check's number and
     # amount, the checks subtotal and the total — onto the bank's

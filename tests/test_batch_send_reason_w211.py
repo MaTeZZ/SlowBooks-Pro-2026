@@ -27,7 +27,7 @@ from tests.test_smtp_tls_verify import (  # noqa: F401  (pytest fixtures)
 )
 
 SENTENCE = (
-    "SlowBooks Pro could not verify the mail server's security certificate, "
+    "PraxeumBooks could not verify the mail server's security certificate, "
     "so nothing was sent and your password was not given to it. Check the "
     "server name under Settings → Email (SMTP), or ask your mail provider. "
     f"({HOST}: certificate is self-signed)"

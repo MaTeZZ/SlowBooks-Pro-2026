@@ -200,7 +200,7 @@ def test_a_backup_from_a_newer_version_is_refused(books, client):
     r = client.post("/api/backups/restore", json={"filename": newer})
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "newer_version"
-    assert "newer version of SlowBooks Pro" in r.json()["detail"]["message"]
+    assert "newer version of PraxeumBooks" in r.json()["detail"]["message"]
     assert _value(books.live) == "original"
 
 
@@ -357,4 +357,4 @@ def test_a_rename_saved_in_settings_reaches_the_shell_at_once():
     assert saved["shell_copy"] == "Harbor Light Bakery & Cafe"
     assert saved["status"] == "Company: Harbor Light Bakery & Cafe"
     assert saved["topbar"] == "Harbor Light Bakery & Cafe"
-    assert saved["title"] == "Harbor Light Bakery & Cafe — SlowBooks Pro 2026"
+    assert saved["title"] == "Harbor Light Bakery & Cafe — PraxeumBooks"

@@ -139,7 +139,7 @@ def test_csv_export_neutralizes_formula(db_session):
     assert "'=HYPERLINK" in out  # apostrophe-prefixed
 
 
-# --- Desktop shell: CSV export disposition switches on X-Slowbooks-Desktop -
+# --- Desktop shell: CSV export disposition switches on X-PraxeumBooks-Desktop -
 def test_csv_export_default_is_attachment(authed_client):
     """Browser/Docker install: unchanged direct-download behavior."""
     resp = authed_client.get("/api/csv/export/customers")
@@ -154,7 +154,7 @@ def test_csv_export_desktop_header_is_inline(authed_client):
     fetch" despite a 200 in the server log). Serving "inline" for this one
     header lets that fetch() complete normally."""
     resp = authed_client.get(
-        "/api/csv/export/customers", headers={"X-Slowbooks-Desktop": "1"}
+        "/api/csv/export/customers", headers={"X-PraxeumBooks-Desktop": "1"}
     )
     assert resp.status_code == 200
     assert resp.headers["content-disposition"].startswith("inline")

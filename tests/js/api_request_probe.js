@@ -7,7 +7,7 @@
 //   "call": ["POST", "/invoices", {...body}],
 //   "responses": [{"status": 403, "body": {...}, "headers": {...}}, ...],
 //   "answers": ["pw", null],  // what the closing-date prompt returns, in turn
-//   "auth": true              // what SlowbooksAuth.promptAuth() resolves to
+//   "auth": true              // what PraxeumBooksAuth.promptAuth() resolves to
 // }
 // A call still unsettled after a moment is reported as {"pending": true}.
 const fs = require('fs'), vm = require('vm');
@@ -45,7 +45,7 @@ const ctx = {
 };
 let authPrompts = 0;
 if ('auth' in scenario) {
-  ctx.window.SlowbooksAuth = { promptAuth: async () => { authPrompts++; return scenario.auth; } };
+  ctx.window.PraxeumBooksAuth = { promptAuth: async () => { authPrompts++; return scenario.auth; } };
 }
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync('app/static/js/api.js', 'utf8') + '\nthis.API = API;', ctx);

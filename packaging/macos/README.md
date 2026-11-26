@@ -19,7 +19,7 @@ it imports the Developer ID Application certificate from repo secrets
 notarization credentials (`APPLE_ID`/`APPLE_TEAM_ID`/`APPLE_APP_PASSWORD`)
 as the `slowbooks-notary` profile, and executes the exact script documented
 below. On `v*` tags the signed, notarized, stapled DMG — the versioned name,
-the stable `SlowBooksPro-macos-arm64.dmg` copy the website links to,
+the stable `PraxeumBooks-macos-arm64.dmg` copy the website links to,
 `SHA256SUMS.macos`, and the evidence bundle — is attached to the GitHub
 release automatically.
 
@@ -56,7 +56,7 @@ manually dispatched with the full commit SHA in `expected_sha`.
 The artifact name is:
 
 ```text
-SlowBooksPro-macos-arm64-<full-commit-sha>-unsigned
+PraxeumBooks-macos-arm64-<full-commit-sha>-unsigned
 ```
 
 Download it with GitHub CLI and verify the files before signing:
@@ -65,7 +65,7 @@ Download it with GitHub CLI and verify the files before signing:
 repo="VonHoltenCodes/SlowBooks-Pro-2026"
 run_id="<successful-macos-run-id>"
 sha="<full-40-character-commit-sha>"
-artifact="SlowBooksPro-macos-arm64-${sha}-unsigned"
+artifact="PraxeumBooks-macos-arm64-${sha}-unsigned"
 download_dir="$HOME/Downloads/$artifact"
 
 mkdir -p "$download_dir"
@@ -97,13 +97,13 @@ Run from a checkout of the same source commit used by Actions:
 ```bash
 python3 packaging/macos/release.py "$download_dir" \
   --expected-sha "$sha" \
-  --output-root "$HOME/Downloads/SlowBooksPro-release-candidates" \
+  --output-root "$HOME/Downloads/PraxeumBooks-release-candidates" \
   --notary-profile slowbooks-notary
 ```
 
 The command creates a new evidence directory instead of overwriting a previous
 attempt. A successful directory contains the final
-`SlowBooksPro-<version>-macos-arm64.dmg`, its SHA-256 manifest, the source build
+`PraxeumBooks-<version>-macos-arm64.dmg`, its SHA-256 manifest, the source build
 metadata (including the Actions run URL and attempt), transport and final-DMG
 verification results, native-linkage report, nested code-signing details, and
 Apple notarization submission and inspected log files.
@@ -122,15 +122,15 @@ Do not publish on command-line proof alone. Using the exact final DMG:
   acceptance:
 
   ```bash
-  acceptance_root="$(mktemp -d "${TMPDIR%/}/SlowBooksPro-Applications.XXXXXX")"
-  ditto "/Volumes/SlowBooks Pro/SlowBooks Pro.app" \
-    "$acceptance_root/SlowBooks Pro.app"
-  open "$acceptance_root/SlowBooks Pro.app"
+  acceptance_root="$(mktemp -d "${TMPDIR%/}/PraxeumBooks-Applications.XXXXXX")"
+  ditto "/Volumes/PraxeumBooks/PraxeumBooks.app" \
+    "$acceptance_root/PraxeumBooks.app"
+  open "$acceptance_root/PraxeumBooks.app"
   ```
 
 - Create and reopen a company, then quit and relaunch.
 - Confirm data persists under
-  `~/Library/Application Support/SlowBooksPro/data`.
+  `~/Library/Application Support/PraxeumBooks/data`.
 - Upload a logo and render a PDF that contains it.
 - Create a backup and exercise an export/download.
 - Confirm no missing-library dialog or fatal entry appears in `launcher.log`.
@@ -144,14 +144,14 @@ the checksum, Gatekeeper, mount, and launch checks.
 
 The VonHolten fleet has a dedicated macOS signer, **Macbase1** (M1 Mac mini,
 `ssh macbase1`), that signs + notarizes under the owner's Developer ID —
-the in-fleet stand-in for the maintainer's Mac. Proven for SlowBooks v2.8.0 on
+the in-fleet stand-in for the maintainer's Mac. Proven for PraxeumBooks v2.8.0 on
 2026-09-04 (.app + .dmg notarized + stapled, `spctl` = "Notarized Developer ID").
 
 Full operational runbook: **`devbase1:~/CLAUDE.md`** → "Local macOS build → sign →
 notarize on Macbase1", and `/Users/macbase1/CLAUDE.md` on the box. In brief: run
 this repo's `.github/workflows/macos.yml` build steps locally (venv off brew
 `python3`, `export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib"`, install the
-three requirements files, `pyinstaller … SlowBooksPro-mac.spec`), then Developer-ID
+three requirements files, `pyinstaller … PraxeumBooks-mac.spec`), then Developer-ID
 sign inside-out and notarize with the shared `fleet-signing.keychain-db` identity.
 
 Fleet-specific gotchas that differ from a normal dev Mac:

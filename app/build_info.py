@@ -12,8 +12,8 @@ The commit comes from, in order:
 1. ``SLOWBOOKS_COMMIT`` in the environment (a Docker image or a source run can
    set it);
 2. the ``BUILD_SHA`` file the packaged builds bake next to this module
-   (``packaging/windows/SlowBooksPro.spec`` and
-   ``packaging/macos/SlowBooksPro-mac.spec`` write it from ``APP_BUILD_SHA``,
+   (``packaging/windows/PraxeumBooks.spec`` and
+   ``packaging/macos/PraxeumBooks-mac.spec`` write it from ``APP_BUILD_SHA``,
    or the checkout's ``git rev-parse HEAD`` on a local build).
 
 Stdlib only and never shells out: the desktop launcher's fatal-error dialog

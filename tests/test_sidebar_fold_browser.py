@@ -236,7 +236,7 @@ BRAND = """() => {
 @pytest.mark.parametrize("size", ["100", "115", "125", "150"])
 def test_the_brand_is_the_logo_in_the_sidebar(browser, company, books, theme, size):
     """The logo is in the sidebar at every text size and in both themes,
-    named "SlowBooks Pro", inside the sidebar's padding, with the version
+    named "PraxeumBooks", inside the sidebar's padding, with the version
     line under it as it was; the top bar names nothing."""
     handled = []
     page = new_page(browser, viewport={"width": 1280, "height": 800})
@@ -254,8 +254,8 @@ def test_the_brand_is_the_logo_in_the_sidebar(browser, company, books, theme, si
         on = page.evaluate("document.documentElement.getAttribute('data-text-size')")
         assert (on or "100") == size, on
         assert got["shown"], got
-        assert got["name"] == "SlowBooks Pro" and got["role"] == "img"
-        assert page.get_by_role("heading", name="SlowBooks Pro").count() == 1
+        assert got["name"] == "PraxeumBooks" and got["role"] == "img"
+        assert page.get_by_role("heading", name="PraxeumBooks").count() == 1
         logo, side = got["logo"], got["side"]
         # 160 x 46 of the sidebar's 200 (scaled with it by the zoom)
         assert abs(logo["width"] / side["width"] - 0.8) < 0.02, got

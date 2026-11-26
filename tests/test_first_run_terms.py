@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LICENSE = (ROOT / "LICENSE").read_text(encoding="utf-8")
 INDEX = (ROOT / "index.html").read_text(encoding="utf-8")
 BOOT = (ROOT / "app/static/js/bootstrap.js").read_text(encoding="utf-8")
-ISS = (ROOT / "packaging/windows/SlowBooksPro.iss").read_text(encoding="utf-8")
+ISS = (ROOT / "packaging/windows/PraxeumBooks.iss").read_text(encoding="utf-8")
 
 
 def _license_version():

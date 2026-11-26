@@ -65,7 +65,7 @@ def test_an_accented_name_survives_the_customer_export(client):
 
 
 def test_the_desktop_shell_still_gets_the_file_inline_with_the_mark(client):
-    r = client.get("/api/analytics/export.csv", headers={"X-Slowbooks-Desktop": "1"})
+    r = client.get("/api/analytics/export.csv", headers={"X-PraxeumBooks-Desktop": "1"})
     assert r.headers["content-disposition"].startswith("inline")
     assert r.content.startswith(BOM)
 

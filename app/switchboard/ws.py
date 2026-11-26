@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/ws.py
+# Vendored from PraxeumBooks Switchboard: sbplive/ws.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # A WebSocket client (RFC 6455) on socket and ssl alone, for the line to the

@@ -259,7 +259,7 @@ CHECK_LAYOUT_SIZE_MIN = Decimal("6")
 CHECK_LAYOUT_SIZE_MAX = Decimal("18")
 
 # The deposit slip on pre-printed stock (#798): a bank's deposit slip
-# already carries its labels, its boxes and the MICR line, so SlowBooks
+# already carries its labels, its boxes and the MICR line, so PraxeumBooks
 # prints only the figures, each where the company's slip has its box. Kept
 # as one JSON object, deposit_slip_layout, keyed by field, each holding only
 # what differs from DEPOSIT_SLIP_DEFAULTS: "x" / "y" (inches from the slip's

@@ -1,4 +1,4 @@
-# Security Hardening — SlowBooks Pro 2026
+# Security Hardening — PraxeumBooks
 
 This is the engineering log of the production-readiness security pass. It
 records what each change does, where it lives, and how it was tested, so

@@ -1,12 +1,12 @@
-# app/switchboard: SlowBooks Switchboard's line client, vendored
+# app/switchboard: PraxeumBooks Switchboard's line client, vendored
 
 Connect to AI assistant (Settings, Connections, #1087; was "Connect Claude") holds the line to the
-SlowBooks relay with SlowBooks Switchboard's own client, so the product
+PraxeumBooks relay with PraxeumBooks Switchboard's own client, so the product
 ships it instead of asking for a second program. The client is written
-and tested in SlowBooks Switchboard's private source repository, package
+and tested in PraxeumBooks Switchboard's private source repository, package
 `sbplive`; the relay server (`relay/`) is not copied.
 
-- Source: SlowBooks Switchboard's source repository, `sbplive/`
+- Source: PraxeumBooks Switchboard's source repository, `sbplive/`
 - Commit: 247e20bb04f14858c647148ad7a439cd1b894b81 (branch multi-company,
   2026-11-21): setup takes only a token that ends with the administrator who
   made it (only `sbplive/cli.py` and `sbplive/probe.py` changed, which are
@@ -15,13 +15,13 @@ and tested in SlowBooks Switchboard's private source repository, package
   add-books, which the product does not run) is used by a running
   connection only while it was added for the same address; of the copied
   files only `store.py` changed (its settings can be read from a given
-  folder). Before it: 979edbe: a company leaves the connection only when SlowBooks Pro's
-  gate turned its token away (X-SlowBooks-Token-Refused), never on a
+  folder). Before it: 979edbe: a company leaves the connection only when PraxeumBooks's
+  gate turned its token away (X-PraxeumBooks-Token-Refused), never on a
   route's own 401; no tool sends anything but a GET under /api/auth/; the
   sentence for a refused company comes from the Books provider
   (`lost_sentence`); and Switchboard's own store (sbplive add-books, which
   the product does not run) keeps its companies for one address and only
-  under tokens SlowBooks Pro ends with their maker. Before it: b7e258f
+  under tokens PraxeumBooks ends with their maker. Before it: b7e258f
   (Switchboard's store of several companies), and 842aa6a: one connection
   can work several companies' books. Every
   tool takes a `books` argument, the handle `context` lists; a connection
@@ -29,14 +29,14 @@ and tested in SlowBooks Switchboard's private source repository, package
   or a company's name or file, before anything is sent, and every result
   starts by naming the books. The registry takes a Books provider (one
   ApiClient still works as before); a client names its company in
-  X-SlowBooks-Company, drops any other spelling of that header, and takes
-  an answer only when X-SlowBooks-Company-Served names the same company.
+  X-PraxeumBooks-Company, drops any other spelling of that header, and takes
+  an answer only when X-PraxeumBooks-Company-Served names the same company.
   It carries main up to 9854f0e (the 1.0.0 public-export fixes: plain
   http:// only to a listed local network, an untaxed sales document
   answered as untaxed, reports without print pages).
   Before them: e5d2b2d (main, 2026-11-20,
   "sbplive/keep-the-apps-tax-note"): a sales document's own `tax_note`
-  from SlowBooks Pro (a missing or expired exemption certificate) is kept,
+  from PraxeumBooks (a missing or expired exemption certificate) is kept,
   in front of the note about the rate, instead of being written over.
   Before it: 8bf0f93 ("sbplive/clearer-answers"): a DELETE's answer says "deactivated" or
   "deleted" as the app answered; a payment's answer names the account the
@@ -48,7 +48,7 @@ and tested in SlowBooks Switchboard's private source repository, package
   document sent without a tax rate takes the company's Default Tax Rate,
   as the app's form does, and says so; every create lists `left_blank` and
   `defaulted`) and "sbplive/connector-icon" (serverInfo reads title
-  "SlowBooks Pro", websiteUrl and icons; through the relay the icons are
+  "PraxeumBooks", websiteUrl and icons; through the relay the icons are
   the relay's own files, which the line points at). Before them: f5da708
   ("relay/forget"), with "sbplive/annotations", "relay/steady-line" and
   "sbplive/ask-first".
@@ -91,7 +91,7 @@ and `probe.py`.
    lines only; the logger's name, the user agent and the sentences keep
    `sbplive`).
 
-Everything SlowBooks Pro needs on top (where the link is kept, each
+Everything PraxeumBooks needs on top (where the link is kept, each
 company's token and handle, which companies are open here, the thread) is
 in `app/services/switchboard_link.py`, never in these files: its
 `LinkBooks` is the Books provider the line's registry is built on.

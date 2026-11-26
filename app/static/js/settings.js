@@ -357,12 +357,12 @@ const SettingsPage = {
     // Text size (#717): kept on this computer, not with the sign-in, and
     // set at once (text_size.js), so it has no Save either.
     _textSizeHtml() {
-        const sizes = typeof SlowbooksTextSize !== 'undefined' ? SlowbooksTextSize : null;
+        const sizes = typeof PraxeumBooksTextSize !== 'undefined' ? PraxeumBooksTextSize : null;
         const now = sizes ? sizes.read() : 100;
         return '<div class="form-group" style="margin:10px 0 6px;">'
             + '<label for="pref-text-size">Text size</label>'
             + '<select id="pref-text-size" data-text-size-control data-readonly-ok aria-describedby="pref-text-size-hint" style="width:auto; max-width:120px;"'
-            + ' onchange="SlowbooksTextSize.apply(this.value)">'
+            + ' onchange="PraxeumBooksTextSize.apply(this.value)">'
             + [100, 115, 125, 150].map(n => '<option value="' + n + '"' + (n === now ? ' selected' : '') + '>' + n + '%</option>').join('')
             + '</select></div>';
     },
@@ -685,12 +685,12 @@ const SettingsPage = {
                      without its password (explore 2.17.3, macbase1 S-j). -->
                 <div class="settings-section" data-group="security" id="settings-sign-in" hidden role="group" aria-labelledby="settings-h-sign-in">
                     <div class="settings-h-row"><h3 id="settings-h-sign-in">Sign-in</h3>${hintList('Sign-in', [
-                        { name: 'Ask for the password each time SlowBooks Pro starts', id: 'ask-password-on-start-help', text: `With Yes, the next start asks for the password even if you did not sign out.
+                        { name: 'Ask for the password each time PraxeumBooks starts', id: 'ask-password-on-start-help', text: `With Yes, the next start asks for the password even if you did not sign out.
                                 On Server Edition, a restart of the server signs everyone out.` },
                     ])}</div>
                     <div class="form-grid">
                         <div class="form-group full-width">
-                            <label for="ask-password-on-start">Ask for the password each time SlowBooks Pro starts</label>
+                            <label for="ask-password-on-start">Ask for the password each time PraxeumBooks starts</label>
                             <select id="ask-password-on-start" name="ask_password_on_start" aria-describedby="ask-password-on-start-help">
                                 <option value="false" ${s.ask_password_on_start !== 'true' ? 'selected' : ''}>No: stay signed in until you sign out</option>
                                 <option value="true" ${s.ask_password_on_start === 'true' ? 'selected' : ''}>Yes: quitting the app signs this company out</option>
@@ -935,10 +935,10 @@ const SettingsPage = {
                         { name: 'Provider', id: 'ai-settings-hint', hidden: true, text: '' },
                         { name: 'Cloudflare Worker Gateway', id: 'ai-worker-help', hidden: true, text: `Deploy <code>cloudflare/worker.js</code> in your own
                     Cloudflare account — the real AI credentials live inside
-                    Cloudflare as a Worker secret, not in SlowBooks' database.
-                    SlowBooks only holds the shared Bearer token. See
+                    Cloudflare as a Worker secret, not in PraxeumBooks' database.
+                    PraxeumBooks only holds the shared Bearer token. See
                     <code>cloudflare/README.md</code> for the 5-minute setup.` },
-                        { name: 'Custom OpenAI-Compatible Endpoint', id: 'ai-endpoint-help', hidden: true, text: `Point SlowBooks at any OpenAI-compatible chat API on the
+                        { name: 'Custom OpenAI-Compatible Endpoint', id: 'ai-endpoint-help', hidden: true, text: `Point PraxeumBooks at any OpenAI-compatible chat API on the
                     public internet — another vendor's <code>/v1</code> base URL,
                     or a gateway you host. <code>/chat/completions</code> is
                     appended automatically if you don't include it. A model on
@@ -950,17 +950,17 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <!-- SlowBooks Switchboard (#829) and Connect to AI assistant (#1087): the
-                     line to the SlowBooks relay is held by SlowBooks Pro itself
+                <!-- PraxeumBooks Switchboard (#829) and Connect to AI assistant (#1087): the
+                     line to the PraxeumBooks relay is held by PraxeumBooks itself
                      (app/services/switchboard_link.py); loadSwitchboard draws its
                      state and an administrator's buttons into #switchboard-relay.
-                     The local program (SlowBooks Switchboard, for Claude Desktop and
+                     The local program (PraxeumBooks Switchboard, for Claude Desktop and
                      Claude Code with no relay) is behind the section's note, with
                      its download and guide: the section is about one button. -->
                 <div class="settings-section" data-group="connections" id="settings-switchboard" role="group" aria-labelledby="settings-h-claude-agents">
                     <div class="settings-h-row"><h3 id="settings-h-claude-agents">AI assistants</h3>${hintList('AI assistants', [
                         { id: 'settings-claude-relay-help', text: `Connect to AI assistant lets an AI assistant, such as Claude on the web, the desktop or a phone, or Grok,
-                        work this company's books through the SlowBooks relay, with nothing else to install. SlowBooks Pro
+                        work this company's books through the PraxeumBooks relay, with nothing else to install. PraxeumBooks
                         makes a <strong>bookkeeper API token</strong> for the connection and dials out to the relay itself:
                         no port is opened, and there is no account, email or password. Add the address below as a connector
                         in Claude or Grok, and type a sign-in code from here when it asks, so only someone at the books can
@@ -968,9 +968,9 @@ const SettingsPage = {
                         makes is in the audit log as <code>token:&lt;label&gt;</code>. Before it creates a ${T('customer')}, vendor, item,
                         employee, account or document with little on it, the assistant is told to ask you for what is missing
                         (it may not make anything up), and after a create it is told what was left blank. On the desktop the
-                        connection is up only while SlowBooks Pro is open. Disconnect ends it, revokes each company's token and has the
+                        connection is up only while PraxeumBooks is open. Disconnect ends it, revokes each company's token and has the
                         relay delete its record of these books. The <strong>relay name</strong> shown while connected is how
-                        that record is known: if Disconnect cannot reach the relay, SlowBooks Pro will keep trying to remove
+                        that record is known: if Disconnect cannot reach the relay, PraxeumBooks will keep trying to remove
                         the record itself, and the name stays here in case you ever need to ask support@slowbookspro.com about it.
                         The connection is made in one company. An administrator of each other company adds it there, and the
                         assistant names which company's books it works in on every call. On a server, adding a company,
@@ -978,22 +978,22 @@ const SettingsPage = {
                         connection; an administrator of this company alone sees only this company and can take it off.
                         A company's access ends when the administrator who added it is no longer one there. The connection
                         holds a key to each company's books on this computer, so treat its sign-in codes like a master key.` },
-                        { id: 'settings-switchboard-help', text: `<strong>Without the relay: SlowBooks Switchboard.</strong> SlowBooks Switchboard lets Claude Desktop, Claude Code and other agents that speak the
+                        { id: 'settings-switchboard-help', text: `<strong>Without the relay: PraxeumBooks Switchboard.</strong> PraxeumBooks Switchboard lets Claude Desktop, Claude Code and other agents that speak the
                         Model Context Protocol work this company's books. It is a free program of its own,
-                        <code>sbplive</code>, that runs on this computer and reaches SlowBooks Pro through its API
+                        <code>sbplive</code>, that runs on this computer and reaches PraxeumBooks through its API
                         with a <strong>bookkeeper API token</strong> you make under Users and security, API Tokens
                         (read-only for an agent that only reports). It does only what that token's role allows,
                         and every change it makes is in the audit log as <code>token:&lt;label&gt;</code>.
                         Run <code>sbplive setup</code>: it asks for the token and connects Claude Desktop and Claude Code.
-                        <a href="https://github.com/VonHoltenCodes/SlowBooks-Switchboard/releases" target="_blank" rel="noopener">Download SlowBooks Switchboard</a>
+                        <a href="https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/releases" target="_blank" rel="noopener">Download PraxeumBooks Switchboard</a>
                         &middot;
-                        <a href="https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/GUIDE.md" target="_blank" rel="noopener">The guide</a>` },
+                        <a href="https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/GUIDE.md" target="_blank" rel="noopener">The guide</a>` },
                         { id: 'settings-switchboard-privacy', text: `The token stays on this computer, and Switchboard sends nothing anywhere but this
-                        SlowBooks Pro. For Claude on the web it has a self-hosted door, <code>sbplive serve-http</code>,
+                        PraxeumBooks. For Claude on the web it has a self-hosted door, <code>sbplive serve-http</code>,
                         behind your own Cloudflare Tunnel; nothing of the books can be reached from outside this
                         computer unless you set that door up. What Claude reads from the books goes to Claude,
                         as with any agent.
-                        <a href="https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/REMOTE.md" target="_blank" rel="noopener">Claude on the web: the self-hosted door</a>` },
+                        <a href="https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/REMOTE.md" target="_blank" rel="noopener">Claude on the web: the self-hosted door</a>` },
                     ])}</div>
                     <div id="switchboard-relay" aria-live="polite" style="font-size:12px;">Checking…</div>
                     <p id="switchboard-relay-caution" style="font-size:11px; margin:8px 0;">The relay is free and comes with no guarantee: it may be slow, change, or stop, and it may not stay free without donations. Use it at your own risk.
@@ -1059,8 +1059,8 @@ const SettingsPage = {
 
                 <div class="settings-section" data-group="sales" id="settings-collections" role="group" aria-labelledby="settings-h-collections">
                     <div class="settings-h-row"><h3 id="settings-h-collections">Collections</h3>${hintList('Collections', [
-                        { id: 'settings-collections-help', text: `Reminders go to a customer's email when an ${T('invoice')} is coming due or is overdue. Run them from the <a href="#/collections">Collections</a> page, or let SlowBooks Pro send them for you.` },
-                        { name: 'Send reminders automatically', id: 'invoice-reminders-auto-help', text: 'Once a day, when SlowBooks Pro is opened. Needs email set up.' },
+                        { id: 'settings-collections-help', text: `Reminders go to a customer's email when an ${T('invoice')} is coming due or is overdue. Run them from the <a href="#/collections">Collections</a> page, or let PraxeumBooks send them for you.` },
+                        { name: 'Send reminders automatically', id: 'invoice-reminders-auto-help', text: 'Once a day, when PraxeumBooks is opened. Needs email set up.' },
                         { name: `Remind about a sub-${T('customer').toLowerCase()} billed with its parent`, id: 'invoice-reminders-billed-sub-to-help', text: 'A tenant billed with its property, say. Whoever is written to must have an email and not be opted out.' },
                         { name: 'Reminder rules', id: 'reminder-rules-help', text: `Days from due: negative is before the due date, 0 is the day, positive is after. Each ${T('invoice')} gets one email per run: the latest rule it has reached. On or before the due date, "0 days overdue" is written as due today (or tomorrow, or in so many days).
                         Placeholders: {{ customer_name }} {{ invoice_number }} {{ invoice_label }} {{ balance_due }} {{ due_date }} {{ days_overdue }} {{ due_status }} {{ company_name }}` },
@@ -1234,7 +1234,7 @@ const SettingsPage = {
                     <div class="settings-h-row"><h3 id="settings-h-check-printing">Check Printing</h3>${hintList('Check Printing', [
                         { name: 'Check Stock', id: 'settings-check-stock-help', text: 'Pre-printed stock already carries the "Pay to the order of", memo and signature lines. Choose it to print only the values — payee, amount, amount in words, date and memo — in their places, with no labels, lines or borders. The two stubs are unchanged either way.' },
                         { name: 'Check Position', id: 'settings-check-position-help', text: 'Where the check sits on the sheet. Check at the bottom prints two stubs and then the check. Check on top prints the check first and two vouchers below it, the layout of standard top-check voucher stock, so that stock can be used. The stock and the nudges apply to the check either way.' },
-                        { name: 'Check memo', id: 'settings-check-memo-help', text: 'What Pay Bills puts on the memo line of the check: the number the bill was entered under (the vendor\'s own numbering), the bill\'s whole memo, or nothing. A check paying several bills lists their numbers (196132, 196140). A bill numbered by SlowBooks because its number was left blank has no reference, so its memo is used instead. The memo can still be changed on the payment before the check prints, and a memo typed there is kept.' },
+                        { name: 'Check memo', id: 'settings-check-memo-help', text: 'What Pay Bills puts on the memo line of the check: the number the bill was entered under (the vendor\'s own numbering), the bill\'s whole memo, or nothing. A check paying several bills lists their numbers (196132, 196140). A bill numbered by PraxeumBooks because its number was left blank has no reference, so its memo is used instead. The memo can still be changed on the payment before the check prints, and a memo typed there is kept.' },
                         { name: 'Field layout', id: 'settings-check-fields-help', text: 'Move, size or bold one field of the check without moving the others, for stock whose boxes do not all sit where the check prints them. Left/right and up/down are inches from where the field prints today (-1 to 1; a positive offset moves it right and down), on top of the nudges. Size is in points (6 to 18); empty prints today\'s size. A field keeps its baseline as its size changes. It applies to the check at the bottom and on top and to every stock.' },
                         { name: 'Leave the dollar sign off the amount', id: 'settings-check-amount-no-dollar-sign-help', text: 'For check stock that prints its own dollar sign beside the amount box: the amount prints as 1,234.56 instead of $1,234.56. The amount in words and the stubs are unchanged.' },
                         { name: 'Print on blank check stock', id: 'settings-check-blank-stock-help', text: 'Prints everything a pre-printed check carries: the company logo, name and address, the bank\'s name and city, the check number and the MICR line with the routing, account and check numbers, taken from the bank account\'s details below. The labels, lines and borders print as on plain stock, and every field stays where it prints today. A bank reads the MICR line only when it is printed with MICR toner.' },
@@ -1385,7 +1385,7 @@ const SettingsPage = {
                         or <em>import</em> (the migration imports). A revoked token
                         stays revoked: make a new one instead. A bookkeeper token is
                         what <code>sbplive setup</code> asks for, to let Claude work
-                        the books through SlowBooks Switchboard (Connections, AI
+                        the books through PraxeumBooks Switchboard (Connections, AI
                         assistants); make a read-only one for an agent that only reports.
                         A token whose name starts with "AI assistant" stops working
                         when the administrator who made it is no longer one here.` },
@@ -1746,8 +1746,8 @@ const SettingsPage = {
                         ? 'Turning it on makes a recovery key, shown once, and your sign-in unlocks the books from then on.'
                         : 'A key is set, so encryption can be turned on.')
                     : 'This is a server, so there is nobody at the window to unlock the file: to turn it on, set COMPANY_FILE_ENCRYPTION_SECRET '
-                      + 'in the server\'s .env file (C:\\ProgramData\\SlowBooksPro\\.env on a Windows server started with --serve-lan; the Docker .env otherwise), '
-                      + 'stop and start SlowBooks Pro, and come back here. The Encrypting the company file guide has the steps.');
+                      + 'in the server\'s .env file (C:\\ProgramData\\PraxeumBooks\\.env on a Windows server started with --serve-lan; the Docker .env otherwise), '
+                      + 'stop and start PraxeumBooks, and come back here. The Encrypting the company file guide has the steps.');
             actions.innerHTML = `<button type="button" class="btn btn-primary" ${st.can_turn_on ? '' : 'disabled'} onclick="SettingsPage.confirmEncryption(true)">Turn on…</button>`;
         }
         SettingsPage._showSection(section, true);
@@ -1816,9 +1816,9 @@ const SettingsPage = {
         const asksPassword = desktopKey || (!enable && App.username);
         const what = enable
             ? `<p style="margin:0 0 8px;"><strong>This rewrites the company file encrypted.</strong> From then on the file, and every backup
-                of it, opens only with the key; without the key the books are unreadable, including to SlowBooks Pro.</p>`
+                of it, opens only with the key; without the key the books are unreadable, including to PraxeumBooks.</p>`
               + (desktopKey
-                ? `<p style="margin:0 0 8px;">SlowBooks Pro makes a <strong>recovery key</strong> and shows it once: write it down or save the file,
+                ? `<p style="margin:0 0 8px;">PraxeumBooks makes a <strong>recovery key</strong> and shows it once: write it down or save the file,
                     and keep it where the backups are not. Your sign-in unlocks the books from then on; every other administrator's does
                     after their next sign-in.</p>`
                 : '')
@@ -1835,7 +1835,7 @@ const SettingsPage = {
                 ${SettingsPage._nameConfirmField(company)}
                 ${asksPassword ? `<div class="form-group">
                     <label for="encryption-password">Your sign-in password ${SettingsPage._hintWithId(desktopKey
-                        ? 'The password you signed in with, not a new one: SlowBooks Pro makes the recovery key for you and shows it once. Your sign-in unlocks the books from then on.'
+                        ? 'The password you signed in with, not a new one: PraxeumBooks makes the recovery key for you and shows it once. Your sign-in unlocks the books from then on.'
                         : 'The password you signed in with.', 'Your sign-in password', 'encryption-password-help')}</label>
                     <input type="password" id="encryption-password" name="password" autocomplete="current-password" required
                         aria-describedby="encryption-password-help"
@@ -1912,7 +1912,7 @@ const SettingsPage = {
             return;
         }
         const blob = new Blob([text], { type: 'text/plain' });
-        if (window.SlowbooksDesktop && await window.SlowbooksDesktop.saveFile(blob, name)) return;
+        if (window.PraxeumBooksDesktop && await window.PraxeumBooksDesktop.saveFile(blob, name)) return;
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url; a.download = name;
@@ -2765,7 +2765,7 @@ const SettingsPage = {
                 + '</div>';
         }
         // Disconnect could not reach the relay: the relay name (in case support is
-        // ever needed; SlowBooks Pro keeps trying the deletion itself),
+        // ever needed; PraxeumBooks keeps trying the deletion itself),
         // kept by the server until the relay deletes the record (NEW-269:
         // it lived only in the page, lost on a restart); Dismiss hides it
         // while the quiet retry goes on
@@ -3783,9 +3783,9 @@ const SettingsPage = {
         let summary;
         try { summary = await CollectionsPage.dueSummary(); } catch (err) { toast(err.message, 'error'); return; }
         const n = summary.due.items.length;
-        if (!n) { toast('Nothing is due today. Once saved, the first automatic run sends whatever is due when SlowBooks Pro next opens.', 'info'); return; }
+        if (!n) { toast('Nothing is due today. Once saved, the first automatic run sends whatever is due when PraxeumBooks next opens.', 'info'); return; }
         openModal('Reminders the first run will send', `
-            <p>The first automatic run, the next time SlowBooks Pro opens after you save, emails <strong>${n}</strong> reminder${n === 1 ? '' : 's'}:</p>
+            <p>The first automatic run, the next time PraxeumBooks opens after you save, emails <strong>${n}</strong> reminder${n === 1 ? '' : 's'}:</p>
             ${summary.html}
             <p style="font-size:11px; color:var(--text-muted);">To hold any of them back, turn reminders off on that ${T('customer').toLowerCase()} first, or send them yourself from Collections and review the result.</p>
             <div class="form-actions">
@@ -4299,7 +4299,7 @@ const SettingsPage = {
                             <div class="form-grid">
                                 <div class="form-group full-width"><label for="settings-deposit-slip-stock">Deposit slip stock</label>
                                     <select name="deposit_slip_stock" id="settings-deposit-slip-stock" aria-describedby="settings-deposit-slip-stock-help">
-                                        <option value="plain" ${pre ? '' : 'selected'}>Plain paper: SlowBooks' own deposit slip</option>
+                                        <option value="plain" ${pre ? '' : 'selected'}>Plain paper: PraxeumBooks' own deposit slip</option>
                                         <option value="preprinted" ${pre ? 'selected' : ''}>Pre-printed deposit slips from the bank: figures only</option>
                                     </select>
                                 </div>

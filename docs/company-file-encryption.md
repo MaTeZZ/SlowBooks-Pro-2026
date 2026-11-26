@@ -11,11 +11,11 @@ clinic or a law office, turn it on the first day.
 
 ## Turning it on
 
-There is no encryption password to choose. SlowBooks Pro makes the key;
+There is no encryption password to choose. PraxeumBooks makes the key;
 you prove who you are and confirm the company. How depends on where the
 company runs:
 
-- **At the SlowBooks Pro window** (the desktop app on Windows or a Mac):
+- **At the PraxeumBooks window** (the desktop app on Windows or a Mac):
   **Settings → Users and security → Company File Encryption → Turn on…**, or
   the *Encrypt this company file* box on first-run setup. The dialog asks
   two things and nothing else: the **company's name, typed exactly as
@@ -26,13 +26,13 @@ company runs:
   `--serve-lan`), nobody is at a window to unlock the file when the server
   starts, so the button stays gray until an operator sets
   `COMPANY_FILE_ENCRYPTION_SECRET` in the server's `.env`
-  (`C:\ProgramData\SlowBooksPro\.env` on a Windows server; the Docker
+  (`C:\ProgramData\PraxeumBooks\.env` on a Windows server; the Docker
   `.env` otherwise) and stops and starts the server. *Turn on…* then asks
   the company's name only, keys the file from the secret, and makes no
   recovery key. The *Server Edition* section below has the detail.
 
 An administrator at the window types the company's name to confirm, and
-their own password. SlowBooks Pro then:
+their own password. PraxeumBooks then:
 
 1. makes a **recovery key**: eight groups of four letters and digits, shown
    once, with *Copy* and *Save as a text file*;
@@ -48,7 +48,7 @@ takes a few seconds for most books.
 manager, a sealed envelope. It opens the file, and every backup of it, on
 any machine, if every administrator's password is lost, and then lets you
 set a new administrator password (see *A forgotten password* below); and
-anyone holding it can read the books. SlowBooks Pro keeps no copy.
+anyone holding it can read the books. PraxeumBooks keeps no copy.
 
 **Backups made before you turned it on are still plain**, readable by anyone
 with the file. Settings counts them and says so; delete them once a newer,
@@ -91,7 +91,7 @@ company in front of you:
 
 Either reset ends that administrator's other sessions, and the audit log
 records it as a password reset by the recovery key or at the computer.
-The reset is made only in the SlowBooks Pro window on the computer that
+The reset is made only in the PraxeumBooks window on the computer that
 holds the company file: a browser on the network, an API token, Server
 Edition and a windowless start never get it. On Server Edition, ask
 another administrator.
@@ -130,7 +130,7 @@ key only, so keep it until those backups are gone.
 A server has nobody at the picker, so it unlocks from an operator-set
 credential at startup. **Set the secret first, then turn encryption on**:
 put `COMPANY_FILE_ENCRYPTION_SECRET` in the server's `.env`
-(`C:\ProgramData\SlowBooksPro\.env` for a Server Edition install, the
+(`C:\ProgramData\PraxeumBooks\.env` for a Server Edition install, the
 place `PAYROLL_ENCRYPTION_SECRET` lives; the Docker `.env` otherwise), stop
 and start the server, and only then turn encryption on under Settings: the
 file is keyed from the secret and no recovery key is made. Turned on before
@@ -146,6 +146,6 @@ disk encryption, or the volume it sits on), and the page says so.
 
 Covered: the company file on disk, its WAL and sidecars, every backup of
 it. Not covered: a report or export you saved (a PDF, a CSV, an IIF file)
-is a plain file where you put it, and the books in a running SlowBooks
+is a plain file where you put it, and the books in a running PraxeumBooks
 Pro are readable by whoever is signed in. The technical notes are in
 [security-hardening.md](security-hardening.md).

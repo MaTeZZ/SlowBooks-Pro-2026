@@ -1,6 +1,6 @@
 # ============================================================================
 # Opening YTD balances — what an employee was paid this year before the
-# first SlowBooks pay run (#433). A company that switches mid-year enters
+# first PraxeumBooks pay run (#433). A company that switches mid-year enters
 # the old system's year-to-date figures once per employee per year.
 #
 # Payroll-only, like a stub with no run: no journal entry (the old system
@@ -81,7 +81,7 @@ class PayrollOpeningBalance(Base):
         Integer, ForeignKey("employees.id"), nullable=False, index=True
     )
     year = Column(Integer, nullable=False)
-    # The day before the first SlowBooks pay run. Its quarter is the last
+    # The day before the first PraxeumBooks pay run. Its quarter is the last
     # one the old system paid in; no quarter after it can carry amounts.
     as_of = Column(Date, nullable=False)
     note = Column(String(300), nullable=True)

@@ -47,8 +47,8 @@ function load({ desktop = true, stored = {}, userAgent, shim = true } = {}) {
     vm.runInContext(fs.readFileSync(path.join(JS, 'text_size.js'), 'utf8'), context);
     if (shim) vm.runInContext(fs.readFileSync(path.join(JS, 'desktop_shim.js'), 'utf8'), context);
     return {
-        zoom: shim ? context.window.SlowbooksDesktop.zoom : null,
-        sizes: context.window.SlowbooksTextSize,
+        zoom: shim ? context.window.PraxeumBooksDesktop.zoom : null,
+        sizes: context.window.PraxeumBooksTextSize,
         size: () => attrs['data-text-size'],
         control,
         storage,

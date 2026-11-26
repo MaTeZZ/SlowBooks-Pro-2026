@@ -1,6 +1,6 @@
 """A sales receipt goes to QuickBooks once (found while fixing W-M14).
 
-SlowBooks keeps a sales receipt as an invoice plus its own payment;
+PraxeumBooks keeps a sales receipt as an invoice plus its own payment;
 QuickBooks keeps it as one CASH SALE, which the IIF export writes. The
 receipt's payment was exported too — a PAYMENT applied to the receipt's
 number — so an import took the money twice and left the customer a

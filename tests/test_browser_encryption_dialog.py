@@ -84,7 +84,7 @@ def test_a_server_with_no_key_source_says_where_the_secret_goes(
 ):
     """This test server is no desktop window and has no secret set, so the
     page's Off line says which .env the secret goes in instead of a bare
-    'set it where SlowBooks Pro starts'."""
+    'set it where PraxeumBooks starts'."""
     st = client.get("/api/company-file/encryption").json()
     if st.get("engine") == "postgresql" or not st.get("supported"):
         pytest.skip("the company file cannot be encrypted on this engine")

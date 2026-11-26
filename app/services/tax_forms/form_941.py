@@ -95,7 +95,7 @@ def compute_941(db, year: int, quarter: int, legacy: bool = False) -> dict:
     what was withheld and matched. Printing the per-paycheck sums on 5a/5c
     showed 12.4% of $3,726.67 as $462.10 (2.17.3, macbase1 F23).
 
-    `legacy` figures it as SlowBooks did before 2.29.0 (each earlier stub's
+    `legacy` figures it as PraxeumBooks did before 2.29.0 (each earlier stub's
     gross toward the wage base and the threshold, the 2026 Social Security
     base for every year): Form history's Check uses it to tell a 941
     generated then from books that changed (document_check).

@@ -269,9 +269,9 @@ def test_a_frozen_build_is_told_to_use_the_launcher(monkeypatch):
     from app.services import schema_repair
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", "/Apps/SlowBooksPro.exe", raising=False)
+    monkeypatch.setattr(sys, "executable", "/Apps/PraxeumBooks.exe", raising=False)
     cmd = schema_repair.repair_command()
-    assert cmd == "SlowBooksPro.exe --_repair-schema"
+    assert cmd == "PraxeumBooks.exe --_repair-schema"
     assert "python" not in cmd
 
 
@@ -346,8 +346,8 @@ def test_both_specs_ship_the_repair_script():
 
     root = Path(__file__).resolve().parents[1]
     for spec in (
-        "packaging/windows/SlowBooksPro.spec",
-        "packaging/macos/SlowBooksPro-mac.spec",
+        "packaging/windows/PraxeumBooks.spec",
+        "packaging/macos/PraxeumBooks-mac.spec",
     ):
         src = (root / spec).read_text(encoding="utf-8")
         assert "repair-schema.py" in src, f"{spec} does not ship the repair script"

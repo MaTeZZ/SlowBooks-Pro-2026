@@ -394,7 +394,7 @@ def send_email(
     user = smtp.get("smtp_user", "")
     password = smtp.get("smtp_password", "")
     from_email = smtp.get("smtp_from_email", user)
-    from_name = smtp.get("smtp_from_name", "SlowBooks Pro")
+    from_name = smtp.get("smtp_from_name", "PraxeumBooks")
     use_tls = smtp.get("smtp_use_tls", "true").lower() == "true"
 
     # Sanitize email headers to prevent injection

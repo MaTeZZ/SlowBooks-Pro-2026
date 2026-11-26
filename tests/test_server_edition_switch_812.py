@@ -179,7 +179,7 @@ def test_the_window_server_keeps_debug_and_no_switch():
 
 @pytest.fixture
 def launcher_env(tmp_path, monkeypatch):
-    env_file = tmp_path / "SlowBooksPro" / ".env"
+    env_file = tmp_path / "PraxeumBooks" / ".env"
     monkeypatch.setattr(desktop_launcher, "env_file", lambda: env_file)
     monkeypatch.setattr(desktop_launcher, "ENV_EXAMPLE", tmp_path / "missing")
     monkeypatch.setattr(

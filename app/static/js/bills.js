@@ -326,7 +326,7 @@ const BillsPage = {
             // two plain literals so the wiring audit reads the method
             const res = await fetch(q ? '/api/checks/print-batch?allow_duplicate_check_number=true' : '/api/checks/print-batch', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-Slowbooks-Desktop': '1' },
+                headers: { 'Content-Type': 'application/json', 'X-PraxeumBooks-Desktop': '1' },
                 body: JSON.stringify({ bank_account_id: accountId, checks }),
             });
             if (!res.ok) {
@@ -344,7 +344,7 @@ const BillsPage = {
         try {
             const blob = await CheckNumberWarn.send(send);
             if (!blob) { if (button) button.disabled = false; return; }
-            const desktop = window.SlowbooksDesktop;
+            const desktop = window.PraxeumBooksDesktop;
             if (!(desktop && await desktop.saveFile(blob, 'Checks.pdf'))) {
                 const url = URL.createObjectURL(blob);
                 window.open(url, '_blank');

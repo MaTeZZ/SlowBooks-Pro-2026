@@ -1,6 +1,6 @@
 # Payroll and HR
 
-SlowBooks runs payroll in-house: employees, pay runs with federal and state
+PraxeumBooks runs payroll in-house: employees, pay runs with federal and state
 withholding, direct deposit files, W-2/W-3/940/941 and the state SUI
 report, benefits and garnishments, time entries and time off, new-hire
 onboarding, and a self-service portal for employees. This document is the
@@ -241,7 +241,7 @@ URL only on that first claim.
 
 ## Direct deposit
 
-SlowBooks makes the ACH file (NACHA format); the bank moves the money.
+PraxeumBooks makes the ACH file (NACHA format); the bank moves the money.
 The business account needs ACH origination from the bank, which then
 gives the numbers Settings → Payroll and checks → Direct Deposit (ACH) asks for: the bank's
 routing number and name, the company account the net pay is paid from
@@ -342,9 +342,9 @@ first, as a 941 deposit is: net pay paid out of 2300 included.
 
 ## Opening YTD balances (#433)
 
-A company that switches to SlowBooks mid-year enters what the old payroll
+A company that switches to PraxeumBooks mid-year enters what the old payroll
 paid that year, once per employee, quarter by quarter through `as_of`, the
-day before the first SlowBooks pay run (`app/models/payroll_opening.py`,
+day before the first PraxeumBooks pay run (`app/models/payroll_opening.py`,
 `app/services/payroll_opening.py`). No pay run and no journal entry: the old
 system booked that payroll, and the opening balance sheet carries what it
 still owes.

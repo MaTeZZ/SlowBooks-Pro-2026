@@ -11,7 +11,7 @@ const states = {
   waiting: {
     files: 1, bytes: 12, pending_companies: ['Beta & Sons <b>', 'Harbor Light'], can_remove: false,
     pending_message: 'Beta & Sons <b> and Harbor Light still need to copy their files from the shared folder; '
-      + 'remove them once they have. Their company files are from before SlowBooks Pro 2.29.0. Open each of '
+      + 'remove them once they have. Their company files are from before PraxeumBooks 2.29.0. Open each of '
       + 'them once with 2.31.14, then upgrade: https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/tag/v2.31.14',
   },
   empty: { files: 0, bytes: 0, pending_companies: [], can_remove: false },

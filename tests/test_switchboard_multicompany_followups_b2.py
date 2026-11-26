@@ -4,7 +4,7 @@
 """One AI assistant connection, every company it was granted: the edges.
 
 - A 401 ends a company's place on the connection only when the gate turned
-  that token away (it says so in X-SlowBooks-Token-Refused); a sign-in
+  that token away (it says so in X-PraxeumBooks-Token-Refused); a sign-in
   route's or a webhook's own 401 is a refusal of that request alone, and
   the tools do not send to the sign-in routes at all.
 - A request with no sign-in that carries a token or a company header is
@@ -54,7 +54,7 @@ from tests.test_switchboard_multicompany_b2 import (  # noqa: F401  (fixtures)
 )
 
 LAN = ("192.168.1.50", 50000)
-REFUSED_HEADER = "X-SlowBooks-Token-Refused"
+REFUSED_HEADER = "X-PraxeumBooks-Token-Refused"
 
 
 def _bot(secret, company=None, client=_THIS_COMPUTER, as_the_link=True):
@@ -65,7 +65,7 @@ def _bot(secret, company=None, client=_THIS_COMPUTER, as_the_link=True):
     if as_the_link:
         bot.headers.update(_link_itself())
     if company:
-        bot.headers["X-SlowBooks-Company"] = company
+        bot.headers["X-PraxeumBooks-Company"] = company
     return bot
 
 
@@ -149,13 +149,13 @@ def test_a_token_request_follows_its_header_not_a_cookies_choice(three):
     r = bot.post("/api/auth/company", json={"file": "smith.db"})
     assert r.status_code == 200 and r.json()["authenticated"] is False
     # the header names another company: its token is looked up there
-    r = bot.get("/api/whoami", headers={"X-SlowBooks-Company": "lake.db"})
+    r = bot.get("/api/whoami", headers={"X-PraxeumBooks-Company": "lake.db"})
     assert r.status_code == 401, r.text
-    r = bot.get("/api/whoami", headers={"X-SlowBooks-Company": "bogus/../x"})
+    r = bot.get("/api/whoami", headers={"X-PraxeumBooks-Company": "bogus/../x"})
     assert r.status_code == 421, r.text
     # no header is the company the server was started for
     assert bot.get("/api/whoami").status_code == 401
-    r = bot.get("/api/whoami", headers={"X-SlowBooks-Company": "smith.db"})
+    r = bot.get("/api/whoami", headers={"X-PraxeumBooks-Company": "smith.db"})
     assert r.status_code == 200 and r.json()["company_file"] == "smith.db"
     # a person signing in still has the company the cookie chose
     person = TestClient(app)

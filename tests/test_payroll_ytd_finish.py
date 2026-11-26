@@ -4,7 +4,7 @@ paychecks that count their taxable wages toward the caps.
 
 1. The Social Security wage base is the year's: a 2025 opening, paycheck
    and W-2 are measured against 2025's $176,100, not 2026's $184,500. A
-   year SlowBooks has no base for is measured against the nearest year's
+   year PraxeumBooks has no base for is measured against the nearest year's
    and says so; it is not refused.
 2. Discard draft deletes a draft run and its stubs and puts back what
    creating it changed (benefit year-to-date, loan balances, time entries).
@@ -181,7 +181,7 @@ def test_a_year_with_no_base_is_saved_and_says_so(client):
     assert r.status_code == 200, r.text
     [warning] = r.json()["warnings"]
     assert f"not for {year}" in warning
-    # a pay run that year is refused: SlowBooks keeps no tables for it
+    # a pay run that year is refused: PraxeumBooks keeps no tables for it
     # (#818; it used to run against the nearest year's)
     r = client.post(
         "/api/payroll",
@@ -431,7 +431,7 @@ def _check(client, row_id):
 
 def _generated_before(db, emp_id, year=2026):
     """A W-2 history row as the earlier code wrote it: the hash over the
-    payload figured the way SlowBooks figured it then."""
+    payload figured the way PraxeumBooks figured it then."""
     from app.services.document_audit import form_content_hash
     from app.services.payroll_documents import employer_block
     from app.services.tax_forms.w2_w3 import compute_w2

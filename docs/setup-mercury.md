@@ -1,11 +1,11 @@
 # Mercury bank feed
 
-> Mercury is a trademark of Mercury Technologies, Inc. SlowBooks Pro is not
+> Mercury is a trademark of Mercury Technologies, Inc. PraxeumBooks is not
 > affiliated with, endorsed by, or sponsored by Mercury. This connection uses
 > Mercury's public API with a read-only token you create in your own Mercury
-> account; the token stays on your SlowBooks server.
+> account; the token stays on your PraxeumBooks server.
 
-SlowBooks reads posted deposits and withdrawals from Mercury into Banking's
+PraxeumBooks reads posted deposits and withdrawals from Mercury into Banking's
 **To review** list. This tracks incoming payments to your business alongside
 its other bank activity. The connector only reads Mercury; it cannot send money.
 
@@ -13,9 +13,9 @@ its other bank activity. The connector only reads Mercury; it cannot send money.
 
 1. In Mercury, open **All Settings → Tokens**, create a **Read Only** token,
    and copy it. See [Mercury's token guide](https://docs.mercury.com/docs/getting-started).
-2. In SlowBooks, sign in as an administrator and open **Banking**. In
+2. In PraxeumBooks, sign in as an administrator and open **Banking**. In
    **Bank Feed (Mercury)**, paste the token and click **Connect Mercury**.
-3. Map each Mercury account to its corresponding SlowBooks bank account under
+3. Map each Mercury account to its corresponding PraxeumBooks bank account under
    **Imports into**. When the chart has no account marked as a bank account,
    the row says so and offers **+ New bank account** and **Use an account I
    already have…**, which turns an asset account already in your chart into a
@@ -49,9 +49,9 @@ and read-only users can view the feed status.
 Disconnecting forgets the token and mapping while keeping imported transactions.
 Reconnect and map to the same bank feed to continue without duplicate imports.
 
-Manual sync sends requests from the SlowBooks server to `https://api.mercury.com`.
+Manual sync sends requests from the PraxeumBooks server to `https://api.mercury.com`.
 It needs no inbound webhook, public server address, IP allowlist, or Compose
-environment variable. Keep the browser-to-SlowBooks connection protected when
+environment variable. Keep the browser-to-PraxeumBooks connection protected when
 entering the token, as for other credentials in the app.
 
 The connector uses Mercury's [accounts endpoint](https://docs.mercury.com/reference/getaccounts)
@@ -62,7 +62,7 @@ wait and sync again; repeated successful syncs skip previously imported IDs.
 
 ## Automatic balance updates with webhooks
 
-Open SlowBooks at your public HTTPS address. Under **Banking → Bank Feed
+Open PraxeumBooks at your public HTTPS address. Under **Banking → Bank Feed
 (Mercury) → Balance webhooks**, the app shows your webhook URL and registration
 JSON. The endpoint is:
 
@@ -88,8 +88,8 @@ curl --request POST 'https://api.mercury.com/api/v1/webhooks' \
   }'
 ```
 
-Save the returned `secret` in **Webhook signing secret** in SlowBooks. Mercury
-returns it when creating the endpoint; SlowBooks encrypts it and never displays
+Save the returned `secret` in **Webhook signing secret** in PraxeumBooks. Mercury
+returns it when creating the endpoint; PraxeumBooks encrypts it and never displays
 it again. Use the returned endpoint `id` to send a verification event:
 
 ```bash
@@ -117,7 +117,7 @@ transactions for review; webhook delivery does not post income, change the
 ledger balance, or mark invoices paid.
 
 **One company per server for webhooks.** A webhook arrives with no sign-in, so
-the endpoint serves the company currently open in this SlowBooks instance (on a
+the endpoint serves the company currently open in this PraxeumBooks instance (on a
 Server Edition host serving several companies, the last one opened), using that
 company's signing secret and known Mercury accounts. A delivery meant for
 another company is refused (401) and Mercury does not retry it; nothing reaches

@@ -1,9 +1,9 @@
 # ============================================================================
-# SlowBooks Pro - Server Edition install (Windows)
+# PraxeumBooks - Server Edition install (Windows)
 #
 # Registers a scheduled task that runs the server at machine startup as
 # SYSTEM (no login required), keeps the books machine-wide under
-# C:\ProgramData\SlowBooksPro (readable by administrators only), and opens
+# C:\ProgramData\PraxeumBooks (readable by administrators only), and opens
 # the firewall port on private and domain networks. Run from an elevated
 # PowerShell:
 #
@@ -20,12 +20,12 @@
 param(
     [int]$Port = 3001,
     [string]$ExePath = "",
-    [string]$DataDir = "$env:ProgramData\SlowBooksPro"
+    [string]$DataDir = "$env:ProgramData\PraxeumBooks"
 )
 
 $ErrorActionPreference = "Stop"
-$TaskName = "SlowBooksProServer"
-$RuleName = "SlowBooks Pro Server Edition"
+$TaskName = "PraxeumBooksServer"
+$RuleName = "PraxeumBooks Server Edition"
 
 # The layout the app uses everywhere: $DataDir is the home, the books live
 # in $DataDir\data (companies\, companies.json, backups\, launcher.log) and
@@ -38,13 +38,13 @@ $ServerData = Join-Path $DataDir "data"
 # The script ships inside the bundle at _internal\scripts\windows\ -
 # the exe is three levels up. Explicit -ExePath overrides.
 if (-not $ExePath) {
-    $ExePath = Join-Path $PSScriptRoot "..\..\..\SlowBooksPro.exe"
+    $ExePath = Join-Path $PSScriptRoot "..\..\..\PraxeumBooks.exe"
 }
 # Existence check must come first: Resolve-Path throws its own opaque
 # error on a missing path under ErrorActionPreference=Stop, which aborted
 # the whole install before the firewall/task steps with no guidance (#65).
 if (-not (Test-Path $ExePath)) {
-    throw ("SlowBooksPro.exe not found at $ExePath - run this script from " +
+    throw ("PraxeumBooks.exe not found at $ExePath - run this script from " +
         "the installed app's _internal\scripts\windows\ folder, or pass -ExePath")
 }
 $ExePath = (Resolve-Path $ExePath).Path
@@ -59,7 +59,7 @@ function Test-HasBooks([string]$dir) {
 # Nothing is moved or copied while a server holds the files open.
 Write-Host ">> Stopping any running server"
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-Get-Process -Name SlowBooksPro -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process -Name PraxeumBooks -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 2
 
 New-Item -ItemType Directory -Force -Path $ServerData | Out-Null
@@ -86,8 +86,8 @@ if ((Test-HasBooks $DataDir) -and -not (Test-HasBooks $ServerData)) {
         Move-Item $oldEnv -Destination $newEnv
         Write-Host "   .env (the encryption and session keys; it was at $oldEnv)"
     }
-    if (Test-Path "C:\SlowBooksServer") {
-        Write-Host "   (C:\SlowBooksServer holds only the old program now; delete it when you like)"
+    if (Test-Path "C:\PraxeumBooksServer") {
+        Write-Host "   (C:\PraxeumBooksServer holds only the old program now; delete it when you like)"
     }
 }
 
@@ -98,7 +98,7 @@ if ((Test-HasBooks $DataDir) -and -not (Test-HasBooks $ServerData)) {
 # be decrypted), uploads and backups - not the webview cache or logs. Only
 # runs when the server has no company files yet, so it can never clobber
 # an active server's books.
-$DesktopHome = Join-Path $env:LOCALAPPDATA "SlowBooksPro"
+$DesktopHome = Join-Path $env:LOCALAPPDATA "PraxeumBooks"
 $DesktopData = Join-Path $DesktopHome "data"
 if (-not (Test-HasBooks $ServerData) -and (Test-HasBooks $DesktopData)) {
     Write-Host ">> Copying your desktop books from $DesktopData"
@@ -204,7 +204,7 @@ $ips = Get-NetIPAddress -AddressFamily IPv4 |
     Select-Object -ExpandProperty IPAddress
 
 Write-Host ""
-Write-Host "SlowBooks Pro Server Edition is installed." -ForegroundColor Green
+Write-Host "PraxeumBooks Server Edition is installed." -ForegroundColor Green
 Write-Host "Books live in: $ServerData"
 Write-Host "Keys (keep with your backups): $DataDir\.env"
 Write-Host "Your team connects at:"

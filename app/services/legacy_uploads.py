@@ -107,7 +107,7 @@ def still_needed_message(companies: list[str], unread: list[str] | tuple = ()) -
         parts.append(
             f"{_names(list(companies))} still need to copy their files from the "
             "shared folder; remove them once they have. Their company files are "
-            "from before SlowBooks Pro 2.29.0. Open each of them once with "
+            "from before PraxeumBooks 2.29.0. Open each of them once with "
             f"{FLOOR_RELEASE}, then upgrade: {FLOOR_RELEASE_URL}"
         )
     if len(unread) == 1:

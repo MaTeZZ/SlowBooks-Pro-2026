@@ -1,6 +1,6 @@
 """A file the bank import can't read is said so, not a 500.
 
-SlowBooks-Pro-Testing#101 (found in PNWImport's fork): junk posted to
+PraxeumBooks-Pro-Testing#101 (found in PNWImport's fork): junk posted to
 /api/bank-import/preview raised ofxparse's ValueError straight through as a
 500. Every bad file now answers 400 with one sentence naming what the
 import reads, on the preview and the import alike, and writes nothing.

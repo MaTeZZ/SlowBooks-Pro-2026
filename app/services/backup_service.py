@@ -629,7 +629,7 @@ def _migration_script():
 
 def backup_revision_problem(filename: str) -> str | None:
     """A sentence when this build cannot open the backup's books: a copy
-    made by a newer SlowBooks Pro, whose schema this one does not know.
+    made by a newer PraxeumBooks, whose schema this one does not know.
     Restoring it would leave a company file the app refuses to open."""
     revision = read_backup_facts(filename).get("revision")
     if not revision:
@@ -643,8 +643,8 @@ def backup_revision_problem(filename: str) -> str | None:
     if revision in known:
         return None
     return (
-        "This backup was made by a newer version of SlowBooks Pro than this "
-        "one, which cannot open it. Update SlowBooks Pro, then restore it."
+        "This backup was made by a newer version of PraxeumBooks than this "
+        "one, which cannot open it. Update PraxeumBooks, then restore it."
     )
 
 
@@ -688,7 +688,7 @@ def _postgres_dump_revisions(path: Path) -> list[str] | None:
 
 
 def backup_floor_problem(filename: str, recovery_key: str | None = None) -> str | None:
-    """The sentence when a backup holds books from before SlowBooks Pro
+    """The sentence when a backup holds books from before PraxeumBooks
     2.29.0, which this build does not migrate (#769); asked before anything
     is written. A SQLite copy is read as it lies (with this company's key,
     or the recovery key given, when it is encrypted); a Postgres dump is

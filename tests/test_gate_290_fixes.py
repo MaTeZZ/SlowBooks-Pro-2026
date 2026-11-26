@@ -1,4 +1,4 @@
-"""Regressions for the 2.9.0 release-gate findings (SlowBooks-Pro-Testing,
+"""Regressions for the 2.9.0 release-gate findings (PraxeumBooks-Pro-Testing,
 reports/2.9.0). Each test names the finding it pins."""
 
 from decimal import Decimal
@@ -301,7 +301,7 @@ def test_save_report_falls_back_when_documents_refuses(monkeypatch, tmp_path):
     dest, note = desktop_launcher._save_report("r.pdf", b"%PDF-")
     assert dest == data / "Reports" / "r.pdf" and dest.read_bytes() == b"%PDF-"
     assert "was not allowed to write to" in note
-    assert str(home / "Documents" / "SlowBooks Pro" / "Reports") in note
+    assert str(home / "Documents" / "PraxeumBooks" / "Reports") in note
     assert "Files and Folders" in note
 
     # the reveal bridge accepts the fallback folder too
@@ -320,7 +320,7 @@ def test_save_report_prefers_documents(monkeypatch, tmp_path):
     dest, note = desktop_launcher._save_report("r.pdf", b"a")
     again, _ = desktop_launcher._save_report("r.pdf", b"b")
     assert note is None
-    assert dest == home / "Documents" / "SlowBooks Pro" / "Reports" / "r.pdf"
+    assert dest == home / "Documents" / "PraxeumBooks" / "Reports" / "r.pdf"
     assert again.name == "r (2).pdf"
 
 
@@ -353,7 +353,7 @@ def test_backup_permission_error_names_folder_and_backup(monkeypatch, tmp_path):
 
 
 def test_mac_bundle_declares_folder_usage_strings():
-    spec = open("packaging/macos/SlowBooksPro-mac.spec").read()
+    spec = open("packaging/macos/PraxeumBooks-mac.spec").read()
     assert "NSDocumentsFolderUsageDescription" in spec
     assert "NSDownloadsFolderUsageDescription" in spec
 
@@ -431,7 +431,7 @@ def test_desktop_fetches_get_inline_not_attachment(client, seed_accounts):
     plain = client.get(url)
     assert plain.status_code == 200, plain.text
     assert plain.headers["Content-Disposition"].startswith("attachment")
-    desktop = client.get(url, headers={"X-Slowbooks-Desktop": "1"})
+    desktop = client.get(url, headers={"X-PraxeumBooks-Desktop": "1"})
     assert desktop.headers["Content-Disposition"].startswith("inline; filename=")
     assert desktop.text == plain.text
 
@@ -460,7 +460,7 @@ def test_save_document_file_writes_like_save_pdf(monkeypatch, tmp_path):
     dest = (
         home
         / "Documents"
-        / "SlowBooks Pro"
+        / "PraxeumBooks"
         / "Reports"
         / "statement-of-activities_2026.csv"
     )
@@ -468,7 +468,7 @@ def test_save_document_file_writes_like_save_pdf(monkeypatch, tmp_path):
 
 
 def test_installer_clears_internal_on_upgrade():
-    iss = open("packaging/windows/SlowBooksPro.iss").read()
+    iss = open("packaging/windows/PraxeumBooks.iss").read()
     assert "[InstallDelete]" in iss
     assert 'Type: filesandordirs; Name: "{app}\\_internal"' in iss
     assert iss.index("[InstallDelete]") < iss.index("[Files]")

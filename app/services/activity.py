@@ -2667,7 +2667,7 @@ def _check_record(db: Session, type_: str, doc_id: int) -> tuple[DocType, dict]:
     dt = DOC_TYPES.get(type_)
     if dt is None:
         raise ActivityNotFound(
-            f"SlowBooks Pro keeps no activity for a record of type '{type_}'."
+            f"PraxeumBooks keeps no activity for a record of type '{type_}'."
         )
     record = _row(db, dt.table, doc_id)
     if dt.table == "transactions" and record:

@@ -5,7 +5,7 @@ the check's memo line, where the payee expects an invoice number. The choice
 is the bill's reference ("Invoice 196132", the default), the bill's memo
 (as #602 built it) or nothing. A memo typed on the payment wins and stays
 editable before printing; a check paying several bills lists the
-references; a bill SlowBooks numbered itself (its number left blank) has no
+references; a bill PraxeumBooks numbered itself (its number left blank) has no
 reference and falls back to its memo, then nothing. The check PDF and the
 test check follow it.
 

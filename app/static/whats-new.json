@@ -52,7 +52,7 @@
       "Settings → Connections → Deposits: a Default deposit account that Make Deposits opens on, and Deposit into these accounts, which trims the deposit pickers to the bank accounts you actually use. Nothing is hidden anywhere else.",
       "Checks at the bottom: the two stubs end where stock perforated in thirds tears, as the check-on-top layout already did; the face's fields stay where they were on the face.",
       "A register entry or expense with a vendor and no payee text prints the vendor's name on the Pay to line.",
-      "The app's icon is the SBP monogram. A Mac updated from an earlier version may keep the old icon in the Dock until SlowBooks Pro is dragged off the Dock and opened again."
+      "The app's icon is the SBP monogram. A Mac updated from an earlier version may keep the old icon in the Dock until PraxeumBooks is dragged off the Dock and opened again."
     ]
   },
   "2.31.9": {
@@ -239,7 +239,7 @@
       "Server Edition serves every company file in the list: the sign-in screen asks which company, a session works in the company it chose, and two people work in two companies at once.",
       "A sign-in whose password opens another company switches to it with one click from the topbar, with the role that company gives; the rest ask for their own password.",
       "Audit log, backups, bank feeds and settings stay per company; a company made under Companies is set up by the administrator who opens it.",
-      "An API token's request names its company with the X-SlowBooks-Company header; --serve-lan brings every listed company up to date first."
+      "An API token's request names its company with the X-PraxeumBooks-Company header; --serve-lan brings every listed company up to date first."
     ]
   },
   "2.24.1": {
@@ -257,7 +257,7 @@
       "Closing Date Exceptions: every change made into a closed period with the password, before and after.",
       "The Accountant's Package: statements, ledger, agings, reconciliations, adjustments, exceptions and the audit log in one zip.",
       "The IIF export carries checks, card charges, transfers, bill payments and journal entries, and the import takes them back; an accountant's journals post as adjusting entries.",
-      "SlowBooks' own Accountant's Copy: Companies → Send to accountant, the accountant works in their own SlowBooks Pro, and Apply accountant's changes brings their entries back once.",
+      "PraxeumBooks' own Accountant's Copy: Companies → Send to accountant, the accountant works in their own PraxeumBooks, and Apply accountant's changes brings their entries back once.",
       "A categorized bank sheet (the Transaction Pro / SaasAnt layout) imports as posted transactions.",
       "Reclassify Transactions: move many lines to another account, or class, as one audited change.",
       "Open screens: the pages, registers and reports opened this session are listed at the top of the sidebar.",
@@ -304,7 +304,7 @@
       "A zip or an .xlsx works for every migration source; a Trial Balance on the cash basis is set aside with a note, on the accrual basis it verifies the import.",
       "Built against a real company's export, 24 years and 9,510 transactions, every block balanced to the cent.",
       "The QuickBooks Online connector is gone: the page, the Intuit app credentials under Settings, the API routes and the SDKs. It never reached a real company, and the Export data route above replaces it. A company connected back then keeps what the import made, and its old credentials are removed.",
-      "Settings has Company File Encryption: with COMPANY_FILE_ENCRYPTION_SECRET set where SlowBooks Pro starts, an administrator turns it on or off in place, the company's name typed; the file on disk is a SQLCipher file, unreadable without the key (the first of @grungenut's pull requests behind #290).",
+      "Settings has Company File Encryption: with COMPANY_FILE_ENCRYPTION_SECRET set where PraxeumBooks starts, an administrator turns it on or off in place, the company's name typed; the file on disk is a SQLCipher file, unreadable without the key (the first of @grungenut's pull requests behind #290).",
       "Backups of an encrypted company are encrypted under the same key, and a restore leaves the books in the state they are in, whichever state the backup was in.",
       "An encrypted file with no key, or the wrong one, stops with one sentence before anything opens it; a company that does not turn encryption on is untouched."
     ]
@@ -549,7 +549,7 @@
       "Fifteen accounts still cannot be removed, because the software finds them by number when it posts. You can rename them to whatever you call them",
       "The email template you save is the email that gets sent. Editing it under Settings saved correctly and changed nothing at all — the invoice email was always built from a fixed layout. There is a preview in the Email Invoice dialog now, rendered by the same code that sends, so you can see what a customer will get before they get it",
       "Emailing an invoice works again. The Send button failed on every install, because the dialog sent a Message field the server refused. The message you type appears at the top of the email",
-      "Copy buttons explain themselves when they cannot copy, and leave the text selected so one keystroke finishes the job. Copying silently did nothing for anyone opening SlowBooks from another machine on the network",
+      "Copy buttons explain themselves when they cannot copy, and leave the text selected so one keystroke finishes the job. Copying silently did nothing for anyone opening PraxeumBooks from another machine on the network",
       "The app refuses to start against a company file older than itself, instead of starting and quietly making it impossible to upgrade. A file that has already been damaged this way can be repaired with scripts/repair-schema.py, which will not touch a table with anything in it"
     ]
   },
@@ -646,7 +646,7 @@
       "Donation receipts and acknowledgment letters with the IRS language; in-kind gifts; year-end giving statements",
       "Pledge report over recurring pledges; write-offs to Bad Debt Expense; credit memos can be voided",
       "P&L by Class groups on the line's class; voids carry every dimension",
-      "Save PDF lands in Documents → SlowBooks Pro → Reports and says so; saved reports are a compact list; statements compare to the prior year",
+      "Save PDF lands in Documents → PraxeumBooks → Reports and says so; saved reports are a compact list; statements compare to the prior year",
       "Agents: unknown request fields are rejected (422), tax_rate is documented as a fraction and bounded, DELETE on a posted document names the void route, PTO enums in the spec",
       "Desktop: Save PDF explains a refused Documents folder and says where the file went; macOS app stapled before the DMG; a fresh company can run depreciation",
       "macOS: Save PDF, print preview, Save backup and Show in folder work again (the desktop bridge was blocked by the app's security policy since 2.1.0); Save CSV lands next to Save PDF with a Show-in-folder notice",

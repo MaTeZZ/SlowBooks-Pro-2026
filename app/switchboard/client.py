@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/client.py
+# Vendored from PraxeumBooks Switchboard: sbplive/client.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The HTTP client: every tool call is one request to the running app under
@@ -25,9 +25,9 @@
 # the person gave setup.
 #
 # One client works one company's books. A client made for a company sends
-# X-SlowBooks-Company with that company's file on every request (no tool can
+# X-PraxeumBooks-Company with that company's file on every request (no tool can
 # set or change it), and with expect_served it takes an answer only when
-# SlowBooks Pro says, in X-SlowBooks-Company-Served, that it answered from
+# PraxeumBooks says, in X-PraxeumBooks-Company-Served, that it answered from
 # that same company. Every client of one connection shares one copy of the
 # OpenAPI document (a SpecHolder): the document is the same for every company
 # the app serves.
@@ -53,20 +53,20 @@ log = logging.getLogger("sbplive")
 # when the client checks which company answered.
 Transport = Callable[[str, str, dict | None, Any, dict | None], tuple]
 
-COMPANY_HEADER = "X-SlowBooks-Company"
-SERVED_HEADER = "X-SlowBooks-Company-Served"
+COMPANY_HEADER = "X-PraxeumBooks-Company"
+SERVED_HEADER = "X-PraxeumBooks-Company-Served"
 _COMPANY_LOWER = COMPANY_HEADER.lower()
 _SERVED_LOWER = SERVED_HEADER.lower()
-# What SlowBooks Pro answers before it reads a token (the OpenAPI document
+# What PraxeumBooks answers before it reads a token (the OpenAPI document
 # and the sign-in routes): those answers never say which company served them.
 _UNSTAMPED_EXACT = {"/openapi.json"}
 _UNSTAMPED_PREFIXES = ("/api/auth/",)
-# SlowBooks Pro's gate puts this on a 401 when it turned the request's token
+# PraxeumBooks's gate puts this on a 401 when it turned the request's token
 # away (it matches nothing there, or was turned off): a sign-in route's or a
 # webhook's own 401 does not carry it.
-TOKEN_REFUSED_HEADER = "X-SlowBooks-Token-Refused"
+TOKEN_REFUSED_HEADER = "X-PraxeumBooks-Token-Refused"
 _REFUSED_LOWER = TOKEN_REFUSED_HEADER.lower()
-# Where people sign in to SlowBooks Pro: this program works through its token
+# Where people sign in to PraxeumBooks: this program works through its token
 # and only reads the sign-in status there (never a sign-in, which would
 # count against the sign-in limit, or a password change).
 _SIGN_IN_PREFIX = "/api/auth/"
@@ -104,7 +104,7 @@ class Unconfirmed(Exception):
 
     def __str__(self) -> str:
         return (
-            f"SlowBooks Pro did not confirm it answered from {self.expected}, "
+            f"PraxeumBooks did not confirm it answered from {self.expected}, "
             "so this call stopped."
         )
 
@@ -127,18 +127,18 @@ def reachable(path: str) -> bool:
 
 def unreachable_sentence(path: str) -> str:
     return (
-        f"{path} is not part of the SlowBooks Pro API, so SlowBooks Switchboard "
+        f"{path} is not part of the PraxeumBooks API, so PraxeumBooks Switchboard "
         "does not reach it. API routes start with /api/."
     )
 
 
 def refusal(method: str, path: str) -> str | None:
-    """The sentence for a request this program keeps to SlowBooks Pro."""
+    """The sentence for a request this program keeps to PraxeumBooks."""
     if not reachable(path):
         return unreachable_sentence(path)
     if path.startswith(_SIGN_IN_PREFIX) and method.upper() != "GET":
         return (
-            f"{path} is where people sign in to SlowBooks Pro. SlowBooks "
+            f"{path} is where people sign in to PraxeumBooks. PraxeumBooks "
             "Switchboard works through its API token and does not send to it. "
             "Nothing was done."
         )
@@ -223,8 +223,8 @@ def urllib_transport(config: Config) -> Transport:
             if 300 <= status < 400:
                 where = exc.headers.get("Location") or "another address"
                 payload = {
-                    "detail": f"SlowBooks Pro at {config.base_url} sent the "
-                    f"request on to {where}, which SlowBooks Switchboard does "
+                    "detail": f"PraxeumBooks at {config.base_url} sent the "
+                    f"request on to {where}, which PraxeumBooks Switchboard does "
                     "not follow. Run setup again with that address"
                 }
             else:
@@ -233,7 +233,7 @@ def urllib_transport(config: Config) -> Transport:
             log.info("%s %s: no answer", method, path)
             raise ApiError(
                 0,
-                f"SlowBooks Pro did not answer at {config.base_url}: {_reason(exc)}",
+                f"PraxeumBooks did not answer at {config.base_url}: {_reason(exc)}",
             ) from None
         # The method, the path and the status only: never the token, the
         # query or a body.
@@ -264,9 +264,9 @@ def _headers_of(message) -> dict:
 class ApiClient:
     """Requests to the app under one token.
 
-    company: the company file to name in X-SlowBooks-Company on every
+    company: the company file to name in X-PraxeumBooks-Company on every
     request; none is sent when it is empty. expect_served: the company file
-    every answer must say it came from (X-SlowBooks-Company-Served); a
+    every answer must say it came from (X-PraxeumBooks-Company-Served); a
     different one, or none on a success, raises Unconfirmed. spec_holder: the
     OpenAPI document shared with the connection's other clients."""
 

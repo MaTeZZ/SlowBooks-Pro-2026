@@ -236,7 +236,7 @@ const FastRack = {
         });
         rack.classList.toggle('fr-empty', !ids.length);
         rack.dataset.rendered = '1';
-        if (window.SlowbooksTopbar) window.SlowbooksTopbar.fit();
+        if (window.PraxeumBooksTopbar) window.PraxeumBooksTopbar.fit();
     },
 
     go(item) {

@@ -167,7 +167,7 @@ def address_letters_error(addresses) -> MailLocalError:
 # a fault of ours that is not an answer from the mail server: the cause is
 # in the server log (its kind and where it was raised)
 _UNEXPECTED = (
-    "Unexpected error in SlowBooks Pro, not an answer from the mail server "
+    "Unexpected error in PraxeumBooks, not an answer from the mail server "
     "(the server log has the cause)"
 )
 
@@ -1097,13 +1097,13 @@ _CERT_REASONS = {
 _CERT_UNVERIFIED = "certificate could not be verified"
 
 _CERT_SENTENCE = (
-    "SlowBooks Pro could not verify the mail server's security certificate, "
+    "PraxeumBooks could not verify the mail server's security certificate, "
     "so nothing was sent and your password was not given to it. Check the "
     "server name under Settings → Email (SMTP), or ask your mail provider. "
     "({host}: {reason})"
 )
 _TLS_SENTENCE = (
-    "SlowBooks Pro could not set up a secure connection to the mail server, "
+    "PraxeumBooks could not set up a secure connection to the mail server, "
     "so nothing was sent and your password was not given to it. Check the "
     "port and the Use TLS setting under Settings → Email (SMTP), or ask your "
     "mail provider. ({host})"

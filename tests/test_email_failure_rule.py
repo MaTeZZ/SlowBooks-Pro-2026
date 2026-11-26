@@ -64,7 +64,7 @@ _RANDOM = secrets.SystemRandom()
 REFUSED_CONNECTION = "The mail server refused the connection."
 REFUSED_MESSAGE = "The mail server refused the message."
 NO_SECURE_CONNECTION = (
-    "SlowBooks Pro could not set up a secure connection to the mail server, "
+    "PraxeumBooks could not set up a secure connection to the mail server, "
     "so nothing was sent and your password was not given to it. Check the "
     "port and the Use TLS setting under Settings → Email (SMTP), or ask your "
     "mail provider. (127.0.0.1)"
@@ -620,7 +620,7 @@ def test_a_reply_that_repeats_the_sign_in_is_an_administrators_as_received(
 
 
 UNEXPECTED_ROW = (
-    "[local] Unexpected error in SlowBooks Pro, not an answer from the mail "
+    "[local] Unexpected error in PraxeumBooks, not an answer from the mail "
     "server (the server log has the cause)"
 )
 

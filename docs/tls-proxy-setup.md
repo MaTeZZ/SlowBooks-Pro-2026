@@ -1,6 +1,6 @@
 # TLS Proxy Setup
 
-SlowBooks doesn't terminate TLS itself. It expects to sit behind a
+PraxeumBooks doesn't terminate TLS itself. It expects to sit behind a
 reverse proxy that handles the HTTPS handshake and forwards plain HTTP
 to the app on a private network. This is the standard pattern for
 self-hosted Python apps — uvicorn is great at serving HTTP, not great
@@ -18,7 +18,7 @@ This guide covers three options. Pick one.
   inside the host / Docker network and never touches the internet.
 
 ```
-   Browser <──HTTPS──> [Proxy: nginx / Caddy / Traefik]  <──HTTP──> SlowBooks
+   Browser <──HTTPS──> [Proxy: nginx / Caddy / Traefik]  <──HTTP──> PraxeumBooks
                                                                     (port 3001)
 ```
 
@@ -49,7 +49,7 @@ sudo systemctl reload caddy
 ```
 
 Caddy automatically requests a Let's Encrypt cert for `books.example.com`,
-renews it forever, and forwards everything to SlowBooks on port 3001.
+renews it forever, and forwards everything to PraxeumBooks on port 3001.
 Done.
 
 Requirements: port 80 and port 443 must be reachable from the public
@@ -182,8 +182,8 @@ If you're behind AWS ALB / GCP Load Balancer / Azure Application Gateway:
 
 - Provision a cert in the cloud's cert manager (ACM, etc.)
 - Configure the LB to listen on 443 with that cert
-- Forward to the SlowBooks instance on port 3001 over plain HTTP
-- Make sure the LB sets `X-Forwarded-Proto: https` so SlowBooks knows
+- Forward to the PraxeumBooks instance on port 3001 over plain HTTP
+- Make sure the LB sets `X-Forwarded-Proto: https` so PraxeumBooks knows
   the original scheme
 
 The app honors `X-Forwarded-For` and `X-Forwarded-Proto` only from the
@@ -273,7 +273,7 @@ host, rather than turning every login into a 500.
 | `ERR_TOO_MANY_REDIRECTS` | `FORWARDED_ALLOW_IPS` is unset (or does not cover the proxy's address). uvicorn then ignores the proxy's `X-Forwarded-Proto: https`, sees plain `http` on every request, and `FORCE_HTTPS` redirects to HTTPS forever. Set `FORWARDED_ALLOW_IPS` to the proxy's address or CIDR (above) and check the proxy sends `X-Forwarded-Proto: https`. |
 | HSTS won't go away after disable | The browser cached it for `HSTS_MAX_AGE` seconds (2 years by default). Use a private window to test cert changes. |
 | Let's Encrypt rate-limited | You hit 5 cert requests per week for the same domain. Wait, or use the staging environment (`--staging` flag) while iterating. |
-| 502 Bad Gateway from nginx or Caddy | SlowBooks isn't running, or nothing listens on the host's port 3001: `docker-compose.prod.yml` publishes no port until you add `127.0.0.1:3001:3001` (cloud-hosting.md step 5). Check `ss -tlnp \| grep 3001`. |
+| 502 Bad Gateway from nginx or Caddy | PraxeumBooks isn't running, or nothing listens on the host's port 3001: `docker-compose.prod.yml` publishes no port until you add `127.0.0.1:3001:3001` (cloud-hosting.md step 5). Check `ss -tlnp \| grep 3001`. |
 
 ## Once it's up
 

@@ -37,8 +37,8 @@ async function shim() {
   const fetched = [];
   let clickHandler = null;
   const api = {
-    save_document_file: async (name, b64, folder) => { bridge.push(['save_document_file', name, Buffer.from(b64, 'base64').toString(), ...(folder ? [folder] : [])]); return { success: true, path: '/Documents/SlowBooks Pro/Reports/' + name }; },
-    open_document_pdf: async (name, b64, folder) => { bridge.push(['open_document_pdf', name, ...(folder ? [folder] : [])]); return { success: true, path: '/Documents/SlowBooks Pro/Documents/' + name }; },
+    save_document_file: async (name, b64, folder) => { bridge.push(['save_document_file', name, Buffer.from(b64, 'base64').toString(), ...(folder ? [folder] : [])]); return { success: true, path: '/Documents/PraxeumBooks/Reports/' + name }; },
+    open_document_pdf: async (name, b64, folder) => { bridge.push(['open_document_pdf', name, ...(folder ? [folder] : [])]); return { success: true, path: '/Documents/PraxeumBooks/Documents/' + name }; },
     open_document_html: async (title, html) => { bridge.push(['open_document_html', html]); return { success: true }; },
     reveal_path: async () => ({ success: true }),
   };
@@ -68,7 +68,7 @@ async function shim() {
     await new Promise((r) => setTimeout(r, 20));
     out[url] = bridge.slice();
   }
-  out.headers_sent = fetched.every(([, h]) => h['X-Slowbooks-Desktop'] === '1');
+  out.headers_sent = fetched.every(([, h]) => h['X-PraxeumBooks-Desktop'] === '1');
 
   // A blob: link (a file the page already holds) is left to the web view.
   fetched.length = 0;
@@ -78,7 +78,7 @@ async function shim() {
   await new Promise((r) => setTimeout(r, 20));
   out.blob_link = { prevented, fetched: fetched.length };
 
-  const saver = win.SlowbooksDesktop && win.SlowbooksDesktop.saveFile;
+  const saver = win.PraxeumBooksDesktop && win.PraxeumBooksDesktop.saveFile;
   const file = { arrayBuffer: async () => new Uint8Array([33, 72, 68, 82]).buffer }; // "!HDR"
   bridge.length = 0;
   out.saveFile_desktop = saver ? await saver(file, 'a.iif') : null;
@@ -94,7 +94,7 @@ async function iifExport(desktop) {
   const toasts = [];
   const fetched = [];
   const win = {};
-  if (desktop) win.SlowbooksDesktop = { saveFile: async (blob, name) => { saved.push(name); return true; } };
+  if (desktop) win.PraxeumBooksDesktop = { saveFile: async (blob, name) => { saved.push(name); return true; } };
   const ctx = {
     console, Promise, setTimeout,
     window: win,
@@ -110,7 +110,7 @@ async function iifExport(desktop) {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync('app/static/js/iif.js', 'utf8') + '\nthis.IIFPage = IIFPage;', ctx);
   await ctx.IIFPage._download('/api/iif/export/all', 'fallback.iif');
-  return { header: (fetched[0] || {})['X-Slowbooks-Desktop'] || null, saved, clicked, toasts };
+  return { header: (fetched[0] || {})['X-PraxeumBooks-Desktop'] || null, saved, clicked, toasts };
 }
 
 (async () => {

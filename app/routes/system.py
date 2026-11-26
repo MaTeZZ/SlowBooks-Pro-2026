@@ -122,7 +122,7 @@ async def update_check():
         async with httpx.AsyncClient(timeout=6) as client:
             resp = await client.get(
                 LATEST_URL,
-                headers={"User-Agent": f"SlowBooksPro/{__version__}"},
+                headers={"User-Agent": f"PraxeumBooks/{__version__}"},
             )
             resp.raise_for_status()
             data = resp.json()

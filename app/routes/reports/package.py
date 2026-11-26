@@ -284,10 +284,10 @@ def build_package(
 
     made = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     readme = [
-        f"{company or 'SlowBooks Pro'} — Accountant's Package",
-        f"Period {s} to {e}. Made {made} by SlowBooks Pro {__version__}.",
+        f"{company or 'PraxeumBooks'} — Accountant's Package",
+        f"Period {s} to {e}. Made {made} by PraxeumBooks {__version__}.",
         "",
-        "Each file is the same report run on its own in SlowBooks Pro, for the same dates.",
+        "Each file is the same report run on its own in PraxeumBooks, for the same dates.",
         "Amounts are in home currency with two decimals; CSVs open in any spreadsheet.",
         "",
         "Files:",

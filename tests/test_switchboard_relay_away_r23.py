@@ -61,7 +61,7 @@ def test_connect_with_the_relay_away_says_so_and_leaves_nothing(
     took = time.monotonic() - started
     assert r.status_code == 503, r.text
     assert r.json()["detail"] == (
-        "The relay could not be reached. SlowBooks Pro is working normally; try "
+        "The relay could not be reached. PraxeumBooks is working normally; try "
         "again in a few minutes."
     )
     # bounded by the press's own timeout, not the OS's or the client's 30 s

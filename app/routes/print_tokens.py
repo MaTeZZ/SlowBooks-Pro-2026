@@ -48,18 +48,18 @@ _MAX_KEPT = 500
 _SHEET_PATH_RE = re.compile(r"^/api(/[A-Za-z0-9_-]+)+/(print|print-preview)$")
 
 NOT_A_SHEET = (
-    "Only a print or print-preview page of SlowBooks Pro can be opened for "
+    "Only a print or print-preview page of PraxeumBooks can be opened for "
     "printing this way."
 )
 ALREADY_OPENED = (
-    "This print page was already opened once. Use Print in SlowBooks Pro again "
+    "This print page was already opened once. Use Print in PraxeumBooks again "
     "to open it afresh."
 )
 EXPIRED = (
     "This print page has expired: it opens within a minute of Print. Use Print "
-    "in SlowBooks Pro again."
+    "in PraxeumBooks again."
 )
-UNKNOWN = "There is no such print page. Use Print in SlowBooks Pro to open one."
+UNKNOWN = "There is no such print page. Use Print in PraxeumBooks to open one."
 
 # token -> {"html": str | None, "expires": float, "state": "ready"|"used"}
 _tokens: dict = {}
