@@ -1094,8 +1094,8 @@ def item_fallbacks(client: ApiClient, route: str, data) -> dict:
     income = _control(chart, DEFAULT_INCOME)
     if income is not None:
         out["Income Account"] = (
-            f"sales of this item post to {account_label(income)} (PraxeumBooks "
-            "Pro's default income account) unless you set one"
+            f"sales of this item post to {account_label(income)} (PraxeumBooks's "
+            "default income account) unless you set one"
         )
     buying = (
         "a bill or expense line for it posts to the vendor's default expense "
