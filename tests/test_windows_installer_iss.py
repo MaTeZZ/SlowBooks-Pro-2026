@@ -19,7 +19,7 @@ WINDOWS_YML = ROOT / ".github" / "workflows" / "windows.yml"
 
 # The AppId every release so far was installed under: a changed one would
 # install a second copy beside the old instead of upgrading it, in either mode.
-APP_ID = "{f67ccf1c-2072-4f4a-9102-4e3897758a97}"
+APP_ID = "{8B1D6F3A-4C52-4E8B-9A7D-2F5E0C6B91D4}"
 
 # Constants that name one mode's folder whatever the mode, and the auto form
 # that follows it ({autopf}, {autoprograms}/{group}, {autodesktop}, ...).

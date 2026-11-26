@@ -115,7 +115,7 @@ const
   ServerTask = 'PraxeumBooksServer';
   // Where an all-users install registers its uninstaller: Inno Setup's
   // key for the AppId in [Setup], in the 64-bit view (x64 install mode).
-  AllUsersUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{f67ccf1c-2072-4f4a-9102-4e3897758a97}_is1';
+  AllUsersUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8B1D6F3A-4C52-4E8B-9A7D-2F5E0C6B91D4}_is1';
   WebView2Page = 'https://developer.microsoft.com/microsoft-edge/webview2/';
 
 var

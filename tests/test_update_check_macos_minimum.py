@@ -19,6 +19,8 @@ MANIFEST = {
 
 @pytest.fixture(autouse=True)
 def _desktop(monkeypatch):
+    # PraxeumBooks ships with no update manifest (check off); these tests exercise the check itself.
+    monkeypatch.setattr(system_routes, "LATEST_URL", "https://updates.example.test/latest.json")
     system_routes._cache["at"] = 0.0
     system_routes._cache["result"] = None
     monkeypatch.setenv("SLOWBOOKS_DESKTOP", "1")

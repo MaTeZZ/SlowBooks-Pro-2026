@@ -71,7 +71,7 @@ _lock = threading.Lock()
 _FORWARDED_HEADERS = {
     b"cookie",
     b"authorization",
-    b"x-slowbooks-company",
+    b"x-praxeumbooks-company",
     b"host",
     b"user-agent",
     b"accept-language",
