@@ -228,7 +228,7 @@ def _guard_last_four(fields: dict, emp: Employee | None, full) -> None:
 _ABSENT = object()
 _TOKEN_SSN_REFUSAL = (
     "An API token cannot save or clear a full Social Security number: it is "
-    "entered by an administrator signed in to SlowBooks Pro. Send the last "
+    "entered by an administrator signed in to PraxeumBooks. Send the last "
     "four in ssn_last_four instead."
 )
 
@@ -495,7 +495,7 @@ def reveal_full_ssn(
 
 _TOKEN_REVEAL_REFUSAL = (
     "An API token cannot read a full Social Security number: it is shown to "
-    "an administrator signed in to SlowBooks Pro."
+    "an administrator signed in to PraxeumBooks."
 )
 
 

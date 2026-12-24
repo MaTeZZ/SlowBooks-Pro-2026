@@ -72,7 +72,7 @@ SOURCE_TYPE = "qb_ledger_import"
 GENERAL_JOURNAL_TYPES = frozenset({"General Journal", "Journal", "Journal Entry"})
 LEDGER_COLUMNS = ("Type", "Date", "Num", "Name", "Memo", "Split", "Debit", "Credit")
 _DATE_FORMATS = ("%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d")  # ISO: an .xlsx upload
-# SlowBooks is US-only, and a date is read as QuickBooks Desktop writes one
+# PraxeumBooks is US-only, and a date is read as QuickBooks Desktop writes one
 # in the United States, month/day/year (#663): a file with any other date is
 # refused, its rows listed, and never read another way. One garbled
 # 13/01/2024 in a US file turned the whole file day/month/year, and every

@@ -23,12 +23,12 @@ MOVED = [
     (
         "auth.js",
         "Just enough to get you in. You can configure everything else later.",
-        '"Set up SlowBooks Pro 2026"',
+        '"Set up PraxeumBooks"',
     ),
     (
         "auth.js",
         '"You can add your address, phone, tax ID, payment defaults, " +',
-        '"Set up SlowBooks Pro 2026"',
+        '"Set up PraxeumBooks"',
     ),
     (
         "auth.js",
@@ -64,7 +64,7 @@ MOVED = [
     # Payroll and HR
     (
         "payroll.js",
-        "What each employee was paid this year before the first SlowBooks Pro pay run: the",
+        "What each employee was paid this year before the first PraxeumBooks pay run: the",
         "'File'",
     ),
     (
@@ -84,7 +84,7 @@ MOVED = [
     ),
     (
         "employees.js",
-        "What the old payroll paid this year before the first SlowBooks Pro pay run, quarter by quarter,",
+        "What the old payroll paid this year before the first PraxeumBooks pay run, quarter by quarter,",
         "'Opening YTD'",
     ),
     (

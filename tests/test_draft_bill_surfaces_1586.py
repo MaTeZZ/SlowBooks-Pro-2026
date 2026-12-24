@@ -2,7 +2,7 @@
 billed or spent counts it, nothing pays or credits it, and saving it (the
 one way a draft becomes an open bill) makes each of those figures move.
 
-No route, import or tool of SlowBooks Pro makes a draft bill; one exists
+No route, import or tool of PraxeumBooks makes a draft bill; one exists
 only as a row written outside them (an older file, data carried over). The
 row is written directly here for that reason."""
 

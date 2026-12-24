@@ -1270,7 +1270,7 @@ def test_a_dropped_first_line_is_one_of_the_rows_names():
         assert _plain(line) not in _row_names(row), line
 
 
-# ── SlowBooks' own export, imported again, reads as it always did ─────────
+# ── PraxeumBooks' own export, imported again, reads as it always did ─────────
 
 
 def _export(client, kind):

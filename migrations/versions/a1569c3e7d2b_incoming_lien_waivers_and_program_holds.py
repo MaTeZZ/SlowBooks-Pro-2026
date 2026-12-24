@@ -1,4 +1,4 @@
-"""lien waivers received, lien notices received, and payment holds SlowBooks
+"""lien waivers received, lien notices received, and payment holds PraxeumBooks
 Pro places from the paperwork (#1569)
 
 - incoming_lien_waivers — a waiver a sub or supplier gave the contractor:
@@ -10,7 +10,7 @@ Pro places from the paperwork (#1569)
   notice of intent to lien, a lien claim): the job, who sent it, the dates
   typed from the paper, the amount it names, notes. No date is worked out.
 - bills.hold_placed_by and bills.hold_facts — "program" and the facts when
-  SlowBooks Pro placed a bill's hold; NULL for a person's hold and for every
+  PraxeumBooks placed a bill's hold; NULL for a person's hold and for every
   bill already in the books, so no existing hold changes.
 - bill_hold_releases — the facts a person let go on a bill when releasing
   its hold, so the same fact does not hold the bill again.

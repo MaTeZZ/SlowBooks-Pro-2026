@@ -1,4 +1,4 @@
-"""The amount boxes in a table's rows say SlowBooks Pro's own sentence (#1442).
+"""The amount boxes in a table's rows say PraxeumBooks's own sentence (#1442).
 
 The first round of #1442 (tests/test_amount_boxes_1442.py) made every amount
 box on a form saved by submit the app's amount box, and left the boxes in

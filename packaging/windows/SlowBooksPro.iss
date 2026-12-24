@@ -1,9 +1,9 @@
-; Inno Setup script for SlowBooks Pro (Windows installer).
-; Built in CI: iscc /DAppVersion=<x.y.z> SlowBooksPro.iss
+; Inno Setup script for PraxeumBooks (Windows installer).
+; Built in CI: iscc /DAppVersion=<x.y.z> PraxeumBooks.iss
 ; Paths are relative to this .iss file (packaging/windows).
 ;
 ; All user data (.env, company databases, uploads, backups, logs) lives in
-; %LOCALAPPDATA%\SlowBooksPro — this installer never writes there, upgrades
+; %LOCALAPPDATA%\PraxeumBooks — this installer never writes there, upgrades
 ; replace only {app}, and the uninstaller leaves the data intact.
 
 #ifndef AppVersion
@@ -14,7 +14,7 @@
 ; installed apps show. It does not change with an edition. PRODUCT_NAME in
 ; app/__init__.py is the definition; tests/test_edition_year.py keeps this
 ; line equal to it.
-#define ProductName "SlowBooks Pro 2026"
+#define ProductName "PraxeumBooks"
 
 ; What is on disk keeps the name every copy since the first was installed
 ; under: the install folder and the Start-menu group. They are paths, not
@@ -23,7 +23,7 @@
 ; installs from upgraded ones, and the Server Edition guide, its scripts'
 ; examples and the support notes all give this folder. AppId, below, is
 ; what makes an upgrade an upgrade, and it never changes.
-#define InstallName "SlowBooks Pro 2026"
+#define InstallName "PraxeumBooks"
 
 [Setup]
 AppId={{f67ccf1c-2072-4f4a-9102-4e3897758a97}
@@ -33,11 +33,11 @@ AppPublisher=VonHoltenCodes
 AppPublisherURL=https://github.com/VonHoltenCodes/SlowBooks-Pro-2026
 DefaultDirName={autopf}\{#InstallName}
 DefaultGroupName={#InstallName}
-UninstallDisplayIcon={app}\SlowBooksPro.exe
+UninstallDisplayIcon={app}\PraxeumBooks.exe
 ; The installer and the uninstaller show the app icon (the .ico the CI build writes beside this file).
 SetupIconFile=slowbookspro.ico
 OutputDir=.
-OutputBaseFilename=SlowBooksPro-Setup-x64
+OutputBaseFilename=PraxeumBooks-Setup-x64
 ; The uninstaller Setup writes into the program folder (unins000.exe) carries
 ; the publisher's signature, like every other program file there. Windows
 ; Smart App Control checks it as it does the app's files, and without one an
@@ -71,7 +71,7 @@ UsePreviousPrivileges=yes
 
 ; The install-mode page, in plain words.
 [Messages]
-PrivilegesRequiredOverrideTitle=Who is SlowBooks Pro for?
+PrivilegesRequiredOverrideTitle=Who is PraxeumBooks for?
 PrivilegesRequiredOverrideInstruction=Install for you, or for everyone on this computer
 PrivilegesRequiredOverrideText1=%1 can be installed for everyone who signs in to this computer, which needs an administrator's password, or for you only, which does not. Your books are kept in your own folder either way.
 PrivilegesRequiredOverrideText2=%1 can be installed for you only, which needs no administrator, or for everyone who signs in to this computer, which needs an administrator's password. Your books are kept in your own folder either way.
@@ -94,15 +94,15 @@ Type: filesandordirs; Name: "{app}\_internal"
 ; name, so a new name is made beside the old one; removing the old files
 ; first leaves one Start-menu entry and one desktop icon after an upgrade.
 ; On an upgrade {group} is the group of the copy that is there.
-Type: files; Name: "{group}\SlowBooks Pro 2026.lnk"
-Type: files; Name: "{group}\Uninstall SlowBooks Pro 2026.lnk"
-Type: files; Name: "{autodesktop}\SlowBooks Pro 2026.lnk"
+Type: files; Name: "{group}\PraxeumBooks.lnk"
+Type: files; Name: "{group}\Uninstall PraxeumBooks.lnk"
+Type: files; Name: "{autodesktop}\PraxeumBooks.lnk"
 
 [Files]
 ; ignoreversion: every build is stamped x.y.z.0 (version_info.py), so a
-; same-version reinstall kept the old SlowBooksPro.exe ("Same version.
+; same-version reinstall kept the old PraxeumBooks.exe ("Same version.
 ; Skipping.") while replacing everything else (#643).
-Source: "dist\SlowBooksPro\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\PraxeumBooks\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The license the wizard showed, kept beside the program.
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 ; Microsoft's Evergreen WebView2 bootstrapper (~2 MB), downloaded by CI.
@@ -114,9 +114,9 @@ Source: "MicrosoftEdgeWebView2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterin
 [Icons]
 ; Named for the product alone, with no year: a shortcut's name is a file
 ; on disk, and it should not need changing at an edition.
-Name: "{group}\SlowBooks Pro"; Filename: "{app}\SlowBooksPro.exe"
-Name: "{group}\Uninstall SlowBooks Pro"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\SlowBooks Pro"; Filename: "{app}\SlowBooksPro.exe"; Tasks: desktopicon
+Name: "{group}\PraxeumBooks"; Filename: "{app}\PraxeumBooks.exe"
+Name: "{group}\Uninstall PraxeumBooks"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\PraxeumBooks"; Filename: "{app}\PraxeumBooks.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
@@ -125,16 +125,16 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Filename: "{tmp}\MicrosoftEdgeWebView2Setup.exe"; Parameters: "/silent /install"; \
   StatusMsg: "Installing or updating the Microsoft WebView2 runtime (app window component)..."; \
   Check: not IsWebView2Current; AfterInstall: ReportWebView2; Flags: waituntilterminated
-; A Server Edition host (the SlowBooksProServer task exists) gets its server
+; A Server Edition host (the PraxeumBooksServer task exists) gets its server
 ; started again instead of a desktop window: PrepareToInstall killed the
 ; server, nothing restarted the task before the next boot, and the window
 ; the launch box opened then held port 3001 against it (2.31.3). Only an
 ; all-users install: the task is an administrator's (it runs as SYSTEM), a
 ; standard user may not start it, and a per-user install did not stop it.
-Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN SlowBooksProServer"; \
+Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN PraxeumBooksServer"; \
   StatusMsg: "Starting the Server Edition task..."; \
   Check: IsAdminInstallMode and ServerTaskExists; Flags: runhidden waituntilterminated
-Filename: "{app}\SlowBooksPro.exe"; Description: "Launch {#ProductName}"; Flags: nowait postinstall skipifsilent; \
+Filename: "{app}\PraxeumBooks.exe"; Description: "Launch {#ProductName}"; Flags: nowait postinstall skipifsilent; \
   Check: not ServerTaskExists
 
 [Code]
@@ -146,7 +146,7 @@ Filename: "{app}\SlowBooksPro.exe"; Description: "Launch {#ProductName}"; Flags:
 const
   MinWebView2 = '101.0.1210.39';
   WebView2Client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-  ServerTask = 'SlowBooksProServer';
+  ServerTask = 'PraxeumBooksServer';
   // Where an all-users install registers its uninstaller: Inno Setup's
   // key for the AppId in [Setup], in the 64-bit view (x64 install mode).
   AllUsersUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{f67ccf1c-2072-4f4a-9102-4e3897758a97}_is1';
@@ -258,15 +258,15 @@ begin
   Result := (Version <> '') and (CompareDottedVersions(Version, MinWebView2) >= 0);
 end;
 
-// The server runs as a second, windowless SlowBooksPro.exe process
+// The server runs as a second, windowless PraxeumBooks.exe process
 // (--_serve). CloseApplications can't reach it (no window, no message
-// loop), so stop every SlowBooksPro.exe by name before install/uninstall
+// loop), so stop every PraxeumBooks.exe by name before install/uninstall
 // — otherwise file-in-use errors block the upgrade.
 // After the bootstrapper ran: when the runtime is still missing or old, say
 // so now rather than leave a window that cannot open. The bootstrapper run
 // for one user (a per-user install is not elevated) installs a missing
 // runtime for that user, but it cannot replace an old runtime installed for
-// everyone; offline, neither mode can. SlowBooks itself is installed either
+// everyone; offline, neither mode can. PraxeumBooks itself is installed either
 // way, and the launcher says the same at start and offers the browser.
 procedure ReportWebView2();
 var
@@ -287,7 +287,7 @@ begin
     'WebView2 runtime version ' + MinWebView2 + ' or later, and this computer has ' + Found + '.' + #13#10#13#10 +
     Why + #13#10#13#10 +
     'Install or update it from Microsoft: ' + WebView2Page + ' (the Evergreen Bootstrapper), ' +
-    'or ask an administrator to. Until then, SlowBooks offers to open in your web browser.',
+    'or ask an administrator to. Until then, PraxeumBooks offers to open in your web browser.',
     mbInformation, MB_OK, IDOK);
 end;
 
@@ -319,7 +319,7 @@ procedure KillAppProcesses();
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SlowBooksPro.exe /T',
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM PraxeumBooks.exe /T',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 

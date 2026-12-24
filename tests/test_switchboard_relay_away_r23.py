@@ -145,7 +145,7 @@ def test_connect_with_the_relay_away_says_so_and_leaves_nothing(
     r = _press(client, monkeypatch, "/api/switchboard/connect", "connect", ended)
     assert r.status_code == 503, r.text
     assert r.json()["detail"] == (
-        "The relay could not be reached. SlowBooks Pro is working normally; try "
+        "The relay could not be reached. PraxeumBooks is working normally; try "
         "again in a few minutes."
     )
     # no address and no OS text in the sentence; the log has the detail

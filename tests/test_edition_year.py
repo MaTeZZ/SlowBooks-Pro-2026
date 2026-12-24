@@ -19,10 +19,10 @@ import app as app_pkg
 from app import EDITION_NAME, EDITION_YEAR, PRODUCT_NAME
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMED_YEAR = re.compile(r"SlowBooks Pro (20\d\d)")
+NAMED_YEAR = re.compile(r"PraxeumBooks (20\d\d)")
 EDITION_LINE = re.compile(r"(20\d\d) Edition")
 VENDORED = {"app/static/js/chart.umd.js"}
-ISS = ROOT / "packaging/windows/SlowBooksPro.iss"
+ISS = ROOT / "packaging/windows/PraxeumBooks.iss"
 
 
 def _read(rel):
@@ -31,9 +31,9 @@ def _read(rel):
 
 def test_the_definition():
     assert re.fullmatch(r"20\d\d", EDITION_YEAR), EDITION_YEAR
-    assert EDITION_NAME == f"SlowBooks Pro {EDITION_YEAR}"
+    assert EDITION_NAME == f"PraxeumBooks {EDITION_YEAR}"
     # the name is the product's own and no edition moves it
-    assert PRODUCT_NAME == "SlowBooks Pro 2026"
+    assert PRODUCT_NAME == "PraxeumBooks"
 
 
 def test_nothing_reads_the_year_from_the_clock():
@@ -192,23 +192,23 @@ def test_the_installer_keeps_what_is_on_disk_where_it_was():
     after an upgrade, not two."""
     iss = ISS.read_text(encoding="utf-8")
     assert "AppId={{f67ccf1c-2072-4f4a-9102-4e3897758a97}" in iss
-    assert '#define InstallName "SlowBooks Pro 2026"' in iss
+    assert '#define InstallName "PraxeumBooks"' in iss
     assert "\nDefaultDirName={autopf}\\{#InstallName}\n" in iss
     assert "\nDefaultGroupName={#InstallName}\n" in iss
     icons = iss.split("[Icons]", 1)[1].split("\n[", 1)[0]
     names = re.findall(r'^Name: "([^"]+)"', icons, re.M)
     assert names == [
-        r"{group}\SlowBooks Pro",
-        r"{group}\Uninstall SlowBooks Pro",
-        r"{autodesktop}\SlowBooks Pro",
+        r"{group}\PraxeumBooks",
+        r"{group}\Uninstall PraxeumBooks",
+        r"{autodesktop}\PraxeumBooks",
     ], names
     # every shortcut an earlier Setup made is removed before the new ones
     deletes = iss.split("[InstallDelete]", 1)[1].split("\n[", 1)[0]
     old = re.findall(r'^Type: files; Name: "([^"]+)"', deletes, re.M)
     assert old == [
-        r"{group}\SlowBooks Pro 2026.lnk",
-        r"{group}\Uninstall SlowBooks Pro 2026.lnk",
-        r"{autodesktop}\SlowBooks Pro 2026.lnk",
+        r"{group}\PraxeumBooks.lnk",
+        r"{group}\Uninstall PraxeumBooks.lnk",
+        r"{autodesktop}\PraxeumBooks.lnk",
     ], old
     # the year is spelled out nowhere else in the script
     rest = [

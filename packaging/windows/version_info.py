@@ -1,4 +1,4 @@
-"""Generate the PyInstaller VSVersionInfo file for SlowBooksPro.exe (issue #106).
+"""Generate the PyInstaller VSVersionInfo file for PraxeumBooks.exe (issue #106).
 
 The frozen exe carried no version resource, so Properties → Details and
 inventory tools (SCCM/Intune/Lansweeper) read nothing; only the Inno
@@ -30,8 +30,8 @@ def read_product_name(app_init: Path = _APP_INIT) -> str:
 
 PRODUCT_NAME = read_product_name()
 COMPANY_NAME = "VonHoltenCodes"
-INTERNAL_NAME = "SlowBooksPro"
-ORIGINAL_FILENAME = "SlowBooksPro.exe"
+INTERNAL_NAME = "PraxeumBooks"
+ORIGINAL_FILENAME = "PraxeumBooks.exe"
 DESCRIPTION = f"{PRODUCT_NAME} — bookkeeping"
 COPYRIGHT = "Copyright © VonHoltenCodes. MIT License."
 

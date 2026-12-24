@@ -98,7 +98,7 @@ class Employee(Base):
     first_name = Column(String(100), nullable=False)
     last_name = Column(String(100), nullable=False)
     # The company's own number for the employee (2.33.1): typed by the
-    # company, never made up by SlowBooks Pro and never a Social Security
+    # company, never made up by PraxeumBooks and never a Social Security
     # number (app.services.employee_number checks it). Optional; unique
     # among employees when given, compared without regard to case (the
     # index uq_employees_employee_number_lower, below the class).
@@ -317,7 +317,7 @@ class PayRun(Base):
     # not processed until it is figured again.
     stale_reason = Column(String(500), nullable=True)
     # The states a person chose to figure with an earlier year's tables
-    # because SlowBooks Pro had none of the pay date's year for them
+    # because PraxeumBooks had none of the pay date's year for them
     # (#1590): "ID:2026,IL:2026". None when every state used its own year's.
     prior_state_tables = Column(String(200), nullable=True)
 

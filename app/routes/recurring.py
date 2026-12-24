@@ -264,7 +264,7 @@ def delete_recurring(rec_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Recurring invoice not found")
     # A template that has made invoices cannot be deleted: deleting it left
     # those invoices pointing at a template that no longer existed
-    # (SlowBooks-Pro-Testing#101). It keeps billing until the user acts.
+    # (PraxeumBooks-Pro-Testing#101). It keeps billing until the user acts.
     made = db.query(Invoice).filter(Invoice.recurring_invoice_id == rec.id).count()
     if made:
         t = terms_from_db(db)

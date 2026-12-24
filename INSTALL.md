@@ -1,19 +1,19 @@
 # Installation Guide
 
-Ways to run SlowBooks Pro 2026.
+Ways to run PraxeumBooks.
 
 ---
 
 ## Option 0: Windows installer
 
 **Recommended for Windows users.** No Docker, no WSL2, no command line —
-SlowBooks Pro runs as a normal desktop app in its own window (no browser
+PraxeumBooks runs as a normal desktop app in its own window (no browser
 tab). The installer is digitally signed, so Windows shows a verified
 publisher instead of a SmartScreen warning.
 
 ### Steps
 
-1. Download **`SlowBooksPro-Setup-x64.exe`** from the
+1. Download **`PraxeumBooks-Setup-x64.exe`** from the
    [latest release](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest)
    (or from [slowbookspro.com](https://www.slowbookspro.com)).
 2. Double-click it and follow the wizard. The first page asks who it is
@@ -21,12 +21,12 @@ publisher instead of a SmartScreen warning.
    all users** (asks for an administrator's password, installs into
    `Program Files`). A Start Menu entry (and optional Desktop shortcut) is
    created either way.
-3. Launch **SlowBooks Pro 2026** — you'll be asked to create your first
+3. Launch **PraxeumBooks** — you'll be asked to create your first
    company, and the app opens in its own window.
 
 The app is fully self-contained — **no Docker, no WSL2, no database server,
 no Python install**. Your books are stored in ordinary files on your own
-machine, under `%LOCALAPPDATA%\SlowBooksPro`, which upgrades and even
+machine, under `%LOCALAPPDATA%\PraxeumBooks`, which upgrades and even
 uninstalls leave untouched.
 
 When a new version is released, the top of the sidebar shows an
@@ -36,8 +36,8 @@ the old install; your companies and settings are kept.
 ### Installing without administrator rights
 
 On a work or managed PC where you are a standard user, run the installer as
-yourself and choose **Install for me only** (the choice already picked). SlowBooks installs into
-`%LOCALAPPDATA%\Programs\SlowBooks Pro 2026`, with its Start Menu entry and
+yourself and choose **Install for me only** (the choice already picked). PraxeumBooks installs into
+`%LOCALAPPDATA%\Programs\PraxeumBooks`, with its Start Menu entry and
 its uninstaller (Settings → Apps) in your own account; no administrator
 password is asked for. You do not need to run it "as administrator" or from
 another account, and the installer can stay in your Downloads folder.
@@ -51,22 +51,22 @@ another account, and the installer can stay in your Downloads folder.
   elevation, not an error. Run the installer again and choose **Install for
   me only**, which needs no administrator.
 - **Your books are in the same place either way**:
-  `%LOCALAPPDATA%\SlowBooksPro`. Switching between a per-user and an
+  `%LOCALAPPDATA%\PraxeumBooks`. Switching between a per-user and an
   all-users install keeps them.
 - **Updates** install the way the copy already there was installed: run the
   new installer over a per-user copy and it updates it without asking which
   kind; over an all-users copy it asks for an administrator's password. If
-  SlowBooks is already installed for all users and nobody can give that
+  PraxeumBooks is already installed for all users and nobody can give that
   password, the installer says so and stops without changing anything: ask
   an administrator to run it, or to uninstall the all-users copy so you can
   install your own.
-- **From a command line**, `SlowBooksPro-Setup-x64.exe /CURRENTUSER` installs
+- **From a command line**, `PraxeumBooks-Setup-x64.exe /CURRENTUSER` installs
   for you only and `/ALLUSERS` for everyone, without the question (add
   `/SILENT` or `/VERYSILENT` for an unattended install).
 - **The WebView2 runtime** (below): when it is missing, a per-user install
   sets it up for your account. When this computer has one installed for
   everyone that is too old, only an administrator can update it; the
-  installer says so when it finishes, and SlowBooks offers your web browser
+  installer says so when it finishes, and PraxeumBooks offers your web browser
   until it is updated.
 - **Server Edition** (a host other computers connect to) needs the
   all-users install: its startup task is an administrator's.
@@ -74,59 +74,59 @@ another account, and the installer can stay in your Downloads folder.
 ### Working with multiple companies
 
 This install manages companies the way QuickBooks Desktop does: each company
-is its own file, stored under `%LOCALAPPDATA%\SlowBooksPro\data\companies\`.
-Every time you open SlowBooks Pro you're asked which company to open (or to
+is its own file, stored under `%LOCALAPPDATA%\PraxeumBooks\data\companies\`.
+Every time you open PraxeumBooks you're asked which company to open (or to
 create a new one). To switch companies while it is open, use **Companies →
 Switch company…**.
 
 ### Stopping the app
 
 Just close the window — the server shuts down with it. If something ever gets
-stuck, end the **SlowBooksPro** process from Task Manager.
+stuck, end the **PraxeumBooks** process from Task Manager.
 
 ### Troubleshooting
 
 The app runs with no console window — quietly in the background like any
 other desktop app. If something goes wrong before the app window can open, a
 small popup explains it, and full details are written to
-`%LOCALAPPDATA%\SlowBooksPro\data\launcher.log`.
+`%LOCALAPPDATA%\PraxeumBooks\data\launcher.log`.
 
 ### The portable .zip
 
-The release also has a portable `SlowBooksPro-windows-x64.zip`. Before you
+The release also has a portable `PraxeumBooks-windows-x64.zip`. Before you
 extract it, right-click the downloaded .zip, choose **Properties**, tick
 **Unblock** at the bottom and press **OK**; then extract each version into
-its own folder (for example `SlowBooks Pro 2.32.0`). If it was extracted
-without that, SlowBooks Pro removes the download mark from its own .NET
+its own folder (for example `PraxeumBooks 2.32.0`). If it was extracted
+without that, PraxeumBooks removes the download mark from its own .NET
 DLLs when it starts, and says so in `launcher.log`. It keeps its books in
-the same `%LOCALAPPDATA%\SlowBooksPro` as the installed app.
+the same `%LOCALAPPDATA%\PraxeumBooks` as the installed app.
 
 ### Microsoft Edge WebView2 (the app window)
 
 The app's window is drawn by Microsoft's Edge WebView2 runtime, which
-Windows 11 has and most Windows 10 machines do too. SlowBooks needs
+Windows 11 has and most Windows 10 machines do too. PraxeumBooks needs
 **version 101.0.1210.39 or later**: an older runtime cannot draw the window
 at all. The installer installs the runtime when it is missing and updates it
 when it is older than that (it downloads it from Microsoft, so it needs the
 internet for that step).
 
-When you open SlowBooks on a computer whose runtime is missing or older (the
+When you open PraxeumBooks on a computer whose runtime is missing or older (the
 portable .zip never sets it up, and an offline computer, or one whose updates
 are held back, can stay on an old one), the app does not open a blank
 window. It says the runtime is missing, or which version it found and which
 it needs; gives Microsoft's download page,
 <https://developer.microsoft.com/microsoft-edge/webview2/>; and offers to
-open SlowBooks in your web browser meanwhile. Install or update the runtime
-from that page (the Evergreen Bootstrapper), or run the SlowBooks installer,
-which does it for you, then open SlowBooks. `launcher.log` records the
+open PraxeumBooks in your web browser meanwhile. Install or update the runtime
+from that page (the Evergreen Bootstrapper), or run the PraxeumBooks installer,
+which does it for you, then open PraxeumBooks. `launcher.log` records the
 version found at every start. And if the window does open but the app
 cannot start in it, the page says so in place of a white screen, with the
 error to send to support.
 
 ### Where a saved PDF goes
 
-**Save PDF** writes to `Documents\SlowBooks Pro\Documents` (an invoice, an
-estimate, a statement) or `Documents\SlowBooks Pro\Reports` (a report), and the
+**Save PDF** writes to `Documents\PraxeumBooks\Documents` (an invoice, an
+estimate, a statement) or `Documents\PraxeumBooks\Reports` (a report), and the
 notice afterwards gives the full place with a **Show in folder** button. If your
 Documents folder is a OneDrive folder, the files there are copied to your
 OneDrive like anything else in it, and the notice says so.
@@ -137,28 +137,28 @@ Off by default on Windows 11, but some people (and most managed PCs) turn it
 on. When it is on, Defender blocks any app it does not know from writing
 into Documents, Downloads and the other protected folders — including a
 OneDrive-redirected Documents — and a code signature earns no exception.
-SlowBooks writes there in two places: **Save PDF / Save CSV** on reports go
-to `Documents\SlowBooks Pro\Reports`, and **Save backup** copies the backup
+PraxeumBooks writes there in two places: **Save PDF / Save CSV** on reports go
+to `Documents\PraxeumBooks\Reports`, and **Save backup** copies the backup
 to `Downloads`. If the write is refused, the app does not fail silently: the
-PDF or CSV lands in `%LOCALAPPDATA%\SlowBooksPro\data\Reports` instead and
+PDF or CSV lands in `%LOCALAPPDATA%\PraxeumBooks\data\Reports` instead and
 the notice says so (with a *Show in folder* button), and the backup notice
 tells you it is still in the app's own `backups` folder. Defender's own toast
 may or may not appear.
 
-To let SlowBooks use your Documents and Downloads folders directly:
+To let PraxeumBooks use your Documents and Downloads folders directly:
 **Windows Security → Virus & threat protection → Ransomware protection →
 Manage Controlled folder access → Allow an app through Controlled folder
 access → Add an allowed app → Recently blocked apps**, and pick
-`SlowBooksPro.exe` (or browse to `C:\Program Files\SlowBooks Pro 2026\`, or to
-`%LOCALAPPDATA%\Programs\SlowBooks Pro 2026\` for an install for you only).
+`PraxeumBooks.exe` (or browse to `C:\Program Files\PraxeumBooks\`, or to
+`%LOCALAPPDATA%\Programs\PraxeumBooks\` for an install for you only).
 
 ### Backups
 
 Backups created from the Settings UI are simply snapshots of the open
 company's `.db` file (stored in the app's `backups` folder). You can also copy
-the company files in `%LOCALAPPDATA%\SlowBooksPro\data\companies\` anywhere
+the company files in `%LOCALAPPDATA%\PraxeumBooks\data\companies\` anywhere
 you like while the app is closed — each file is a complete company. Keep
-`%LOCALAPPDATA%\SlowBooksPro\.env` with your copies: it holds the keys that
+`%LOCALAPPDATA%\PraxeumBooks\.env` with your copies: it holds the keys that
 encrypt payroll bank numbers and saved credentials, which a restored company
 needs. An encrypted company also has a `.db.keyring` beside it and a recovery
 key you were shown once; keep that too.
@@ -169,7 +169,7 @@ key you were shown once; keep that too.
    Backup**, then **Download** (it lands in `Downloads`). Copy that file to
    the new computer, with the old computer's `.env` if the company keeps
    payroll bank numbers or saved connections.
-2. On the new computer, install SlowBooks Pro and, on the first screen,
+2. On the new computer, install PraxeumBooks and, on the first screen,
    choose **Open a backup…** and pick the file (the dialog starts in
    Downloads until this computer has backups of its own, and with those after
    that). The company is added to the
@@ -181,10 +181,10 @@ key you were shown once; keep that too.
    its recovery key opens it, so a key that does not open the file says the
    file may not be a backup at all.
 3. If the old computer's `.env` came along and the new computer has no
-   other company yet, close SlowBooks Pro and copy `PAYROLL_ENCRYPTION_SECRET`
+   other company yet, close PraxeumBooks and copy `PAYROLL_ENCRYPTION_SECRET`
    and `SETTINGS_ENCRYPTION_KEY` from the old `.env` into the new one:
-   `%LOCALAPPDATA%\SlowBooksPro\.env` on Windows,
-   `~/Library/Application Support/SlowBooksPro/.env` on a Mac. Payroll bank
+   `%LOCALAPPDATA%\PraxeumBooks\.env` on Windows,
+   `~/Library/Application Support/PraxeumBooks/.env` on a Mac. Payroll bank
    numbers and saved connections read with those keys.
 
 To replace the books of a company that is already on the new computer
@@ -211,14 +211,14 @@ servers, Intel Macs and a cloud host.
 **Recommended for Apple Silicon Macs running macOS 15 or newer.** No Docker,
 Python, or database server is required.
 
-1. Download `SlowBooksPro-<version>-macos-arm64.dmg` from the
+1. Download `PraxeumBooks-<version>-macos-arm64.dmg` from the
    [latest release](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest).
-2. Open the disk image and drag **SlowBooks Pro** to Applications.
-3. Eject the image, then launch **SlowBooks Pro** from Applications.
+2. Open the disk image and drag **PraxeumBooks** to Applications.
+3. Eject the image, then launch **PraxeumBooks** from Applications.
 
 The app is signed with an Apple Developer ID and notarized by Apple. Each
 company is an ordinary SQLite file under
-`~/Library/Application Support/SlowBooksPro/data/companies/`. Settings,
+`~/Library/Application Support/PraxeumBooks/data/companies/`. Settings,
 backups, uploads, and `launcher.log` live under the same `data` directory and
 remain outside the app bundle during upgrades.
 
@@ -339,7 +339,7 @@ such as `ufw`; the bind address is what keeps it off the network.
 For production, use `docker-compose.prod.yml`, which publishes neither service
 and expects your own TLS-terminating reverse proxy in front.
 
-Wherever it is reachable, SlowBooks Pro tells search engines not to list it:
+Wherever it is reachable, PraxeumBooks tells search engines not to list it:
 every response carries `X-Robots-Tag: noindex, nofollow, noarchive`, and
 `/robots.txt` lets them fetch pages so they see it. That is no substitute for
 the sign-in, a strong password and exposing the server no more than you need.
@@ -506,12 +506,12 @@ python run.py
 
 ## Upgrading a company file from before 2.29.0
 
-SlowBooks Pro upgrades a company file the first time a new version opens
+PraxeumBooks upgrades a company file the first time a new version opens
 it. From 2.32.0 on, that upgrade starts at 2.29.0 (October 2026): a company
 file, or a backup, that has not been opened since a release before 2.29.0
 is left exactly as it is, and the app says so in one sentence:
 
-> This company file is from before SlowBooks Pro 2.29.0. Open it once with
+> This company file is from before PraxeumBooks 2.29.0. Open it once with
 > 2.31.14, then upgrade: https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/tag/v2.31.14
 
 The company picker shows the same sentence under that file, and every other

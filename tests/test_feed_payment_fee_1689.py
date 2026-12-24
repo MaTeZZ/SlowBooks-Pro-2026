@@ -1,6 +1,6 @@
 """Receive payment from a bank line, less a processing fee (#1689).
 
-A card processor used outside SlowBooks Pro deposits an invoice's money less
+A card processor used outside PraxeumBooks deposits an invoice's money less
 its fee: a $100 invoice, a $97 bank line. With the fee entered beside the
 invoices, the payment is $100 and pays the invoice in full, the bank is
 debited $97 as its statement says, and the $3 is an expense. The void takes

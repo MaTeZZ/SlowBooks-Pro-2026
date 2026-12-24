@@ -130,7 +130,7 @@ def test_a_row_laid_out_as_the_import_always_read_it_reads_the_same(
     city_line, city, state, zipcode, street1, street2
 ):
     """ADDR1 the company or name, ADDR2-3 the street, ADDR4 the city line:
-    the layout the import read by position, and what SlowBooks exports."""
+    the layout the import read by position, and what PraxeumBooks exports."""
     row = {
         "NAME": "Pine Co",
         "ADDR1": "Pine Supply LLC",

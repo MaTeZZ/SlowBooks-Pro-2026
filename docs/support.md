@@ -1,6 +1,6 @@
 # Contact support from inside the app
 
-SlowBooks Pro has a built-in **Contact support** form. Open it from the top
+PraxeumBooks has a built-in **Contact support** form. Open it from the top
 bar (**Contact support**, beside **About**), from the **About** dialog, or
 from the error dialog the desktop launcher shows when the app can't start.
 

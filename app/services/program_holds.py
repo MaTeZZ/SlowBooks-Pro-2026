@@ -1,6 +1,6 @@
 # ============================================================================
 # Payment holds from the paperwork (#1569): the facts already in the books
-# that say a Sub's bill should wait, and the holds SlowBooks Pro suggests or
+# that say a Sub's bill should wait, and the holds PraxeumBooks suggests or
 # places for them.
 #
 # The facts, for an open bill (unpaid or part paid, with a balance) of a Sub:
@@ -25,18 +25,18 @@
 # too, so books kept that way read as they did.
 #
 # Settings -> program_payment_holds (off by default): off, the facts are
-# only suggestions, shown on the bill and in Pay Bills; on, SlowBooks Pro
+# only suggestions, shown on the bill and in Pay Bills; on, PraxeumBooks
 # puts the bill on payment hold, marked as placed by the program with the
 # facts in its reason. Either way a person releases a hold as any other;
 # the release records the facts that stood then (bill_hold_releases), and
 # those facts neither hold the bill again nor show as a suggestion for it.
 #
-# A hold SlowBooks Pro placed does not outlive its paperwork (round 13):
+# A hold PraxeumBooks placed does not outlive its paperwork (round 13):
 # whenever holds are looked at, and when a paper is recorded (a waiver, the
 # W-9, a certificate date), the facts it was placed for (hold_facts) are
-# read again. All gone, SlowBooks Pro releases its own hold; some gone, the
+# read again. All gone, PraxeumBooks releases its own hold; some gone, the
 # hold stays and its reason names only what is still missing. Either change
-# is in the audit log as SlowBooks Pro's, with "paperwork on file" as its
+# is in the audit log as PraxeumBooks's, with "paperwork on file" as its
 # source. This runs with the setting on or off (a reason no longer true
 # should not keep a bill from being paid). A person's hold is never
 # touched, and nothing here writes bill_hold_releases: a fact that comes
@@ -46,7 +46,7 @@
 # date is typed for it (round 14, NEW-308): a hold placed for
 # coi_expired:<one date> stands while the Sub has any expired certificate
 # fact, and its reason and key are brought up to the date now on file (in
-# the audit log the same way, as SlowBooks Pro's). Only a date of today or
+# the audit log the same way, as PraxeumBooks's). Only a date of today or
 # later, or none, lifts it.
 #
 # A hold whose own facts are all gone while another fact stands for the
@@ -56,8 +56,8 @@
 # the same second though the bill was never payable. With the setting off
 # nothing new holds a bill, so that hold is released as before.
 #
-# A hold SlowBooks Pro places is its own act too (round 14): the audit log
-# names SlowBooks Pro, with "paperwork missing" as its source, however the
+# A hold PraxeumBooks places is its own act too (round 14): the audit log
+# names PraxeumBooks, with "paperwork missing" as its source, however the
 # placing was reached; the change of the person that set it off is flushed
 # first, under that person's name.
 #
@@ -88,12 +88,12 @@ from app.services.bill_holds import PROGRAM_PREFIX
 
 SETTING = "program_payment_holds"
 PROGRAM = "program"
-# who the audit log names for a hold SlowBooks Pro places, lifts or narrows
+# who the audit log names for a hold PraxeumBooks places, lifts or narrows
 # itself (a sign-in name is lower case with no spaces, so no person is
 # this), and the source it gives a lift or a narrowing
-ACTOR = "SlowBooks Pro"
+ACTOR = "PraxeumBooks"
 PAPERWORK_SOURCE = "paperwork on file"
-# the source of a hold SlowBooks Pro places (round 14)
+# the source of a hold PraxeumBooks places (round 14)
 PLACED_SOURCE = "paperwork missing"
 # the stored reason's lead; every sentence a person reads takes it off
 # (bill_holds.shown_reason, NEW-307)
@@ -295,7 +295,7 @@ def standing_facts(
 
 
 def hold_text(facts: list[dict]) -> str:
-    """The reason a hold SlowBooks Pro placed carries: that the program
+    """The reason a hold PraxeumBooks placed carries: that the program
     placed it, and why, in one sentence fitting the reason column."""
     from app.services.bill_holds import REASON_MAX
 
@@ -323,7 +323,7 @@ _COI = "coi_expired:"
 
 @contextmanager
 def _as_program(db: Session, source: str):
-    """Writes made inside are the audit log's as SlowBooks Pro's, with
+    """Writes made inside are the audit log's as PraxeumBooks's, with
     `source`. The caller's own pending changes are flushed first, under
     the caller's name; the caller's name and source come back after."""
     db.flush()
@@ -374,13 +374,13 @@ def _still_standing(keys: list[str], standing: dict[str, dict], cut: bool):
 
 
 def recheck(db: Session, bills: list[Bill], today: _date | None = None) -> list[Bill]:
-    """Read again the facts each hold SlowBooks Pro placed on these bills
+    """Read again the facts each hold PraxeumBooks placed on these bills
     stands on: with none left, lift the hold; with some, keep it naming
     only those (an expired certificate with another past date on file is
     still the same fact, named with that date). With the setting on, a
     hold with none of its own facts left is kept all the same while
     another fact stands for the bill, naming that one: the bill would be
-    held again at once (P14-1). Writes as SlowBooks Pro (see the header),
+    held again at once (P14-1). Writes as PraxeumBooks (see the header),
     with the setting on or off. A person's hold, and a bill not open, are
     left alone. Returns the bills lifted (flushed, not committed)."""
     held = [b for b in bills if placed_by_program(b) and _is_open(b) and _held_for(b)]
@@ -419,7 +419,7 @@ def recheck(db: Session, bills: list[Bill], today: _date | None = None) -> list[
 def recheck_for_vendors(
     db: Session, vendor_ids: Iterable[int], today: _date | None = None
 ) -> list[Bill]:
-    """`recheck` over every open bill of these vendors that SlowBooks Pro
+    """`recheck` over every open bill of these vendors that PraxeumBooks
     holds."""
     ids = sorted({v for v in vendor_ids if v is not None})
     if not ids:
@@ -438,9 +438,9 @@ def recheck_for_vendors(
 
 
 def place(db: Session, bills: list[Bill], today: _date | None = None) -> list[Bill]:
-    """First `recheck` the holds SlowBooks Pro placed on these bills (with
+    """First `recheck` the holds PraxeumBooks placed on these bills (with
     the setting on or off); then, with the setting on, put each open,
-    unheld bill with a standing fact on hold as placed by SlowBooks Pro.
+    unheld bill with a standing fact on hold as placed by PraxeumBooks.
     Returns the bills held (flushed, not committed). A bill already on
     hold, a person's hold included, is left as it is."""
     if not bills:
@@ -456,7 +456,7 @@ def place(db: Session, bills: list[Bill], today: _date | None = None) -> list[Bi
     found = [(b, f) for b, f in found if f]
     if not found:
         return []
-    # SlowBooks Pro's own act in the audit log, after the change (of the
+    # PraxeumBooks's own act in the audit log, after the change (of the
     # person) that set it off, which keeps that person's name (round 14)
     with _as_program(db, PLACED_SOURCE):
         for b, f in found:
@@ -474,7 +474,7 @@ def held_total(held: list[Bill]) -> Decimal:
 
 def placed_note(held: list[Bill]) -> str:
     """What turning the setting on did, for the person who turned it on
-    (P12-1): how many open bills SlowBooks Pro put on payment hold and
+    (P12-1): how many open bills PraxeumBooks put on payment hold and
     their total due, or that none needed one."""
     if not held:
         return "No open bill needed a hold for missing paperwork."
@@ -482,7 +482,7 @@ def placed_note(held: list[Bill]) -> str:
     count = len(held)
     noun = "open bill" if count == 1 else "open bills"
     return (
-        f"SlowBooks Pro put {count} {noun} on payment hold (${total:,.2f}) for "
+        f"PraxeumBooks put {count} {noun} on payment hold (${total:,.2f}) for "
         "missing paperwork. To pay one, open the bill and choose Release hold."
     )
 
@@ -492,7 +492,7 @@ def place_for_vendors(
 ) -> list[Bill]:
     """`place` over every open bill of these vendors: after a payment, a
     vendor's paperwork changing, a waiver recorded, changed or taken away.
-    The holds SlowBooks Pro placed are rechecked with the setting off too."""
+    The holds PraxeumBooks placed are rechecked with the setting off too."""
     ids = sorted({v for v in vendor_ids if v is not None})
     if not ids:
         return []
@@ -515,7 +515,7 @@ def place_for_vendors(
 def place_everywhere(db: Session, today: _date | None = None) -> list[Bill]:
     """`place` over every open bill of every Sub: when the setting is
     turned on, and when Pay Bills opens (a certificate expires by the date
-    alone, with nothing written to say so). Every hold SlowBooks Pro placed
+    alone, with nothing written to say so). Every hold PraxeumBooks placed
     is rechecked first, with the setting off too."""
     recheck(
         db,

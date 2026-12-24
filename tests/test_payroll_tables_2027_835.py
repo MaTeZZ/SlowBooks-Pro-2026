@@ -8,7 +8,7 @@ state that has none yet and how to go on, a person's tick to figure it with
 its newest tables (#1590, tests/test_payroll_prior_state_tables_1590.py).
 The federal schedules gate first: with no
 Pub 15-T for the year (2028 today), every run dated in it is refused.
-SlowBooks keeps Pub 15-T (2027)'s schedules, so a 2027 run is figured in
+PraxeumBooks keeps Pub 15-T (2027)'s schedules, so a 2027 run is figured in
 a state with 2027 tables and refused, naming it, in one without.
 
 Some tests stand in a registry whose only 2027 engine is Texas's, so a run
@@ -90,7 +90,7 @@ def test_every_state_without_2027_tables_refuses_2027():
 def test_the_state_sentence_names_each_state_once_and_in_order():
     msg = state_tables_refusal(2027, ["ga", "VT", "GA", "", None])
     assert msg == (
-        "SlowBooks Pro does not yet have 2027 payroll tables for Georgia and "
+        "PraxeumBooks does not yet have 2027 payroll tables for Georgia and "
         "Vermont. To run payroll now, choose to figure Georgia and Vermont with "
         "their 2026 tables, using their published 2027 figures in place of the "
         "matching 2026 ones; the choice is recorded on the run."

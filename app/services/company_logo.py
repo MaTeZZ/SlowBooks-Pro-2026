@@ -1,7 +1,7 @@
 # ============================================================================
-# The company's own logo in SlowBooks Pro (2.32.0).
+# The company's own logo in PraxeumBooks (2.32.0).
 #
-# One setting, "Show the company logo in SlowBooks Pro" (company_logo_in_app,
+# One setting, "Show the company logo in PraxeumBooks" (company_logo_in_app,
 # off by default, an administrator's, offered only when a logo is uploaded):
 # on, the logo the company already uploaded in Settings shows in the top bar
 # while signed in, on the sign-in screen, and beside the company in the lists

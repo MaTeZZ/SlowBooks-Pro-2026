@@ -403,7 +403,7 @@ def save_limits(
 ):
     """Save what a sync brings in for this company: the accounts it syncs
     (null = every account the connection offers) and the first day ("" =
-    none). An account that imports into a SlowBooks account cannot be left
+    none). An account that imports into a PraxeumBooks account cannot be left
     out: it is set to not imported first. Leaving an account out takes its
     name and balance off the account list now."""
     require_admin(request)  # the feed's wiring is a connection setting
@@ -435,7 +435,7 @@ def save_limits(
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"{left_out[0]} imports into a SlowBooks Pro account. Keep it "
+                    f"{left_out[0]} imports into a PraxeumBooks account. Keep it "
                     "ticked, or set it to not imported first"
                 ),
             )
@@ -443,7 +443,7 @@ def save_limits(
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"{', '.join(left_out)} import into SlowBooks Pro accounts. "
+                    f"{', '.join(left_out)} import into PraxeumBooks accounts. "
                     "Keep them ticked, or set them to not imported first"
                 ),
             )
@@ -470,7 +470,7 @@ def save_limits(
 def move_mapping(payload: MoveRequest, request: Request, db: Session = Depends(get_db)):
     """Move one mapping to another SimpleFIN account (#905) — a reissued
     card that came through under a new id: the old id is unmapped and the
-    new one imports into the same SlowBooks account, with the old one's
+    new one imports into the same PraxeumBooks account, with the old one's
     Reverse signs choice. The new id has synced nothing, so its first sync
     takes the first-sync window."""
     require_admin(request)  # the feed's wiring is a connection setting
@@ -526,7 +526,7 @@ def move_mapping(payload: MoveRequest, request: Request, db: Session = Depends(g
 
 @router.post("/map")
 def save_mapping(payload: MapRequest, request: Request, db: Session = Depends(get_db)):
-    """Store which bridge account feeds which SlowBooks bank account."""
+    """Store which bridge account feeds which PraxeumBooks bank account."""
     require_admin(request)  # the feed's wiring is a connection setting
     _connected(db)
     # seeded from the map as it was, before this save changes it (#905)

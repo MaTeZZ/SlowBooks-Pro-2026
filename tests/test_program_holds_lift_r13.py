@@ -1,11 +1,11 @@
-"""A hold SlowBooks Pro placed does not outlive its paperwork (round 13,
+"""A hold PraxeumBooks placed does not outlive its paperwork (round 13,
 from #1569).
 
 When the facts a program hold was placed for (bills.hold_facts) are read
 again (whenever holds are looked at, and when a waiver, a W-9 or a
 certificate date is recorded):
-- every fact cleared: SlowBooks Pro releases its own hold, and the audit
-  log has the release as SlowBooks Pro's, with "paperwork on file";
+- every fact cleared: PraxeumBooks releases its own hold, and the audit
+  log has the release as PraxeumBooks's, with "paperwork on file";
 - some remain: the hold stays, naming only what is still missing;
 - a person's hold is never touched, and a hold a person released stays
   released for the facts that stood then.
@@ -61,7 +61,7 @@ def test_the_waiver_recorded_lifts_the_hold_it_was_waiting_for(
     assert got["hold_reason"] is None and got["hold_placed_by"] is None
     assert got["hold_suggestions"] == []
 
-    # the audit log has the release as SlowBooks Pro's, and why
+    # the audit log has the release as PraxeumBooks's, and why
     lifted = [
         r
         for r in _bill_rows(db_session, second["id"])
@@ -70,7 +70,7 @@ def test_the_waiver_recorded_lifts_the_hold_it_was_waiting_for(
         and (r.new_values or {}).get("on_hold") in (False, "false", 0)
     ]
     assert len(lifted) == 1
-    assert lifted[0].username == "SlowBooks Pro"
+    assert lifted[0].username == "PraxeumBooks"
     assert lifted[0].source == "paperwork on file"
     # no person's release is recorded for it
     assert (
@@ -80,7 +80,7 @@ def test_the_waiver_recorded_lifts_the_hold_it_was_waiting_for(
         == 0
     )
     assert (
-        "Hold released by SlowBooks Pro: the paperwork it was placed for is on "
+        "Hold released by PraxeumBooks: the paperwork it was placed for is on "
         "file or no longer needed." in _hold_events(client, second["id"])
     )
     # the bill pays
@@ -94,7 +94,7 @@ def test_a_fact_that_comes_back_holds_the_bill_again(
     v, job, first, second = _paid_draw(client, seed_accounts, seed_customer.id)
     w = _ok(_waiver(client, v["id"], bill_id=first["id"]), 201)
     assert _ok(client.get(f"/api/bills/{second['id']}"))["on_hold"] is False
-    # lifted by SlowBooks Pro, not released by a person: the waiver taken
+    # lifted by PraxeumBooks, not released by a person: the waiver taken
     # away puts the hold back
     _ok(client.delete(f"/api/incoming-lien-waivers/{w['id']}"))
     again = _ok(client.get(f"/api/bills/{second['id']}"))
@@ -122,14 +122,14 @@ def test_some_paperwork_on_file_keeps_the_hold_for_what_is_still_missing(
     got = _ok(client.get(f"/api/bills/{second['id']}"))
     assert got["on_hold"] is True and got["hold_placed_by"] == "program"
     assert got["hold_reason"] == (
-        "Placed by SlowBooks Pro: No W-9 on file for Lakeview Masonry."
+        "Placed by PraxeumBooks: No W-9 on file for Lakeview Masonry."
     )
     narrowed = [
-        r for r in _bill_rows(db_session, second["id"]) if r.username == "SlowBooks Pro"
+        r for r in _bill_rows(db_session, second["id"]) if r.username == "PraxeumBooks"
     ]
     assert narrowed and narrowed[-1].new_values.get("hold_facts") == "no_w9"
     assert (
-        "Hold kept by SlowBooks Pro for what is still missing: No W-9 on file "
+        "Hold kept by PraxeumBooks for what is still missing: No W-9 on file "
         "for Lakeview Masonry." in _hold_events(client, second["id"])
     )
 

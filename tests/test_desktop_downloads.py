@@ -4,7 +4,7 @@ integration, I21).
 The desktop app's web view (WebView2 with downloads on; WKWebView too)
 takes a ``Content-Disposition: attachment`` answer to a page's own fetch()
 for a download and never hands it back — "Failed to fetch". desktop_shim.js
-fetches every document with the X-Slowbooks-Desktop header, and the server
+fetches every document with the X-PraxeumBooks-Desktop header, and the server
 answers ``inline`` for it: app/main.py rewrites any attachment answer, so
 the IIF export and the nonprofit, pledge and Schedule C CSVs — which build
 their own responses — are covered as _csv_response(request=...) covers the
@@ -15,7 +15,7 @@ What was broken was on the page side:
 * The IIF export fetched its file itself, without the header, so in the
   desktop app the web view took the attachment and the export failed. It
   now asks for inline and saves through the desktop bridge (Documents/
-  SlowBooks Pro/Reports, "Saved to … Show in folder"); a browser downloads.
+  PraxeumBooks/Reports, "Saved to … Show in folder"); a browser downloads.
 * The shim knew a file to save only by an attachment disposition — which
   the server no longer sends it — or a CSV type. An attachment such as a
   scanned receipt (image/jpeg) or a spreadsheet, and an .iif, fell through
@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-DESKTOP = {"X-Slowbooks-Desktop": "1"}
+DESKTOP = {"X-PraxeumBooks-Desktop": "1"}
 PERIOD = "start_date=2026-01-01&end_date=2026-12-31"
 
 DOWNLOADS = [

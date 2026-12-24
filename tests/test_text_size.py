@@ -105,4 +105,4 @@ def test_the_control_is_in_my_preferences():
     assert 'id="pref-text-size"' in block and "data-text-size-control" in block
     for n in ("100", "115", "125", "150"):
         assert n in block
-    assert "SlowbooksTextSize.apply(this.value)" in block
+    assert "PraxeumBooksTextSize.apply(this.value)" in block

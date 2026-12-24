@@ -3,7 +3,7 @@
 #
 # A company enters its jurisdictions and their rates, the way a union local's
 # sheet is entered. For Pennsylvania the form can fill them from the state's
-# own register (DCED's Municipal Statistics), which SlowBooks Pro carries
+# own register (DCED's Municipal Statistics), which PraxeumBooks carries
 # (app/services/local_tax_register.py); every figure stays the company's to
 # change.
 #
@@ -45,7 +45,7 @@ LST = "lst"  # Local Services Tax (a flat amount a year)
 
 # Why an employee is exempt from the Local Services Tax. "low_income" ends by
 # itself when the year's pay reaches the state's threshold; "withheld_elsewhere"
-# (a principal employer withholds it, or the payroll before SlowBooks Pro
+# (a principal employer withholds it, or the payroll before PraxeumBooks
 # already did this year) does not.
 LST_EXEMPT_REASONS = ("low_income", "withheld_elsewhere")
 

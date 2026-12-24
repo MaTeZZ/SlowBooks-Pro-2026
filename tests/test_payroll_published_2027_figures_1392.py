@@ -286,7 +286,7 @@ def test_the_choice_is_still_needed():
     with pytest.raises(PayrollYearError) as e:
         calculate_withholdings(D("2000"), year=2027, work_state="RI")
     assert str(e.value) == (
-        "SlowBooks Pro does not yet have 2027 payroll tables for Rhode Island. "
+        "PraxeumBooks does not yet have 2027 payroll tables for Rhode Island. "
         "To run payroll now, choose to figure Rhode Island with its 2026 "
         "tables, using its published 2027 figures in place of the matching "
         "2026 ones; the choice is recorded on the run. " + RI_LEFT_OUT

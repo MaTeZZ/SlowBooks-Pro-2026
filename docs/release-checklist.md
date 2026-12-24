@@ -1,6 +1,6 @@
 # Release / Production Deployment Checklist
 
-Before exposing SlowBooks Pro 2026 to anyone other than localhost, walk
+Before exposing PraxeumBooks to anyone other than localhost, walk
 this list. Everything here is enforced or documented somewhere in the
 codebase — this file is the index, not the source of truth.
 
@@ -15,8 +15,8 @@ codebase — this file is the index, not the source of truth.
   - A feature that takes a file ships a **template** for it (`htdocs/downloads/` on the site, linked from the product's dialog).
   - The gate's SHIPPED note is not written until this is done.
 - **Which line.** A 2.32.x fix release is tagged on `main`. A release candidate is tagged on `release-candidate` as `v<version>-rc.<n>` (`v2.33.0-rc.1`): `app/__init__.py` carries the version it is a candidate OF (`2.33.0`), the build workflows mark its GitHub release a pre-release, and `scripts/publish-latest.sh` publishes release tags only (it skips a pre-release tag and refuses one that is named), so the update check never offers it. When a candidate has passed the gate, `release-candidate` is merged into `main` and that commit is tagged `v<version>`. Before that final tag, take the release-candidate notice out of `app/static/whats-new.json`, the README's What's New and the CHANGELOG section: they share the final version's key and heading, so a notice left there shows to everyone on the release.
-- **Publishing the update manifest.** After the release's Windows installer is checked on a real machine, run `scripts/publish-latest.sh v<version>` on the LAN. It needs `gh` signed in: it reads the release's assets, downloads `SlowBooksPro-Setup-x64.exe` (and `SlowBooksPro-macos-arm64.dmg` when the release has one), computes each SHA-256 from the downloaded file, checks it against `SHA256SUMS.windows` / `SHA256SUMS.macos`, and writes `windows_installer_url` / `windows_installer_sha256` (and the `macos_` pair) into `latest.json` beside `version`, `download_url` and `notes_url`. It refuses to publish when the Windows installer or a checksum file is missing or a checksum disagrees; a release with no macOS asset is published without the macOS fields. These are what Update now (#765) downloads and checks, so publish only from the final release tag, after both platforms' assets are attached.
-- Three-platform gate in [SlowBooks-Pro-Testing](https://github.com/VonHoltenCodes/SlowBooks-Pro-Testing): the tag is cut from the SHA `reports/<version>/GATE.md` names.
+- **Publishing the update manifest.** After the release's Windows installer is checked on a real machine, run `scripts/publish-latest.sh v<version>` on the LAN. It needs `gh` signed in: it reads the release's assets, downloads `PraxeumBooks-Setup-x64.exe` (and `PraxeumBooks-macos-arm64.dmg` when the release has one), computes each SHA-256 from the downloaded file, checks it against `SHA256SUMS.windows` / `SHA256SUMS.macos`, and writes `windows_installer_url` / `windows_installer_sha256` (and the `macos_` pair) into `latest.json` beside `version`, `download_url` and `notes_url`. It refuses to publish when the Windows installer or a checksum file is missing or a checksum disagrees; a release with no macOS asset is published without the macOS fields. These are what Update now (#765) downloads and checks, so publish only from the final release tag, after both platforms' assets are attached.
+- Three-platform gate in [PraxeumBooks-Pro-Testing](https://github.com/VonHoltenCodes/PraxeumBooks-Pro-Testing): the tag is cut from the SHA `reports/<version>/GATE.md` names.
 
 ## 1. Secrets — generate fresh, never commit
 
@@ -167,13 +167,13 @@ the numbers against the official IRS instructions before filing. The
 reason.
 
 For SUI filings the scaffolding exists (`app/services/tax_forms/state_sui.py`)
-but per-state form rendering is not implemented. Don't rely on SlowBooks
+but per-state form rendering is not implemented. Don't rely on PraxeumBooks
 for state unemployment filings without confirming the state accepts the
 output format.
 
 ## 9. HIPAA / compliance context
 
-SlowBooks is not a HIPAA-covered system by default. See
+PraxeumBooks is not a HIPAA-covered system by default. See
 [hipaa-compliance.md](hipaa-compliance.md) for the Security Rule mapping,
 the eight remaining gaps, and recommendations for compliance-conscious
 deployments.

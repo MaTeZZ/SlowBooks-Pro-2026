@@ -1,5 +1,5 @@
 """The Install app entry in Settings: shown only where the browser can install
-SlowBooks Pro (Chrome, Edge and Android fire beforeinstallprompt; Safari on an
+PraxeumBooks (Chrome, Edge and Android fire beforeinstallprompt; Safari on an
 iPhone or iPad gets the Add to Home Screen steps), and gone once installed, and
 never in the desktop app. The source checks; tests/test_install_app_button_browser.py
 runs it in playwright's Chromium."""
@@ -14,11 +14,11 @@ SETTINGS = (ROOT / "app" / "static" / "js" / "settings.js").read_text(encoding="
 def test_the_install_code_is_a_separate_block_at_the_end_of_pwa_js():
     assert PWA.rstrip().endswith("})();")
     first = PWA.index("if (!ios) return;")
-    assert "window.SlowBooksInstall = {" in PWA[first:]
+    assert "window.PraxeumBooksInstall = {" in PWA[first:]
 
 
 def test_the_desktop_window_never_listens():
-    block = PWA[PWA.index("window.SlowBooksInstall = {") :]
+    block = PWA[PWA.index("window.PraxeumBooksInstall = {") :]
     guard = block.index("if (desktopApp()) return;")
     listen = block.index("addEventListener('beforeinstallprompt'")
     assert guard < listen
@@ -69,8 +69,8 @@ def test_load_install_app_guards_state():
     body = SETTINGS[SETTINGS.index("loadInstallApp() {") :]
     body = body[: body.index("installApp() {", 10)]
     assert "try {" in body and "catch (e)" in body
-    assert "window.SlowBooksInstall.state() || { kind: 'none' }" in body
+    assert "window.PraxeumBooksInstall.state() || { kind: 'none' }" in body
     assert (
-        "const st = window.SlowBooksInstall ? window.SlowBooksInstall.state()"
+        "const st = window.PraxeumBooksInstall ? window.PraxeumBooksInstall.state()"
         not in body
     )

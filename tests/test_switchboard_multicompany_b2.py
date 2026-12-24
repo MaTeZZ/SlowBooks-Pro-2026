@@ -752,7 +752,7 @@ def test_the_desktop_says_which_window_has_the_books(relay, client, monkeypatch)
     with pytest.raises(link.Refused) as no:
         books.pick(handle, "context")
     assert no.value.detail == (
-        "Smith Plumbing is not open in SlowBooks Pro on this computer. Ask the "
+        "Smith Plumbing is not open in PraxeumBooks on this computer. Ask the "
         "person to open it there, then try again. Nothing was done."
     )
     window = _child(_HOLD, link.link_path().with_name(link.OPEN_PREFIX + "smith.db"))
@@ -762,7 +762,7 @@ def test_the_desktop_says_which_window_has_the_books(relay, client, monkeypatch)
             books.pick(handle, "context")
         here = entries[0]["name"]
         assert other.value.detail == (
-            "Smith Plumbing is open in another SlowBooks Pro window; this "
+            "Smith Plumbing is open in another PraxeumBooks window; this "
             f"connection runs in the window that has {here} open. Ask the person "
             "to open Smith Plumbing in that window, then try again. Nothing was "
             "done."

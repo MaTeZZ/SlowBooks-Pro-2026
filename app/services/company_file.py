@@ -76,7 +76,7 @@ SQLITE_HEADER = b"SQLite format 3\x00"
 NO_KEY_MESSAGE = (
     "This company file is encrypted and no key was provided: set "
     "COMPANY_FILE_ENCRYPTION_SECRET to the secret it was encrypted with, "
-    "then start SlowBooks Pro again."
+    "then start PraxeumBooks again."
 )
 WRONG_KEY_MESSAGE = (
     "This company file is encrypted and the key provided does not open it."
@@ -104,7 +104,7 @@ class CompanyFileBusy(CompanyFileLocked):
 
 BUSY_MESSAGE = (
     "The company file could not be replaced: another program has it open (a "
-    "backup, sync or antivirus tool, or another SlowBooks Pro). Close it and "
+    "backup, sync or antivirus tool, or another PraxeumBooks). Close it and "
     "try again; the books are as they were."
 )
 
@@ -222,7 +222,7 @@ def _has_keyring() -> bool:
 
 def key_source() -> str | None:
     """Where the key comes from, as the person set it up: "secret"
-    (COMPANY_FILE_ENCRYPTION_SECRET, wherever SlowBooks Pro starts),
+    (COMPANY_FILE_ENCRYPTION_SECRET, wherever PraxeumBooks starts),
     "keyring" (the desktop's own: a recovery key, wrapped for each
     administrator's sign-in beside the file), "launcher" (a raw key the
     launcher handed this process from somewhere else), or None. The

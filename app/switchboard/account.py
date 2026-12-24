@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/account.py
+# Vendored from PraxeumBooks Switchboard: sbplive/account.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The link to the relay (docs/RELAY.md, "Accounts and keys"): `link` makes
@@ -518,7 +518,7 @@ def phrase_sentence(is_set: bool, address: str, slug: str) -> str:
     if is_set:
         return (
             f"The access phrase is set. Your team opens {where} in a browser, "
-            "enters the phrase once, and then signs in to SlowBooks Pro as "
+            "enters the phrase once, and then signs in to PraxeumBooks as "
             "usual. The relay keeps the phrase only as a hash and cannot show "
             "it to anyone, so give it to your people yourself; browsers that "
             "used an earlier phrase must enter this one."

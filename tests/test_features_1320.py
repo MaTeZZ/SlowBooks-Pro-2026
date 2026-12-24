@@ -418,7 +418,7 @@ def test_email_reminders_stay_on_while_the_app_sends_them(
     assert r.status_code == 200, r.text
     st = _status(client)["email_reminders"]
     assert st["why_not"] == (
-        "Email Reminders stays on while SlowBooks Pro sends reminders itself "
+        "Email Reminders stays on while PraxeumBooks sends reminders itself "
         "(4 rules are on): hidden, they would go on emailing customers with "
         "nothing in the window to say so. Set Send reminders automatically to "
         "Off under Settings → Collections first."

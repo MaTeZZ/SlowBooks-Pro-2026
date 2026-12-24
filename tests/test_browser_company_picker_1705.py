@@ -143,7 +143,7 @@ def test_a_company_made_is_on_the_list_though_it_cannot_be_opened(
                     listed.push({ name, file: 'cedar-bend.db' });
                     return Promise.resolve({ success: true, name, file: 'cedar-bend.db' }); },
                 open_company: (file) => { window.calls.push(['open', file]);
-                    return Promise.resolve({ success: false, error: 'SlowBooks Pro is already running.' }); },
+                    return Promise.resolve({ success: false, error: 'PraxeumBooks is already running.' }); },
                 startup_status: () => Promise.resolve({}),
                 text_size: () => Promise.resolve({ size: 100 }),
                 closing: () => Promise.resolve({}),
@@ -156,7 +156,7 @@ def test_a_company_made_is_on_the_list_though_it_cannot_be_opened(
         page.wait_for_function(
             "() => document.getElementById('status').className === 'error'"
         )
-        assert page.inner_text("#status") == "SlowBooks Pro is already running."
+        assert page.inner_text("#status") == "PraxeumBooks is already running."
         assert page.evaluate("() => window.calls") == [
             ["create", "Cedar Bend Bakery", "business"],
             ["open", "cedar-bend.db"],

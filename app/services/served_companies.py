@@ -37,14 +37,14 @@ SESSION_OPENS_FP_KEY = "company_files_fp"
 
 ENCRYPTED_ON_ITS_OWN_KEY = (
     "This company file is encrypted under a key of its own, which only opens "
-    "at the SlowBooks Pro window. To serve it with the others, set "
+    "at the PraxeumBooks window. To serve it with the others, set "
     "COMPANY_FILE_ENCRYPTION_SECRET on the host and encrypt the file under "
     "that secret."
 )
 NOT_SERVED = "That company is not one this server serves."
 MISSING = "That company's file is missing from the company folder."
 OTHER_VERSION = (
-    "That company's file is from another version of SlowBooks Pro: restart "
+    "That company's file is from another version of PraxeumBooks: restart "
     "the server on the host so it can bring the file up to date."
 )
 

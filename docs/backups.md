@@ -35,7 +35,7 @@ presses **Save automatic backups**; no other role, and no API token (the AI
 assistant's included), can change it. Each company has its own setting, kept
 in its books.
 
-When it is on, SlowBooks Pro makes one backup each time the company closes:
+When it is on, PraxeumBooks makes one backup each time the company closes:
 
 | Where | What closes the company |
 |---|---|
@@ -83,7 +83,7 @@ there: the server must have `pg_dump` (the Docker image does). Without it the
 box cannot be turned on and says why, and a new company starts with it off;
 keep using `scripts/backup.sh`. Docker's
 own default gives a stopping container 10 seconds; the compose files in this
-repository give SlowBooks Pro 2 minutes (`stop_grace_period`) so a large dump
+repository give PraxeumBooks 2 minutes (`stop_grace_period`) so a large dump
 at close is not cut off. If you run the image another way, give it the same.
 
 **How long it takes.** The copy is a straight read and write of the company

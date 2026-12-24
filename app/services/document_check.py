@@ -188,7 +188,7 @@ def _line_1_since(figures: dict) -> str:
     if then == now:
         return ""
     return (
-        "SlowBooks Pro counts line 1 differently now: employees on the payroll "
+        "PraxeumBooks counts line 1 differently now: employees on the payroll "
         "for the pay period that includes the 12th of the quarter's last month, "
         f"which is {now}. It was generated with everyone paid in the quarter, "
         f"which is {then}. No tax on the form changes."
@@ -279,7 +279,7 @@ def recheck(db: Session, audit: DocumentAudit) -> dict:
     # the row says when, in the reader's own time; the sentence says who
     by = f" by {audit.username}" if audit.username else ""
     figured_differently = (
-        "SlowBooks Pro figures this form "
+        "PraxeumBooks figures this form "
         "differently now (each paycheck's taxable wages, after Section 125 "
         "and the like, toward the wage bases; the year's own Social Security "
         "wage base; one state line per state), and re-figured today it comes "

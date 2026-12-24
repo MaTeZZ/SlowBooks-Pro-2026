@@ -685,7 +685,7 @@ def create_bill(data: BillCreate, db: Session = Depends(get_db)):
     db.flush()
     pending_attachments.bind(db, pending, "bill", bill.id)
     # a Sub's new bill a paperwork fact stands for is held at once when the
-    # company lets SlowBooks Pro hold bills (#1569)
+    # company lets PraxeumBooks hold bills (#1569)
     program_holds.place(db, [bill])
 
     db.commit()
@@ -768,7 +768,7 @@ def update_bill(
         and "hold_reason" in update_data
         and update_data["hold_reason"] != bill.hold_reason
     ):
-        # a person rewording SlowBooks Pro's hold makes it theirs; a token
+        # a person rewording PraxeumBooks's hold makes it theirs; a token
         # may not, or it could release it as its own next
         _refuse_token_on_program_hold(request, bill)
         bill.hold_placed_by = None
@@ -1182,7 +1182,7 @@ def update_bill(
 
     # a bill moved to another Sub or job may now have a fact standing for
     # it (#1569); one a person just released keeps its release. A hold
-    # SlowBooks Pro placed is read again, here and on the Sub's other bills
+    # PraxeumBooks placed is read again, here and on the Sub's other bills
     # (a paid bill's lien-waiver status may now cover them).
     db.flush()
     program_holds.place(db, [bill])
@@ -1343,14 +1343,14 @@ def _refuse_hold_on(bill: Bill) -> None:
 
 
 PROGRAM_HOLD_TOKEN_REFUSAL = (
-    "SlowBooks Pro placed this hold from the paperwork on file. A person "
-    "signed in to SlowBooks Pro releases it; an API token or the AI "
+    "PraxeumBooks placed this hold from the paperwork on file. A person "
+    "signed in to PraxeumBooks releases it; an API token or the AI "
     "assistant can't."
 )
 
 
 def _refuse_token_on_program_hold(request: Optional[Request], bill: Bill) -> None:
-    """A hold SlowBooks Pro placed (#1569) is released by a person signed
+    """A hold PraxeumBooks placed (#1569) is released by a person signed
     in, never by an API token (the AI assistant connects with one): no
     token permission names releasing such a hold, so none is assumed."""
     if not program_holds.placed_by_program(bill):
@@ -1367,9 +1367,9 @@ def _acting(db: Session) -> str:
 
 
 def _release_by_person(request: Optional[Request], db: Session, bill: Bill) -> None:
-    """A person releases a bill's hold (#1569): a hold SlowBooks Pro placed
+    """A person releases a bill's hold (#1569): a hold PraxeumBooks placed
     is refused to an API token; the paperwork facts that stand for the bill
-    now are recorded as released, so SlowBooks Pro neither holds the bill
+    now are recorded as released, so PraxeumBooks neither holds the bill
     again nor suggests it for one of them. The bill's own hold fields are
     the caller's to clear."""
     _refuse_token_on_program_hold(request, bill)
@@ -1407,7 +1407,7 @@ def release_bill_hold(
 ):
     """Release a bill's payment hold so it can be paid. A bill not on hold
     (a paid or void one among them) is answered as it is, nothing written.
-    A hold SlowBooks Pro placed from the paperwork (#1569) is released by a
+    A hold PraxeumBooks placed from the paperwork (#1569) is released by a
     person signed in, not an API token, and the release sticks: the facts
     behind it do not hold the bill again."""
     bill = db.query(Bill).filter(Bill.id == bill_id).with_for_update().first()
@@ -1428,11 +1428,11 @@ def release_bill_hold(
 @router.post("/apply-program-holds")
 def apply_program_holds(db: Session = Depends(get_db)):
     """Hold every open Sub's bill a paperwork fact stands for, when the
-    company lets SlowBooks Pro hold bills (#1569); Pay Bills asks first, as
+    company lets PraxeumBooks hold bills (#1569); Pay Bills asks first, as
     a certificate of insurance expires by the date alone. Off, nothing is
     written. Answers the bills held now."""
     held = program_holds.place_everywhere(db)
-    # a hold SlowBooks Pro placed whose paperwork is now on file was lifted
+    # a hold PraxeumBooks placed whose paperwork is now on file was lifted
     # too, with the setting on or off
     db.commit()
     return {

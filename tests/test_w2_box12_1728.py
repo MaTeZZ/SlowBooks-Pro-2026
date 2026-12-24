@@ -114,7 +114,7 @@ def test_another_letter_is_refused_in_a_sentence(client, field):
     c = _code(client, "PLAN")
     r = client.put(f"/api/benefits/codes/{c['id']}", json={field: "zz"})
     assert r.status_code == 422
-    assert "ZZ is not a W-2 box 12 code SlowBooks Pro prints. Use one of C, D," in (
+    assert "ZZ is not a W-2 box 12 code PraxeumBooks prints. Use one of C, D," in (
         r.text
     )
     r = client.post(
@@ -453,7 +453,7 @@ def test_an_opening_balances_benefits_are_counted_and_one_with_none_is_named(
     said = (
         "{} Ortiz: the 2026 opening balance has no benefit amounts for box 12 of "
         "the W-2, so box 12 (and the Retirement plan mark in box 13) holds only "
-        "what SlowBooks Pro recorded. Add the earlier payroll's under Benefits "
+        "what PraxeumBooks recorded. Add the earlier payroll's under Benefits "
         "in the opening balance."
     )
     got = _ok(client.get("/api/tax-forms/work-state-missing?year=2026"))["warnings"]
@@ -469,7 +469,7 @@ def test_an_opening_balances_benefits_are_counted_and_one_with_none_is_named(
     assert w2["box13_retirement_plan"] is True
     form = _ok(client.post(f"/api/payroll/forms/w2/{before}?year=2026"))
     assert "warnings" not in form
-    # and they add to what SlowBooks Pro withheld after
+    # and they add to what PraxeumBooks withheld after
     _enroll(client, before, plan)
     _run(client, before)
     assert _w2(db_session, before)["box12"] == [{"code": "S", "amount": D("170.00")}]

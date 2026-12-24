@@ -144,7 +144,7 @@ const LocalTaxPage = {
     },
 
     // ---- the state's register ----------------------------------------------
-    // The states SlowBooks Pro carries a register for.
+    // The states PraxeumBooks carries a register for.
     REGISTER_STATES: { PA: 'Pennsylvania' },
     _found: [],
 
@@ -218,7 +218,7 @@ const LocalTaxPage = {
         const parts = [`Filled from ${escapeHtml(r.title)} for ${Number(r.year)}, published by ${escapeHtml(r.publisher)}: rates in effect ${escapeHtml(formatDate(r.effective))}, read ${escapeHtml(formatDate(r.retrieved))}. Check them against the collector's notice, and change anything that differs.`];
         if (Number(e.school_district_rate)) parts.push(`The resident rate, ${LocalTaxPage.rateWords(e.resident_rate)}, is the municipality's ${LocalTaxPage.rateWords(e.municipal_resident_rate)} and the school district's ${LocalTaxPage.rateWords(e.school_district_rate)}.`);
         if (Number(e.municipal_lst) && Number(e.school_district_lst)) parts.push(`The Local Services Tax, ${formatCurrency(e.lst_annual)} a year, is the municipality's ${formatCurrency(e.municipal_lst)} and the school district's ${formatCurrency(e.school_district_lst)}.`);
-        if (e.lst_exempt_amounts_differ) parts.push(`The register lists a low-income exemption of ${formatCurrency(e.municipal_lst_exempt_under)} for the municipality's part and ${formatCurrency(e.school_district_lst_exempt_under)} for the school district's. SlowBooks Pro uses one amount for the whole tax: the municipality's.`);
+        if (e.lst_exempt_amounts_differ) parts.push(`The register lists a low-income exemption of ${formatCurrency(e.municipal_lst_exempt_under)} for the municipality's part and ${formatCurrency(e.school_district_lst_exempt_under)} for the school district's. PraxeumBooks uses one amount for the whole tax: the municipality's.`);
         const eit = LocalTaxPage._collectorWords(e.eit_collector);
         if (eit) parts.push(`Earned income tax collector in the register: ${escapeHtml(eit)}. ${inRates
             ? "The jurisdiction's tax collector is set on its Edit form: choose that vendor there"

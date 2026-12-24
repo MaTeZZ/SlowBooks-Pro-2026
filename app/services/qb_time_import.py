@@ -439,7 +439,7 @@ def import_time_report(
         )
         result["people_left_out"] = list(left_out)
         result["entries_left_out"] = n
-    # SlowBooks Pro's own list and records in the company's words; the
+    # PraxeumBooks's own list and records in the company's words; the
     # report's "customer or job" labels and QuickBooks' menus stay as
     # QuickBooks writes them.
     t = terms_from_db(db)

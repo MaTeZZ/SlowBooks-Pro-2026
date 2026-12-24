@@ -1,4 +1,4 @@
-"""A served SlowBooks Pro asks search engines not to list it.
+"""A served PraxeumBooks asks search engines not to list it.
 
 Every response carries "X-Robots-Tag: noindex, nofollow, noarchive" (the
 security-header middleware), the HTML shells carry the matching robots meta,

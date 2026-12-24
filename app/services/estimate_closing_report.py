@@ -8,7 +8,7 @@
 # decided (won + lost): an open bid is not counted either way. Dollars are
 # the estimate's total as it stands, or with before_tax the total less its
 # sales tax (the subtotal and the markups: the bid amount). "Sent" is the first time the estimate
-# was emailed from SlowBooks, else its date; the decision is decided_at,
+# was emailed from PraxeumBooks, else its date; the decision is decided_at,
 # which the status change stamps (app/models/estimates.py). An estimate
 # decided before decided_at existed and with nothing to date it from is
 # left out of the average and counted in `undated`. A void estimate (#1128)
@@ -95,7 +95,7 @@ def _local_date(dt: datetime) -> date:
 
 
 def _first_sent(db: Session, ids: list[int]) -> dict[int, date]:
-    """Each estimate's first successful email from SlowBooks, as a date."""
+    """Each estimate's first successful email from PraxeumBooks, as a date."""
     if not ids:
         return {}
     rows = (

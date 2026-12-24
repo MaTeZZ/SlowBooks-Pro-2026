@@ -1,6 +1,6 @@
 # Migrating from MYOB
 
-SlowBooks imports MYOB **exports**, not company files — `.MYO` (AccountRight
+PraxeumBooks imports MYOB **exports**, not company files — `.MYO` (AccountRight
 Classic) and `.myox` or an online file (current AccountRight) are MYOB's own
 databases and only MYOB opens them. The good news: three quick exports from
 inside MYOB are all the importer needs, and the dry-run verifies everything
@@ -45,7 +45,7 @@ imports the same way.
    data** → **Export** → **Chart of accounts** (a tab-separated `.TXT`).
 2. **Journals** — **Reporting → Reports → General ledger [Detail]**, the
    full date range, **Export → Excel**. The browser exports reports to Excel
-   or PDF only; upload the `.xlsx` as it is (SlowBooks reads MYOB's
+   or PDF only; upload the `.xlsx` as it is (PraxeumBooks reads MYOB's
    day-first dates from it).
 3. **Trial balance** — **Reporting → Reports → Trial balance**, the same
    period end, **Export → Excel**.
@@ -54,7 +54,7 @@ imports the same way.
 "trial" in the names — the importer recognizes each file's role by
 filename.
 
-## Step 2 — Dry-run in SlowBooks
+## Step 2 — Dry-run in PraxeumBooks
 
 Open **Migrate Data** in the sidebar, choose **MYOB**, select all three
 files, and click **Dry Run**. Nothing is written; you'll get a report:

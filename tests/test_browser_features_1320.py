@@ -162,7 +162,7 @@ def test_email_reminders_locked_then_off(browser, company, books):
         # sending by itself: ticked, locked, and the reason under it
         assert box.is_checked() and box.is_disabled()
         assert note.inner_text().startswith(
-            "Email Reminders stays on while SlowBooks Pro sends reminders itself"
+            "Email Reminders stays on while PraxeumBooks sends reminders itself"
         )
 
         assert (

@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro — Docker Image
+# PraxeumBooks — Docker Image
 # Runs on Linux, macOS, and Windows via Docker Desktop
 # ============================================================================
 

@@ -8,7 +8,7 @@
 # no state income tax rather than a wrong guess.
 #
 # Engines are stateless, so the registry holds module-level singletons, one
-# set per year SlowBooks keeps tables for (#818): get_engine(code, year)
+# set per year PraxeumBooks keeps tables for (#818): get_engine(code, year)
 # returns the engine with that year's figures. Washington, California and
 # Oregon keep 2025's and 2026's; every other state keeps 2026's only, and a
 # run dated 2025 there uses them and says so (state_tables_year).
@@ -18,7 +18,7 @@
 # is refused for that state by default with a sentence (state_has_tables,
 # state_tables_refusal) that says how to go on. Payroll is never blocked
 # because a state has not published: the person can tick to figure that
-# state with the newest tables SlowBooks Pro keeps for it (prior_state_years
+# state with the newest tables PraxeumBooks keeps for it (prior_state_years
 # names them), the federal schedules stay the pay date's year, and the run
 # records the choice. A state joins 2027 only when every one of its 2027
 # figures is published and verified (CA_YEARS, WA_YEARS, NY_YEARS,
@@ -144,7 +144,7 @@ _GENERIC = GenericStateEngine()
 
 def state_tables_year(state_code: str | None, year: int | None) -> int | None:
     """The year whose figures a run dated in `year` is figured with for the
-    state: `year` itself when SlowBooks keeps the state's tables for it,
+    state: `year` itself when PraxeumBooks keeps the state's tables for it,
     else the nearest year it keeps them for. None for a blank or unknown
     code (no figures to be dated)."""
     code = (state_code or "").strip().upper()
@@ -162,7 +162,7 @@ def state_has_tables(state_code: str | None, year: int | None) -> bool:
     """Whether a run dated in `year` can be figured for the state with its
     own year's tables or an earlier year's nearest: True for a blank or
     unknown code (no state figures) and for a year no later than the newest
-    year SlowBooks Pro keeps the state's tables for (an earlier year uses
+    year PraxeumBooks keeps the state's tables for (an earlier year uses
     the nearest year's, and the run says so). A year after it is figured
     with an older year's tables only when a person chooses it (#835,
     #1590: prior_state_years)."""
@@ -178,7 +178,7 @@ def _newest_year(code: str) -> int:
 
 def prior_state_years(year: int | None, states=()) -> dict[str, int]:
     """Each of `states` (work and withholding states) with no tables of
-    `year` here, mapped to the newest year SlowBooks Pro keeps its tables
+    `year` here, mapped to the newest year PraxeumBooks keeps its tables
     for: what a run dated in `year` is figured with for it when a person
     chooses to go on (#1590). Empty when every state has the year's."""
     if year is None:
@@ -301,7 +301,7 @@ def state_tables_refusal(
     if not used:
         return None
     listed = _listed([state_name(c) for c in used])
-    first = f"SlowBooks Pro does not yet have {year} payroll tables for {listed}."
+    first = f"PraxeumBooks does not yet have {year} payroll tables for {listed}."
     if by_person:
         return (
             f"{first} To run payroll now, choose to figure "
@@ -309,7 +309,7 @@ def state_tables_refusal(
             f"{_not_figured_words(used, year)}"
         )
     return (
-        f"{first} To run payroll now, a person signed in to SlowBooks Pro "
+        f"{first} To run payroll now, a person signed in to PraxeumBooks "
         f"must choose on the pay run form to figure "
         f"{_with_tables(used, year)}; "
         "an AI assistant cannot make that choice."

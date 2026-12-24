@@ -21,7 +21,7 @@ labels: bug
 
 ## Environment
 
-- SlowBooks version / commit:
+- PraxeumBooks version / commit:
 - Python:
 - OS:
 - Browser (for UI bugs):

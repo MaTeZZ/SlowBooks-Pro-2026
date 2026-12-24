@@ -212,8 +212,8 @@ python -m app.services.encryption rewrap
 
 The rewrap command needs the source tree; the desktop app and Server Edition
 (the frozen build) have no rotation command, and their keys live in the
-`.env` beside the data folder (`%LOCALAPPDATA%\SlowBooksPro\.env`, or
-`C:\ProgramData\SlowBooksPro\.env` for a Server Edition install): keep that
+`.env` beside the data folder (`%LOCALAPPDATA%\PraxeumBooks\.env`, or
+`C:\ProgramData\PraxeumBooks\.env` for a Server Edition install): keep that
 file with the backups. Master key files (`.slowbooks-master.key`,
 `.slowbooks-session.key`) are excluded in `.gitignore` — never commit them. Losing the master
 key means entering every saved password and API key again: since 2.18 a
@@ -342,7 +342,7 @@ the app reads its `.env` itself from the working directory):
 
 ```ini
 [Unit]
-Description=SlowBooks Pro
+Description=PraxeumBooks
 After=network.target postgresql.service
 
 [Service]

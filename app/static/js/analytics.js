@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * SlowBooks Pro — Analytics SPA Page (Phase 9, inline integration)
+ * PraxeumBooks — Analytics SPA Page (Phase 9, inline integration)
  *
  * Lives inside the main SPA shell as a hash-routed page (#/analytics),
  * following the same conventions as reports.js / bills.js / banking.js:

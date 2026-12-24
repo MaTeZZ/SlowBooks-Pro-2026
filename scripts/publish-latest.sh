@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# Publish the update manifest for SlowBooks Pro desktop installs.
+# Publish the update manifest for PraxeumBooks desktop installs.
 #
 # Writes latest.json for the given release tag and rsyncs it to the static
 # host at dl.slowbookspro.com (starbase1). Desktop installs poll it (via
@@ -44,8 +44,8 @@ SSH_HOST="${SSH_HOST:-starbase2-lan}"
 WEBROOT="/var/www/dl.slowbookspro.com"
 
 REPO="VonHoltenCodes/SlowBooks-Pro-2026"
-WIN_ASSET="SlowBooksPro-Setup-x64.exe"
-MAC_ASSET="SlowBooksPro-macos-arm64.dmg"
+WIN_ASSET="PraxeumBooks-Setup-x64.exe"
+MAC_ASSET="PraxeumBooks-macos-arm64.dmg"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

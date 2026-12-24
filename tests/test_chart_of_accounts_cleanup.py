@@ -209,4 +209,4 @@ def test_the_page_offers_deactivate_reactivate_and_delete():
     assert "toggleInactiveAccounts" in js
     # Never offer Delete on a control account; the server refuses it anyway.
     # It is drawn unavailable, saying why (#1647).
-    assert "off: a.is_control ? 'SlowBooks Pro finds this account" in js
+    assert "off: a.is_control ? 'PraxeumBooks finds this account" in js

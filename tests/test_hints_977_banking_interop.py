@@ -57,12 +57,12 @@ def _method(src, head):
 
 # (inventory id, file, words from the line as written in the source)
 MOVED = [
-    (219, "banking.js", "SlowBooks Pro is not affiliated with, endorsed by"),
+    (219, "banking.js", "PraxeumBooks is not affiliated with, endorsed by"),
     (222, "banking.js", "Pull transactions straight from your bank — no file exports."),
     (
         227,
         "banking.js",
-        "See payments arriving in your Mercury account in SlowBooks Pro.",
+        "See payments arriving in your Mercury account in PraxeumBooks.",
     ),
     (
         228,
@@ -106,7 +106,7 @@ MOVED = [
     (248, "banking.js", "Move money between bank and card accounts."),
     (249, "banking.js", "Enter the ending date and balance from your statement."),
     (252, "banking.js", "Correct the ending date or balance from your statement."),
-    (364, "iif.js", "Download SlowBooks Pro data as .iif files"),
+    (364, "iif.js", "Download PraxeumBooks data as .iif files"),
     (365, "iif.js", "Upload .iif files exported from QuickBooks Desktop"),
     (367, "iif.js", "QuickBooks Desktop can't export transactions to IIF"),
     (
@@ -141,9 +141,9 @@ STAY = [
     ("banking.js", "The administrator also sets whether a feed's signs are reversed."),
     (
         "banking.js",
-        "Connected. Choose which SlowBooks Pro bank account each feed lands in",
+        "Connected. Choose which PraxeumBooks bank account each feed lands in",
     ),
-    ("banking.js", "Open SlowBooks Pro at your public HTTPS address before copying"),
+    ("banking.js", "Open PraxeumBooks at your public HTTPS address before copying"),
     ("banking.js", "No bank or credit-card accounts yet."),
     ("banking.js", "Use <strong>+ New bank account</strong> instead."),
     ("banking.js", "Every SimpleFIN account in the list already imports somewhere."),
@@ -450,9 +450,9 @@ def test_the_drawn_pages_hold_the_words_in_their_notes():
         "bank rules suggest categories",
     ):
         assert words in banking.note_text and words not in banking.open_text, words
-    assert "Connected. Choose which SlowBooks Pro bank account" in on.open_text
+    assert "Connected. Choose which PraxeumBooks bank account" in on.open_text
     for words in (
-        "Download SlowBooks Pro data as .iif files",
+        "Download PraxeumBooks data as .iif files",
         "Upload .iif files exported",
         "can't export transactions to IIF",
         "is not imported here",

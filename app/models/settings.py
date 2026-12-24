@@ -192,7 +192,7 @@ DEFAULT_SETTINGS = {
     "invoice_logo_size": "small",
     # the Amount Due box beside Bill To on invoices and pledges (#680)
     "invoice_show_amount_due": "true",
-    # The company's own logo in SlowBooks Pro (2.32.0): "true" shows the logo
+    # The company's own logo in PraxeumBooks (2.32.0): "true" shows the logo
     # above in the top bar while signed in, on the sign-in screen and beside
     # the company in the lists of companies (app/services/company_logo.py).
     # Off by default; an administrator's, offered only once a logo is set.
@@ -251,7 +251,7 @@ DEFAULT_SETTINGS = {
     # differs from today's face (settings_service._clean_check_field_layout).
     # "" is today's layout, so a company that never sets it sees no change.
     "check_field_layout": "",
-    # Deposit slip stock (#798): "plain" prints SlowBooks' own deposit slip
+    # Deposit slip stock (#798): "plain" prints PraxeumBooks' own deposit slip
     # (#260) on plain paper, as it always has. "preprinted" prints only the
     # figures — the date, the account, the cash, each check's number and
     # amount, the checks subtotal and the total — onto the bank's
@@ -378,7 +378,7 @@ DEFAULT_SETTINGS = {
     # show; the count goes below zero until the receiving bill is entered).
     # "true" refuses it with a 422 naming the item and how many short.
     "inventory_refuse_oversell": "false",
-    # Payment holds from the paperwork (#1569): "true" lets SlowBooks Pro put
+    # Payment holds from the paperwork (#1569): "true" lets PraxeumBooks put
     # a Sub's open bill on payment hold when its certificate of insurance has
     # expired, its W-9 is not on file, or an earlier paid bill of the job has
     # no unconditional lien waiver on file, saying it placed the hold and

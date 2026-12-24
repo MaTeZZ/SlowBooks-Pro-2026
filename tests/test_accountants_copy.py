@@ -1,4 +1,4 @@
-"""SlowBooks' own Accountant's Copy (#346): send, open, adjust, send back,
+"""PraxeumBooks' own Accountant's Copy (#346): send, open, adjust, send back,
 apply, and apply again. Two company files stand in for the two machines:
 the owner's, and the accountant's install where the copy opens."""
 

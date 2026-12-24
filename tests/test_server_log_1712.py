@@ -1,6 +1,6 @@
 """launcher.log without errors for ordinary events (#1712): a dropped
 connection, a request its client cut off, and a port the first copy of
-SlowBooks Pro holds. What is wrong is still logged."""
+PraxeumBooks holds. What is wrong is still logged."""
 
 import asyncio
 import contextlib

@@ -6,7 +6,7 @@ A property company names its accounts for its addresses ("88 Larkspur Ln",
 in QuickBooks Online the leading number is part of the name, and the import
 keeps the name whole: the company is numbered only when the files say so
 (the Account List's Account # column, or the books' spelling of a
-sub-account that only numbering gives), and a SlowBooks company with Use
+sub-account that only numbering gives), and a PraxeumBooks company with Use
 account numbers off is read as unnumbered unless the files say otherwise.
 The books here are invented; the street names are made up.
 """
@@ -298,7 +298,7 @@ def test_the_setting_off_reads_unique_street_numbers_as_names(
     client, db_session, seed_accounts
 ):
     # three street accounts with their own numbers and nothing else to go
-    # by: with Use account numbers off in SlowBooks, the names stay whole
+    # by: with Use account numbers off in PraxeumBooks, the names stay whole
     entries = [e for e in ENTRIES if "deleted" not in e[1] + e[2]]
     files = {
         "Balance_sheet.csv": BALANCE_SHEET.replace(

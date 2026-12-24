@@ -135,7 +135,7 @@
     }
     apply(read());
 
-    window.SlowbooksTextSize = {
+    window.PraxeumBooksTextSize = {
         SIZES: SIZES,
         KEY: KEY,
         read: function () { return current; },

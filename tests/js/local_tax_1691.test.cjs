@@ -221,7 +221,7 @@ test('the note says where the figures came from, how they add up and who collect
     assert.match(note, /Filled from EIT \/ PIT \/ LST Tax Register \(Official\) for 2027, published by A State Department: rates in effect 2027-01-01, read 2026-12-22\./);
     assert.match(note, /The resident rate, 1\.50%, is the municipality's 1\.00% and the school district's 0\.50%\./);
     assert.match(note, /The Local Services Tax, \$52\.00 a year, is the municipality's \$47\.00 and the school district's \$5\.00\./);
-    assert.match(note, /a low-income exemption of \$12000\.00 for the municipality's part and \$0\.00 for the school district's\. SlowBooks Pro uses one amount for the whole tax: the municipality's\./);
+    assert.match(note, /a low-income exemption of \$12000\.00 for the municipality's part and \$0\.00 for the school district's\. PraxeumBooks uses one amount for the whole tax: the municipality's\./);
     assert.match(note, /Earned income tax collector in the register: Test &lt;Tax&gt; Bureau, 1 Main St, Sampleton, PA 19999\./);
     assert.match(note, /Local Services Tax collector in the register: Other Office, 2 Side St, Sampleton, PA 19999\./);
     // one collector for both, no school district share, one exemption amount: none of those sentences

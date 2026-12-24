@@ -3,7 +3,7 @@
 Amount from and Amount to were number boxes with min="0" and step="0.01",
 so a minus (-25) or a figure finer than a cent (25.005) was stopped by the
 browser's own bubble ("Value must be greater than or equal to 0", "Enter a
-valid value") before SlowBooks Pro's sentence was ever shown; in the desktop
+valid value") before PraxeumBooks's sentence was ever shown; in the desktop
 app's window Save did nothing visible. They are now the app's amount box
 (class "money": the calculator tape and the decimal-point preference) with
 no browser limits of their own. The server refuses such a figure with its

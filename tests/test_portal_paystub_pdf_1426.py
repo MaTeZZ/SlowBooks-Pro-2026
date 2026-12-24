@@ -2,7 +2,7 @@
 
 The Pay Stubs page linked each stub to the payroll office's own route,
 /api/payroll/{run}/paystub/{stub}, which answers a person signed in to
-SlowBooks Pro. An employee in the portal is signed in to the portal, a
+PraxeumBooks. An employee in the portal is signed in to the portal, a
 separate sign-in, so wherever sign-in is on the download was refused with
 {"detail":"Not authenticated"}. The portal now has a download of its own,
 behind the same session check as its other pages: an employee gets their
@@ -58,7 +58,7 @@ def _stub_of(run: dict, emp_id: int) -> int:
 
 
 def _portal(client, emp_id: int) -> TestClient:
-    """A browser of the employee's own: no SlowBooks Pro sign-in, only the
+    """A browser of the employee's own: no PraxeumBooks sign-in, only the
     portal session the emailed link claims."""
     token = client.post(f"/api/employees/{emp_id}/portal-token").json()["portal_token"]
     browser = TestClient(app)
@@ -239,13 +239,13 @@ def test_a_portal_session_gets_nothing_from_the_payroll_office_route(
     client, payroll, fake_render
 ):
     """The payroll office's route keeps its own rules: a portal session is
-    not a SlowBooks Pro sign-in."""
+    not a PraxeumBooks sign-in."""
     office = f"/api/payroll/{payroll['paid']['id']}/paystub/{payroll['own']}"
     browser = _portal(client, payroll["pat"]["id"])
     r = browser.get(office)
     assert r.status_code == 401
     assert r.json() == TestClient(app).get(office).json()
-    # and a person signed in to SlowBooks Pro still gets any stub there
+    # and a person signed in to PraxeumBooks still gets any stub there
     for stub_id in (payroll["own"], payroll["other"]):
         r = client.get(f"/api/payroll/{payroll['paid']['id']}/paystub/{stub_id}")
         assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"

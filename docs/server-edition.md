@@ -1,4 +1,4 @@
-# SlowBooks Pro Server Edition — setup guide
+# PraxeumBooks Server Edition — setup guide
 
 One download, two products: the same signed Windows build that runs as a
 single-user desktop app can serve your whole office. Run it as a server and
@@ -31,48 +31,48 @@ download, free either way.
 
 ## Quick trial (no install)
 
-On the machine that will host, close the SlowBooks Pro window first (the
+On the machine that will host, close the PraxeumBooks window first (the
 window and the server cannot share port 3001), then from a PowerShell in
 the folder the installer put the app in:
 
 ```powershell
-cd "C:\Program Files\SlowBooks Pro 2026"
-.\SlowBooksPro.exe --serve-lan
+cd "C:\Program Files\PraxeumBooks"
+.\PraxeumBooks.exe --serve-lan
 ```
 
 A popup shows the connect URLs (also written to `connect-urls.txt` in the
-data folder, `%LOCALAPPDATA%\SlowBooksPro\data`). Allow the Windows Firewall
+data folder, `%LOCALAPPDATA%\PraxeumBooks\data`). Allow the Windows Firewall
 prompt. From any other computer on the network, browse to
 `http://<host-name>:3001`. It serves your own desktop books, as the signed-in
 Windows user, and keeps serving after the popup and the PowerShell window are
-closed: to stop it, end **SlowBooksPro.exe** in Task Manager, or sign out of
-Windows. (Opening the SlowBooks Pro window while it serves is refused with
+closed: to stop it, end **PraxeumBooks.exe** in Task Manager, or sign out of
+Windows. (Opening the PraxeumBooks window while it serves is refused with
 "already running".)
 
 ## Permanent install (starts with Windows, no login needed)
 
-This needs SlowBooks installed **for all users** (the installer's first
+This needs PraxeumBooks installed **for all users** (the installer's first
 page, **Install for all users**, or `/ALLUSERS`), in Program Files: the
 startup task runs as SYSTEM and is an administrator's. From an **elevated**
 PowerShell (right-click → Run as Administrator):
 
 ```powershell
-cd "C:\Program Files\SlowBooks Pro 2026"
+cd "C:\Program Files\PraxeumBooks"
 powershell -ExecutionPolicy Bypass -File _internal\scripts\windows\serveredition-install.ps1
 ```
 
 The script:
 
 - stops any server that is running;
-- sets the data home to `C:\ProgramData\SlowBooksPro` (machine-wide, not one
-  user's profile): the books go in `C:\ProgramData\SlowBooksPro\data`
+- sets the data home to `C:\ProgramData\PraxeumBooks` (machine-wide, not one
+  user's profile): the books go in `C:\ProgramData\PraxeumBooks\data`
   (`companies\`, `companies.json`, `backups\`, `launcher.log`) and the file
-  with the encryption and session keys is `C:\ProgramData\SlowBooksPro\.env`.
+  with the encryption and session keys is `C:\ProgramData\PraxeumBooks\.env`.
   **Keep that `.env` with your backups**: without it a restored company
   cannot decrypt its payroll bank numbers or stored credentials;
 - copies your desktop books the first time, if the server has none yet:
   the company files, manifest, backups and `.env` from
-  `%LOCALAPPDATA%\SlowBooksPro`. Your desktop copies are left untouched.
+  `%LOCALAPPDATA%\PraxeumBooks`. Your desktop copies are left untouched.
   (An install made with a version before 2.31.3 kept the books one folder
   up and the keys at `C:\ProgramData\.env`; the script moves them into
   place once, and says so);
@@ -86,12 +86,12 @@ The script:
   sign-in screen to it. When the host's own network is marked Public, the
   script says so at the end and prints the `Set-NetConnectionProfile` line
   that marks it Private;
-- registers the startup task **SlowBooksProServer**, which runs the server
+- registers the startup task **PraxeumBooksServer**, which runs the server
   as SYSTEM before anyone logs in, with no time limit, on battery as well as
   mains, and restarted if it dies;
 - starts the server and prints your team's connect URLs.
 
-A wrong location stops with a "SlowBooksPro.exe not found" message before
+A wrong location stops with a "PraxeumBooks.exe not found" message before
 anything is changed. Options: `-Port 3010` serves another port, `-DataDir`
 puts the data home elsewhere, `-ExePath` names the exe when the script is not
 run from the install folder.
@@ -115,7 +115,7 @@ Your books and keys survive uninstall — the script never deletes data.
 ## Updating, stopping and starting
 
 **Updating.** Run the new installer on the host. It stops the server to
-replace the program files and, when it finds the SlowBooksProServer task,
+replace the program files and, when it finds the PraxeumBooksServer task,
 starts it again at the end instead of offering to open the desktop window
 (2.31.3; an older installer left the server stopped until the next reboot,
 and the window it opened then held port 3001). Running the install script
@@ -124,7 +124,7 @@ again does the same and re-registers the task against the installed exe.
 **A company file from before 2.29.0.** From 2.32.0 on, the server
 upgrades a company file only from 2.29.0 or later. A file nobody has opened
 since an earlier release is not served, and is left as it is; the console
-and the company picker say: "This company file is from before SlowBooks Pro
+and the company picker say: "This company file is from before PraxeumBooks
 2.29.0. Open it once with 2.31.14, then upgrade:
 https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/tag/v2.31.14".
 Run the 2.31.14 installer, open the file once, then run the current
@@ -134,12 +134,12 @@ installer again. The install guide has the steps:
 **Stopping and starting**, from an elevated prompt:
 
 ```powershell
-schtasks /End /TN SlowBooksProServer
-schtasks /Run /TN SlowBooksProServer
+schtasks /End /TN PraxeumBooksServer
+schtasks /Run /TN PraxeumBooksServer
 ```
 
 A setting for the server (`COMPANY_FILE_ENCRYPTION_SECRET`,
-`SLOWBOOKS_DB_POOL_SIZE`) goes in `C:\ProgramData\SlowBooksPro\.env`,
+`SLOWBOOKS_DB_POOL_SIZE`) goes in `C:\ProgramData\PraxeumBooks\.env`,
 then stop and start the task; a per-user environment variable never reaches
 the SYSTEM task.
 
@@ -206,21 +206,21 @@ as Windows PowerShell 5.1's `Invoke-RestMethod`, reads a dash or an accented
 name as stored. CSV downloads are UTF-8 with a byte-order mark.
 
 **An AI agent** (Claude Desktop, Claude Code or any other program that speaks
-the Model Context Protocol) works the books through **SlowBooks Switchboard**,
+the Model Context Protocol) works the books through **PraxeumBooks Switchboard**,
 a separate, free program, `sbplive`, run on the agent's computer
-([download](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/releases), [the guide](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/GUIDE.md)). A **bookkeeper token** is what
+([download](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/releases), [the guide](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/GUIDE.md)). A **bookkeeper token** is what
 `sbplive setup` asks for (read-only for an agent that only reports); give
 setup this server's address, `https://` from the internet, or a plain
 `http://` address on the office network only. Switchboard does only what the
 token's role allows and sends nothing anywhere but this server; for Claude on
 the web, `sbplive serve-http` is a self-hosted door behind your own
-Cloudflare Tunnel ([the self-hosted door](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/REMOTE.md)), and nothing is reachable
+Cloudflare Tunnel ([the self-hosted door](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/REMOTE.md)), and nothing is reachable
 from outside unless you set it up. Settings → Connections → AI assistants
 has the same links.
 
 **Connect to AI assistant** (v2.32.0, #1087) does it with no second program:
 an administrator presses **Connect to AI assistant** under Settings →
-Connections → AI assistants, and this server links itself to the SlowBooks relay at
+Connections → AI assistants, and this server links itself to the PraxeumBooks relay at
 `https://relay.sbplive.com`, makes a bookkeeper API token labelled
 `AI assistant (relay)` and holds the connection open itself. It dials out; no
 port is opened, and there is no account, email or password: linking keeps a
@@ -249,9 +249,9 @@ it is deactivated or demoted there, or that person's sign-in reaches its end
 date; it is added again with **Add** in its own
 panel, by someone who is an administrator of it and of every other company on
 the connection. A token you make whose name starts with "AI assistant"
-(SlowBooks Switchboard's, for example) is held to the same rule. The
+(PraxeumBooks Switchboard's, for example) is held to the same rule. The
 connection's own tokens work only for the connection itself, inside
-SlowBooks Pro on this server: any other program that sends one is refused,
+PraxeumBooks on this server: any other program that sends one is refused,
 from another computer or from this one, so a copy of the connection file is
 no use, and neither is a tunnel or a port forward into this server (one that
 reaches the app as `localhost`). When a company turns its token away, the server
@@ -331,7 +331,7 @@ What a token cannot do, whatever its role or permission:
   and payroll, HR and the migration imports do too unless a bookkeeper token
   is let run them.
 - Restore a backup. Restoring replaces the whole company, so it is done by an
-  administrator signed in to SlowBooks Pro (Settings → Backups → Backup / Restore, or
+  administrator signed in to PraxeumBooks (Settings → Backups → Backup / Restore, or
   `POST /api/backups/restore` from that session). A tool that resets the books
   between runs takes its backups with a token and leaves the restore to a
   person.
@@ -362,14 +362,14 @@ See [Sign in with Google](setup-email-google.md) and
 ## Backups
 
 **Settings → Backups → Backup / Restore → Create Backup** writes the open company's
-file to `C:\ProgramData\SlowBooksPro\data\backups` (or `%LOCALAPPDATA%\SlowBooksPro\data\backups`
+file to `C:\ProgramData\PraxeumBooks\data\backups` (or `%LOCALAPPDATA%\PraxeumBooks\data\backups`
 for the quick trial); Download saves a copy where you choose. A program with
 a **Can make backups** token takes them over the API. Backups are made on
 demand, and, when an administrator turns it on, once each time the server
 stops, for every company it opened: **Automatic backup when the company
 closes**, which keeps the last 5 (or 1 to 30) and never removes one made by
 hand ([backups.md](backups.md)). Copy them off the machine together with
-`C:\ProgramData\SlowBooksPro\.env`, which holds the keys the restored company
+`C:\ProgramData\PraxeumBooks\.env`, which holds the keys the restored company
 needs, and with the recovery key of any encrypted company.
 
 Put a company back with **Settings → Backups → Backup / Restore → Restore**
@@ -411,7 +411,7 @@ and two people can work in two companies at the same time.
   once. The administrator who made it opens it (Companies → Open) and sets it
   up. Nobody else on the network can set up a company nobody has set up yet.
 - **API tokens** belong to the company they were made in. A token's request
-  names that company with an `X-SlowBooks-Company: <file>.db` header; without
+  names that company with an `X-PraxeumBooks-Company: <file>.db` header; without
   it, the request goes to the company the server was started for. Settings,
   API Tokens says a token works in that company only and, while the server
   lists more than one company, shows the exact header to send for the
@@ -421,7 +421,7 @@ and two people can work in two companies at the same time.
   or with another company's file, is refused with a 401: "Not authenticated.
   An API token works only in the company it was made in, and this server
   keeps more than one company: name the company with the
-  X-SlowBooks-Company header, set to its company file as Settings, API
+  X-PraxeumBooks-Company header, set to its company file as Settings, API
   Tokens shows it. Nothing was done." A mistyped token gets the same answer,
   word for word, so the answer never says whether a token belongs to some
   other company, or which companies there are. A server with one company
@@ -430,17 +430,17 @@ and two people can work in two companies at the same time.
   a company it does not serve now) is refused with "This server does not
   serve that company for this request. Nothing was done.", never answered
   from another company. Every answer to a token names the company it came
-  from in an `X-SlowBooks-Company-Served` header, and `GET /api/whoami` says
+  from in an `X-PraxeumBooks-Company-Served` header, and `GET /api/whoami` says
   which company, role and label a token works under. A token is its own
   principal, not its maker's session: by design it outlives the deactivation
   of the user who made it, until it is revoked itself. The exception is a
   token whose name starts with "AI assistant" (the AI assistant connection's
-  own, or one made for SlowBooks Switchboard): it stops working when the
+  own, or one made for PraxeumBooks Switchboard): it stops working when the
   administrator who made it is no longer an administrator of that company.
 - **Starting the server** brings every company in the list up to this version
   before it serves any of them. A company that cannot be brought up (a failed
   migration, or a file encrypted under its own recovery key, which only opens
-  at the SlowBooks Pro window) is named in `launcher.log` and is not served. To
+  at the PraxeumBooks window) is named in `launcher.log` and is not served. To
   serve encrypted company files, set `COMPANY_FILE_ENCRYPTION_SECRET` in the
   server's `.env` **before** turning encryption on; every company is opened
   with it. (Turned on without it, the company gets a recovery key instead,
@@ -472,7 +472,7 @@ whoever reaches it, and the session cookie travels unencrypted.
   the right answer when the books should live off-site: [cloud-hosting.md](cloud-hosting.md).
 
 **Installing it as an app on a phone.** A phone or a computer can install
-SlowBooks Pro as an app (its own window and the turtle for an icon: Chrome and
+PraxeumBooks as an app (its own window and the turtle for an icon: Chrome and
 Edge offer Install app, Safari offers Share → Add to Home Screen; Settings →
 Preferences → Install app has the button or the steps), but only
 for an address that starts with `https://` or is `localhost`. Plain
@@ -524,10 +524,10 @@ is the started company's, or the turtle, never another company's picture.
 
 - **"Nothing happened" when running the exe** — the packaged exe has no
   console; output goes to `launcher.log` in the data folder
-  (`C:\ProgramData\SlowBooksPro\data` for the permanent install,
-  `%LOCALAPPDATA%\SlowBooksPro\data` otherwise), and `--serve-lan` shows its
+  (`C:\ProgramData\PraxeumBooks\data` for the permanent install,
+  `%LOCALAPPDATA%\PraxeumBooks\data` otherwise), and `--serve-lan` shows its
   URLs in a popup + `connect-urls.txt`.
-- **The quick trial does nothing** — the SlowBooks Pro window is open and
+- **The quick trial does nothing** — the PraxeumBooks window is open and
   holds the port; `launcher.log` says "already running". Close the window
   and run it again.
 - **Double-clicking the exe shows a WebView2 error** — that's the

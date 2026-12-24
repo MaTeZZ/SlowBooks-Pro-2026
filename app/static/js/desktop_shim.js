@@ -31,12 +31,12 @@
  * exactly like the app's normal API calls, which is why those always
  * succeed — then hand the already-fetched content over to Python to
  * display. No second authenticated network request is ever made.
- *   - Every fetch here sends the X-Slowbooks-Desktop header, and the server
+ *   - Every fetch here sends the X-PraxeumBooks-Desktop header, and the server
  *     answers Content-Disposition: inline instead of attachment for it
  *     (app/main.py), so the fetch() completes normally. A file to save —
  *     anything that is not a page or a PDF: a CSV or IIF export, an
  *     attachment — goes to save_document_file(), which writes it to
- *     Documents/SlowBooks Pro/Reports and says where; createObjectURL +
+ *     Documents/PraxeumBooks/Reports and says where; createObjectURL +
  *     <a download> is the fallback without the bridge.
  *   - Settings → Backups "Download" skips HTTP entirely — see the
  *     save_backup_file() branch in the click handler below. The backup
@@ -67,7 +67,7 @@
  *     handed to open_document_html(), which opens it in a new native
  *     window via pywebview's html= parameter.
  *   - A PDF response is base64-encoded and handed to open_document_pdf(),
- *     which saves it under Documents/SlowBooks Pro and opens it from there
+ *     which saves it under Documents/PraxeumBooks and opens it from there
  *     (file:// needs no auth at all) in a window of its own, under a
  *     toolbar with Open in <the PDF app> and Show in folder.
  *
@@ -75,7 +75,7 @@
  * size setting from here too (text_size.js; see zoomKey below).
  *
  * In a normal browser this file is a no-op, but for
- * window.SlowbooksDesktop.saveFile(), which answers false there.
+ * window.PraxeumBooksDesktop.saveFile(), which answers false there.
  */
 (function () {
     'use strict';
@@ -170,10 +170,10 @@
     }
 
     // Save a file this page already holds through the native bridge: it goes
-    // to Documents/SlowBooks Pro/Reports, and a toast says where, with Show
+    // to Documents/PraxeumBooks/Reports, and a toast says where, with Show
     // in folder. Resolves false when there is no bridge (a browser), so the
     // caller downloads the file itself. Pages that fetch a file themselves
-    // (the IIF export) use it as window.SlowbooksDesktop.saveFile.
+    // (the IIF export) use it as window.PraxeumBooksDesktop.saveFile.
     // With saveAs the system's Save dialog asks where instead (a report's
     // Save As, #1693); dismissed, nothing is written and nothing is said.
     async function saveFile(blob, name, folder, saveAs) {
@@ -205,7 +205,7 @@
     // A document window (print preview, PDF) is its own page with no shim,
     // so only pywebview's own wheel zoom reaches it.
     function textSize() {
-        return window.SlowbooksTextSize || null;
+        return window.PraxeumBooksTextSize || null;
     }
 
     function readZoom() {
@@ -260,7 +260,7 @@
     }
     document.addEventListener('wheel', zoomWheel, { capture: true, passive: false });
 
-    window.SlowbooksDesktop = {
+    window.PraxeumBooksDesktop = {
         saveFile: saveFile,
         // a report's PDF or CSV, saved where the person picks (#1693)
         saveAs: function (url) { return openSameOriginUrl(url, true); },
@@ -278,7 +278,7 @@
     // fetch (see module docstring) -- matched here so the click handler can
     // route them differently before falling into the generic fetch path.
     // A file someone attached (a receipt, a W-4) is a document, not a report:
-    // it goes to Documents/SlowBooks Pro/Documents, with invoices, whatever
+    // it goes to Documents/PraxeumBooks/Documents, with invoices, whatever
     // its own name (it went to .../Reports: macbase1, 2.18.0 round 6).
     function attachmentFolder(url) {
         return /\/api\/(attachments\/download|employees\/\d+\/documents)\//.test(url)
@@ -316,7 +316,7 @@
             const res = await fetch('/api/print-tokens', {
                 method: 'POST',
                 credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json', 'X-Slowbooks-Desktop': '1' },
+                headers: { 'Content-Type': 'application/json', 'X-PraxeumBooks-Desktop': '1' },
                 body: JSON.stringify(sheet),
             });
             if (!res.ok) return false;
@@ -328,7 +328,7 @@
         const address = window.location.origin + '/print/' + encodeURIComponent(data.token);
         let result;
         try {
-            result = await api.open_document_url('SlowBooks Pro 2026', address);
+            result = await api.open_document_url('PraxeumBooks', address);
         } catch (e) {
             return false;
         }
@@ -362,7 +362,7 @@
         try {
             response = await fetch(pdfUrl, {
                 credentials: 'same-origin',
-                headers: { 'X-Slowbooks-Desktop': '1' },
+                headers: { 'X-PraxeumBooks-Desktop': '1' },
             });
         } catch (e) {
             return false;
@@ -390,7 +390,7 @@
         try {
             response = await fetch(url, {
                 credentials: 'same-origin',
-                headers: { 'X-Slowbooks-Desktop': '1' },
+                headers: { 'X-PraxeumBooks-Desktop': '1' },
             });
         } catch (e) {
             if (typeof toast === 'function') toast('Could not load the document: ' + e.message, 'error');
@@ -422,7 +422,7 @@
         if (/attachment/i.test(disposition) || (!isPdf && !isPage)) {
             const name = filenameFromDisposition(disposition, fallbackName);
             const blob = await response.blob();
-            // Prefer the bridge: it writes to Documents/SlowBooks Pro/Reports
+            // Prefer the bridge: it writes to Documents/PraxeumBooks/Reports
             // and says where, exactly like Save PDF. A blob <a download> is
             // the fallback for a shell without the bridge.
             if (!(await saveFile(blob, name, attachmentFolder(url), saveAs))) saveBlob(blob, name);
@@ -459,7 +459,7 @@
         // openPrintAddress), shown from the HTML in hand
         const html = await response.text();
         if (window.pywebview && window.pywebview.api && window.pywebview.api.open_document_html) {
-            await window.pywebview.api.open_document_html('SlowBooks Pro 2026', html);
+            await window.pywebview.api.open_document_html('PraxeumBooks', html);
         } else {
             bridgeMissing('open the document');
         }
@@ -470,7 +470,7 @@
     // but had no methods, and both branches above returned in silence.
     function bridgeMissing(what) {
         const msg = 'The desktop viewer is unavailable: the native bridge (window.pywebview.api) '
-            + 'has no methods, so SlowBooks Pro cannot ' + what + '. Restart the app; if it persists, '
+            + 'has no methods, so PraxeumBooks cannot ' + what + '. Restart the app; if it persists, '
             + 'report it with the launcher log.';
         console.error(msg);
         if (typeof toast === 'function') toast(msg, 'error');

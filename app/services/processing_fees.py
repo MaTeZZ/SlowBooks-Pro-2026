@@ -1,6 +1,6 @@
 """The fee a card processor kept out of money that reached the bank (#1689).
 
-A processor used outside SlowBooks Pro pays out an invoice's money less its
+A processor used outside PraxeumBooks pays out an invoice's money less its
 fee: the invoice says $100 and the bank line says $97. Two places take the
 fee: Receive payment on a To review line, where one payment came in net, and
 Make Deposits, where a day's payments settled as one net deposit. Both book
@@ -14,7 +14,7 @@ read paid in full, and the line itself is the record of the fee
 (`payment_fee` reads it back by its memo, as a provider's fee is found by
 its own). The void reverses the entry line by line, the fee with it. Voiding
 such a payment never leaves the fee standing, unlike an online provider's:
-that choice belongs to a payment taken through SlowBooks Pro.
+that choice belongs to a payment taken through PraxeumBooks.
 """
 
 from __future__ import annotations

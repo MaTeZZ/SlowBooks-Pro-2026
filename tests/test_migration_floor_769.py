@@ -34,7 +34,7 @@ from app.services.migration_floor import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SENTENCE = (
-    "This company file is from before SlowBooks Pro 2.29.0. Open it once with "
+    "This company file is from before PraxeumBooks 2.29.0. Open it once with "
     "2.31.14, then upgrade: "
     "https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/tag/v2.31.14"
 )

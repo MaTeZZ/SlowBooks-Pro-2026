@@ -1,6 +1,6 @@
-"""The company's own logo in SlowBooks Pro (2.32.0).
+"""The company's own logo in PraxeumBooks (2.32.0).
 
-One setting, "Show the company logo in SlowBooks Pro" (company_logo_in_app,
+One setting, "Show the company logo in PraxeumBooks" (company_logo_in_app,
 off by default, an administrator's, offered once a logo is uploaded). On, the
 logo the company uploaded in Settings shows in the top bar where the product's
 mark sat before #978, on the sign-in screen, on Company Files and in the
@@ -183,7 +183,7 @@ def test_settings_offers_it_to_an_administrator_once_a_logo_is_set():
     assert 'name="company_logo_in_app"' in block and "data-bool" in block
     assert "data-admin" in block and "data-write" in block
     assert "${s.company_logo_in_app === 'true' ? 'checked' : ''}" in block
-    assert "Show the company logo in SlowBooks Pro" in block
+    assert "Show the company logo in PraxeumBooks" in block
     # inside the block drawn only when a logo is set, after Logo only
     logo_block = SETTINGS_JS.split(
         '${s.company_logo_path ? `<div style="margin-top:8px;">'

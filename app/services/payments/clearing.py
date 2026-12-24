@@ -209,7 +209,7 @@ def default_fee_account_id(db: Session) -> int:
     """The shared "Merchant Account Fees" expense account, found under any
     name it was renamed to (#1432) or created: where a provider's fee goes
     when its settings choose no account, and where a fee kept by a processor
-    used outside SlowBooks Pro goes by default (#1689)."""
+    used outside PraxeumBooks goes by default (#1689)."""
     from app.services import system_accounts
 
     return system_accounts.ensure(db, system_accounts.FEE_ROLE).id

@@ -325,7 +325,7 @@ def test_a_signed_in_send_with_an_empty_from_goes_as_the_account(
     assert last_log_row(db_session).status == "sent"
     mail_from = next(c for c in stub.commands if c.upper().startswith("MAIL FROM"))
     assert "books@example.test" in mail_from
-    assert "From: SlowBooks Pro <books@example.test>" in stub.raw.decode(
+    assert "From: PraxeumBooks <books@example.test>" in stub.raw.decode(
         errors="replace"
     )
 

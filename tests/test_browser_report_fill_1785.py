@@ -113,7 +113,7 @@ def test_a_filled_report_keeps_its_buttons_in_the_window_at_a_larger_text_size(
 ):
     page, handled = _open_pl(browser, company)
     try:
-        page.evaluate("(s) => SlowbooksTextSize.apply(s)", size)
+        page.evaluate("(s) => PraxeumBooksTextSize.apply(s)", size)
         page.click("#report-fill-btn")
         settle(page, handled)
         big = page.evaluate(BOX)
@@ -124,7 +124,7 @@ def test_a_filled_report_keeps_its_buttons_in_the_window_at_a_larger_text_size(
         assert _in_the_window(big, "fill") and _in_the_window(big, "close")
         assert _back_is_clear(big)
     finally:
-        page.evaluate("() => SlowbooksTextSize.apply('100')")
+        page.evaluate("() => PraxeumBooksTextSize.apply('100')")
         page.close()
 
 

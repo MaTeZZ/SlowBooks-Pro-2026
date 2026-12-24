@@ -485,7 +485,7 @@ def test_the_sign_in_screens_and_the_closing_date_prompt_meet_aa(browser, client
             page.evaluate(
                 """async () => { const o = document.getElementById('auth-overlay');
                                  if (o) o.remove();
-                                 await SlowbooksAuth.promptAuth(); }"""
+                                 await PraxeumBooksAuth.promptAuth(); }"""
             )
             page.wait_for_selector("#auth-overlay #auth-error", state="attached")
             page.evaluate("""() => { document.getElementById('auth-error').textContent =
@@ -511,8 +511,8 @@ def test_the_pdf_window_meets_aa_in_both_colour_schemes(browser):
     html = desktop_launcher._VIEWER_PAGE.substitute(
         title="Invoice 1002",
         name="Invoice_1002.pdf",
-        path="/Users/lena/Documents/SlowBooks Pro/Documents/Invoice_1002.pdf",
-        where="/Users/lena/Documents/SlowBooks Pro/Documents",
+        path="/Users/lena/Documents/PraxeumBooks/Documents/Invoice_1002.pdf",
+        where="/Users/lena/Documents/PraxeumBooks/Documents",
         src="about:blank",
         open_label="Open in Preview",
     )

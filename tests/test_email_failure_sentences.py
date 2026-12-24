@@ -39,7 +39,7 @@ TO = "customer@example.test"
 COPY = "copy@example.test"
 POINTER = where_to_see_why(False)
 UNEXPECTED = (
-    "Unexpected error in SlowBooks Pro, not an answer from the mail server "
+    "Unexpected error in PraxeumBooks, not an answer from the mail server "
     "(the server log has the cause)"
 )
 SEE_WHY = where_to_see_why(True)
@@ -886,7 +886,7 @@ def test_a_size_refusal_at_rcpt_is_about_the_message(db_session, stub, reply):
 # -- a refused STARTTLS: the reply is kept, and "not now" is not a setting ----------
 
 TLS_REFUSED = (
-    "SlowBooks Pro could not set up a secure connection to the mail server, "
+    "PraxeumBooks could not set up a secure connection to the mail server, "
     "so nothing was sent and your password was not given to it. Check the "
     "port and the Use TLS setting under Settings → Email (SMTP), or ask your "
     "mail provider. (127.0.0.1)"

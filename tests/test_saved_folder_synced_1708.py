@@ -26,7 +26,7 @@ def _synced(folder, **environ):
 @pytest.mark.parametrize("name", VARIABLES)
 def test_a_folder_inside_onedrives_own_is_synced(tmp_path, name):
     root = tmp_path / "Cloud Files"  # the name says nothing
-    folder = root / "Documents" / "SlowBooks Pro" / "Documents"
+    folder = root / "Documents" / "PraxeumBooks" / "Documents"
     folder.mkdir(parents=True)
     assert _synced(folder, **{name: str(root)}) == "OneDrive"
 
@@ -51,7 +51,7 @@ def test_a_folder_elsewhere_is_not(tmp_path):
 
 
 def test_with_no_variable_the_folders_name_is_read():
-    assert _synced(r"C:\Users\pat\OneDrive\Documents\SlowBooks Pro") == "OneDrive"
+    assert _synced(r"C:\Users\pat\OneDrive\Documents\PraxeumBooks") == "OneDrive"
     assert _synced(r"C:\Users\pat\OneDrive - Harbor Light\Documents") == "OneDrive"
     assert _synced(r"C:\Users\pat\Documents\My OneDrive notes") == ""
     assert _synced(r"C:\Users\pat\Documents", OneDrive="  ") == ""
@@ -92,7 +92,7 @@ def test_saving_tells_the_page_the_folder_is_synced(desk, monkeypatch):
     monkeypatch.setitem(os.environ, "OneDrive", str(desk.documents.parent))
     out = desk.api.open_document_pdf("Invoice_1002.pdf", PDF)
     # where it goes, its name and its bytes are as they were
-    dest = desk.documents / "SlowBooks Pro" / "Documents" / "Invoice_1002.pdf"
+    dest = desk.documents / "PraxeumBooks" / "Documents" / "Invoice_1002.pdf"
     assert out == {"success": True, "path": str(dest), "synced_by": "OneDrive"}
     assert dest.read_bytes() == b"%PDF-1.7 invoice"
     out = desk.api.save_document_file("customers.csv", PDF)

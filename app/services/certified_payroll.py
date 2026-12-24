@@ -2,7 +2,7 @@
 
 The federal weekly certified payroll report for a covered project (the U.S.
 Department of Labor's form WH-347 is the public reference for what it
-carries), in SlowBooks Pro's own document layout, never a facsimile of the
+carries), in PraxeumBooks's own document layout, never a facsimile of the
 government form.
 
 One report is ONE job marked "certified payroll required" and ONE week. The

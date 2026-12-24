@@ -1464,7 +1464,7 @@ the waivers that are theirs; **+ Record waiver** records one:
 receive on the job: a preliminary notice, a notice of intent to lien, a lien
 claim or another, from a vendor or a name you type, with the date on the
 notice, the day it came in, the amount it names and the paper attached
-(`/api/lien-notices`, attachments of type `lien_notice`). SlowBooks Pro works
+(`/api/lien-notices`, attachments of type `lien_notice`). PraxeumBooks works
 out no deadline from these dates, or any lien or notice date of any kind:
 lien periods are each state's law and change, and a wrong date could cost
 someone their lien rights. The dates are the ones you typed.
@@ -1478,7 +1478,7 @@ whose sender asked to be paid by a check made out to it and the Sub together
 check** column; a Sub's notices (`GET /api/lien-notices?vendor_id=`) include
 the ones from the parties behind it. While the mark stands, the Sub's open
 bills on that job carry it as a paperwork fact (below); clear the mark once
-the joint check is arranged. SlowBooks Pro writes no joint check and works out
+the joint check is arranged. PraxeumBooks writes no joint check and works out
 no deadline from the notice.
 
 ## Payment holds from the paperwork
@@ -1500,7 +1500,7 @@ A bill can be put on payment hold by hand (#1555). For a **Sub**'s open bill
 4. a lien notice received on the bill's job from a supplier or
    sub-subcontractor of the Sub has **Joint check asked for** marked (2.33.1):
    "a joint check with <the sender> was asked for on this job". It stands
-   until the mark is cleared or the notice deleted (SlowBooks Pro then lifts
+   until the mark is cleared or the notice deleted (PraxeumBooks then lifts
    its own hold), or a person releases the hold. A bill on no job never gets
    it.
 
@@ -1509,18 +1509,18 @@ Pay Bills row say **Suggested payment hold:** and why; **Put on hold** on the
 note opens the hold dialog with the reason filled in. Nothing is held.
 
 **On:** Settings → Connections → Bill Payments → **Hold bills for missing
-paperwork** (construction only; `program_payment_holds` = `"true"`). SlowBooks
+paperwork** (construction only; `program_payment_holds` = `"true"`). PraxeumBooks
 Pro puts such a bill on hold itself: when the setting is turned on, when a bill
 is entered or edited, when a Sub is paid (their other open bills on the job),
 when a Sub's paperwork is saved, when a waiver is edited or deleted, when Pay
 Bills opens (`POST /api/bills/apply-program-holds`) and when a payment is made
 from Pay Bills or the API (the payment is refused with the held bill's
 sentence and nothing is paid). The hold's reason is stored beginning "Placed
-by SlowBooks Pro:" and names each fact; no sentence shows that lead. The bill
-reads "SlowBooks Pro put this bill on payment hold:", its Pay Bills row "On
-hold by SlowBooks Pro:", the refusal to pay it "SlowBooks Pro put bill … on
-payment hold:", and its Activity "Put on hold by SlowBooks Pro:", each
-followed by the facts. The audit log names SlowBooks Pro for the hold, with
+by PraxeumBooks:" and names each fact; no sentence shows that lead. The bill
+reads "PraxeumBooks put this bill on payment hold:", its Pay Bills row "On
+hold by PraxeumBooks:", the refusal to pay it "PraxeumBooks put bill … on
+payment hold:", and its Activity "Put on hold by PraxeumBooks:", each
+followed by the facts. The audit log names PraxeumBooks for the hold, with
 the source "paperwork missing"; a change that set it off (a W-9 taken off a
 vendor, a waiver deleted) is logged before it under the person who made it,
 and a person who only opened Pay Bills is not named. A bill
@@ -1528,35 +1528,35 @@ returns `hold_placed_by` = `"program"`. A hold a person already put on is left
 as it is. Turning the setting on says what it did: the save answers
 `program_holds_placed` (how many open bills were put on hold),
 `program_holds_total` (their balance due) and `program_holds_note`, the
-sentence shown after "Settings saved" ("SlowBooks Pro put 48 open bills on
+sentence shown after "Settings saved" ("PraxeumBooks put 48 open bills on
 payment hold ($157,108.82) for missing paperwork.", or "No open bill needed a
 hold for missing paperwork.").
 
 **Releasing.** **Release hold** (or an edit with `on_hold` false) releases a
-hold SlowBooks Pro placed, as any hold, for a bookkeeper or an administrator
+hold PraxeumBooks placed, as any hold, for a bookkeeper or an administrator
 signed in. The facts that stood for the bill at that moment are recorded as
-released by that person, so SlowBooks Pro neither puts the hold back nor
+released by that person, so PraxeumBooks neither puts the hold back nor
 suggests it for them; a new fact (another bill paid without its waiver, a
 certificate that expired on a later date) holds the bill again. An **API token,
-and so the AI assistant, can't release or reword a hold SlowBooks Pro placed**
+and so the AI assistant, can't release or reword a hold PraxeumBooks placed**
 (403); no token permission covers it. A person's own hold is released by a
 token as before. A person's release is in the audit log under that person.
 
-**When the paperwork arrives.** A hold SlowBooks Pro placed does not outlive
+**When the paperwork arrives.** A hold PraxeumBooks placed does not outlive
 the facts it was placed for. Each time holds are looked at (the moments
 above) and when a waiver, a W-9 or a certificate date is recorded, those facts
-are read again. With none left, SlowBooks Pro releases its own hold; the audit
-log names SlowBooks Pro with the source "paperwork on file", and the bill's
-Activity says "Hold released by SlowBooks Pro: the paperwork it was placed for
+are read again. With none left, PraxeumBooks releases its own hold; the audit
+log names PraxeumBooks with the source "paperwork on file", and the bill's
+Activity says "Hold released by PraxeumBooks: the paperwork it was placed for
 is on file or no longer needed." With some left, the hold stays and its reason
-names only what is still missing ("Hold kept by SlowBooks Pro for what is still
+names only what is still missing ("Hold kept by PraxeumBooks for what is still
 missing"). With the setting on, a hold whose own facts are all gone while
 another fact stands for the bill (the W-9 arrives, and the certificate has
 expired since) is kept the same way, naming what is missing now, because the
 bill would be held again at once; with the setting off it is released.
 A certificate whose date is changed to another date that is still past is
 the same missing paper: the hold stays, and its reason takes the new date
-("Hold kept by SlowBooks Pro with the certificate of insurance date now on
+("Hold kept by PraxeumBooks with the certificate of insurance date now on
 file"); only a date of today or later, or none, releases it.
 This happens with the setting on or off. A person's hold is never touched, a
 hold a person released stays released as above, and a fact that comes back
@@ -2318,7 +2318,7 @@ Job all stay, as they do in QuickBooks' Contractor Edition. The one that
 changes is **Subcontractor → Sub**, on screens and in prose. Nothing in the
 API, the database or the export formats changes name.
 
-Customer:Job in QuickBooks prints with no space around the colon; SlowBooks
+Customer:Job in QuickBooks prints with no space around the colon; PraxeumBooks
 prints "Customer: Job" (with a space) everywhere today, and that is left
 unchanged in Phase 2 — see *What this mode does not do*.
 
@@ -2404,7 +2404,7 @@ estimate list's `status` takes `lost` for the estimates marked lost (stored as
 - **No contract time on a change order.** A change order moves money and
   budget only; it has no field for the days it adds to the schedule.
 - **No lien deadlines.** Lien waivers and lien notices received (see *Lien
-  waivers received*) keep the dates you type; SlowBooks Pro works out no
+  waivers received*) keep the dates you type; PraxeumBooks works out no
   preliminary-notice, lien or other deadline from any state's law.
 - **No full section catalog** (the numbered catalog isn't ours to publish);
   the division titles and a set of common sections ship, and you import the

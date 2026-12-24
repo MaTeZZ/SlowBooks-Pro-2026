@@ -1,7 +1,7 @@
 """Readable names from QuickBooks' all-caps habit.
 
 QuickBooks stores whatever the user typed, and decades of typing in caps is
-common. SlowBooks can present ``ACME TOOLING, INC.`` as ``ACME Tooling, Inc.``
+common. PraxeumBooks can present ``ACME TOOLING, INC.`` as ``ACME Tooling, Inc.``
 without damaging names that are already correct. The IIF import does it only
 when the person importing asks (its "Change ALL-CAPS names" box), because the
 word lists below cannot know every initialism a business uses.

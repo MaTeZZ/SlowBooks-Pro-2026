@@ -107,7 +107,7 @@ def test_the_keyboard_scrolls_the_splash(browser):  # noqa: F811
     try:
         box = page.locator(".splash-scroll")
         assert box.get_attribute("role") == "region"
-        assert box.get_attribute("aria-label") == "About SlowBooks Pro"
+        assert box.get_attribute("aria-label") == "About PraxeumBooks"
         box.focus()
         assert box.evaluate("e => document.activeElement === e && e.scrollTop") == 0
         page.keyboard.press("End")

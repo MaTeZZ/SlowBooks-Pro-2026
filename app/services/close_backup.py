@@ -73,7 +73,7 @@ KEEP_MAX = 30
 # launcher start, handed to every server child it starts, sent back in a
 # header. A browser, an API token or another program never has it.
 CLOSE_SECRET_ENV = "SLOWBOOKS_CLOSE_SECRET"
-CLOSE_SECRET_HEADER = "X-SlowBooks-Close"
+CLOSE_SECRET_HEADER = "X-PraxeumBooks-Close"
 
 # A server run with several worker processes (Docker's uvicorn --workers)
 # shuts every worker down at once, and each runs the shutdown. The first
@@ -101,7 +101,7 @@ NO_PG_DUMP = (
 )
 DISK_FULL = "There was not enough free disk space in the backups folder."
 READ_ONLY = "The backups folder could not be written to."
-INTERRUPTED = "SlowBooks Pro stopped before the backup was finished."
+INTERRUPTED = "PraxeumBooks stopped before the backup was finished."
 NO_KEY = (
     "The company file is encrypted and its key was not at hand, so no copy "
     "was made (a copy is never made unencrypted)."

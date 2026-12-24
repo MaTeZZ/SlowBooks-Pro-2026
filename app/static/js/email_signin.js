@@ -24,7 +24,7 @@
         ],
         microsoftBuiltin: ['Sign in with Microsoft'],
         microsoft: [
-            'Register SlowBooks Pro with Microsoft',
+            'Register PraxeumBooks with Microsoft',
             'Allow sign-in with a code',
             'Allow sending mail',
             'Turn on Authenticated SMTP for your mailbox',
@@ -743,13 +743,13 @@
             html +=
                 '<p>' +
                 esc(
-                    'Sign in with the Google account you send email from. Create a project named SlowBooks Mail (press Create), then open the sign-in screen and press Get started.'
+                    'Sign in with the Google account you send email from. Create a project named PraxeumBooks Mail (press Create), then open the sign-in screen and press Get started.'
                 ) +
                 '</p>';
             html += linkHtml('Open Google Cloud', LINKS.googleProject);
-            html += copyRowHtml('Project name', 'SlowBooks Mail');
+            html += copyRowHtml('Project name', 'PraxeumBooks Mail');
             html += linkHtml('Open Google sign-in screen', LINKS.googleBranding);
-            html += copyRowHtml('App name', 'SlowBooks Pro');
+            html += copyRowHtml('App name', 'PraxeumBooks');
             if (from) html += copyRowHtml('Support email', from);
             html +=
                 '<p>' +
@@ -773,12 +773,12 @@
             html +=
                 '<p>' +
                 esc(
-                    'Then create the key: choose Desktop app, name it SlowBooks Pro, press Create, and download the JSON file Google offers.'
+                    'Then create the key: choose Desktop app, name it PraxeumBooks, press Create, and download the JSON file Google offers.'
                 ) +
                 '</p>';
             html += linkHtml('Open Google clients', LINKS.googleClients);
             html += copyRowHtml('Application type', 'Desktop app');
-            html += copyRowHtml('Name', 'SlowBooks Pro');
+            html += copyRowHtml('Name', 'PraxeumBooks');
             var savedSecret = s.email_oauth_client_secret === '********';
             html +=
                 '<div class="eo-drop" data-admin data-write id="eo-drop" tabindex="0" role="button" aria-describedby="eo-drop-status">' +
@@ -946,7 +946,7 @@
                 '<p class="eo-alt"><button type="button" class="eo-text-btn" data-admin data-write data-eo-action="ms-own-app">Use my own Entra app</button></p>';
         } else if ((state.status || {}).builtin_ms) {
             html +=
-                '<p class="eo-alt"><button type="button" class="eo-text-btn" data-admin data-write data-eo-action="ms-builtin">Use the built-in SlowBooks Pro app</button></p>';
+                '<p class="eo-alt"><button type="button" class="eo-text-btn" data-admin data-write data-eo-action="ms-builtin">Use the built-in PraxeumBooks app</button></p>';
         }
         return html;
     }
@@ -966,7 +966,7 @@
                 ) +
                 '</p>';
             html += linkHtml('Open Microsoft Entra', LINKS.msCreate);
-            html += copyRowHtml('Name', 'SlowBooks Pro');
+            html += copyRowHtml('Name', 'PraxeumBooks');
         } else if (n === 2) {
             html +=
                 '<p>' +
@@ -1251,7 +1251,7 @@
         var question = st.connected
             ? 'Disconnect ' +
               name +
-              '? SlowBooks Pro will stop sending email until you sign in again or switch back to a password.'
+              '? PraxeumBooks will stop sending email until you sign in again or switch back to a password.'
             : 'Remove the saved sign-in? Email keeps going out with the password.';
         if (!window.confirm(question)) {
             return;

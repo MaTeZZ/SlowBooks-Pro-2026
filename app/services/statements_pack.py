@@ -21,7 +21,7 @@ an accountant sets them once per client; the pack route takes a query
 parameter for each choice that overrides the saved one for one print. The
 defaults print the pack exactly as it printed before these choices existed.
 
-The report's text is the accountant's: SlowBooks Pro prints what is entered.
+The report's text is the accountant's: PraxeumBooks prints what is entered.
 It may hold the placeholders in PLACEHOLDERS, resolved when the pack prints
 so one saved text serves every period. They are replaced as literal text,
 in one pass (a company name that itself reads "{period}" stays as it is);

@@ -1086,7 +1086,7 @@ def _real_row_changed(**cells):
     [
         (
             {"c1": "14/09/2026", "c5": "14/10/2026"},
-            "A/P Aging Detail row 7: the date 14/09/2026 reads day first. SlowBooks "
+            "A/P Aging Detail row 7: the date 14/09/2026 reads day first. PraxeumBooks "
             "Pro reads this report's dates month first (MM/DD/YYYY), as QuickBooks "
             "Online writes them for a US company: set the company's date format to "
             "MM/DD/YYYY and export the report again",

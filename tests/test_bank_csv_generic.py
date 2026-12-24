@@ -92,7 +92,7 @@ def test_an_unrecognised_header_offers_its_columns_for_mapping():
     result = parse_csv(UNNAMED)
     assert result["format"] == "unknown" and result["transactions"] == []
     assert result["error"].startswith(
-        "SlowBooks Pro doesn't recognize this file's columns"
+        "PraxeumBooks doesn't recognize this file's columns"
     )
     assert result["header_row"] == ["When", "What", "How much", "Ref"]
     assert result["sample"][0] == ["25/09/2026", "Sign vinyl", "-120.00", "1051"]

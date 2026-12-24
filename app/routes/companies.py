@@ -44,7 +44,7 @@ def get_companies(request: Request, db: Session = Depends(get_db)):
 
 def _add_logos(companies: list[dict], db: Session) -> None:
     """Each company's own logo on Company Files (2.32.0), as ``logo_url``,
-    for a company that turned "Show the company logo in SlowBooks Pro" on;
+    for a company that turned "Show the company logo in PraxeumBooks" on;
     the key is absent for every other company, so the list reads as it did.
     The company in hand, and on a server serving several, each other company
     whose file is already open. Listing companies never opens, unlocks or

@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/line.py
+# Vendored from PraxeumBooks Switchboard: sbplive/line.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The line: the companion's one WebSocket to the relay (docs/RELAY.md, "The
@@ -31,7 +31,7 @@
 # uses, over the same registry and the API token, which never leaves this
 # computer; the era is read from the message itself, as the remote door does
 # it, and the frame's "era" is not needed for that. An http frame is passed
-# to SlowBooks Pro at the address `setup` stored, as it came: hop-by-hop
+# to PraxeumBooks at the address `setup` stored, as it came: hop-by-hop
 # headers dropped, Host set to that address, nothing added (never the API
 # token); cookies and everything else pass both ways untouched. An error
 # frame from the relay with the id of a request in flight cancels it.
@@ -120,19 +120,19 @@ MAX_FRAME = 8 * 1024 * 1024  # one frame from the relay
 MAX_IN_FLIGHT = 32
 REPLACED = 4001
 
-CLAUDE_OFF = "The owner has turned Claude's access off in SlowBooks Switchboard."
-TEAM_OFF = "The owner has turned remote access off in SlowBooks Switchboard."
+CLAUDE_OFF = "The owner has turned Claude's access off in PraxeumBooks Switchboard."
+TEAM_OFF = "The owner has turned remote access off in PraxeumBooks Switchboard."
 NO_TOKEN = (
-    "SlowBooks Switchboard on the computer that holds these books has no API "
-    "token for SlowBooks Pro yet. Run setup there."
+    "PraxeumBooks Switchboard on the computer that holds these books has no API "
+    "token for PraxeumBooks yet. Run setup there."
 )
-BUSY = "SlowBooks Switchboard is answering too many requests at once; try again."
+BUSY = "PraxeumBooks Switchboard is answering too many requests at once; try again."
 MCP_SLOW = (
-    "SlowBooks Pro took longer than 110 seconds to answer, so the request was "
+    "PraxeumBooks took longer than 110 seconds to answer, so the request was "
     "given up. It may still finish in the app; check before trying again."
 )
 HTTP_SLOW = (
-    "SlowBooks Pro took longer than 300 seconds to answer, so the request was given up."
+    "PraxeumBooks took longer than 300 seconds to answer, so the request was given up."
 )
 TOO_BIG = (
     "The request or its answer is larger than 64 MiB, which the relay does not carry."
@@ -439,7 +439,7 @@ class Line:
                 self._set(
                     state="replaced",
                     sentence=(
-                        "SlowBooks Switchboard on another computer linked to this "
+                        "PraxeumBooks Switchboard on another computer linked to this "
                         "account took over the line, so this one let go. Connect "
                         "again here to take it back."
                     ),
@@ -713,7 +713,7 @@ class Line:
                 log.exception("a %s request failed", kind)
                 if req.finish():
                     self._error(
-                        sock, id_, "SlowBooks Switchboard failed on this request."
+                        sock, id_, "PraxeumBooks Switchboard failed on this request."
                     )
             finally:
                 timer.cancel()
@@ -886,7 +886,7 @@ class Line:
                 self._error(
                     sock,
                     req.id,
-                    f"SlowBooks Pro did not answer at {self.app_scheme}://"
+                    f"PraxeumBooks did not answer at {self.app_scheme}://"
                     f"{self.app_netloc}: {exc.__class__.__name__}.",
                 )
             return
@@ -989,7 +989,7 @@ def _handshake_reason(exc: ws.HandshakeError) -> str:
 def from_store(
     *, on_change=None, timings: Timings = DEFAULT_TIMINGS, ssl_context=None
 ) -> Line:
-    """The line for this user's link, switches and SlowBooks Pro, or
+    """The line for this user's link, switches and PraxeumBooks, or
     ConfigError saying what is missing."""
     made = account.load_link()
     if made is None:
@@ -1039,6 +1039,6 @@ def from_store(
 
 
 NOT_LINKED = (
-    "This computer is not linked to a SlowBooks Switchboard relay account. "
+    "This computer is not linked to a PraxeumBooks Switchboard relay account. "
     "Run: sbplive link"
 )

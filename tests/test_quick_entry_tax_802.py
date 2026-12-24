@@ -4,7 +4,7 @@ Quick Entry sent tax_rate 0 with every invoice, so a quick-entered invoice
 with a taxable line billed and reported no sales tax. It now sends what the
 invoice form sends: the company's default rate (Settings, Default tax rate)
 as a fraction, which the operator can change for the batch, and each line's
-Tax box. There is no per-customer rate in SlowBooks; a customer marked
+Tax box. There is no per-customer rate in PraxeumBooks; a customer marked
 non-taxable pays no tax on any line, whatever the boxes say, and the server
 holds to that.
 

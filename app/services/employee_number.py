@@ -1,7 +1,7 @@
 # ============================================================================
 # Employee number (2.33.1) — the company's own number for an employee.
 #
-# Typed by the company: SlowBooks Pro never makes one up, never numbers
+# Typed by the company: PraxeumBooks never makes one up, never numbers
 # employees in turn, and never takes one from the Social Security number.
 # Letters, digits and dashes, up to 20 characters, trimmed; blank is none.
 # Unique among employees when given, compared without regard to case (the

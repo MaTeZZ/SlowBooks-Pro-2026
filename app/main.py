@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro — "It's like QuickBooks, but we own the source code"
+# PraxeumBooks — "It's like QuickBooks, but we own the source code"
 # An independent, from-scratch replacement for Intuit QuickBooks Pro 2003.
 # No Intuit source code or binaries were decompiled, disassembled, or used.
 # Everything derives from published SDK documentation (QBFC 5.0, qbXML 4.0),
@@ -203,11 +203,11 @@ from app.services.pdf_service import PdfEngineMissing
 
 # An API token's request names the company it works in with this header
 # (#358); a signed-in person's session carries its company instead.
-_COMPANY_HEADER = "X-SlowBooks-Company"
+_COMPANY_HEADER = "X-PraxeumBooks-Company"
 # ...and every answer to a token says which company's books it came from,
 # so a client holding tokens for several companies can check it was
 # answered from the one it asked (the AI assistant connection does).
-_COMPANY_SERVED_HEADER = "X-SlowBooks-Company-Served"
+_COMPANY_SERVED_HEADER = "X-PraxeumBooks-Company-Served"
 # A request with no sign-in whose company header this server cannot honor
 # (repeated, blank, not a company file's name, or a company it does not
 # serve now) is refused before its token is looked up, never answered from
@@ -223,7 +223,7 @@ UNSERVED_COMPANY_REFUSAL = (
 TOKEN_COMPANY_REFUSAL = (
     "Not authenticated. An API token works only in the company it was made "
     "in, and this server keeps more than one company: name the company with "
-    "the X-SlowBooks-Company header, set to its company file as Settings, "
+    "the X-PraxeumBooks-Company header, set to its company file as Settings, "
     "API Tokens shows it. Nothing was done."
 )
 # The AI assistant connection's tokens are used by this app's own line to
@@ -250,7 +250,7 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 # was turned off) carries this, so a program holding the token can tell it
 # from a route's own 401 (a sign-in that failed, a webhook's signature) and
 # stop using only a token the gate refused.
-_TOKEN_REFUSED_HEADER = "X-SlowBooks-Token-Refused"
+_TOKEN_REFUSED_HEADER = "X-PraxeumBooks-Token-Refused"
 
 
 def _payroll_secret_problem(
@@ -528,7 +528,7 @@ def _refuse_a_database_behind_head(target=None) -> None:
     # #769: a file from before 2.29.0 is not migrated by this build. Said in
     # one sentence, and recorded for the desktop launcher's wait, which
     # names it instead of a timeout.
-    # W-186: one a newer SlowBooks Pro last opened, the same way, before
+    # W-186: one a newer PraxeumBooks last opened, the same way, before
     # the head check below calls it a database "behind" this build.
     from app.services import migration_floor
 
@@ -884,7 +884,7 @@ app = FastAPI(
         "which the payment records.\n"
         "- **An API token works in the company it was made in only.** On a "
         "server that keeps more than one company, every request names that "
-        "company with `X-SlowBooks-Company: <file>.db` (the value Settings, "
+        "company with `X-PraxeumBooks-Company: <file>.db` (the value Settings, "
         "API Tokens shows); without it, or with another company's file, the "
         "token is refused with a 401 that says so, the same answer a mistyped "
         "token gets.\n"
@@ -1241,7 +1241,7 @@ async def security_headers(request: Request, call_next):
     # requests; every other CSV and PDF producer had to remember to, and
     # the nonprofit report CSVs did not (2.9.0 gate: Save CSV → "Could not
     # load the document: Load failed" on macOS). Done once here instead.
-    if request.headers.get("X-Slowbooks-Desktop"):
+    if request.headers.get("X-PraxeumBooks-Desktop"):
         disposition = response.headers.get("Content-Disposition", "")
         if disposition.lower().startswith("attachment"):
             response.headers["Content-Disposition"] = "inline" + disposition[10:]
@@ -1488,7 +1488,7 @@ def _role_allows(role: str, method: str, path: str) -> bool:
 _TOKEN_BACKUP_DOWNLOAD_RE = _re.compile(r"^/api/backups/download/[^/]+$")
 TOKEN_RESTORE_REFUSAL = (
     "An API token cannot restore a backup: restoring replaces the whole "
-    "company, so it stays with an administrator signed in to SlowBooks Pro."
+    "company, so it stays with an administrator signed in to PraxeumBooks."
 )
 
 
@@ -1688,7 +1688,7 @@ async def _require_session(request: Request, call_next):
     token_grant = False
     if request.session.get("authenticated") is True:
         if _signed_in_before_this_start(request.session):
-            # Settings -> "Ask for the password each time SlowBooks Pro
+            # Settings -> "Ask for the password each time PraxeumBooks
             # starts": this session dates from before the app last started.
             request.session.clear()
             return JSONResponse(
@@ -1974,7 +1974,7 @@ _UNSERVED = object()
 def _request_company(scope, session):
     """The company file a request works in: the one its session chose, or,
     for an API token's request (no sign-in), the one its
-    X-SlowBooks-Company header names, where the token is then looked up.
+    X-PraxeumBooks-Company header names, where the token is then looked up.
     None is the company the server was started for.
 
     A request with no sign-in whose header is given more than once, blank,
@@ -2366,7 +2366,7 @@ async def service_worker(request: Request):
 # database or company touched; the same file in Server Edition, encrypted
 # or locked companies included.
 _ROBOTS_TXT = (
-    "# SlowBooks Pro: every page this server sends carries\n"
+    "# PraxeumBooks: every page this server sends carries\n"
     f"# X-Robots-Tag: {_NO_INDEX}, which a search engine reads only on a\n"
     "# page it may fetch, so crawling is allowed and listing is not.\n"
     "User-agent: *\n"

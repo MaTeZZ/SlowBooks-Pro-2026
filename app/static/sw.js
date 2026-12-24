@@ -1,5 +1,5 @@
-/* SlowBooks Pro service worker. Its one job is to let a phone or computer
-   install SlowBooks Pro as an app, and to show a plain "can't be reached"
+/* PraxeumBooks service worker. Its one job is to let a phone or computer
+   install PraxeumBooks as an app, and to show a plain "can't be reached"
    page when the server is unreachable.
 
    It is network-only. It never stores a page, a report, an API answer or

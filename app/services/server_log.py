@@ -104,7 +104,7 @@ class _PortInUse(logging.Filter):
         ):
             record.levelno, record.levelname = logging.INFO, "INFO"
             record.msg = (
-                "SlowBooks Pro is already running on port %d, so this second "
+                "PraxeumBooks is already running on port %d, so this second "
                 "copy's server stops."
             )
             record.args = (self.port,)
@@ -113,7 +113,7 @@ class _PortInUse(logging.Filter):
 
 def explain_a_port_in_use(port: int, slowbooks_answers) -> None:
     """uvicorn logs a port it cannot take as an ERROR. When the one holding
-    it is SlowBooks Pro (``slowbooks_answers(port)``), a second copy was
+    it is PraxeumBooks (``slowbooks_answers(port)``), a second copy was
     started, and the log says that; a port another program holds stays an
     ERROR."""
     logging.getLogger("uvicorn.error").addFilter(_PortInUse(port, slowbooks_answers))

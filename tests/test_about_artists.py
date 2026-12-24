@@ -93,4 +93,4 @@ def test_the_docs_and_the_changelog_say_so():
     # anywhere in the changelog: the paragraph starts under "Unreleased" and
     # keeps its place under the release's own heading once that is cut
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "#635" in changelog and "Slowbooks-Pro-Art" in changelog
+    assert "#635" in changelog and "PraxeumBooks-Pro-Art" in changelog

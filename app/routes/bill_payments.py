@@ -181,12 +181,12 @@ def create_bill_payment(
     # the payment's class (#686): one that exists and is not archived
     require_dimensions(db, data.class_id)
 
-    # A bill a paperwork fact stands for, in a company that lets SlowBooks
+    # A bill a paperwork fact stands for, in a company that lets PraxeumBooks
     # Pro hold bills (#1569), is held now rather than paid: a certificate of
     # insurance expires by the date alone. The hold is kept, the payment is
     # not made, and the answer is the held bill's sentence. (A payment from
     # the bank feed or a replaced payment meets holds already placed.)
-    # A hold SlowBooks Pro placed whose paperwork is now on file is lifted
+    # A hold PraxeumBooks placed whose paperwork is now on file is lifted
     # first, with the setting on or off (place rechecks before it places).
     if request is not None:
         asked = {a.bill_id for a in data.allocations}
@@ -494,7 +494,7 @@ def create_bill_payment(
     db.flush()
     db.refresh(payment)
     # a Sub paid without an unconditional waiver on file: its other open
-    # bills on the job wait for it, in a company that lets SlowBooks Pro
+    # bills on the job wait for it, in a company that lets PraxeumBooks
     # hold bills (#1569)
     program_holds.place_for_vendors(db, [vendor.id])
     resp = _validated(db, payment)

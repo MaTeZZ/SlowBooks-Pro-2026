@@ -72,7 +72,7 @@ async function scenario(name, status, bridgeAtStart, bridgeArrives) {
   vm.createContext(ctx);
   vm.runInContext(SRC, ctx);
 
-  await win.SlowbooksAuth.promptAuth();
+  await win.PraxeumBooksAuth.promptAuth();
   const overlay = () => body.children.find((c) => !c.removed);
   const link = () => overlay() && overlay().querySelector('#auth-switch-company');
   const hasLink = () => !!(link() && overlay().innerHTML.includes('Choose a different company →'));

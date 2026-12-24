@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/tools.py
+# Vendored from PraxeumBooks Switchboard: sbplive/tools.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The named tools, as plain functions over an ApiClient: server.py registers
@@ -22,7 +22,7 @@ from app.switchboard.client import (
 # The API the free-form tools reach (api_get, api_schema, the operations
 # tools), named in their descriptions with this page. One constant, so the
 # address changes in one place.
-API_NAME = "the SlowBooks Pro REST API"
+API_NAME = "the PraxeumBooks REST API"
 API_DOCS_URL = "https://www.slowbookspro.com/docs/api/"
 API_REFERENCE = f"{API_NAME} (documented at {API_DOCS_URL})"
 
@@ -222,7 +222,7 @@ def list_records(
     if kind in _SERVER_LIMIT:
         params.setdefault("limit", limit)
     rows = client.get(path, params)
-    # Since SlowBooks Pro 2.32.0 the journal list answers a page envelope,
+    # Since PraxeumBooks 2.32.0 the journal list answers a page envelope,
     # {entries, total, skip, limit, start_date, end_date, default_range}, the
     # current fiscal year unless the filters name a date; earlier servers
     # answer a bare list. The tool hands back the rows either way.
@@ -597,7 +597,7 @@ def ask_first(route: str, data, asked_user: bool, tool: str, known=None, tax=Non
 # Sales tax on a new sales document. The app's own forms start a new invoice,
 # estimate, sales receipt or credit memo at the company's Default Tax Rate
 # (Settings), and a credit memo for an invoice at that invoice's rate. The
-# API does the same from SlowBooks Pro 2.32.0; before 2.32.0 it took a
+# API does the same from PraxeumBooks 2.32.0; before 2.32.0 it took a
 # missing tax_rate as 0%. So when the assistant gives no tax_rate,
 # Switchboard sends what the form would and says so in the answer
 # (tax_rate_source, tax_note); a tax_rate the assistant gives, 0 included, is
@@ -733,7 +733,7 @@ def sales_tax(client: ApiClient, route: str, data):
             "rate": None,
             "source": "the credited invoice's rate",
             "note": (
-                "No tax_rate was given, so SlowBooks Pro used the rate of the "
+                "No tax_rate was given, so PraxeumBooks used the rate of the "
                 "invoice being credited, as its own form does: the tax goes "
                 "back the way it was charged."
             ),
@@ -757,7 +757,7 @@ def sales_tax(client: ApiClient, route: str, data):
     if pct > 0:
         shown = _percent(pct)
         taxed = (
-            f"No tax_rate was given, so SlowBooks Pro used the company's "
+            f"No tax_rate was given, so PraxeumBooks used the company's "
             f"default sales tax rate, {shown}, as its own form does. Tell "
             "the user; if this sale is taxed at another rate, change the "
             "document's tax_rate (a fraction: 0.0159 is 1.59%)."
@@ -794,7 +794,7 @@ def sales_tax(client: ApiClient, route: str, data):
 def _no_tax_note(shown: str, reason: str) -> str:
     return (
         f"No tax_rate was given, so the document carries the company's "
-        f"default rate, {shown}, as SlowBooks Pro's form does; {reason}, so no "
+        f"default rate, {shown}, as PraxeumBooks's form does; {reason}, so no "
         "sales tax is charged. Tell the user that no sales tax was charged "
         f"and why, not that {shown} was applied."
     )
@@ -814,7 +814,7 @@ def _no_tax_reason(route: str, tax: dict, record: dict):
         reason = (
             tax["exempt"]
             or tax["exempt_by_job"]
-            or "SlowBooks Pro saved the document as tax exempt"
+            or "PraxeumBooks saved the document as tax exempt"
         )
     elif switch is False:
         reason = None
@@ -859,15 +859,15 @@ def _unread_default(route: str, tax: dict, record: dict):
         return source, note, None, True
     shown = _percent(rate * 100)
     source = (
-        f"SlowBooks Pro's default ({shown}); the company's default rate could "
+        f"PraxeumBooks's default ({shown}); the company's default rate could "
         "not be read"
     )
     note = (
-        f"{_UNREAD} and SlowBooks Pro used its own default, {shown}. Tell the "
+        f"{_UNREAD} and PraxeumBooks used its own default, {shown}. Tell the "
         "user; if this sale is taxed at another rate, change the document's "
         "tax_rate (a fraction: 0.0159 is 1.59%)."
     )
-    return source, note, f"{shown} (SlowBooks Pro's default)", False
+    return source, note, f"{shown} (PraxeumBooks's default)", False
 
 
 def with_tax_rate(data, tax):
@@ -904,7 +904,7 @@ def _defaulted_value(label: str, keys: tuple, answer: dict):
 def with_left_blank(route: str, data, answer, tax=None, fallbacks=None):
     """A create's answer with left_blank (the rule's fields still empty on
     the record) and defaulted (those the assistant did not give that
-    SlowBooks Pro filled with its default: [{label, value}]), and, for a
+    PraxeumBooks filled with its default: [{label, value}]), and, for a
     sales document sent without a tax_rate, tax_rate_source and tax_note."""
     rule = ASK_FIRST.get(route)
     if (rule is None and tax is None) or not isinstance(data, dict):
@@ -946,14 +946,14 @@ def with_left_blank(route: str, data, answer, tax=None, fallbacks=None):
             source = f"{source}; no sales tax was charged"
             note = (
                 "No tax_rate was given, so the credit memo carries the rate "
-                "of the invoice being credited, as SlowBooks Pro's form does; "
+                "of the invoice being credited, as PraxeumBooks's form does; "
                 f"{tax['credited']}, so no sales tax is given back. Tell the "
                 "user that no sales tax was credited and why, not that tax "
                 "was given back."
             )
         elif tax["ask"]:
             blank.append(TAX_LABEL)
-        # SlowBooks Pro may answer with a note of its own on the document (a
+        # PraxeumBooks may answer with a note of its own on the document (a
         # missing or expired exemption certificate): it is kept, in front of
         # ours, never written over
         theirs = record.get("tax_note")
@@ -967,7 +967,7 @@ def with_left_blank(route: str, data, answer, tax=None, fallbacks=None):
 
 
 # ---------------------------------------------------------------------------
-# The accounts SlowBooks Pro uses when a record leaves one out. The app finds
+# The accounts PraxeumBooks uses when a record leaves one out. The app finds
 # these by their number in its own registry of control accounts: a control
 # account's number cannot be changed (the app refuses), so the number is the
 # app's own key; the name shown is read from the company's chart, never
@@ -1073,7 +1073,7 @@ def paid_from_hold(client: ApiClient, route: str, data, tool: str):
         }
         out["next"] = (
             "Nothing was created yet: an expense needs the account it was paid "
-            f"from. SlowBooks Pro's form would start at {label}. Ask the user "
+            f"from. PraxeumBooks's form would start at {label}. Ask the user "
             "whether it was paid from that account or which one, then call "
             f"{tool} again with {_with_books('paid_from_account_id')}."
         )
@@ -1099,12 +1099,12 @@ def item_fallbacks(client: ApiClient, route: str, data) -> dict:
     income = _control(chart, DEFAULT_INCOME)
     if income is not None:
         out["Income Account"] = (
-            f"sales of this item post to {account_label(income)} (SlowBooks "
+            f"sales of this item post to {account_label(income)} (PraxeumBooks "
             "Pro's default income account) unless you set one"
         )
     buying = (
         "a bill or expense line for it posts to the vendor's default expense "
-        "account; with none, SlowBooks Pro refuses the line until an account "
+        "account; with none, PraxeumBooks refuses the line until an account "
         "is chosen"
     )
     cogs = _first_cogs(chart)
@@ -1137,7 +1137,7 @@ def money_went(client: ApiClient, route: str, answer, asked=None):
             row = _control(chart, UNDEPOSITED_FUNDS)
             label = account_label(row) or "Undeposited Funds"
             note = (
-                "No deposit account was given, so SlowBooks Pro holds the "
+                "No deposit account was given, so PraxeumBooks holds the "
                 f"payment in {label}: it is not in a bank account yet. It goes "
                 "to the bank when it is put on a bank deposit (Make Deposits)."
             )
@@ -1150,14 +1150,14 @@ def money_went(client: ApiClient, route: str, answer, asked=None):
             note = f"The payment was paid from {label}."
             if isinstance(asked, dict) and not named:
                 note = (
-                    "No pay-from account was given, so SlowBooks Pro paid it "
+                    "No pay-from account was given, so PraxeumBooks paid it "
                     f"from {label}, the company's default pay-from account."
                 )
         else:
             row = _control(chart, CHECKING)
             label = account_label(row) or "Checking"
             note = (
-                "No pay-from account was given, so SlowBooks Pro paid it from "
+                "No pay-from account was given, so PraxeumBooks paid it from "
                 f"{label}, its default bank account."
             )
     money_to = {"account_id": row.get("id") if row else chosen, "account": label}

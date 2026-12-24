@@ -1,4 +1,4 @@
-# Contributing to SlowBooks Pro 2026
+# Contributing to PraxeumBooks
 
 Thanks for considering a contribution. This is a small project — the
 process is light, but a few conventions keep the codebase coherent.
@@ -11,12 +11,12 @@ fixes can just be a PR.
 
 ## Two lines: stable and release candidate
 
-The repository carries two lines of SlowBooks Pro side by side, each on
+The repository carries two lines of PraxeumBooks side by side, each on
 its own branch.
 
 | Branch | What it is | What it takes |
 |---|---|---|
-| `main` | **Stable.** SlowBooks Pro 2.33, the version people keep their books on. | Bug fixes and security fixes, released as 2.33.x. |
+| `main` | **Stable.** PraxeumBooks 2.33, the version people keep their books on. | Bug fixes and security fixes, released as 2.33.x. |
 | `release-candidate` | **The next version**, while it is being built. | New features and enhancements. |
 
 - **A fix for something broken in the released version goes to `main`.**
@@ -33,7 +33,7 @@ Builds cut from `release-candidate` are tagged as candidates of the next
 version (2.33.0's were `v2.33.0-rc.1`, `v2.33.0-rc.2` and so on), and
 published as GitHub pre-releases. A release
 candidate is for trying the next version, not for keeping books on:
-SlowBooks Pro's update check never offers one, and a company file a
+PraxeumBooks's update check never offers one, and a company file a
 release candidate has opened may not open in the stable version again, so
 work on a copy or on the sample company. When a release candidate has
 passed the release gate, `release-candidate` is merged into `main`, that
@@ -54,7 +54,7 @@ A merged PR ships with the next release of its line, not on merge: a fix
 on `main` in the next 2.33.x, a feature on `release-candidate` in the next
 release candidate and then in the next version. Every release goes
 through a three-platform gate in the QA repo,
-[SlowBooks-Pro-Testing](https://github.com/VonHoltenCodes/SlowBooks-Pro-Testing):
+[PraxeumBooks-Pro-Testing](https://github.com/VonHoltenCodes/PraxeumBooks-Pro-Testing):
 a `release/<version>` PR there records the exact commit under test, each
 platform (Windows 11, macOS on Apple Silicon, Linux + Docker/PostgreSQL)
 installs the build from that commit and posts findings, and the tag is cut

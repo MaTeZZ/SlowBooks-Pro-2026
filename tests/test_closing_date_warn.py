@@ -63,7 +63,7 @@ def test_warn_asks(client, seed_accounts):
     assert "on or before the closing date (2026-06-30)" in detail
     # read by an API caller too: plainly a refusal, and who can confirm it
     assert "The change was not saved" in detail
-    assert "signed-in person confirms it in SlowBooks Pro" in detail
+    assert "signed-in person confirms it in PraxeumBooks" in detail
 
 
 def test_confirmed_goes_through_and_is_recorded(client, seed_accounts, db_session):

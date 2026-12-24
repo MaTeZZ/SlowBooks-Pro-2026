@@ -118,7 +118,7 @@ INSTALL_SETTING = "install_updates_in_app"
 
 
 def _signed_in_admin(request: Request) -> bool:
-    """An administrator signed in to SlowBooks Pro: never an API token, the
+    """An administrator signed in to PraxeumBooks: never an API token, the
     AI assistant's included, whatever role it carries."""
     from app.routes._roles import is_admin
 
@@ -163,7 +163,7 @@ async def _checked() -> dict:
         async with httpx.AsyncClient(timeout=6) as client:
             resp = await client.get(
                 LATEST_URL,
-                headers={"User-Agent": f"SlowBooksPro/{__version__}"},
+                headers={"User-Agent": f"PraxeumBooks/{__version__}"},
             )
             resp.raise_for_status()
             data = resp.json()
@@ -209,13 +209,13 @@ def _require_update_allowed(request: Request, db: Session) -> None:
     if not _signed_in_admin(request):
         raise HTTPException(
             status_code=403,
-            detail="Only an administrator signed in to SlowBooks Pro can install an update.",
+            detail="Only an administrator signed in to PraxeumBooks can install an update.",
         )
     if not _in_app_update_offered():
         raise HTTPException(
             status_code=403,
             detail="Updates are installed from inside the app only in the "
-            "SlowBooks Pro desktop app on Windows and macOS.",
+            "PraxeumBooks desktop app on Windows and macOS.",
         )
     if not _setting_on(db):
         raise HTTPException(

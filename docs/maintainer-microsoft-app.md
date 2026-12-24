@@ -13,7 +13,7 @@ Do these once, in the Microsoft Entra admin center (<https://entra.microsoft.com
 
 1. Sign in with the work or school account that will own the app (ideally a dedicated tenant for the project).
 2. Go to **App registrations** in the left menu (under **Entra ID**; older layouts have it under **Identity** > **Applications**) > **New registration**.
-3. Name: **SlowBooks Pro**.
+3. Name: **PraxeumBooks**.
 4. Supported account types: **Any Entra ID Tenant + Personal Microsoft accounts** (older layouts spell it out as any organizational directory, multitenant, and personal Microsoft accounts).
 5. Redirect URI: platform **Public client/native (mobile & desktop)**, value `https://login.microsoftonline.com/common/oauth2/nativeclient`. Press **Register**.
 6. **Authentication** > **Settings**: **Allow public client flows**: on. Save.
@@ -30,7 +30,7 @@ Do these once, in the Microsoft Entra admin center (<https://entra.microsoft.com
 
 - Microsoft setup is one step: **Get my sign-in code**, then the code is entered at microsoft.com/devicelogin with the mailbox you send from. The step asks what kind of account the mailbox is: **Work or school (Microsoft 365)** signs in through the `organizations` authority, **Personal (Outlook.com, Hotmail or Live)** through `consumers`.
 - **Use my own Entra app** always leads to the bring-your-own steps (register an app, allow public client flows, SMTP.Send, Authenticated SMTP, paste the IDs, sign in).
-- If the organization lets only administrators approve apps, the wizard says so: an administrator opens the Entra admin center, **Enterprise applications**, **SlowBooks Pro**, **Permissions**, **Grant admin consent**.
+- If the organization lets only administrators approve apps, the wizard says so: an administrator opens the Entra admin center, **Enterprise applications**, **PraxeumBooks**, **Permissions**, **Grant admin consent**.
 
 ## Testing
 

@@ -31,7 +31,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = (ROOT / "packaging/macos/SlowBooksPro-mac.spec").read_text(encoding="utf-8")
+SPEC = (ROOT / "packaging/macos/PraxeumBooks-mac.spec").read_text(encoding="utf-8")
 
 
 def test_the_spec_excludes_the_module_rather_than_dropping_the_library():

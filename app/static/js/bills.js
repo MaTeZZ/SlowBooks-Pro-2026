@@ -370,7 +370,7 @@ const BillsPage = {
             // two plain literals so the wiring audit reads the method
             const res = await fetch(q ? '/api/checks/print-batch?allow_duplicate_check_number=true' : '/api/checks/print-batch', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-Slowbooks-Desktop': '1' },
+                headers: { 'Content-Type': 'application/json', 'X-PraxeumBooks-Desktop': '1' },
                 body: JSON.stringify({ bank_account_id: accountId, checks }),
             });
             if (!res.ok) {
@@ -388,7 +388,7 @@ const BillsPage = {
         try {
             const blob = await CheckNumberWarn.send(send);
             if (!blob) { if (button) button.disabled = false; return; }
-            const desktop = window.SlowbooksDesktop;
+            const desktop = window.PraxeumBooksDesktop;
             if (!(desktop && await desktop.saveFile(blob, 'Checks.pdf'))) {
                 const url = URL.createObjectURL(blob);
                 window.open(url, '_blank');
@@ -1185,14 +1185,14 @@ const BillsPage = {
 
     async showPayForm(vendorId = null) {
         BillsPage._payKey = null; // a new form, a new key (#292)
-        // a company that lets SlowBooks Pro hold bills from the paperwork
+        // a company that lets PraxeumBooks hold bills from the paperwork
         // (#1569): the holds due now are placed before the list is read.
         // Pay Bills opens even when this fails: the payment itself places
         // and refuses on the server.
         if (!(typeof App !== 'undefined' && App.isLocked && App.isLocked())) {
             try {
                 const applied = await API.post('/bills/apply-program-holds', {});
-                if (applied && applied.placed) toast(`SlowBooks Pro put ${applied.placed} ${applied.placed === 1 ? 'bill' : 'bills'} on payment hold for missing paperwork.`);
+                if (applied && applied.placed) toast(`PraxeumBooks put ${applied.placed} ${applied.placed === 1 ? 'bill' : 'bills'} on payment hold for missing paperwork.`);
             } catch (e) { /* the list still opens */ }
         }
         const [vendors, bills, accounts, allAccounts] = await Promise.all([
@@ -1584,13 +1584,13 @@ const BillsPage = {
         return ` <span class="badge badge-hold" title="${escapeHtml(BillsPage.holdSentence(b, false))}">On hold</span>`;
     },
 
-    // A hold's reason as a person reads it (NEW-307): a hold SlowBooks Pro
-    // placed from the paperwork (#1569) is stored with "Placed by SlowBooks
+    // A hold's reason as a person reads it (NEW-307): a hold PraxeumBooks
+    // placed from the paperwork (#1569) is stored with "Placed by PraxeumBooks
     // Pro:" in front, which every sentence that tells it says in its own
     // words; the server phrases it the same way (bill_holds.shown_reason).
     holdReason(b) {
         let reason = (b && b.hold_reason) ? String(b.hold_reason).trim() : '';
-        if (b && b.hold_placed_by === 'program') reason = reason.replace(/^Placed by SlowBooks Pro:\s*/, '');
+        if (b && b.hold_placed_by === 'program') reason = reason.replace(/^Placed by PraxeumBooks:\s*/, '');
         return reason;
     },
 
@@ -1604,23 +1604,23 @@ const BillsPage = {
     // false: plain text, for a title the caller escapes)
     holdSentence(b, html = true) {
         const reason = BillsPage.holdReason(b);
-        // a hold SlowBooks Pro placed from the paperwork (#1569) says so
+        // a hold PraxeumBooks placed from the paperwork (#1569) says so
         const byProgram = !!(b && b.hold_placed_by === 'program');
         let text;
-        if (byProgram) text = reason ? `SlowBooks Pro put this bill on payment hold: ${reason}` : 'SlowBooks Pro put this bill on payment hold';
+        if (byProgram) text = reason ? `PraxeumBooks put this bill on payment hold: ${reason}` : 'PraxeumBooks put this bill on payment hold';
         else text = reason ? `This bill is on payment hold: ${reason}` : 'This bill is on payment hold';
         const out = BillsPage._ended(text);
         return html ? escapeHtml(out) : out;
     },
 
     // The short note under a held bill's vendor in Pay Bills, plain text
-    // ('' with no reason): "On hold: <reason>.", or for a hold SlowBooks Pro
-    // placed "On hold by SlowBooks Pro: <reason>."
+    // ('' with no reason): "On hold: <reason>.", or for a hold PraxeumBooks
+    // placed "On hold by PraxeumBooks: <reason>."
     holdNote(b) {
         const reason = BillsPage.holdReason(b);
         if (!reason) return '';
         const byProgram = !!(b && b.hold_placed_by === 'program');
-        return BillsPage._ended(`On hold${byProgram ? ' by SlowBooks Pro' : ''}: ${reason}`);
+        return BillsPage._ended(`On hold${byProgram ? ' by PraxeumBooks' : ''}: ${reason}`);
     },
 
     // The lien waivers received for a bill (#1569): the list, and Back to

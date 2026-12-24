@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro — AI Insights service (Phase 9.5)
+# PraxeumBooks — AI Insights service (Phase 9.5)
 #
 # Runs the analytics dashboard through an LLM and returns a structured
 # "3 observations / 3 risks / 3 recommendations" report. Six providers
@@ -72,7 +72,7 @@ def validate_worker_url(url: str) -> str:
       * **SSRF**: hostnames that resolve to (or literally *are*) loopback,
         link-local, private, multicast, unspecified, or reserved ranges
         are rejected. So is `localhost` and friends. A compromised
-        SlowBooks install can't be pointed at `http://127.0.0.1:5000/admin`
+        PraxeumBooks install can't be pointed at `http://127.0.0.1:5000/admin`
         or the AWS metadata service at `169.254.169.254`.
       * **Credential leakage**: embedded userinfo (`https://user:pw@host`)
         is rejected — we never want a password fragment flowing through
@@ -312,7 +312,7 @@ class ProviderSpec:
 
 
 PROVIDERS: Dict[str, ProviderSpec] = {
-    # Claude and Grok come first, side by side: the two agents SlowBooks is
+    # Claude and Grok come first, side by side: the two agents PraxeumBooks is
     # built for (#200). The settings page pre-selects the first one on an
     # install that hasn't chosen yet.
     "anthropic": ProviderSpec(
@@ -353,7 +353,7 @@ PROVIDERS: Dict[str, ProviderSpec] = {
         docs_url="https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/tree/main/cloudflare",
         free_tier_hint=(
             "Deploy cloudflare/worker.js in your own CF account — "
-            "real API credentials stay in Cloudflare, SlowBooks Pro only "
+            "real API credentials stay in Cloudflare, PraxeumBooks only "
             "holds a shared secret"
         ),
         needs_worker_url=True,
@@ -378,7 +378,7 @@ PROVIDERS: Dict[str, ProviderSpec] = {
         wire_format="openai",
         docs_url="",
         free_tier_hint=(
-            "Point SlowBooks Pro at any OpenAI-compatible chat endpoint on the "
+            "Point PraxeumBooks at any OpenAI-compatible chat endpoint on the "
             "public internet. Paste the base URL (e.g. https://api.example.com/v1) — "
             "/chat/completions is appended automatically. HTTPS only; "
             "localhost, LAN and other private addresses are refused (SSRF guard), "
@@ -711,7 +711,7 @@ def build_request(
 
     if provider_key == "cloudflare_worker":
         # Self-hosted CF Worker (see cloudflare/worker.js). The user runs
-        # their own Worker in their own Cloudflare account; SlowBooks only
+        # their own Worker in their own Cloudflare account; PraxeumBooks only
         # holds the shared Bearer secret. URL is validated aggressively by
         # validate_worker_url() to prevent MITM / SSRF / scheme confusion.
         if not worker_url:
@@ -748,7 +748,7 @@ def build_request(
         }
         # No temperature. Anthropic's migration guide: on Claude Sonnet 5.5
         # "a non-default value returns a 400 error. Remove them." Sonnet 5.5
-        # is SlowBooks' default Claude model, so every request on it, the
+        # is PraxeumBooks' default Claude model, so every request on it, the
         # Test button's included, would be refused. The default suits the
         # models that would still take one. No thinking settings either:
         # what each model accepts differs (Sonnet 5.5 refuses "disabled",

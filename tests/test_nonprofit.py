@@ -1183,7 +1183,7 @@ def test_prior_year_comparison_on_activities_and_functional_expenses(
 
 
 def test_report_pdfs_are_named_by_their_period_and_land_in_documents():
-    """The desktop shell saves a report PDF under Documents/SlowBooks Pro/
+    """The desktop shell saves a report PDF under Documents/PraxeumBooks/
     Reports and tells the user where; a period-stamped filename means two
     runs never overwrite each other."""
     from pathlib import Path
@@ -1192,7 +1192,7 @@ def test_report_pdfs_are_named_by_their_period_and_land_in_documents():
     launcher = (root / "desktop_launcher.py").read_text(encoding="utf-8")
     # Reports by default; an invoice or statement goes to a Documents folder
     # beside it (F24, tests/test_desktop_pdf_names.py saves both for real)
-    assert '"SlowBooks Pro" / folder' in launcher
+    assert '"PraxeumBooks" / folder' in launcher
     assert 'folder: str = "Reports"' in launcher
     assert "def reveal_path" in launcher
     assert 'return {"success": True, "path": str(dest)}' in launcher

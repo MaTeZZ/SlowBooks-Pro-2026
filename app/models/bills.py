@@ -92,7 +92,7 @@ class Bill(Base):
     # until explicitly released.
     on_hold = Column(Boolean, nullable=False, default=False, server_default=false())
     hold_reason = Column(String(500), nullable=True)
-    # Who placed the hold (#1569): "program" when SlowBooks Pro placed it
+    # Who placed the hold (#1569): "program" when PraxeumBooks placed it
     # from the paperwork facts (app/services/program_holds.py), NULL for a
     # person's hold or none. hold_facts names the facts it was placed for
     # ("coi_expired:2026-11-30,no_w9"), so a release can say which ones a
@@ -249,7 +249,7 @@ class BillPaymentAllocation(Base):
 
 class BillHoldRelease(Base):
     """A paperwork fact a person let go on a bill (#1569): releasing a hold
-    records the facts that stood behind it then, and SlowBooks Pro does not
+    records the facts that stood behind it then, and PraxeumBooks does not
     hold the bill again, or suggest it, for one of them. A new fact (another
     paid bill without its waiver, a certificate that expired on a later
     date) is a new key and is not covered."""

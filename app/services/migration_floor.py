@@ -31,7 +31,7 @@ FLOOR_RELEASE_URL = (
 )
 
 BELOW_FLOOR_MESSAGE = (
-    "This company file is from before SlowBooks Pro 2.29.0. Open it once "
+    "This company file is from before PraxeumBooks 2.29.0. Open it once "
     f"with {FLOOR_RELEASE}, then upgrade: {FLOOR_RELEASE_URL}"
 )
 
@@ -42,8 +42,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # build (W-186): Alembic's own "Can't locate revision identified by …" was
 # all the picker said, and the Mac's start-up a generic error.
 NEWER_VERSION_MESSAGE = (
-    "This company file was last opened by a newer version of SlowBooks Pro, "
-    "and this version cannot open it. Update SlowBooks Pro to open it; the "
+    "This company file was last opened by a newer version of PraxeumBooks, "
+    "and this version cannot open it. Update PraxeumBooks to open it; the "
     "file was left as it is."
 )
 

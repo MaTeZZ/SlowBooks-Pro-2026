@@ -123,7 +123,7 @@ class IncomingLienWaiver(Base):
 
 # The notices a contractor receives (#1569): a sub's or supplier's
 # preliminary notice, a notice of intent to lien, a lien claim. Every date
-# here is the one the user typed from the paper; SlowBooks Pro works out no
+# here is the one the user typed from the paper; PraxeumBooks works out no
 # deadline from them, by any state's law.
 LIEN_NOTICE_KINDS = (
     "preliminary",

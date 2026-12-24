@@ -2,7 +2,7 @@
 # Union payroll, piece 1 (#1654): the locals, their classifications and
 # funds, and the dated rate sheets entered the way a local prints them.
 #
-# SlowBooks Pro ships no local's numbers. A company enters its own sheet.
+# PraxeumBooks ships no local's numbers. A company enters its own sheet.
 #
 # Stable per local (they outlive any one sheet, so an employee's
 # classification survives a new sheet):

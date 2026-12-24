@@ -29,8 +29,8 @@ if sys.platform == "win32" or not shutil.which("bash") or not shutil.which("git"
 TAGS = ["v2.32.0-beta.3", "v2.32.0", "v2.32.1", "v2.33.0-rc.1", "v2.33.0-rc.2"]
 
 
-WIN = "SlowBooksPro-Setup-x64.exe"
-MAC = "SlowBooksPro-macos-arm64.dmg"
+WIN = "PraxeumBooks-Setup-x64.exe"
+MAC = "PraxeumBooks-macos-arm64.dmg"
 
 # A stand-in for `gh`: `release view` lists the files in $ASSETS_DIR as the
 # release's assets, `release download` copies the named ones.

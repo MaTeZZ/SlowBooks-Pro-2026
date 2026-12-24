@@ -1,10 +1,10 @@
 # Community tools
 
-Scripts and small programs written and published by people who use SlowBooks
+Scripts and small programs written and published by people who use PraxeumBooks
 Pro. Each one lives in its author's own repository and is kept up by its
 author.
 
-**These are not part of SlowBooks Pro.** They are not written, tested or
+**These are not part of PraxeumBooks.** They are not written, tested or
 supported by the project, and a listing here is not an endorsement. Read what
 a tool does before you run it, try it on a copy of your books first, and take
 questions about it to its author.
@@ -13,12 +13,12 @@ questions about it to its author.
 
 | Tool | What it does | By | Last checked with |
 |---|---|---|---|
-| [slowbooks-tax-forms](https://github.com/BonPetiteApps/slowbooks-tax-forms) | Fills the IRS's own Form 941 and Form 8825 PDFs from SlowBooks Pro's 941 figures and P&L by Class, for you to check and sign | Bon Petite Apps ([@mseanbonner](https://github.com/mseanbonner)) | 2.33.2 |
+| [slowbooks-tax-forms](https://github.com/BonPetiteApps/slowbooks-tax-forms) | Fills the IRS's own Form 941 and Form 8825 PDFs from PraxeumBooks's 941 figures and P&L by Class, for you to check and sign | Bon Petite Apps ([@mseanbonner](https://github.com/mseanbonner)) | 2.33.2 |
 
 ## Getting a tool listed
 
 Open a pull request that adds a row to the list above: the tool's name linked
-to its repository, one line on what it does, who keeps it up, and the SlowBooks
+to its repository, one line on what it does, who keeps it up, and the PraxeumBooks
 Pro version it was last checked with. A tool is listed when:
 
 - **It works from outside the app.** It signs in with an API token (Settings →
@@ -39,7 +39,7 @@ A tool that stops working with the current release and is not fixed is taken
 off the list. Its author can put it back with a pull request once it works
 again.
 
-## When an idea belongs in SlowBooks Pro itself
+## When an idea belongs in PraxeumBooks itself
 
 Some tools turn out to be something every user would want. Open an issue or a
 pull request for it: see [CONTRIBUTING.md](../CONTRIBUTING.md).

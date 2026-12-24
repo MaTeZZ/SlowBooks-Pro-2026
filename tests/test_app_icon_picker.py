@@ -527,7 +527,7 @@ def test_the_picker_escapes_the_logo_address_and_the_note_is_there():
 
 def test_an_unsigned_request_cannot_choose_a_company_by_header(host):  # noqa: F811
     """An unsigned request is answered for the company the server was started
-    for, never the X-SlowBooks-Company header it carries: a header naming
+    for, never the X-PraxeumBooks-Company header it carries: a header naming
     another company, the started one, or a stranger changes neither the
     manifest nor the icon."""
     from sqlalchemy.orm import sessionmaker
@@ -552,21 +552,21 @@ def test_an_unsigned_request_cannot_choose_a_company_by_header(host):  # noqa: F
     started_icon = visitor.get("/api/auth/app-icon/192").content
     assert started_manifest != stock
     named = _visitor()
-    r = named.get("/api/auth/app-manifest", headers={"X-SlowBooks-Company": "bravo.db"})
+    r = named.get("/api/auth/app-manifest", headers={"X-PraxeumBooks-Company": "bravo.db"})
     assert r.json() == started_manifest
     icon = named.get(
-        "/api/auth/app-icon/192", headers={"X-SlowBooks-Company": "bravo.db"}
+        "/api/auth/app-icon/192", headers={"X-PraxeumBooks-Company": "bravo.db"}
     )
     assert icon.content == started_icon
     for header in ("alpha.db", "bravo.db"):
         chosen = _visitor()
         got = chosen.get(
-            "/api/auth/app-manifest", headers={"X-SlowBooks-Company": header}
+            "/api/auth/app-manifest", headers={"X-PraxeumBooks-Company": header}
         )
         assert got.json() == started_manifest
     # a header that names no served company is refused by the gate itself
     stranger = _visitor().get(
-        "/api/auth/app-manifest", headers={"X-SlowBooks-Company": "nonsense"}
+        "/api/auth/app-manifest", headers={"X-PraxeumBooks-Company": "nonsense"}
     )
     assert stranger.status_code != 200
 

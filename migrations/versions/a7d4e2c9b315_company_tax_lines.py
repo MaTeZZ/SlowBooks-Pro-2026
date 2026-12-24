@@ -9,7 +9,7 @@ rename, add, remove and reorder lines, and put each income, cost of goods
 sold and expense account on a line, or on none.
 
 Three new tables, empty. A worksheet with no row is its starting set
-exactly as SlowBooks Pro ships it: the same lines, the same default line
+exactly as PraxeumBooks ships it: the same lines, the same default line
 for every account, and the mappings saved before (tax_category_mappings,
 kept as they are) read exactly as before, so a company's report shows the
 same figures after the upgrade until someone changes a line. The first

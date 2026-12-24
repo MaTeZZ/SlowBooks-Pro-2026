@@ -94,7 +94,7 @@ def _assert_public_https(url: str) -> str:
     bridges are a feature), so before any request we require https and
     refuse hosts that resolve to non-public addresses — loopback, RFC1918,
     link-local/metadata, and friends. A hostile setup token must not be
-    able to point SlowBooks at localhost services or the LAN.
+    able to point PraxeumBooks at localhost services or the LAN.
 
     Returns the address that passed, so the caller connects to THAT address
     and not to whatever a second lookup returns (DNS rebinding)."""

@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/registry.py
+# Vendored from PraxeumBooks Switchboard: sbplive/registry.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The tool registry: each tool's name, description, input schema and
@@ -247,7 +247,7 @@ def render(value, limit: int | None = None) -> list:
     if limit is None:
         limit = MAX_RESULT_CHARS
     if value is None or value == "":
-        return [_text("Done. SlowBooks Pro answered with no content.")]
+        return [_text("Done. PraxeumBooks answered with no content.")]
     if isinstance(value, str):
         text = value
     else:
@@ -304,12 +304,12 @@ def _end(text: str) -> str:
 # else the API says is passed on in its own words.
 _ROLE_REFUSALS = {
     "admin role required": (
-        "SlowBooks Pro refused this: only an administrator signed in to "
-        "SlowBooks Pro can do it, and an API token is never an administrator."
+        "PraxeumBooks refused this: only an administrator signed in to "
+        "PraxeumBooks can do it, and an API token is never an administrator."
     ),
     "your role doesn't allow this action": (
-        "SlowBooks Pro refused this: the API token's role does not allow it. "
-        "Someone whose role does can do it in SlowBooks Pro, or an "
+        "PraxeumBooks refused this: the API token's role does not allow it. "
+        "Someone whose role does can do it in PraxeumBooks, or an "
         "administrator can make a token with that role under Settings, API "
         "Tokens."
     ),
@@ -318,7 +318,7 @@ _ROLE_REFUSALS = {
 
 def _refused_sentence(detail: str) -> str:
     known = _ROLE_REFUSALS.get(detail.strip().rstrip(".").lower())
-    return known or f"SlowBooks Pro refused this: {_end(detail)}"
+    return known or f"PraxeumBooks refused this: {_end(detail)}"
 
 
 # A server failure's own words are passed on only when they are a short
@@ -348,9 +348,9 @@ def _server_failed(status: int, detail: str) -> str:
     reason = _plain_reason(detail)
     said = f": {_end(reason)}" if reason else " and gave no reason."
     return (
-        f"SlowBooks Pro failed while doing this (HTTP {status}){said} If this "
+        f"PraxeumBooks failed while doing this (HTTP {status}){said} If this "
         "was a change, whether it was made is not known: check with search or "
-        "list_records before trying again. If it keeps happening, SlowBooks "
+        "list_records before trying again. If it keeps happening, PraxeumBooks "
         "Pro's own log has the cause; check that it is up to date and running."
     )
 
@@ -363,22 +363,22 @@ def error_sentence(exc: Exception) -> str:
         detail = str(exc.detail or "").strip()
         detail = _validation_lines(detail) or detail
         if exc.status == 0:
-            return _end(detail) + " Open SlowBooks Pro, then try again."
+            return _end(detail) + " Open PraxeumBooks, then try again."
         if exc.status == 401:
             return (
-                f"SlowBooks Pro did not accept the API token ({_end(detail)}) "
+                f"PraxeumBooks did not accept the API token ({_end(detail)}) "
                 "It may have been revoked: make a new one under Settings, "
                 "API Tokens, and save it in the token file."
             )
         if exc.status == 422:
-            return f"SlowBooks Pro did not accept the data: {_end(detail)}"
+            return f"PraxeumBooks did not accept the data: {_end(detail)}"
         if exc.status == 404:
-            return f"SlowBooks Pro found nothing there: {_end(detail)}"
+            return f"PraxeumBooks found nothing there: {_end(detail)}"
         if exc.status >= 500:
             return _server_failed(exc.status, detail)
         if exc.status == 403:
             return _refused_sentence(detail)
-        return f"SlowBooks Pro refused this: {_end(detail)}"
+        return f"PraxeumBooks refused this: {_end(detail)}"
     return _end(str(exc))
 
 
@@ -565,14 +565,14 @@ def _lost_sentence(name: str) -> str:
 
 def _unconfirmed_sentence(name: str) -> str:
     return (
-        f"SlowBooks Pro did not confirm it answered from {name}'s books, so "
+        f"PraxeumBooks did not confirm it answered from {name}'s books, so "
         "this call stopped. Tell the person; do not retry."
     )
 
 
 def _unserved_sentence(name: str) -> str:
     return (
-        f"{name} is not served by this SlowBooks Pro server right now. Ask its "
+        f"{name} is not served by this PraxeumBooks server right now. Ask its "
         "administrator. " + NOTHING_DONE
     )
 
@@ -603,7 +603,7 @@ def _books_error(exc: ApiError, entry: dict, provider=None) -> str | None:
     if exc.status == 401:
         # a route's own 401 (a webhook's signature, say): this request was
         # refused, and the company's token was not
-        return f"SlowBooks Pro refused this: {_end(str(exc.detail or ''))}"
+        return f"PraxeumBooks refused this: {_end(str(exc.detail or ''))}"
     if exc.status == 421:
         return _unserved_sentence(name)
     if exc.status == 503 and not exc.stamped:
@@ -693,7 +693,7 @@ class Registry:
             log.exception("tool %s failed", name)
             return _error(
                 stamp,
-                f"SlowBooks Switchboard hit an internal error running {name}. "
+                f"PraxeumBooks Switchboard hit an internal error running {name}. "
                 "The details are in its log on standard error. Try "
                 "again, or another way to the same answer.",
             )

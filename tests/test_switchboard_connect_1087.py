@@ -1,8 +1,8 @@
 """Connect to AI assistant from Settings (#1087; "Connect Claude" before 2.32.0).
 
-SlowBooks Pro links itself to the SlowBooks relay, makes a bookkeeper API
+PraxeumBooks links itself to the PraxeumBooks relay, makes a bookkeeper API
 token for the connection and holds the line to the relay itself, with
-SlowBooks Switchboard's line client (app/switchboard). Here against a fake
+PraxeumBooks Switchboard's line client (app/switchboard). Here against a fake
 relay on 127.0.0.1: the HTTP routes the client calls (/v1/link, /v1/code,
 /v1/forget, /v1/unlink) and the WebSocket line (/v1/line), written on the standard
 library apart from the client's own ws.py, so a mistake in one is not
@@ -337,7 +337,7 @@ def _in_process_transport(entry):
         hdrs["Authorization"] = f"Bearer {entry['token']}"
         hdrs.update(_link_itself())
         if company:
-            hdrs["X-SlowBooks-Company"] = company
+            hdrs["X-PraxeumBooks-Company"] = company
         r = api.request(method, path, params=params or None, json=body, headers=hdrs)
         try:
             payload = r.json()
@@ -643,7 +643,7 @@ def test_connect_with_the_relay_down_leaves_nothing(
     r = client.post("/api/switchboard/connect")
     assert r.status_code == 502
     assert r.json()["detail"] == (
-        "The relay did not accept the request. SlowBooks Pro is working "
+        "The relay did not accept the request. PraxeumBooks is working "
         "normally; if this keeps happening, write to support@slowbookspro.com. "
         "The relay said: The relay is closed today."
     )
@@ -816,7 +816,7 @@ def test_disconnect_with_the_relay_out_of_reach_gives_the_fallback(
     assert got["slug"] == relay.slug and got["deleted"] is False
     assert got["sentence"] == (
         "This computer is unlinked here, but the relay could not be reached, so it "
-        f"still holds a record under relay name {relay.slug}. SlowBooks Pro will "
+        f"still holds a record under relay name {relay.slug}. PraxeumBooks will "
         "keep trying to remove that record itself; the name is here in case you "
         "ever need to ask support@slowbookspro.com about it."
     )

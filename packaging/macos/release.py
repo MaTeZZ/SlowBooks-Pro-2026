@@ -689,7 +689,7 @@ def build_release(
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("artifact has an invalid application version")
 
-    basename = f"SlowBooksPro-{version}-macos-arm64"
+    basename = f"PraxeumBooks-{version}-macos-arm64"
     app_zip = artifact_dir / f"{basename}-unsigned-app.zip"
     if not app_zip.is_file():
         raise ValueError(f"missing unsigned app archive: {app_zip.name}")
@@ -712,9 +712,9 @@ def build_release(
     with tempfile.TemporaryDirectory(prefix="slowbooks-release-") as temporary:
         work_dir = Path(temporary)
         _run("ditto", "-x", "-k", str(app_zip), str(work_dir))
-        app = work_dir / "SlowBooks Pro.app"
+        app = work_dir / "PraxeumBooks.app"
         if not app.is_dir():
-            raise RuntimeError("transport archive did not contain SlowBooks Pro.app")
+            raise RuntimeError("transport archive did not contain PraxeumBooks.app")
 
         removed_links = prepare_bundle(app)
         (report_dir / "bundle-preparation.txt").write_text(
@@ -757,7 +757,7 @@ def build_release(
         candidate_dmg = report_dir / f"{basename}-candidate.dmg"
         _run_hdiutil_create(
             "-volname",
-            "SlowBooks Pro",
+            "PraxeumBooks",
             "-srcfolder",
             str(stage),
             "-ov",

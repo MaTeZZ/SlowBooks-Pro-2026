@@ -26,7 +26,7 @@ from app.services import auth as auth_service
 
 PW = "print-token-password-823"
 NOT_A_SHEET = (
-    "Only a print or print-preview page of SlowBooks Pro can be opened for "
+    "Only a print or print-preview page of PraxeumBooks can be opened for "
     "printing this way."
 )
 
@@ -266,9 +266,9 @@ def test_the_launcher_opens_only_this_servers_print_addresses(monkeypatch):
     monkeypatch.setitem(sys.modules, "webview", fake)
     api = desktop_launcher.PickerApi(3001)
     good = "http://127.0.0.1:3001/print/" + "a" * 43
-    assert api.open_document_url("SlowBooks Pro 2026", good) == {"success": True}
+    assert api.open_document_url("PraxeumBooks", good) == {"success": True}
     assert opened == [
-        ("SlowBooks Pro 2026", good, {"zoomable": True, "text_select": True})
+        ("PraxeumBooks", good, {"zoomable": True, "text_select": True})
     ]
     for bad in (
         "http://127.0.0.1:3002/print/" + "a" * 43,  # another port

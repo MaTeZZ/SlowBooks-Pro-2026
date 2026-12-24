@@ -819,7 +819,7 @@ def test_a_reference_shaped_like_an_amount_wraps_beside_a_large_amount(
 
 
 def test_an_amount_is_what_a_report_prints_as_one():
-    """The largest amount SlowBooks keeps (thirteen figures and cents) is an
+    """The largest amount PraxeumBooks keeps (thirteen figures and cents) is an
     amount, in every shape a report prints it; a longer run of digits, more
     groups of three, or more than two decimal places is not."""
     from app.services.pdf_service import _is_amount

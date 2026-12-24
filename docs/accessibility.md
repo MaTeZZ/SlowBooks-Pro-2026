@@ -1,6 +1,6 @@
 # Accessibility
 
-SlowBooks Pro is built to be usable by everyone, including people who rely
+PraxeumBooks is built to be usable by everyone, including people who rely
 on screen readers, keyboards, or high-contrast displays. We **strive to
 conform to WCAG 2.1 Level AA**. We do not claim compliance — no certifying
 body issues one — but we test against it, fix what we find, and treat a
@@ -271,7 +271,7 @@ and colors are left as they are.
 
 ## Tell us
 
-If something in SlowBooks Pro is hard or impossible for you to use, open
+If something in PraxeumBooks is hard or impossible for you to use, open
 an issue at https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/issues or
 email support@slowbookspro.com and say which screen and which assistive
 technology. Barriers are triaged as bugs.

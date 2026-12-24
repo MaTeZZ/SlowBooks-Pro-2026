@@ -113,7 +113,7 @@ def pki(tmp_path_factory):
     """{name: (certfile, keyfile)} for each server certificate, and the CA."""
     root = tmp_path_factory.mktemp("pki")
     ca_key = _key()
-    ca = _cert("SlowBooks Pro test CA", ca_key, ca=True, days=(-1, 365))
+    ca = _cert("PraxeumBooks test CA", ca_key, ca=True, days=(-1, 365))
     other_ca_key = _key()
     other_ca = _cert("Some other CA", other_ca_key, ca=True, days=(-1, 365))
     (root / "ca.pem").write_bytes(_pem(ca))
@@ -380,7 +380,7 @@ def test_an_unproven_certificate_is_refused_before_login(
     _never_got_the_password_or_the_mail(stub, password)
     sentence = email_errors.failure_sentence(row.error_message)
     assert sentence == (
-        "SlowBooks Pro could not verify the mail server's security certificate, "
+        "PraxeumBooks could not verify the mail server's security certificate, "
         "so nothing was sent and your password was not given to it. Check the "
         "server name under Settings → Email (SMTP), or ask your mail provider. "
         f"({HOST}: {reason})"
@@ -460,7 +460,7 @@ def test_a_reminder_run_records_the_same_sentence(db_session):
     db_session.commit()
     error = _send_failed("The email", "reminder", 78, db_session)
     assert error.startswith(
-        "The email could not be sent. SlowBooks Pro could not verify"
+        "The email could not be sent. PraxeumBooks could not verify"
     )
     assert "certificate is self-signed" in error
 

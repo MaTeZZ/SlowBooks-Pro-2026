@@ -2377,7 +2377,7 @@ const ReportsPage = {
                             : `— <span style="color:var(--danger); font-weight:700;">differs from this report by ${formatCurrency(ledger.difference)}</span>. Something other than a sale or credit memo posted to the account in these dates (tax on a bill, a journal entry, a void of an earlier sale).`}
                         <div>Paid this period: ${formatCurrency(ledger.payments)} · Owed at ${formatDate(data.end_date)}: <strong>${formatCurrency(ledger.balance)}</strong></div>
                         ${Math.abs(ledger.purchase_tax_to_date || 0) >= 0.005 ? `<div style="margin-top:6px;">
-                            Sales tax paid to suppliers on bills entered before SlowBooks Pro 2.18 was posted to ${escapeHtml(ledger.account_name)}, lowering that balance by <strong>${formatCurrency(ledger.purchase_tax)}</strong> this period; since 2.18 that tax is part of what the purchase cost. To correct it, post one journal entry: debit the expense or cost-of-goods account those purchases used, and credit ${accountLabel(ledger, ledger.account_name, ' ')} <strong>${formatCurrency(ledger.purchase_tax_to_date)}</strong> (the total to ${formatDate(data.end_date)}).</div>` : ''}
+                            Sales tax paid to suppliers on bills entered before PraxeumBooks 2.18 was posted to ${escapeHtml(ledger.account_name)}, lowering that balance by <strong>${formatCurrency(ledger.purchase_tax)}</strong> this period; since 2.18 that tax is part of what the purchase cost. To correct it, post one journal entry: debit the expense or cost-of-goods account those purchases used, and credit ${accountLabel(ledger, ledger.account_name, ' ')} <strong>${formatCurrency(ledger.purchase_tax_to_date)}</strong> (the total to ${formatDate(data.end_date)}).</div>` : ''}
                     </div>` : '';
             return `${ReportsPage._exportButtons('sales-tax', `start_date=${range.start}&end_date=${range.end}${ReportsPage._basisQs(params)}`)}
                 <p style="margin-bottom:12px; color:var(--gray-500);">${formatDate(data.start_date)} &mdash; ${formatDate(data.end_date)}${ReportsPage._basisWords(data)}</p>${ReportsPage._basisNote(data)}
@@ -4332,7 +4332,7 @@ ReportsPage.packQuery = function () {
 ReportsPage.packOpen = function (how) {
     const qs = ReportsPage.packQuery();
     if (how === 'print') window.open(`/api/reports/financial-statements/print?${qs}`, '_blank');
-    else if (how === 'save-as') window.SlowbooksDesktop.saveAs(`/api/reports/financial-statements/pdf?${qs}`);
+    else if (how === 'save-as') window.PraxeumBooksDesktop.saveAs(`/api/reports/financial-statements/pdf?${qs}`);
     else window.open(`/api/reports/financial-statements/pdf?${qs}`, '_blank');
 };
 
@@ -4405,7 +4405,7 @@ ReportsPage.packOptionsHtml = function () {
             ${field('pack-legend', 'legend', 'Page legend (printed at the foot of every statement page)', 'maxlength="200"')}
         </div>
         <div id="pack-letter-fields" ${p.report === 'compilation' ? '' : 'hidden'}>
-            <p class="hint" style="margin:8px 0;">The wording of the report is the accountant&#39;s responsibility; SlowBooks Pro prints what is entered.</p>
+            <p class="hint" style="margin:8px 0;">The wording of the report is the accountant&#39;s responsibility; PraxeumBooks prints what is entered.</p>
             <div class="form-grid">
                 ${field('pack-firm-name', 'firm_name', 'Firm name', 'maxlength="120" data-admin')}
                 ${field('pack-firm-location', 'firm_location', 'City and state', 'maxlength="120" data-admin')}
@@ -5338,13 +5338,13 @@ ReportsPage._exportButtons = function (path, qs, kinds = ['pdf', 'csv']) {
 // app has a Save dialog to show; a browser asks on its own terms. With both
 // kinds the button opens a menu of them, the one a list row's More opens.
 ReportsPage._canSaveAs = function () {
-    const desktop = typeof window === 'undefined' ? null : window.SlowbooksDesktop;
+    const desktop = typeof window === 'undefined' ? null : window.PraxeumBooksDesktop;
     return !!(desktop && desktop.saveAs && desktop.inShell());
 };
 
 ReportsPage._saveAsButtons = function (path, qs, kinds) {
     if (!ReportsPage._canSaveAs()) return '';
-    const save = kind => `window.SlowbooksDesktop.saveAs('/api/reports/${path}/${kind}?${qs}')`;
+    const save = kind => `window.PraxeumBooksDesktop.saveAs('/api/reports/${path}/${kind}?${qs}')`;
     if (kinds.length === 1) return `<button type="button" class="btn btn-sm btn-secondary" onclick="${save(kinds[0])}">Save As&hellip;</button>`;
     return rowMore(kinds.map(kind => rowMenuItem(kind.toUpperCase(), save(kind))), 'Save As');
 };

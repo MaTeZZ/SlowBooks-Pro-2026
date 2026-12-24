@@ -157,7 +157,7 @@ _WARNED_FLAG = "warned"
 # The warn-mode refusal's own sentence, after the date.
 WARN_REFUSAL = (
     "The change was not saved: a change in a closed period is saved only "
-    "when a signed-in person confirms it in SlowBooks Pro."
+    "when a signed-in person confirms it in PraxeumBooks."
 )
 
 

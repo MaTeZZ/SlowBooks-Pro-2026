@@ -37,7 +37,7 @@ class TaxCategoryMapping(Base):
 class TaxWorksheet(Base):
     """A company's saved copy of one tax worksheet (#1574): Schedule C,
     Form 1065, Form 1120, Form 1120-S, or the company's own lines. A
-    worksheet with no row here is its starting set exactly as SlowBooks Pro
+    worksheet with no row here is its starting set exactly as PraxeumBooks
     ships it; the first change saves it."""
 
     __tablename__ = "tax_worksheets"

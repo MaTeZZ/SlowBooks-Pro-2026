@@ -1,6 +1,6 @@
 """Payroll is never blocked because a state has not published (#1590).
 
-A pay run dated in a year SlowBooks Pro has no tables of for a work or
+A pay run dated in a year PraxeumBooks has no tables of for a work or
 withholding state is still refused by default, and the sentence says how to
 go on: a person ticks to figure the state with the newest tables kept for
 it. With the tick the run is made, its state figures (withholding, the
@@ -55,13 +55,13 @@ def test_idaho_has_no_2027_tables_and_kentucky_does():
 
 def test_the_refusal_names_the_state_and_the_choice():
     assert state_tables_refusal(2027, ["VA"]) == (
-        "SlowBooks Pro does not yet have 2027 payroll tables for Virginia. To "
+        "PraxeumBooks does not yet have 2027 payroll tables for Virginia. To "
         "run payroll now, choose to figure Virginia with its 2026 tables, using "
         "its published 2027 figures in place of the matching 2026 ones; the "
         "choice is recorded on the run."
     )
     assert state_tables_refusal(2027, ["va", "GA", "KY", "", None]) == (
-        "SlowBooks Pro does not yet have 2027 payroll tables for Georgia and "
+        "PraxeumBooks does not yet have 2027 payroll tables for Georgia and "
         "Virginia. To run payroll now, choose to figure Georgia and Virginia with their "
         "2026 tables, using their published 2027 figures in place of the matching "
         "2026 ones; the choice is recorded on the run."
@@ -71,8 +71,8 @@ def test_the_refusal_names_the_state_and_the_choice():
 def test_a_token_is_told_a_person_must_choose():
     msg = state_tables_refusal(2027, ["VA"], by_person=False)
     assert msg == (
-        "SlowBooks Pro does not yet have 2027 payroll tables for Virginia. To "
-        "run payroll now, a person signed in to SlowBooks Pro must choose on "
+        "PraxeumBooks does not yet have 2027 payroll tables for Virginia. To "
+        "run payroll now, a person signed in to PraxeumBooks must choose on "
         "the pay run form to figure Virginia with its 2026 tables, using its "
         "published 2027 figures in place of the matching 2026 ones; an AI "
         "assistant cannot make that choice."

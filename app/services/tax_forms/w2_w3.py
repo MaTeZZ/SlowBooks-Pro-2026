@@ -133,7 +133,7 @@ def _employee_box_totals(
     (Section 125, HSA; never a 401(k)), box 16 those that reduce state
     income tax; each also drops the earnings lines its tax does not apply
     to (#1690) and has the amounts it taxed that were not paid in cash
-    (#1729; "gross_pay" does not). `legacy` figures it as SlowBooks did before 2.29.0 (box 1
+    (#1729; "gross_pay" does not). `legacy` figures it as PraxeumBooks did before 2.29.0 (box 1
     and 16 gross less every pre-tax amount, boxes 3 and 5 gross, the 2026
     Social Security base): Form history's Check uses it (document_check)."""
     gross = Decimal("0")
@@ -276,7 +276,7 @@ def _local_boxes(stubs: list) -> dict:
 def local_opening_notes(db, year: int, employee_id: int | None = None) -> list[str]:
     """One sentence per employee with local taxes from jurisdictions and an
     opening balance for the year (#433): the opening carries no local
-    figures, so boxes 14 and 18-20 have only what SlowBooks Pro withheld."""
+    figures, so boxes 14 and 18-20 have only what PraxeumBooks withheld."""
     from app.services.payroll_opening import openings_for_year
 
     openings = openings_for_year(db, year)
@@ -290,7 +290,7 @@ def local_opening_notes(db, year: int, employee_id: int | None = None) -> list[s
     return [
         f"{o.employee.full_name}: the {year} opening balance has no local tax "
         "figures, so the W-2's local boxes (18 to 20, and LST in box 14) hold "
-        "only what SlowBooks Pro withheld. Add the earlier payroll's by hand."
+        "only what PraxeumBooks withheld. Add the earlier payroll's by hand."
         for emp_id, o in sorted(openings.items())
         if emp_id in with_local and o.employee is not None
     ]

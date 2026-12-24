@@ -108,4 +108,4 @@ def test_a_browser_is_never_offered_the_picker():
 def test_a_click_that_never_finds_the_bridge_says_where_the_list_is():
     lost = _scenarios()["no-bridge-ever"]
     assert lost["picker_calls_after_ready"] == 0
-    assert lost["message"] == "The company list opens in the SlowBooks Pro window."
+    assert lost["message"] == "The company list opens in the PraxeumBooks window."

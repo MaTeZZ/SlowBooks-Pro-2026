@@ -316,7 +316,7 @@ const TaxLinesPage = {
                 <td><select data-write data-was="${escapeHtml(was)}" data-account-id="${Number(a.id)}" aria-label="Tax line for ${escapeHtml(name)}" onchange="TaxLinesPage.accountChanged()">${opts}</select></td>
             </tr>`;
         }).join('');
-        const notChanged = sheet.saved ? '' : ' Nobody has changed it yet, so it is exactly as SlowBooks Pro ships it.';
+        const notChanged = sheet.saved ? '' : ' Nobody has changed it yet, so it is exactly as PraxeumBooks ships it.';
         return `
             <div class="page-header">
                 <div style="display:flex; gap:4px; align-items:center;"><h2 id="tax-lines-heading">Tax Lines — ${escapeHtml(sheet.form)}</h2>${hint(escapeHtml('Each worksheet has its own lines and its own choices. An account you have not placed takes its default line: the starting set\'s line for its number, else the line for its type. Renaming or renumbering a line keeps its accounts on it. This is a worksheet for preparing a return, not tax advice.'), 'Tax Lines')}</div>

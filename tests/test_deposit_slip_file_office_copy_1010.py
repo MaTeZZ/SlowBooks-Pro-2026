@@ -270,7 +270,7 @@ def test_save_layout_to_a_file_writes_every_figure_and_the_nudges(client):
     assert body["layout"]["date"] == {"x": 1.25, "y": 0.9, "size": 10, "show": True}
     assert body["layout"]["office_copy"] == {"show": True, "x": 0, "y": 5}
     # the desktop app asks for it inline and saves it itself
-    r = client.get(FILE_URL, headers={"X-Slowbooks-Desktop": "1"})
+    r = client.get(FILE_URL, headers={"X-PraxeumBooks-Desktop": "1"})
     assert r.headers["content-disposition"].startswith("inline")
 
 
@@ -341,7 +341,7 @@ def test_a_hand_made_file_of_what_differs_loads_with_no_nudges(client):
         (b"{not json", "it is not JSON"),
         (b'{"format": NaN}', "it is not JSON"),
         (
-            b'{"format": "SlowBooks Pro deposit slip layout", "version": 1, '
+            b'{"format": "PraxeumBooks deposit slip layout", "version": 1, '
             b'"layout": {}, "layout": {"date": {"x": 2}}}',
             "layout is given twice",
         ),

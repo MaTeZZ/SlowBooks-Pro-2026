@@ -36,7 +36,7 @@ APP_BUILD_SHA = _version_info.build_sha(__import__("pathlib").Path(ROOT))
 BUILD_SHA_FILE = _version_info.write_build_sha(
     APP_BUILD_SHA, __import__("pathlib").Path(SPECPATH, "build-identity")
 )
-print(f"SlowBooks Pro build {APP_VERSION}+{APP_BUILD_SHA or 'unknown'}")
+print(f"PraxeumBooks build {APP_VERSION}+{APP_BUILD_SHA or 'unknown'}")
 
 
 def _tree(src_rel, dest):
@@ -91,10 +91,10 @@ BUILD_MODULES_FILE = _app_modules.write(
     APP_MODULES, os.path.join(SPECPATH, "build-identity")
 )
 datas += [(BUILD_MODULES_FILE, "app")]
-print(f"SlowBooks Pro build names {len(APP_MODULES)} modules of the app")
+print(f"PraxeumBooks build names {len(APP_MODULES)} modules of the app")
 
 # The WeasyPrint DLL set staged by CI (empty when building without it, so a
-# local `pyinstaller SlowBooksPro.spec` still produces a testable bundle).
+# local `pyinstaller PraxeumBooks.spec` still produces a testable bundle).
 binaries = [
     (p, "gtk") for p in glob.glob(os.path.join(SPECPATH, "gtk-dlls", "*.dll"))
 ]
@@ -130,7 +130,7 @@ hiddenimports = (
 
 # Built-in OCR: the WinRT projection (packaging/windows/requirements-ocr.txt)
 # is imported lazily inside WinRTEngine._bridge, invisible to the scanner.
-# Guarded so a local `pyinstaller SlowBooksPro.spec` without winrt installed
+# Guarded so a local `pyinstaller PraxeumBooks.spec` without winrt installed
 # still produces a testable (tesseract-fallback) bundle.
 try:
     hiddenimports += collect_submodules("winrt")
@@ -156,7 +156,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="SlowBooksPro",
+    name="PraxeumBooks",
     debug=False,
     strip=False,
     upx=False,
@@ -170,5 +170,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="SlowBooksPro",
+    name="PraxeumBooks",
 )

@@ -12,7 +12,7 @@ anything posts (#663).
   do: it is the one refusal left, because a guess would post a wrong date
   or amount. A day-first export (20/03/2024) showed as "the file may be cut
   off", and ticked, 05/03 posted as May 3, 11/04 as November 4, and 20/03
-  was dropped uncounted. SlowBooks is US-only: a date is month/day/year,
+  was dropped uncounted. PraxeumBooks is US-only: a date is month/day/year,
   as QuickBooks Desktop writes it in the United States, and a file with
   any other date is refused, every such row listed. It was read day-first
   when one date's first part was over 12, so one garbled 13/01/2024 in a US

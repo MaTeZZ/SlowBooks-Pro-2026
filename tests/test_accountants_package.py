@@ -118,7 +118,7 @@ def test_the_manifest_lists_the_files_and_the_desktop_gets_it_inline(
     assert m["files"][0] == "README.txt"
     assert "trial-balance_2026-01-01_2026-12-31.csv" in m["files"]
     assert m["start_date"] == "2026-01-01" and m["end_date"] == "2026-12-31"
-    r, _ = _zip(client, headers={"X-Slowbooks-Desktop": "1"})
+    r, _ = _zip(client, headers={"X-PraxeumBooks-Desktop": "1"})
     assert r.headers["content-disposition"].startswith("inline; filename=")
 
 

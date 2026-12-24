@@ -11,7 +11,7 @@ paperwork (#1569).
   expired certificate of insurance, no W-9, and an earlier paid bill on the
   job with no unconditional waiver on file. With Settings ->
   program_payment_holds off (the default) they are only suggestions; on,
-  SlowBooks Pro puts the bill on hold, saying it did and why. A person
+  PraxeumBooks puts the bill on hold, saying it did and why. A person
   releases such a hold; an API token can't; the release sticks for the
   facts that stood, and placing and releasing are in the audit log.
 """
@@ -359,7 +359,7 @@ def test_another_jobs_paid_draw_does_not_hold_this_one(
     assert third["hold_suggestions"] == []
 
 
-# ── the holds, placed by SlowBooks Pro (the setting on) ──────────────────
+# ── the holds, placed by PraxeumBooks (the setting on) ──────────────────
 
 
 def test_on_the_program_places_the_hold_and_says_so(
@@ -369,14 +369,14 @@ def test_on_the_program_places_the_hold_and_says_so(
     v, job, first, second = _paid_draw(client, seed_accounts, seed_customer.id)
     assert second["on_hold"] is True and second["hold_placed_by"] == "program"
     assert second["hold_reason"].startswith(
-        "Placed by SlowBooks Pro: Bill D-1 was paid on"
+        "Placed by PraxeumBooks: Bill D-1 was paid on"
     )
     assert second["hold_reason"].endswith("is on file.")
     assert second["hold_suggestions"] == []
     r = _pay(client, seed_accounts, v["id"], second["id"])
     assert r.status_code == 409
     # the refusal says who placed it in its own words (NEW-307)
-    assert r.json()["detail"].startswith("SlowBooks Pro put bill D-2 on payment hold")
+    assert r.json()["detail"].startswith("PraxeumBooks put bill D-2 on payment hold")
 
 
 def test_a_payment_holds_the_subs_other_open_bills_on_the_job(
@@ -589,7 +589,7 @@ def test_placing_and_releasing_are_audited_with_who(
     ).json()["events"]
     heads = [e for e in events if e["kind"] == "hold"]
     texts = " | ".join(str(e) for e in heads)
-    assert "Put on hold by SlowBooks Pro" in texts
+    assert "Put on hold by PraxeumBooks" in texts
     assert "Hold released by" in texts
 
 

@@ -611,7 +611,7 @@ def test_starting_over_removes_the_older_mappings_and_names_them_first(
     assert plan["mappings_now"] == 2
     assert plan["message"] == (
         "The Schedule C worksheet's 28 lines are replaced by the 28 of "
-        "Schedule C, SlowBooks Pro's original lines; the 2 accounts placed by "
+        "Schedule C, PraxeumBooks's original lines; the 2 accounts placed by "
         "hand go back to the default line. The 2 tax mappings saved before "
         "tax lines existed are removed too: 6400 Office Supplies, “Line 22 - "
         "Supplies”; 6950 "
@@ -702,7 +702,7 @@ def test_deleting_an_unused_account_takes_its_tax_choices_with_it(
 
 
 def _old_report(db, form, start, end):
-    """The report as SlowBooks Pro 2.32 drew it (app/services/tax_export.py
+    """The report as PraxeumBooks 2.32 drew it (app/services/tax_export.py
     before #1574), kept here verbatim in substance: what a company saw
     before the upgrade."""
     spec = TAX_FORMS[form]

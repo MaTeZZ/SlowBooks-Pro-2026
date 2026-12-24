@@ -20,7 +20,7 @@
 #      version is not older than the manifest's, which is newer than this one
 #   5. open it with a fixed argument list (the verified file's own path and
 #      nothing else); the person clicks through the installer and reopens
-#      SlowBooks Pro. No silent install, no relaunch, no backup step.
+#      PraxeumBooks. No silent install, no relaunch, no backup step.
 #
 # A failure at any step deletes what was downloaded, opens nothing and says
 # which check failed, with the download page as the way forward.
@@ -85,15 +85,15 @@ REDIRECT_ONLY_HOSTS = frozenset(
 
 # The installer each platform downloads, under this fixed name.
 INSTALLER_NAMES = {
-    "windows": "SlowBooksPro-Setup-x64.exe",
-    "macos": "SlowBooksPro-macos-arm64.dmg",
+    "windows": "PraxeumBooks-Setup-x64.exe",
+    "macos": "PraxeumBooks-macos-arm64.dmg",
 }
-MAC_APP_NAME = "SlowBooks Pro.app"
+MAC_APP_NAME = "PraxeumBooks.app"
 
 # Who signs the installers. Windows: the subject of the Azure Trusted Signing
 # certificate (.github/workflows/windows.yml, profile easyamp-public-trust),
 # as Windows writes it (CertNameToStr, X.500, most specific first); read off
-# the signed SlowBooksPro-Setup-x64.exe of the v2.33.0 release. macOS: the
+# the signed PraxeumBooks-Setup-x64.exe of the v2.33.0 release. macOS: the
 # Developer ID Team ID (.github/workflows/macos.yml's APPLE_TEAM_ID), read off
 # the same release's DMG signature evidence (codesign -dvvv TeamIdentifier).
 WINDOWS_SIGNER_SUBJECT = (
@@ -116,11 +116,11 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 CHECKS = {
     "manifest": "the list of releases could not be read",
     "version": "the version check failed",
-    "address": "the installer's address is not one SlowBooks Pro downloads from",
+    "address": "the installer's address is not one PraxeumBooks downloads from",
     "download": "the download did not finish",
     "checksum": "the downloaded file's SHA-256 does not match the published one",
     "signature": "the installer's signature is not valid",
-    "signer": "the installer is not signed by the SlowBooks Pro publisher",
+    "signer": "the installer is not signed by the PraxeumBooks publisher",
     "gatekeeper": "macOS Gatekeeper did not accept the installer",
     "launch": "the installer could not be opened",
 }
@@ -182,7 +182,7 @@ def newer(remote: str, local: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-_NOT_OURS = "The installer's address is not one SlowBooks Pro downloads from."
+_NOT_OURS = "The installer's address is not one PraxeumBooks downloads from."
 
 
 def address_refusal(url: str, plat: str, *, redirect: bool = False) -> str:
@@ -257,7 +257,7 @@ def _client() -> httpx.Client:
         timeout=_HTTP_TIMEOUT,
         follow_redirects=False,
         trust_env=False,
-        headers={"User-Agent": f"SlowBooksPro/{__version__}"},
+        headers={"User-Agent": f"PraxeumBooks/{__version__}"},
     )
 
 
@@ -671,7 +671,7 @@ def verify_windows(path: Path, expected_version: str) -> None:
         )
     if _windows_signer_subject(path) != WINDOWS_SIGNER_SUBJECT:
         raise UpdateRefused(
-            "signer", "The installer is signed, but not by the SlowBooks Pro publisher."
+            "signer", "The installer is signed, but not by the PraxeumBooks publisher."
         )
     check_installer_version(_windows_product_version(path), expected_version)
 
@@ -726,7 +726,7 @@ def _mac_signed_by_us(target: str, run: Runner, kind: str) -> None:
     text = (details.stdout or "") + (details.stderr or "")
     if details.returncode != 0 or _team_id(text) != MACOS_TEAM_ID:
         raise UpdateRefused(
-            "signer", f"The {kind} is signed, but not by the SlowBooks Pro publisher."
+            "signer", f"The {kind} is signed, but not by the PraxeumBooks publisher."
         )
 
 
@@ -899,13 +899,13 @@ def claim(who: str) -> Job | None:
 def _launched_message(plat: str) -> str:
     if plat == "macos":
         return (
-            "The installer is open in the Finder. Drag SlowBooks Pro to "
-            "Applications and replace the copy there, then quit SlowBooks Pro "
+            "The installer is open in the Finder. Drag PraxeumBooks to "
+            "Applications and replace the copy there, then quit PraxeumBooks "
             "and open it again."
         )
     return (
         "The installer is open. Click through it to finish, then open "
-        "SlowBooks Pro again."
+        "PraxeumBooks again."
     )
 
 

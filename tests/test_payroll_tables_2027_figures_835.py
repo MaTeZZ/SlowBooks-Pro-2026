@@ -1,4 +1,4 @@
-"""The 2027 state figures SlowBooks has, each from the state's own 2027
+"""The 2027 state figures PraxeumBooks has, each from the state's own 2027
 publication (#835).
 
 Every expected figure is the publication's, and each withholding check is

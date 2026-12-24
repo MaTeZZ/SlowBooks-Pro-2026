@@ -118,7 +118,7 @@ def test_the_minimum_runs_every_browser_feature_the_app_uses():
     assert minimum >= needed, (
         f"MIN_WEBVIEW2 is {dl.MIN_WEBVIEW2}, but the app uses features from "
         f"Chromium {needed}: {', '.join(newest[:8])}. Raise MIN_WEBVIEW2 in "
-        "desktop_launcher.py and MinWebView2 in packaging/windows/SlowBooksPro.iss "
+        "desktop_launcher.py and MinWebView2 in packaging/windows/PraxeumBooks.iss "
         f"to at least {needed}.0.0.0, or do without the feature."
     )
 

@@ -29,8 +29,8 @@ from app.services import auth as auth_service
 
 ROOT = Path(__file__).resolve().parents[1]
 GH = "https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/download"
-WIN_URL = f"{GH}/v99.0.0/SlowBooksPro-Setup-x64.exe"
-MAC_URL = f"{GH}/v99.0.0/SlowBooksPro-macos-arm64.dmg"
+WIN_URL = f"{GH}/v99.0.0/PraxeumBooks-Setup-x64.exe"
+MAC_URL = f"{GH}/v99.0.0/PraxeumBooks-macos-arm64.dmg"
 ASSET_HOST = "https://release-assets.githubusercontent.com"
 ASSET_URL = f"{ASSET_HOST}/github-production-release-asset/1207963651/abc?sig=x"
 BYTES = b"installer bytes " * 1000
@@ -119,8 +119,8 @@ def test_setting_look_alike_variables_changes_nothing(monkeypatch):
     "url",
     [
         WIN_URL,
-        "https://dl.slowbookspro.com/releases/2.34.0/SlowBooksPro-Setup-x64.exe",
-        "https://github.com:443/VonHoltenCodes/SlowBooks-Pro-2026/releases/download/v9.0.0/SlowBooksPro-Setup-x64.exe",
+        "https://dl.slowbookspro.com/releases/2.34.0/PraxeumBooks-Setup-x64.exe",
+        "https://github.com:443/VonHoltenCodes/SlowBooks-Pro-2026/releases/download/v9.0.0/PraxeumBooks-Setup-x64.exe",
     ],
 )
 def test_an_allowed_installer_address(url):
@@ -138,10 +138,10 @@ def test_an_allowed_installer_address(url):
         WIN_URL.replace("github.com", "github.com:8443"),
         WIN_URL + "?x=1",
         WIN_URL + "#x",
-        WIN_URL.replace("SlowBooksPro-Setup-x64.exe", "Other.exe"),
-        f"{GH}/v99.0.0/../../../../other/SlowBooksPro-Setup-x64.exe",
-        f"{GH}/v99.0.0/%2e%2e/SlowBooksPro-Setup-x64.exe",
-        "https://dl.slowbookspro.com/SlowBooksPro-Setup-x64.exe",
+        WIN_URL.replace("PraxeumBooks-Setup-x64.exe", "Other.exe"),
+        f"{GH}/v99.0.0/../../../../other/PraxeumBooks-Setup-x64.exe",
+        f"{GH}/v99.0.0/%2e%2e/PraxeumBooks-Setup-x64.exe",
+        "https://dl.slowbookspro.com/PraxeumBooks-Setup-x64.exe",
         "javascript:alert(1)",
         "file:///C:/Windows/System32/cmd.exe",
         "",
@@ -269,7 +269,7 @@ def test_a_download_follows_a_redirect_on_the_list(monkeypatch, tmp_path):
 
     seen = _transport(monkeypatch, handler)
     job = _job()
-    dest = tmp_path / "SlowBooksPro-Setup-x64.exe"
+    dest = tmp_path / "PraxeumBooks-Setup-x64.exe"
     app_update.download(_plan(), dest, job)
     assert dest.read_bytes() == BYTES
     assert seen == [WIN_URL, ASSET_URL]
@@ -472,7 +472,7 @@ def test_a_manifest_link_that_is_not_https_is_never_offered():
 
 
 def test_the_real_verify_checks_the_sha256_first(monkeypatch, tmp_path):
-    path = tmp_path / "SlowBooksPro-Setup-x64.exe"
+    path = tmp_path / "PraxeumBooks-Setup-x64.exe"
     path.write_bytes(b"not the published bytes")
     called = []
     monkeypatch.setattr(app_update, "verify_windows", lambda *a: called.append(a))
@@ -644,12 +644,12 @@ def test_the_installer_is_opened_with_its_path_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(app_update.subprocess, "Popen", Popen)
     monkeypatch.setenv("SLOWBOOKS_DESKTOP", "1")
     monkeypatch.setenv("PAYROLL_ENCRYPTION_SECRET", secrets.token_urlsafe(8))
-    exe = tmp_path / "SlowBooksPro-Setup-x64.exe"
+    exe = tmp_path / "PraxeumBooks-Setup-x64.exe"
     app_update.launch(exe, "windows")
-    app_update.launch(tmp_path / "SlowBooksPro-macos-arm64.dmg", "macos")
+    app_update.launch(tmp_path / "PraxeumBooks-macos-arm64.dmg", "macos")
     (win_args, win_kw), (mac_args, mac_kw) = seen
     assert win_args == [str(exe)]
-    assert mac_args == ["/usr/bin/open", str(tmp_path / "SlowBooksPro-macos-arm64.dmg")]
+    assert mac_args == ["/usr/bin/open", str(tmp_path / "PraxeumBooks-macos-arm64.dmg")]
     for kw in (win_kw, mac_kw):
         assert not kw.get("shell")
         assert "SLOWBOOKS_DESKTOP" not in kw["env"]
@@ -1048,7 +1048,7 @@ def test_windows_a_signed_file_that_is_not_ours_is_refused_at_the_signer():
 
 @windows_only
 def test_windows_an_unsigned_file_is_refused_at_the_signature(tmp_path):
-    path = tmp_path / "SlowBooksPro-Setup-x64.exe"
+    path = tmp_path / "PraxeumBooks-Setup-x64.exe"
     path.write_bytes(b"MZ" + b"\0" * 1024)
     with pytest.raises(app_update.UpdateRefused) as refused:
         app_update.verify_windows(path, "99.0.0")

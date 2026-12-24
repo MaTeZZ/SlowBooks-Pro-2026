@@ -1,6 +1,6 @@
 // Round 13 on the holds from the paperwork (#1569).
 //
-// NEW-307: a hold SlowBooks Pro placed is stored with "Placed by SlowBooks
+// NEW-307: a hold PraxeumBooks placed is stored with "Placed by PraxeumBooks
 // Pro:" in front of its reason. The bill's own sentence and the Pay Bills
 // row's note both take it off, and neither ends with two full stops.
 //
@@ -39,16 +39,16 @@ const person = (reason) => ({ on_hold: true, status: 'unpaid', hold_placed_by: n
 
 test('a program hold reads without its stored lead, with one full stop', () => {
     const { BillsPage } = context();
-    const b = program('Placed by SlowBooks Pro: No W-9 on file for Lakeview Masonry.');
+    const b = program('Placed by PraxeumBooks: No W-9 on file for Lakeview Masonry.');
     assert.equal(BillsPage.holdReason(b), 'No W-9 on file for Lakeview Masonry.');
     assert.equal(
         BillsPage.holdSentence(b, false),
-        'SlowBooks Pro put this bill on payment hold: No W-9 on file for Lakeview Masonry.',
+        'PraxeumBooks put this bill on payment hold: No W-9 on file for Lakeview Masonry.',
     );
-    assert.equal(BillsPage.holdNote(b), 'On hold by SlowBooks Pro: No W-9 on file for Lakeview Masonry.');
+    assert.equal(BillsPage.holdNote(b), 'On hold by PraxeumBooks: No W-9 on file for Lakeview Masonry.');
     // a reason cut short at the column's length keeps its ellipsis alone
-    const cut = program('Placed by SlowBooks Pro: No W-9 on file for Lakeview Mas…');
-    assert.equal(BillsPage.holdNote(cut), 'On hold by SlowBooks Pro: No W-9 on file for Lakeview Mas…');
+    const cut = program('Placed by PraxeumBooks: No W-9 on file for Lakeview Mas…');
+    assert.equal(BillsPage.holdNote(cut), 'On hold by PraxeumBooks: No W-9 on file for Lakeview Mas…');
 });
 
 test("a person's hold keeps its words; a reason with its own full stop gets no second", () => {
@@ -57,7 +57,7 @@ test("a person's hold keeps its words; a reason with its own full stop gets no s
     assert.equal(BillsPage.holdNote(person('Price dispute.')), 'On hold: Price dispute.');
     assert.equal(BillsPage.holdSentence(person('Price dispute.'), false), 'This bill is on payment hold: Price dispute.');
     // a person who typed the program's words keeps them: only a program hold loses the lead
-    assert.equal(BillsPage.holdNote(person('Placed by SlowBooks Pro: mine')), 'On hold: Placed by SlowBooks Pro: mine.');
+    assert.equal(BillsPage.holdNote(person('Placed by PraxeumBooks: mine')), 'On hold: Placed by PraxeumBooks: mine.');
     assert.equal(BillsPage.holdNote(person('')), '');
 });
 
@@ -117,7 +117,7 @@ function settingsPage(answer) {
 const holdsForm = { fields: { program_payment_holds: 'true' }, querySelector: () => null };
 
 test('turning the holds on says how many bills were held, and their total, as it saves', async () => {
-    const note = 'SlowBooks Pro put 48 open bills on payment hold ($157,108.82) for missing paperwork. To pay one, open the bill and choose Release hold.';
+    const note = 'PraxeumBooks put 48 open bills on payment hold ($157,108.82) for missing paperwork. To pay one, open the bill and choose Release hold.';
     const f = settingsPage({ program_holds_placed: 48, program_holds_total: '157108.82', program_holds_note: note });
     await f.page.save({ preventDefault() {}, target: holdsForm });
     assert.deepEqual(f.toasts, [[`Settings saved. ${note}`, 'success']]);

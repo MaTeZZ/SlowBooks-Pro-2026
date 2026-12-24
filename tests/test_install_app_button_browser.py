@@ -40,7 +40,7 @@ FIRE = (
 FIRE_ON_LOAD = "document.addEventListener('DOMContentLoaded', " + FIRE + ");"
 
 # The installed-app stub from test_install_as_app_browser.py: matchMedia that
-# reports display-mode standalone, so SlowBooksInstall.state() says 'none'.
+# reports display-mode standalone, so PraxeumBooksInstall.state() says 'none'.
 CHROME_APP = (
     "window.matchMedia = (query) => {"
     " return { matches: query === '(display-mode: standalone)',"

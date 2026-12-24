@@ -1,4 +1,4 @@
-"""One window of SlowBooks Pro at a time per data folder (#1712).
+"""One window of PraxeumBooks at a time per data folder (#1712).
 
 Two copies started close together both looked for a server, saw none, and
 the second then took the first one's server for its own: a window on another
@@ -111,13 +111,13 @@ def test_the_second_copy_says_so_logs_one_line_and_exits_zero(holder, folder):
     assert second.returncode == 0, second.stderr
     message, options = json.loads(second.stdout)
     assert message == (
-        "SlowBooks Pro is already running. If you just closed it, it may still "
+        "PraxeumBooks is already running. If you just closed it, it may still "
         "be saving its backup: give it a moment and try again."
     )
-    assert options == {"title": "SlowBooks Pro", "error": False}
+    assert options == {"title": "PraxeumBooks", "error": False}
     log = (folder / "launcher.log").read_text(encoding="utf-8")
     lines = [line for line in log.splitlines() if line and "====" not in line]
-    assert len(lines) == 1 and lines[0].startswith("INFO: SlowBooks Pro is already")
+    assert len(lines) == 1 and lines[0].startswith("INFO: PraxeumBooks is already")
 
 
 # --- who takes it ------------------------------------------------------------
@@ -259,7 +259,7 @@ def test_any_other_windows_error_is_a_broken_lock():
 
 def test_one_mutex_name_per_folder_however_it_is_written():
     name = dl._app_mutex_name("C:\\Users\\Pat\\Books\\data")
-    assert name.startswith("Local\\SlowBooksPro-") and name.count("\\") == 1
+    assert name.startswith("Local\\PraxeumBooks-") and name.count("\\") == 1
     assert "Pat" not in name and len(name) < 260
     assert dl._app_mutex_name("c:/users/PAT/books/x/../data/") == name
     assert dl._app_mutex_name("C:\\Users\\Pat\\Books\\data2") != name
@@ -347,10 +347,10 @@ def test_the_message_is_a_notice_on_a_mac_not_a_fault(monkeypatch):
     calls = []
     monkeypatch.setattr(dl.sys, "platform", "darwin")
     monkeypatch.setattr(dl.subprocess, "run", lambda cmd, **k: calls.append(cmd))
-    dl._show_error_box("text", title="SlowBooks Pro", error=False)
+    dl._show_error_box("text", title="PraxeumBooks", error=False)
     (command,) = calls
     assert (
-        'display alert "SlowBooks Pro" message (item 1 of argv) as informational'
+        'display alert "PraxeumBooks" message (item 1 of argv) as informational'
         in command
     )
     assert command[-1] == "text"

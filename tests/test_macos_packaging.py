@@ -34,8 +34,8 @@ sys.path.pop(0)
 
 
 def _fake_app(tmp_path):
-    app = tmp_path / "SlowBooks Pro.app"
-    main = app / "Contents" / "MacOS" / "SlowBooksPro"
+    app = tmp_path / "PraxeumBooks.app"
+    main = app / "Contents" / "MacOS" / "PraxeumBooks"
     main.parent.mkdir(parents=True)
     main.write_bytes(b"main")
     frameworks = app / "Contents" / "Frameworks"
@@ -143,7 +143,7 @@ def test_build_iconset_writes_every_apple_icon_size(tmp_path):
         pytest.skip("macOS packaging dependencies are not installed")
 
     source = Path(__file__).resolve().parent.parent / "assets" / "icon-256.png"
-    output = tmp_path / "SlowBooksPro.iconset"
+    output = tmp_path / "PraxeumBooks.iconset"
     expected_sizes = {
         "icon_16x16.png": 16,
         "icon_16x16@2x.png": 32,

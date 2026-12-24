@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures imported from another module)
-"""A company file last opened by a newer SlowBooks Pro is refused in a
+"""A company file last opened by a newer PraxeumBooks is refused in a
 sentence, and left as it is (W-186).
 
 Opened by an older build, such a file answered with Alembic's own "Can't
@@ -33,8 +33,8 @@ from tests.test_migration_floor_769 import (  # noqa: F401  (the fixture)
 
 FUTURE = "fffff0000001"
 SENTENCE = (
-    "This company file was last opened by a newer version of SlowBooks Pro, "
-    "and this version cannot open it. Update SlowBooks Pro to open it; the "
+    "This company file was last opened by a newer version of PraxeumBooks, "
+    "and this version cannot open it. Update PraxeumBooks to open it; the "
     "file was left as it is."
 )
 

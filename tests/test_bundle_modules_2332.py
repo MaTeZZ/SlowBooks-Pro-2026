@@ -25,8 +25,8 @@ sys.path.insert(0, str(ROOT))
 
 from app import build_info  # noqa: E402
 
-WIN_SPEC = ROOT / "packaging" / "windows" / "SlowBooksPro.spec"
-MAC_SPEC = ROOT / "packaging" / "macos" / "SlowBooksPro-mac.spec"
+WIN_SPEC = ROOT / "packaging" / "windows" / "PraxeumBooks.spec"
+MAC_SPEC = ROOT / "packaging" / "macos" / "PraxeumBooks-mac.spec"
 
 _spec = importlib.util.spec_from_file_location(
     "app_modules_2332", ROOT / "packaging" / "app_modules.py"

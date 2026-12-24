@@ -18,7 +18,7 @@
       iPhone and iPad app the band's, the sidebar's navy or the dark bar's
       dark. In the iPhone and iPad app it also keeps --pwa-header-h at the
       top bar's measured height (for the find bar, which sits just below it).
-   4) window.SlowBooksAppIcon(manifestUrl, touchIconUrl) points the manifest and apple-touch-icon links at the company logo's (app.js and auth.js call it with what /api/auth/status says). */
+   4) window.PraxeumBooksAppIcon(manifestUrl, touchIconUrl) points the manifest and apple-touch-icon links at the company logo's (app.js and auth.js call it with what /api/auth/status says). */
 (function () {
   var root = document.documentElement;
   var nav = window.navigator;
@@ -77,7 +77,7 @@
     var link = document.querySelector(selector);
     if (link && link.getAttribute('href') !== href) link.setAttribute('href', href);
   }
-  window.SlowBooksAppIcon = function (manifestUrl, touchIconUrl) {
+  window.PraxeumBooksAppIcon = function (manifestUrl, touchIconUrl) {
     var m = typeof manifestUrl === 'string' && /^\/api\/auth\/app-manifest\?[\w.%=&-]*$/.test(manifestUrl) ? manifestUrl : '';
     var t = typeof touchIconUrl === 'string' && /^\/api\/auth\/app-icon\/180\?[\w.%=&-]*$/.test(touchIconUrl) ? touchIconUrl : '';
     if (!m || !t) { m = STOCK_MANIFEST; t = STOCK_TOUCH_ICON; }
@@ -106,9 +106,9 @@
 })();
 
 // The Install button in Settings (Settings > Install app). A browser that can
-// install SlowBooks Pro (Chrome, Edge, Android) fires beforeinstallprompt; it is
+// install PraxeumBooks (Chrome, Edge, Android) fires beforeinstallprompt; it is
 // kept here from the first paint, because it can fire before Settings is open,
-// and Settings asks for it through window.SlowBooksInstall. Safari on an iPhone
+// and Settings asks for it through window.PraxeumBooksInstall. Safari on an iPhone
 // or iPad has no such event, so Settings shows the Add to Home Screen steps
 // instead. Nothing is offered in the desktop app's window, in an app already
 // installed (display-mode standalone, or the appinstalled event), or on a page
@@ -138,7 +138,7 @@
   function changed() {
     try { window.dispatchEvent(new CustomEvent('slowbooks-install-change')); } catch (e) { /* nothing listens */ }
   }
-  window.SlowBooksInstall = {
+  window.PraxeumBooksInstall = {
     // { kind: 'prompt' } the browser can show its install question;
     // { kind: 'ios' } show the Add to Home Screen steps; { kind: 'none' } show nothing
     state: function () {

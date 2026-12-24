@@ -457,7 +457,7 @@ def test_the_dialog_offers_the_choices_with_labels():
         "Use standard wording",
         "Save choices",
         "The wording of the report is the accountant&#39;s responsibility; "
-        "SlowBooks Pro prints what is entered.",
+        "PraxeumBooks prints what is entered.",
         "Statements on Standards ",
         "for Accounting and Review Services promulgated by the Accounting and "
         "Review Services Committee of the AICPA",

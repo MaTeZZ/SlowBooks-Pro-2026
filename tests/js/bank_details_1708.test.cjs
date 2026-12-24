@@ -112,8 +112,8 @@ test('importing the first file asks for the bank details in plain words', async 
     B._ctx = null;
     await B.showOFXImport(8);
     assert.deepEqual(seen.asked, [
-        "Before the first file goes into Checking, SlowBooks Pro asks for the account's bank details. It keeps them, so you are asked only once. Enter them now?",
-        "Before the first file goes into this account, SlowBooks Pro asks for the account's bank details. It keeps them, so you are asked only once. Enter them now?",
+        "Before the first file goes into Checking, PraxeumBooks asks for the account's bank details. It keeps them, so you are asked only once. Enter them now?",
+        "Before the first file goes into this account, PraxeumBooks asks for the account's bank details. It keeps them, so you are asked only once. Enter them now?",
     ]);
     assert.deepEqual(seen.modals, []);  // Cancel leaves everything as it was
 });

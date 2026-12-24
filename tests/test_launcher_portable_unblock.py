@@ -29,11 +29,11 @@ import desktop_launcher as dl
 def bundle(tmp_path, monkeypatch):
     """A portable copy's folder: the exe beside _internal, with DLLs, a
     .pyd, a script and a data file; the marks live in a set."""
-    app = tmp_path.resolve() / "SlowBooks Pro"
+    app = tmp_path.resolve() / "PraxeumBooks"
     internal = app / "_internal"
     lib = internal / "webview" / "lib"
     files = [
-        app / "SlowBooksPro.exe",
+        app / "PraxeumBooks.exe",
         internal / "pythonnet" / "runtime" / "Python.Runtime.dll",
         lib / "Microsoft.Web.WebView2.Core.dll",
         lib / "WebBrowserInterop.x64.dll",
@@ -64,7 +64,7 @@ def bundle(tmp_path, monkeypatch):
     monkeypatch.setattr(dl, "_remove_zone_mark", remove_mark)
     monkeypatch.setattr(dl, "FROZEN", True)
     monkeypatch.setattr(dl.sys, "platform", "win32")
-    monkeypatch.setattr(dl.sys, "executable", str(app / "SlowBooksPro.exe"))
+    monkeypatch.setattr(dl.sys, "executable", str(app / "PraxeumBooks.exe"))
     return types.SimpleNamespace(
         app=app, internal=internal, files=files, marks=marks, removed=removed
     )
@@ -120,7 +120,7 @@ def test_nothing_happens_unless_the_folder_is_internal_beside_the_exe(
     # a folder beside the exe that is not named _internal
     renamed = bundle.app / "lib"
     bundle.internal.rename(renamed)
-    monkeypatch.setattr(dl.sys, "executable", str(bundle.app / "SlowBooksPro.exe"))
+    monkeypatch.setattr(dl.sys, "executable", str(bundle.app / "PraxeumBooks.exe"))
     assert dl.unblock_portable_copy(renamed) == []
     assert bundle.removed == []
 

@@ -58,7 +58,7 @@ def test_the_file_goes_where_the_dialog_says(docs, tmp_path, method, name):
     suffix = Path(name).suffix
     assert kind == "save" and options["save_filename"] == name
     assert options["file_types"] == (f"{suffix[1:].upper()} file (*{suffix})",)
-    assert not (docs / "SlowBooks Pro").exists()  # and nowhere else
+    assert not (docs / "PraxeumBooks").exists()  # and nowhere else
 
 
 @pytest.mark.parametrize("method", ["save_document_file", "open_document_pdf"])
@@ -74,7 +74,7 @@ def test_a_dismissed_dialog_writes_nothing(docs, tmp_path, method):
 def test_without_save_as_nothing_is_asked_and_reports_is_the_folder(docs, method, name):
     window = Window("never")
     result = getattr(bridge(window), method)(name, DATA)
-    assert Path(result["path"]) == docs / "SlowBooks Pro" / "Reports" / name
+    assert Path(result["path"]) == docs / "PraxeumBooks" / "Reports" / name
     assert window.asked == []
 
 
@@ -90,10 +90,10 @@ def test_the_dialog_opens_in_reports_then_where_the_last_one_went(docs, tmp_path
     # a folder that is gone is not offered, and nothing is kept on disk
     (client / "a.csv").unlink()
     client.rmdir()
-    (docs / "SlowBooks Pro" / "Reports").mkdir(parents=True)
+    (docs / "PraxeumBooks" / "Reports").mkdir(parents=True)
     window.answer = None
     api.save_document_file("c.csv", DATA, "", True)
-    assert window.asked[2][1]["directory"] == str(docs / "SlowBooks Pro" / "Reports")
+    assert window.asked[2][1]["directory"] == str(docs / "PraxeumBooks" / "Reports")
     assert not (tmp_path / "data").exists()
 
 

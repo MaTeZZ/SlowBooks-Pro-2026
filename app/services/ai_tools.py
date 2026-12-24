@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro — AI Query Tools (Phase 9.5b — tool-calling LLM support)
+# PraxeumBooks — AI Query Tools (Phase 9.5b — tool-calling LLM support)
 #
 # Sixteen read-only tools that an LLM can call to answer business questions:
 #   "How much did I spend at Jack in the Box in 2025?"
@@ -95,7 +95,7 @@ def search_bills(
                 "status": b.status.value if b.status else None,
                 # a bill on payment hold can't be paid until released (#1555)
                 "on_hold": bool(b.on_hold),
-                # SlowBooks Pro placed it from the paperwork (#1569): a
+                # PraxeumBooks placed it from the paperwork (#1569): a
                 # person signed in releases it, not the assistant
                 "hold_placed_by_program": bool(
                     b.on_hold and b.hold_placed_by == "program"

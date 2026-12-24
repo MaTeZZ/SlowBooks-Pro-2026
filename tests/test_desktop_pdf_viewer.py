@@ -1,7 +1,7 @@
 """The desktop app's PDF window has Open in <the PDF app> and Show in folder
 (explore 2.17.3 integration, I23; macbase1 F24).
 
-Save PDF writes the file to Documents/SlowBooks Pro/{Documents|Reports}
+Save PDF writes the file to Documents/PraxeumBooks/{Documents|Reports}
 and shows it in a window of its own, which had no Save or Print on macOS
 (Cmd+S did nothing); only a toast in the main window said where the file
 was. The window now shows the PDF under a toolbar: Open in <the program the
@@ -53,7 +53,7 @@ def launched(monkeypatch):
 
 
 def _saved(home, rel="Documents/Invoice_1002.pdf", data=b"%PDF-1.7"):
-    path = home / "Documents" / "SlowBooks Pro" / rel
+    path = home / "Documents" / "PraxeumBooks" / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
@@ -75,7 +75,7 @@ def test_a_pdf_the_app_saved_may_be_opened(home, tmp_path):
 
 
 def test_nothing_else_may_be_opened(home, tmp_path):
-    root = home / "Documents" / "SlowBooks Pro"
+    root = home / "Documents" / "PraxeumBooks"
     elsewhere = home / "Documents" / "taxes.pdf"
     elsewhere.write_bytes(b"%PDF")
     runnable = _saved(home, "Reports/setup.exe", b"MZ")
@@ -266,13 +266,13 @@ def test_an_attachment_is_saved_with_the_documents(home, windows):
     pdf = base64.b64encode(b"%PDF-1.7 w4").decode()
     got = dl.PickerApi(3001).open_document_pdf("W-4.pdf", pdf, "Documents")
     assert (
-        Path(got["path"]).parent == home / "Documents" / "SlowBooks Pro" / "Documents"
+        Path(got["path"]).parent == home / "Documents" / "PraxeumBooks" / "Documents"
     )
     saved = dl.PickerApi(3001).save_document_file(
         "receipt.jpg", base64.b64encode(b"JPEG").decode(), "Documents"
     )
     assert (
-        Path(saved["path"]).parent == home / "Documents" / "SlowBooks Pro" / "Documents"
+        Path(saved["path"]).parent == home / "Documents" / "PraxeumBooks" / "Documents"
     )
     # anything else is sorted as before, and a folder the app doesn't save
     # into is not taken from the page

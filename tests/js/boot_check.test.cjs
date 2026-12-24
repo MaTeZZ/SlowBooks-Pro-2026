@@ -97,7 +97,7 @@ function load({ webview2 = true } = {}) {
     const page = {
         context,
         clock,
-        boot: context.SlowBooksBoot,
+        boot: context.PraxeumBooksBoot,
         // what the window's error listeners see, as a browser hands it over
         throwIn(file, message, lineno) {
             const event = { type: 'error', target: context, message, filename: ORIGIN + file, lineno };
@@ -130,9 +130,9 @@ function load({ webview2 = true } = {}) {
     return page;
 }
 
-const HEADING = 'SlowBooks Pro could not start in this window.';
+const HEADING = 'PraxeumBooks could not start in this window.';
 const WEBVIEW2 = 'The Microsoft Edge WebView2 runtime on this computer may be out of date. '
-    + 'Update it from https://developer.microsoft.com/microsoft-edge/webview2/ and open SlowBooks Pro again.';
+    + 'Update it from https://developer.microsoft.com/microsoft-edge/webview2/ and open PraxeumBooks again.';
 
 test('a syntax error while the scripts load shows the message at once', () => {
     const page = load();

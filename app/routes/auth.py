@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro — Auth routes
+# PraxeumBooks — Auth routes
 #
 #   GET  /api/auth/status  → {setup_needed, authenticated, multi_user, desktop, user?}
 #   POST /api/auth/setup   → first-time password set (409 if already set)
@@ -302,7 +302,7 @@ def page_app_icon_urls(request: Request) -> dict:
 
 
 # The company's own logo before a sign-in (2.32.0): the image and nothing
-# else, for a company that turned "Show the company logo in SlowBooks Pro"
+# else, for a company that turned "Show the company logo in PraxeumBooks"
 # on, the way the employee portal serves its logo (routes/portal.py): the
 # stored, checked type, the sandbox policy (file_store.SERVED_FILE_CSP),
 # nosniff from the app's own headers, no referrer and no cache. Every other
@@ -522,7 +522,7 @@ def _auth_status(request: Request, db: Session) -> dict:
         signed_in_before_this_start(request.session)
         or signed_in_to_another_company(request.session)
     ):
-        # "Ask for the password each time SlowBooks Pro starts": a session
+        # "Ask for the password each time PraxeumBooks starts": a session
         # from before this start is signed out here too, or the page would
         # be told it is signed in while every request answers 401.
         request.session.clear()
@@ -579,7 +579,7 @@ def _auth_status(request: Request, db: Session) -> dict:
             .all()
         ]
     # Whose books these are. The sign-in screen names them (with several
-    # companies on one machine, "Unlock SlowBooks" did not say whose
+    # companies on one machine, "Unlock PraxeumBooks" did not say whose
     # password it wanted — explore 2.17.3, macbase1 F2), and first-run setup
     # prefills the name, so setup neither re-asks for the name typed in the
     # New Company dialog (F3) nor silently renames a file that already holds
@@ -594,7 +594,7 @@ def _auth_status(request: Request, db: Session) -> dict:
         if listed and listed != out["company_name"]:
             out["company_listed_name"] = listed
     # Its own logo (2.32.0), when it turned "Show the company logo in
-    # SlowBooks Pro" on: the address only, and only then, so a company that
+    # PraxeumBooks" on: the address only, and only then, so a company that
     # has not opted in reads as one with no logo.
     if not program:
         logo_url = _sign_in_logo_url(db)
@@ -674,7 +674,7 @@ FORGOT_HERE_OR_ASK = (
     "company file is on this computer and is not encrypted."
 )
 WINDOW_ONLY_MESSAGE = (
-    "A new administrator password can be set only in the SlowBooks Pro "
+    "A new administrator password can be set only in the PraxeumBooks "
     "window, on the computer that holds the company file."
 )
 # What a browser on the same computer is told where the window would be
@@ -956,7 +956,7 @@ def window_closing(request: Request, payload: WindowClosingPayload):
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the SlowBooks Pro window can close its company.",
+            detail="Only the PraxeumBooks window can close its company.",
         )
     return {"in_flight": switchboard_link.hold_for_switch(payload.wait)}
 
@@ -990,7 +990,7 @@ def company_closing(request: Request):
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the SlowBooks Pro launcher can close its company.",
+            detail="Only the PraxeumBooks launcher can close its company.",
         )
     return {"companies": close_backup.run_at_close()}
 
@@ -1281,7 +1281,7 @@ def _encrypt_at_setup(db: Session, admin, password: str, company_name) -> dict:
                 "encrypted": False,
                 "encryption_note": (
                     "The books are set up plain: set COMPANY_FILE_ENCRYPTION_SECRET "
-                    "where SlowBooks Pro starts, then turn encryption on under "
+                    "where PraxeumBooks starts, then turn encryption on under "
                     "Settings."
                 ),
             }

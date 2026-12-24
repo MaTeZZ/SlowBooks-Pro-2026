@@ -4,11 +4,11 @@ The question behind this page: *"My accountant reviews our books in
 QuickBooks. How do I send them the QBX and apply the QBY when it comes
 back?"*
 
-**Short answer: you can't, and with SlowBooks you don't need to.** QBX and
+**Short answer: you can't, and with PraxeumBooks you don't need to.** QBX and
 QBY are Intuit's own Accountant's Copy formats. Only QuickBooks Desktop can
-make or apply them, so SlowBooks doesn't read or write them. The Accountant's
+make or apply them, so PraxeumBooks doesn't read or write them. The Accountant's
 Copy exists so you and your accountant can work on separate copies at the
-same time and merge their changes back. SlowBooks gives you the same outcome
+same time and merge their changes back. PraxeumBooks gives you the same outcome
 its own way. There are four routes, from the most direct down.
 
 ## 1. Your accountant signs in (Server Edition)
@@ -56,9 +56,9 @@ made as an administrator before 2.29.0 is refused since 2.31.2 and flagged in
 the list; revoke it and make a new one). It wears the same limits as the
 role, every change it makes is attributed to `token:<label>` in the audit
 log, and it works in the company it was made in only: on a server with
-several companies its requests name the company with `X-SlowBooks-Company`,
+several companies its requests name the company with `X-PraxeumBooks-Company`,
 set to the value Settings, API Tokens shows, or they are refused. An agent such as Claude works the books through
-[SlowBooks Switchboard](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/GUIDE.md) (`sbplive`, [download](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/releases)),
+[PraxeumBooks Switchboard](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/GUIDE.md) (`sbplive`, [download](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/releases)),
 whose `sbplive setup` takes the token. Details in [server-edition.md](server-edition.md),
 "API tokens". An accountant's sign-in or token reads your estimates without
 their cost side (each line's unit cost and markup, the packages' cost, the
@@ -114,17 +114,17 @@ Account report, filtered to Transaction Type = Journal, imports under
 else, so a whole-ledger upload can never double the books. A second upload
 of either posts nothing twice.
 
-## 4. SlowBooks' own Accountant's Copy (no server at all)
+## 4. PraxeumBooks' own Accountant's Copy (no server at all)
 
-The most direct answer to "send the QBX, apply the QBY". SlowBooks is free,
+The most direct answer to "send the QBX, apply the QBY". PraxeumBooks is free,
 so your accountant simply installs it.
 
 1. **Send to accountant** (Companies, an administrator): pick a dividing
-   date and type the company's name to confirm. SlowBooks copies the books
+   date and type the company's name to confirm. PraxeumBooks copies the books
    into a file encrypted under a passphrase it shows once (with a Copy
    button of its own), with your sign-ins and secrets left out. Send the
    file one way and the passphrase another.
-2. **Open accountant's copy** (your accountant, their own SlowBooks Pro,
+2. **Open accountant's copy** (your accountant, their own PraxeumBooks,
    Companies): the file and the passphrase. The copy becomes a company file
    of its own on their picker, opened with a password they choose, and it
    takes journal entries dated on or before the dividing date and nothing

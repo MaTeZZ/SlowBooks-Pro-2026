@@ -1,4 +1,4 @@
-"""SlowBooks Pro can be installed as an app; its worker keeps nothing of the books.
+"""PraxeumBooks can be installed as an app; its worker keeps nothing of the books.
 
 A browser offers "Install app" (Chrome, Edge, Android) or Add to Home Screen
 (Safari on iPhone and iPad) when the page names a web app manifest with its
@@ -43,8 +43,8 @@ def _head():
 
 def test_manifest_meets_the_install_criteria():
     m = _manifest()
-    assert m["name"] == "SlowBooks Pro"
-    assert m["short_name"] == "SlowBooks"
+    assert m["name"] == "PraxeumBooks"
+    assert m["short_name"] == "PraxeumBooks"
     assert m["start_url"] == "/"
     assert m["scope"] == "/"
     assert m["display"] == "standalone"
@@ -130,7 +130,7 @@ def test_index_html_names_the_manifest_the_icon_and_the_ios_tags():
     assert "/static/img/apple-touch-icon.png" in head
     assert 'name="apple-mobile-web-app-capable" content="yes"' in head
     assert 'name="mobile-web-app-capable" content="yes"' in head
-    assert 'name="apple-mobile-web-app-title" content="SlowBooks"' in head
+    assert 'name="apple-mobile-web-app-title" content="PraxeumBooks"' in head
     assert '<link rel="stylesheet" href="/static/css/pwa.css">' in head
 
 

@@ -279,7 +279,7 @@ CHECK_LAYOUT_SIZE_MIN = Decimal("6")
 CHECK_LAYOUT_SIZE_MAX = Decimal("18")
 
 # The deposit slip on pre-printed stock (#798): a bank's deposit slip
-# already carries its labels, its boxes and the MICR line, so SlowBooks
+# already carries its labels, its boxes and the MICR line, so PraxeumBooks
 # prints only the figures, each where the company's slip has its box. Kept
 # as one JSON object, deposit_slip_layout, keyed by field, each holding only
 # what differs from DEPOSIT_SLIP_DEFAULTS: "x" / "y" (inches from the slip's
@@ -800,7 +800,7 @@ def deposit_slip_layout(text) -> dict:
 # (left out, 0). A loaded file is someone's typing: it is read under a size
 # cap, a key it does not know is refused, and the layout and nudges go
 # through the very rules Save Settings applies.
-DEPOSIT_SLIP_FILE_FORMAT = "SlowBooks Pro deposit slip layout"
+DEPOSIT_SLIP_FILE_FORMAT = "PraxeumBooks deposit slip layout"
 DEPOSIT_SLIP_FILE_VERSION = 1
 DEPOSIT_SLIP_FILE_MAX_BYTES = 16 * 1024
 DEPOSIT_SLIP_FILE_NAME = "Deposit slip layout.json"
@@ -892,7 +892,7 @@ def read_deposit_slip_layout_file(data: bytes) -> dict:
     if isinstance(version, bool) or version != DEPOSIT_SLIP_FILE_VERSION:
         refuse(
             f"it is version {version!s} of the layout file, and this version of "
-            f"SlowBooks Pro reads version {DEPOSIT_SLIP_FILE_VERSION}."
+            f"PraxeumBooks reads version {DEPOSIT_SLIP_FILE_VERSION}."
         )
     if not isinstance(body["layout"], dict):
         refuse(

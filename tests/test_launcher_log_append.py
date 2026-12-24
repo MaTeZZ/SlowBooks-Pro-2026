@@ -23,7 +23,7 @@ print("server: request two", flush=True)
 """
 
 SECOND = (
-    "INFO: SlowBooks Pro is already running with this data folder, "
+    "INFO: PraxeumBooks is already running with this data folder, "
     "so this second copy closes."
 )
 

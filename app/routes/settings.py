@@ -131,7 +131,7 @@ ENUM_SETTINGS = {
     "check_memo": _check_memo.CHOICES,
     "check_blank_stock": frozenset({"true", "false"}),
     "check_micr_amount": frozenset({"true", "false"}),
-    # The deposit slip (#798): plain paper prints SlowBooks' own slip;
+    # The deposit slip (#798): plain paper prints PraxeumBooks' own slip;
     # preprinted lays the figures onto the bank's slip by
     # deposit_slip_layout.
     "deposit_slip_stock": frozenset({"plain", "preprinted"}),
@@ -142,7 +142,7 @@ ENUM_SETTINGS = {
     "warn_duplicate_check_number": frozenset({"true", "false"}),
     "warn_edit_transaction": frozenset({"true", "false"}),
     "inventory_refuse_oversell": frozenset({"true", "false"}),
-    # SlowBooks Pro puts a Sub's bill on payment hold from the paperwork
+    # PraxeumBooks puts a Sub's bill on payment hold from the paperwork
     # facts (#1569, app/services/program_holds.py); off, it only suggests.
     "program_payment_holds": frozenset({"true", "false"}),
     "auto_enter_on_open": frozenset({"true", "false"}),
@@ -171,7 +171,7 @@ COMPANY_TYPE_WORDS = {
     "construction": "construction",
 }
 COMPANY_TYPE_RESTART_NOTE = (
-    "The company is now a {kind} company. An open SlowBooks Pro window keeps "
+    "The company is now a {kind} company. An open PraxeumBooks window keeps "
     "its old words and pages until it is started again; restart it to see "
     "the {kind} ones."
 )
@@ -823,7 +823,7 @@ def _guard_features(db: Session, cleaned: dict) -> list[str]:
 
 
 def _logo_option_needs_its_logo(db: Session, cleaned: dict) -> None:
-    """Show the company logo in SlowBooks Pro never stands on with no logo
+    """Show the company logo in PraxeumBooks never stands on with no logo
     (2.32.0): a save that would leave it on with none (a form drawn before
     the logo was removed, a second window, a script, or one that clears the
     logo's path) stores it off, so a logo uploaded later shows only once an
@@ -1376,7 +1376,7 @@ def download_deposit_slip_layout_file(
                 raise HTTPException(status_code=422, detail=str(exc))
     # the desktop app's web view takes an "attachment" answer to the page's
     # own fetch() for a download of its own; the page saves the file
-    desktop = request.headers.get("X-Slowbooks-Desktop")
+    desktop = request.headers.get("X-PraxeumBooks-Desktop")
     return Response(
         content=deposit_slip_layout_file(company),
         media_type="application/json",

@@ -1,6 +1,6 @@
-# Vendored from SlowBooks Switchboard: sbplive/__init__.py
+# Vendored from PraxeumBooks Switchboard: sbplive/__init__.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
-"""SlowBooks Switchboard: an MCP host works a SlowBooks Pro company's books.
+"""PraxeumBooks Switchboard: an MCP host works a PraxeumBooks company's books.
 
 Run with ``python -m sbplive``. The host starts the program and
 speaks the Model Context Protocol on its stdin and stdout; the program

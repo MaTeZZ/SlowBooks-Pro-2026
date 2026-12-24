@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const ORIGIN = 'http://127.0.0.1:3001';
-const FILE = 'C:\\Users\\pat\\Documents\\SlowBooks Pro\\Documents\\Invoice_1002.pdf';
+const FILE = 'C:\\Users\\pat\\Documents\\PraxeumBooks\\Documents\\Invoice_1002.pdf';
 
 async function save(result) {
     const notices = [];
@@ -34,7 +34,7 @@ async function save(result) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../app/static/js/desktop_shim.js'), 'utf8'), ctx);
     win.open('/api/invoices/2/pdf', '_blank');
     await new Promise((r) => setTimeout(r, 20));
-    await win.SlowbooksDesktop.saveFile({ arrayBuffer: async () => buffer }, 'customers.csv');
+    await win.PraxeumBooksDesktop.saveFile({ arrayBuffer: async () => buffer }, 'customers.csv');
     return { notices, revealed };
 }
 

@@ -1,7 +1,7 @@
 """Opening YTD by quarter, wage bases from the wage fields, every form (#433).
 
 A company that switches mid-May enters what the old payroll paid in Q1 and
-in Q2 to date. The old system filed the Q1 941, so SlowBooks' Q1 941 is
+in Q2 to date. The old system filed the Q1 941, so PraxeumBooks' Q1 941 is
 exactly those figures; the Q2 941 carries the Q2 opening and the June runs;
 the liability schedule agrees with line 12. The paychecks' caps (Social
 Security, Additional Medicare, FUTA, SUTA per state) start from the old
@@ -184,7 +184,7 @@ def test_may_switch_941_by_quarter_and_the_liability_schedule_agrees(
     june = _stub(_run(client, emp["id"], "2026-06-05"))
     july = _stub(_run(client, emp["id"], "2026-07-17"))
 
-    # Q1: the old system filed it; SlowBooks' is exactly its figures
+    # Q1: the old system filed it; PraxeumBooks' is exactly its figures
     q1 = compute_941(db_session, 2026, 1)
     assert q1 == q1_before_runs
     assert q1["total_wages"] == D("18000.00") and q1["num_stubs"] == 0
@@ -208,7 +208,7 @@ def test_may_switch_941_by_quarter_and_the_liability_schedule_agrees(
     assert q3["federal_income_tax_withheld"] == _m(july["federal_tax"])
 
     # line 12 and the schedule's 941 line agree, quarter by quarter; the
-    # old payroll's share is named, and what is due is SlowBooks' own
+    # old payroll's share is named, and what is due is PraxeumBooks' own
     for q, form in ((1, q1), (2, q2), (3, q3)):
         sched = compute_tax_liability(db_session, 2026, q)
         line = next(x for x in sched["liabilities"] if x["form"] == "941")

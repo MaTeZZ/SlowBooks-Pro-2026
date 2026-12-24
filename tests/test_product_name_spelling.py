@@ -1,8 +1,8 @@
-"""The name reads "SlowBooks Pro" everywhere (owner, 2026-11-19).
+"""The name reads "PraxeumBooks" everywhere (owner, 2026-11-19).
 
 Every place a person reads the product's name spells it with a capital B:
 the app's screens, its printed and PDF documents, its messages and emails,
-the desktop launcher's windows and dialogs, and the guides. "Slowbooks"
+the desktop launcher's windows and dialogs, and the guides. "PraxeumBooks"
 (lower-case b) is left only where it is an identifier that an install, an
 upgrade or another program depends on, each one named below; a new one has
 to be added here on purpose. Older CHANGELOG entries keep the words they
@@ -16,11 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Identifiers, not text a person reads. Changing any of them breaks something.
 ALLOWED = {
-    "X-Slowbooks-Desktop",  # the desktop shell's request header (server + shim)
-    "SlowbooksAuth",  # window globals the scripts share (auth.js)
-    "SlowbooksDesktop",  # (desktop_shim.js)
-    "SlowbooksTextSize",  # (text_size.js)
-    "SlowbooksTopbar",  # (topbar_fit.js)
+    "X-PraxeumBooks-Desktop",  # the desktop shell's request header (server + shim)
+    "PraxeumBooksAuth",  # window globals the scripts share (auth.js)
+    "PraxeumBooksDesktop",  # (desktop_shim.js)
+    "PraxeumBooksTextSize",  # (text_size.js)
+    "PraxeumBooksTopbar",  # (topbar_fit.js)
 }
 
 SURFACES = [
@@ -68,10 +68,10 @@ def test_slowbooks_with_a_lower_case_b_is_only_an_identifier():
     for rel, p in _files():
         text = p.read_text(encoding="utf-8", errors="replace")
         for n, line in enumerate(text.splitlines(), 1):
-            for m in re.finditer(r"(?:X-)?Slowbooks[A-Za-z0-9_\-]*", line):
+            for m in re.finditer(r"(?:X-)?PraxeumBooks[A-Za-z0-9_\-]*", line):
                 if m.group(0) not in ALLOWED:
                     found.append(f"{rel}:{n}: {line.strip()[:120]}")
-    assert not found, "write SlowBooks (capital B):\n" + "\n".join(found)
+    assert not found, "write PraxeumBooks (capital B):\n" + "\n".join(found)
 
 
 def test_the_unreleased_changelog_spells_it_right():
@@ -79,7 +79,7 @@ def test_the_unreleased_changelog_spells_it_right():
     # section the release commit wrote in its place.
     log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     newest = log.split("\n### ", 1)[1].split("\n### ", 1)[0]
-    assert not re.search(r"Slowbooks(?![A-Za-z0-9_\-])", newest)
+    assert not re.search(r"PraxeumBooks(?![A-Za-z0-9_\-])", newest)
 
 
 def test_the_window_and_the_documents_say_slowbooks_pro():

@@ -170,7 +170,7 @@ jobs:
         shell: pwsh
         run: |
           cd packaging/windows
-          pyinstaller --noconfirm --clean SlowBooksPro.spec
+          pyinstaller --noconfirm --clean PraxeumBooks.spec
 
       - name: Smoke test the frozen bundle
         timeout-minutes: 8
@@ -179,7 +179,7 @@ jobs:
           # console=False exe: no stdout — verdict is the exit code, details
           # land in launcher.log under the isolated data dir.
           $env:SLOWBOOKS_DATA_DIR = "$env:RUNNER_TEMP\slowbooks-smoke\data"
-          $exe = "packaging\windows\dist\SlowBooksPro\SlowBooksPro.exe"
+          $exe = "packaging\windows\dist\PraxeumBooks\PraxeumBooks.exe"
           $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru -Wait -NoNewWindow
           $log = "$env:SLOWBOOKS_DATA_DIR\launcher.log"
           if (Test-Path $log) { Get-Content $log } else { Write-Host "no launcher.log written" }
@@ -201,7 +201,7 @@ jobs:
       - name: Verify the exe's version resource (issue #106)
         shell: pwsh
         run: |
-          $exe = "packaging\windows\dist\SlowBooksPro\SlowBooksPro.exe"
+          $exe = "packaging\windows\dist\PraxeumBooks\PraxeumBooks.exe"
           $expected = (Select-String -Path app\__init__.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
           $vi = (Get-Item $exe).VersionInfo
           Write-Host "FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion) ProductName=$($vi.ProductName)"
@@ -211,7 +211,7 @@ jobs:
 
       # Sign EVERY program file in the bundle BEFORE zipping, so the portable
       # archive and the installer both carry them signed. Only
-      # SlowBooksPro.exe used to be signed, and more than half of the DLLs
+      # PraxeumBooks.exe used to be signed, and more than half of the DLLs
       # and .pyd files under _internal had no signature at all (libffi-8.dll
       # among them). Windows Smart App Control checks each one as it loads:
       # once it is enforcing, the app could not start ("An Application
@@ -229,13 +229,13 @@ jobs:
         id: unsigned
         shell: pwsh
         run: |
-          $root = (Resolve-Path "packaging\windows\dist\SlowBooksPro").Path
+          $root = (Resolve-Path "packaging\windows\dist\PraxeumBooks").Path
           $all = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll', '.pyd' })
           $unsigned = @($all | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -eq 'NotSigned' })
           Write-Host "Program files: $($all.Count); already signed by their publisher: $($all.Count - $unsigned.Count); to sign: $($unsigned.Count)"
           $unsigned | ForEach-Object { Write-Host "  $($_.FullName.Substring($root.Length + 1))" }
-          if ($unsigned.FullName -notcontains (Join-Path $root 'SlowBooksPro.exe')) {
-            Write-Error "SlowBooksPro.exe is not on the list to sign"; exit 1
+          if ($unsigned.FullName -notcontains (Join-Path $root 'PraxeumBooks.exe')) {
+            Write-Error "PraxeumBooks.exe is not on the list to sign"; exit 1
           }
           # the action takes absolute paths, comma separated; none may hold
           # a character that would end the list or the string it is put in
@@ -257,7 +257,7 @@ jobs:
       - name: Verify every program file in the bundle is signed
         shell: pwsh
         run: |
-          $root = (Resolve-Path "packaging\windows\dist\SlowBooksPro").Path
+          $root = (Resolve-Path "packaging\windows\dist\PraxeumBooks").Path
           $all = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll', '.pyd' })
           $sigs = $all | ForEach-Object {
             $s = Get-AuthenticodeSignature -LiteralPath $_.FullName
@@ -279,8 +279,8 @@ jobs:
           if (-not $ours.Count -or $unstamped.Count) {
             Write-Error "Signed here: $($ours.Count); of those with no timestamp: $($unstamped.Count)"; exit 1
           }
-          if (($sigs | Where-Object { $_.File -eq 'SlowBooksPro.exe' }).Signer -notmatch 'von holten') {
-            Write-Error "SlowBooksPro.exe is not signed by this publisher"; exit 1
+          if (($sigs | Where-Object { $_.File -eq 'PraxeumBooks.exe' }).Signer -notmatch 'von holten') {
+            Write-Error "PraxeumBooks.exe is not signed by this publisher"; exit 1
           }
           Write-Host "All $($sigs.Count) program files are signed ($($ours.Count) here, $($sigs.Count - $ours.Count) by their own publisher)."
 
@@ -291,7 +291,7 @@ jobs:
         shell: pwsh
         run: |
           $env:SLOWBOOKS_DATA_DIR = "$env:RUNNER_TEMP\slowbooks-smoke-signed\data"
-          $exe = "packaging\windows\dist\SlowBooksPro\SlowBooksPro.exe"
+          $exe = "packaging\windows\dist\PraxeumBooks\PraxeumBooks.exe"
           $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru -Wait -NoNewWindow
           $log = "$env:SLOWBOOKS_DATA_DIR\launcher.log"
           if (Test-Path $log) { Get-Content $log } else { Write-Host "no launcher.log written" }
@@ -303,7 +303,7 @@ jobs:
       - name: Package the portable .zip
         shell: pwsh
         run: |
-          Compress-Archive -Path packaging\windows\dist\SlowBooksPro\* -DestinationPath SlowBooksPro-windows-x64.zip -Force
+          Compress-Archive -Path packaging\windows\dist\PraxeumBooks\* -DestinationPath PraxeumBooks-windows-x64.zip -Force
 
       - name: Fetch WebView2 Evergreen bootstrapper
         shell: pwsh
@@ -328,7 +328,7 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           $dir = "packaging\windows\signed-uninstaller"
           if (Test-Path $dir) { Write-Error "$dir is already there: the uninstaller must be this build's own"; exit 1 }
-          & $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\SlowBooksPro.iss
+          & $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\PraxeumBooks.iss
           Write-Host "First pass: ISCC exit $LASTEXITCODE (it stops once the uninstaller is written)"
           $stub = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)
           $stub | ForEach-Object { Write-Host "  $($_.Name)  $($_.Length) bytes  $((Get-AuthenticodeSignature -LiteralPath $_.FullName).Status)" }
@@ -337,7 +337,7 @@ jobs:
             Write-Error "The uninstaller file is not a fresh unsigned one"; exit 1
           }
           # no Setup from this pass may be taken for the real one
-          Remove-Item packaging\windows\SlowBooksPro-Setup-x64.exe -ErrorAction SilentlyContinue
+          Remove-Item packaging\windows\PraxeumBooks-Setup-x64.exe -ErrorAction SilentlyContinue
           "stub=$($stub[0].FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           exit 0
 
@@ -361,11 +361,11 @@ jobs:
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'von holten' -or -not $sig.TimeStamperCertificate) {
             Write-Error "The uninstaller was not signed and timestamped ($($sig.Status))"; exit 1
           }
-          & $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\SlowBooksPro.iss
+          & $iscc "/DAppVersion=$env:APP_VERSION" packaging\windows\PraxeumBooks.iss
           if ($LASTEXITCODE -ne 0) { Write-Error "ISCC failed (exit $LASTEXITCODE)"; exit 1 }
-          Copy-Item packaging\windows\SlowBooksPro-Setup-x64.exe .\SlowBooksPro-Setup-x64.exe
+          Copy-Item packaging\windows\PraxeumBooks-Setup-x64.exe .\PraxeumBooks-Setup-x64.exe
 
-      - name: Sign installer SlowBooksPro-Setup-x64.exe (Trusted Signing)
+      - name: Sign installer PraxeumBooks-Setup-x64.exe (Trusted Signing)
         uses: azure/trusted-signing-action@v0.5.1
         with:
           endpoint: https://cus.codesigning.azure.net/
@@ -387,7 +387,7 @@ jobs:
         run: |
           $dir = "$env:RUNNER_TEMP\sbp-install-check"
           $log = "$env:RUNNER_TEMP\sbp-install-check.log"
-          $p = Start-Process -FilePath .\SlowBooksPro-Setup-x64.exe -PassThru -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', '/NOICONS', "/DIR=$dir", "/LOG=$log"
+          $p = Start-Process -FilePath .\PraxeumBooks-Setup-x64.exe -PassThru -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', '/NOICONS', "/DIR=$dir", "/LOG=$log"
           if ($p.ExitCode -ne 0) { if (Test-Path $log) { Get-Content $log -Tail 40 }; Write-Error "Setup exited $($p.ExitCode)"; exit 1 }
           $all = @(Get-ChildItem -LiteralPath $dir -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll', '.pyd' })
           $sigs = $all | ForEach-Object {
@@ -409,7 +409,7 @@ jobs:
           if ($u.ExitCode -ne 0) { Write-Error "The uninstaller exited $($u.ExitCode)"; exit 1 }
           # it finishes from a copy of itself in the temp folder
           $left = $true
-          foreach ($i in 1..30) { if (-not (Test-Path (Join-Path $dir 'SlowBooksPro.exe'))) { $left = $false; break }; Start-Sleep -Seconds 2 }
+          foreach ($i in 1..30) { if (-not (Test-Path (Join-Path $dir 'PraxeumBooks.exe'))) { $left = $false; break }; Start-Sleep -Seconds 2 }
           if ($left) { Write-Error "The uninstaller left the program in place"; exit 1 }
           Write-Host "The uninstaller ran and removed the program."
 
@@ -420,7 +420,7 @@ jobs:
           # (the stronger control, but no published digest to compare a
           # download against — 2.9.0 gate, skytech). Same format as the
           # macOS file so one `sha256sum -c` idiom covers both.
-          $lines = foreach ($f in 'SlowBooksPro-Setup-x64.exe', 'SlowBooksPro-windows-x64.zip') {
+          $lines = foreach ($f in 'PraxeumBooks-Setup-x64.exe', 'PraxeumBooks-windows-x64.zip') {
             "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f
           }
           [IO.File]::WriteAllText("$PWD\SHA256SUMS.windows", ($lines -join "`n") + "`n")
@@ -429,10 +429,10 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SlowBooksPro-windows-x64
+          name: PraxeumBooks-windows-x64
           path: |
-            SlowBooksPro-windows-x64.zip
-            SlowBooksPro-Setup-x64.exe
+            PraxeumBooks-windows-x64.zip
+            PraxeumBooks-Setup-x64.exe
             SHA256SUMS.windows
 
       - name: Attach to release
@@ -444,6 +444,6 @@ jobs:
           # touched by it
           prerelease: ${{ contains(github.ref_name, '-rc.') || contains(github.ref_name, '-beta.') }}
           files: |
-            SlowBooksPro-windows-x64.zip
-            SlowBooksPro-Setup-x64.exe
+            PraxeumBooks-windows-x64.zip
+            PraxeumBooks-Setup-x64.exe
             SHA256SUMS.windows

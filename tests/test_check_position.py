@@ -1,7 +1,7 @@
 """Check position (#727) and the payee's address on the check (#726).
 
 QuickBooks Desktop's standard voucher check stock has the check face on the
-top third and two vouchers below it; SlowBooks printed stub / stub / check
+top third and two vouchers below it; PraxeumBooks printed stub / stub / check
 only. A per-company check position under Settings -> Check Printing chooses
 "bottom" (today's layout, the default) or "top" (check / voucher / voucher),
 with the fields placed where that stock expects them. The payee's postal

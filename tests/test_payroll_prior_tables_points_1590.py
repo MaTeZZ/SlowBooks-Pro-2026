@@ -6,7 +6,7 @@ sentence about a neighbouring year's tables ("check against the state's
 2027 publications") is not said on top of it for the same state, and still
 is where it applied before: a run with no tick that used another year's
 tables, such as a December 2025 run. The payroll sentences name the product
-"SlowBooks Pro", a direct deposit refusal writes its amount as the rest of
+"PraxeumBooks", a direct deposit refusal writes its amount as the rest of
 the app does ($1,203.07), and the employee window's sections keep the
 Opening YTD buttons' negative margin inside them, so the Bank Accounts
 heading is not drawn under that row.
@@ -34,7 +34,7 @@ CHOICE = (
     "place of the matching 2026 ones (chosen when the run was made): "
     "unemployment wage base $8,000."
 )
-BARE_NAME = re.compile(r"SlowBooks(?! Pro)")
+BARE_NAME = re.compile(r"PraxeumBooks(?! Pro)")
 
 
 # --- the older sentence and the choice --------------------------------------
@@ -50,7 +50,7 @@ def test_the_older_sentence_still_names_a_state_nobody_chose():
     assert state_tables_year("GA", 2025) == 2026
     note = tables_year_note(2025, ["GA"])
     assert note == (
-        "This run is dated 2025. SlowBooks Pro keeps 2025's federal schedules "
+        "This run is dated 2025. PraxeumBooks keeps 2025's federal schedules "
         "but not every state's 2025 tables: this run used 2026's tables for "
         "Georgia. Check those figures against the state's 2025 publications "
         "before relying on them."
@@ -132,14 +132,14 @@ def test_a_december_2025_run_without_the_tick_still_warns(client):
 
 # --- the product's name ------------------------------------------------------
 def test_the_payroll_sentences_say_slowbooks_pro():
-    assert tables_year_refusal(2028).startswith("SlowBooks Pro keeps payroll tables")
+    assert tables_year_refusal(2028).startswith("PraxeumBooks keeps payroll tables")
     for sentence in (
         tables_year_refusal(2028),
         tables_year_note(2025, ["GA"]),
         legacy_tables_note(2027),
         wage_base_note(2040),
     ):
-        assert "SlowBooks Pro" in sentence
+        assert "PraxeumBooks" in sentence
         assert not BARE_NAME.search(sentence), sentence
 
 
@@ -149,16 +149,16 @@ def test_the_opening_balance_sentences_say_slowbooks_pro():
     from app.services.payroll_opening import as_of_refusal
 
     said = as_of_refusal(date(2027, 3, 1), date(2027, 2, 5), 2027)
-    assert said.endswith("an opening balance is what was paid before SlowBooks Pro.")
+    assert said.endswith("an opening balance is what was paid before PraxeumBooks.")
     opening = (ROOT / "app/services/payroll_opening.py").read_text(encoding="utf-8")
-    assert "(the day before the first SlowBooks Pro pay run) is required." in opening
+    assert "(the day before the first PraxeumBooks pay run) is required." in opening
     reader = (ROOT / "app/services/payroll_opening_import.py").read_text(
         encoding="utf-8"
     )
-    assert '"The file is not the SlowBooks Pro opening-balance template' in reader
+    assert '"The file is not the PraxeumBooks opening-balance template' in reader
     js = (ROOT / "app/static/js/payroll.js").read_text(encoding="utf-8")
-    assert "before the first SlowBooks Pro pay run: the" in js
-    assert "download>SlowBooks Pro template</a>" in js
+    assert "before the first PraxeumBooks pay run: the" in js
+    assert "download>PraxeumBooks template</a>" in js
 
 
 # --- the direct deposit refusal's amount -------------------------------------

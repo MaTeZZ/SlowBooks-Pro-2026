@@ -60,12 +60,12 @@ const b64 = Buffer.from('data').toString('base64');
 
 test('a PDF and a CSV go to the bridge with save_as, and the message says where', async () => {
     const pdf = load({ answer: saved });
-    await pdf.window.SlowbooksDesktop.saveAs('/api/reports/trial-balance/pdf?as_of_date=2026-12-31');
+    await pdf.window.PraxeumBooksDesktop.saveAs('/api/reports/trial-balance/pdf?as_of_date=2026-12-31');
     assert.deepEqual(pdf.calls, [['pdf', 'TrialBalance.pdf', b64, '', true]]);
     assert.deepEqual(pdf.said, ['Saved to C:\\Clients\\Smith\\TB.pdf']);
 
     const csv = load({ answer: saved, type: 'text/csv', name: 'trial-balance.csv' });
-    await csv.window.SlowbooksDesktop.saveAs('/api/reports/trial-balance/csv?as_of_date=2026-12-31');
+    await csv.window.PraxeumBooksDesktop.saveAs('/api/reports/trial-balance/csv?as_of_date=2026-12-31');
     assert.deepEqual(csv.calls, [['file', 'trial-balance.csv', b64, '', true]]);
 });
 
@@ -84,11 +84,11 @@ test('Save PDF and Save CSV call the bridge as before', async () => {
 test('a dismissed dialog says nothing; a refused write says why', async () => {
     for (const [type, kind] of [['application/pdf', 'pdf'], ['text/csv', 'csv']]) {
         const gone = load({ type, answer: { success: false, cancelled: true } });
-        await gone.window.SlowbooksDesktop.saveAs(`/api/reports/trial-balance/${kind}?x=1`);
+        await gone.window.PraxeumBooksDesktop.saveAs(`/api/reports/trial-balance/${kind}?x=1`);
         assert.equal(gone.calls.length, 1);
         assert.deepEqual(gone.said, []);
         const refused = load({ type, answer: { success: false, error: 'the file is open' } });
-        await refused.window.SlowbooksDesktop.saveAs(`/api/reports/trial-balance/${kind}?x=1`);
+        await refused.window.PraxeumBooksDesktop.saveAs(`/api/reports/trial-balance/${kind}?x=1`);
         assert.match(refused.said[0], /the file is open/);
     }
 });

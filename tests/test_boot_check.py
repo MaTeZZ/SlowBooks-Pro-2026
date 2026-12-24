@@ -92,9 +92,9 @@ def test_the_sign_in_screen_clears_the_watchdog():
     assert body, "renderView not found in auth.js"
     body = body.group(1)
     assert "document.body.appendChild(overlay)" in body
-    drawn = body.find("window.SlowBooksBoot.drawn()")
+    drawn = body.find("window.PraxeumBooksBoot.drawn()")
     assert drawn > body.index("document.body.appendChild(overlay)"), body
-    assert "if (window.SlowBooksBoot)" in body  # pages without boot_check.js
+    assert "if (window.PraxeumBooksBoot)" in body  # pages without boot_check.js
 
 
 def test_the_first_page_clears_the_watchdog_as_it_starts():
@@ -103,7 +103,7 @@ def test_the_first_page_clears_the_watchdog_as_it_starts():
     src = (JS / "app.js").read_text(encoding="utf-8")
     init = src[src.index("    init() {") : src.index("    async initSystemInfo() {")]
     start = init.index("App.navigate(location.hash || '#/');")
-    drawn = init.find("window.SlowBooksBoot.drawn()")
+    drawn = init.find("window.PraxeumBooksBoot.drawn()")
     assert drawn > start, "App.init does not tell boot_check.js the first page started"
     # in the same callback, right after the navigation starts (not awaited)
     between = init[start:drawn]

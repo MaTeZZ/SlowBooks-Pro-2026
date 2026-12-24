@@ -1,6 +1,6 @@
 """Every program file in the Windows bundle is signed (2.33.2).
 
-Only SlowBooksPro.exe and the installer were signed. More than half of the
+Only PraxeumBooks.exe and the installer were signed. More than half of the
 DLLs and .pyd files inside the app carried no signature, and Windows Smart
 App Control checks each one as it loads: once it was enforcing on a user's
 PC, the app could not start ("An Application Control policy has blocked this
@@ -46,7 +46,7 @@ def test_the_bundle_is_signed_checked_and_started_before_it_is_packaged():
         "Write the uninstaller to sign (Inno Setup, first pass)",
         "Sign the uninstaller (Trusted Signing)",
         "Build the installer (Inno Setup)",
-        "Sign installer SlowBooksPro-Setup-x64.exe (Trusted Signing)",
+        "Sign installer PraxeumBooks-Setup-x64.exe (Trusted Signing)",
         "Verify an install of Setup has every program file signed",
         "Publish checksums (SHA256SUMS.windows)",
     ]
@@ -63,7 +63,7 @@ def test_every_kind_of_program_file_is_listed_and_only_the_unsigned_are_signed()
     assert "'.exe', '.dll', '.pyd'" in run
     # a file its own publisher signed (Python's, Microsoft's) keeps that
     assert "Status -eq 'NotSigned'" in run
-    assert "SlowBooksPro.exe is not on the list to sign" in run
+    assert "PraxeumBooks.exe is not on the list to sign" in run
     assert "\"files=$($unsigned.FullName -join ',')\"" in run
     sign = _named(_steps(), "Sign the bundle's program files (Trusted Signing)")
     assert sign["uses"].startswith("azure/trusted-signing-action@")
@@ -82,7 +82,7 @@ def test_a_bundle_with_an_unsigned_file_stops_the_build():
     assert "carry no good signature" in run and "exit 1" in run
     # what was signed here is timestamped, and the exe is this publisher's
     assert "-not $_.Stamped" in run
-    assert "SlowBooksPro.exe is not signed by this publisher" in run
+    assert "PraxeumBooks.exe is not signed by this publisher" in run
 
 
 def test_the_signed_bundle_is_the_one_that_has_to_start():
@@ -95,7 +95,7 @@ def test_the_signed_bundle_is_the_one_that_has_to_start():
 
 def test_the_installer_is_still_signed_by_the_folder_it_is_alone_in():
     sign = _named(
-        _steps(), "Sign installer SlowBooksPro-Setup-x64.exe (Trusted Signing)"
+        _steps(), "Sign installer PraxeumBooks-Setup-x64.exe (Trusted Signing)"
     )
     assert sign["with"]["files-folder"] == "${{ github.workspace }}"
     assert sign["with"]["files-folder-filter"] == "exe"
@@ -106,7 +106,7 @@ def test_the_uninstaller_setup_installs_is_signed_between_two_passes():
     folder the bundle's signing step sees (2.33.2 round 3, W3-1). Inno Setup
     writes it out on a first pass and stops; it is signed; the second pass
     builds Setup around the signed file."""
-    iss = (ROOT / "packaging" / "windows" / "SlowBooksPro.iss").read_text(
+    iss = (ROOT / "packaging" / "windows" / "PraxeumBooks.iss").read_text(
         encoding="utf-8"
     )
     assert "\nSignedUninstaller=yes\n" in iss
@@ -122,7 +122,7 @@ def test_the_uninstaller_setup_installs_is_signed_between_two_passes():
     assert "$stub.Count -ne 1" in run
     # the pass stops by design, so the step answers for itself
     assert run.rstrip().endswith("exit 0")
-    assert "Remove-Item packaging\\windows\\SlowBooksPro-Setup-x64.exe" in run
+    assert "Remove-Item packaging\\windows\\PraxeumBooks-Setup-x64.exe" in run
     sign = _named(steps, "Sign the uninstaller (Trusted Signing)")
     assert sign["with"]["files"] == "${{ steps.uninstaller.outputs.stub }}"
     assert sign["with"]["certificate-profile-name"] == "easyamp-public-trust"

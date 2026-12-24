@@ -1,6 +1,6 @@
 # Payroll and HR
 
-SlowBooks runs payroll in-house: employees, pay runs with federal and state
+PraxeumBooks runs payroll in-house: employees, pay runs with federal and state
 withholding, direct deposit files, W-2/W-3/940/941 and the state SUI
 report, benefits and garnishments, time entries and time off, new-hire
 onboarding, and a self-service portal for employees. This document is the
@@ -29,7 +29,7 @@ Medicare 1.45% plus the 0.9% additional over $200,000, FUTA 0.6% on the first
 $7,000 (`app/services/payroll_service.py`, each constant with the publication
 it came from). Tables are kept by year and a pay run uses its pay date's
 (#818): 2025, 2026 and 2027 federal schedules, and each state's tables for the
-years SlowBooks has them. A run dated earlier than a state's oldest tables
+years PraxeumBooks has them. A run dated earlier than a state's oldest tables
 (back-dated 2025 payroll entered during a conversion, say) uses the nearest
 year's and carries a warning saying so, wherever the run is read (a run an
 earlier version made shows it too: that version kept one year's tables).
@@ -41,7 +41,7 @@ to go on, but payroll is never blocked because a state has not published
 (#1590): on the pay run form a person ticks "Figure Tennessee with its 2026
 tables" (the form shows the tick after the refusal, unticked), and the run
 is made with that state's withholding, unemployment wage base and other
-state items from the newest year SlowBooks Pro keeps for it, while the
+state items from the newest year PraxeumBooks keeps for it, while the
 federal figures stay the pay date's year. Figures of the pay date's year the
 state has already published replace the matching ones of those tables (#1392;
 `app/services/state_tax/published_2027.py` lists each one and what it
@@ -101,8 +101,8 @@ State unemployment tax (SUTA) is figured at one rate, `SUTA_RATE` in the
 install's `.env` file (a decimal; the default `0.012` is 1.2%), and that
 rate applies to every company and every state on that install. Before the
 first pay run, set it to the rate your state assigned you and restart the
-app; the file is `%LOCALAPPDATA%\SlowBooksPro\.env` in the Windows app,
-`~/Library/Application Support/SlowBooksPro/.env` in the macOS app, and
+app; the file is `%LOCALAPPDATA%\PraxeumBooks\.env` in the Windows app,
+`~/Library/Application Support/PraxeumBooks/.env` in the macOS app, and
 the `.env` in the install folder on a Docker or native install.
 
 New Pay Run takes each hourly employee's total hours and pays them all at
@@ -302,7 +302,7 @@ URL only on that first claim.
 
 ## Direct deposit
 
-SlowBooks makes the ACH file (NACHA format); the bank moves the money.
+PraxeumBooks makes the ACH file (NACHA format); the bank moves the money.
 The business account needs ACH origination from the bank, which then
 gives the numbers Settings → Payroll and checks → Direct Deposit (ACH) asks for: the bank's
 routing number and name, the company account the net pay is paid from
@@ -427,9 +427,9 @@ first, as a 941 deposit is: net pay paid out of 2300 included.
 
 ## Opening YTD balances (#433)
 
-A company that switches to SlowBooks mid-year enters what the old payroll
+A company that switches to PraxeumBooks mid-year enters what the old payroll
 paid that year, once per employee, quarter by quarter through `as_of`, the
-day before the first SlowBooks pay run (`app/models/payroll_opening.py`,
+day before the first PraxeumBooks pay run (`app/models/payroll_opening.py`,
 `app/services/payroll_opening.py`). No pay run and no journal entry: the old
 system booked that payroll, and the opening balance sheet carries what it
 still owes.

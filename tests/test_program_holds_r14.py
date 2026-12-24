@@ -2,14 +2,14 @@
 
 NEW-308: a Sub's expired certificate of insurance whose date is changed to
 another date that is still past is the same missing paper. The hold
-SlowBooks Pro placed for it stays: no release row, no second hold, no
+PraxeumBooks placed for it stays: no release row, no second hold, no
 "released" line in the bill's Activity. Its reason and its stored key are
-brought up to the new date, in one audit row as SlowBooks Pro's. This
+brought up to the new date, in one audit row as PraxeumBooks's. This
 holds with the setting on and off, and when the certificate is one of
 several facts. A date of today or later, or none, lifts the hold as before.
 
-The hold's two sides under one name: a hold SlowBooks Pro places is in the
-audit log as SlowBooks Pro's ("paperwork missing"), however the placing was
+The hold's two sides under one name: a hold PraxeumBooks places is in the
+audit log as PraxeumBooks's ("paperwork missing"), however the placing was
 reached; the change of the person that set it off stays theirs.
 """
 
@@ -34,7 +34,7 @@ from tests.test_incoming_lien_waivers_1569 import (
 
 PAST_1 = TODAY - timedelta(days=60)
 PAST_2 = TODAY - timedelta(days=30)
-PROGRAM = "SlowBooks Pro"
+PROGRAM = "PraxeumBooks"
 PERSON = "admin"  # the test client's sign-in
 
 
@@ -82,7 +82,7 @@ def _assert_kept_for_the_new_date(client, db_session, bill, since, facts):
     db_session.refresh(stored)
     assert stored.hold_facts == facts
     rows = _rows(db_session, "bills", bill["id"], since)
-    # one row, SlowBooks Pro's, changing only the reason and the key
+    # one row, PraxeumBooks's, changing only the reason and the key
     assert len(rows) == 1, [(r.username, r.changed_fields) for r in rows]
     assert rows[0].username == PROGRAM
     assert rows[0].source == "paperwork on file"
@@ -113,7 +113,7 @@ def test_a_still_expired_date_edited_keeps_the_hold_with_the_setting_on(
         client, db_session, bill, since, f"coi_expired:{PAST_2.isoformat()}"
     )
     assert (
-        "Hold kept by SlowBooks Pro with the certificate of insurance date now on "
+        "Hold kept by PraxeumBooks with the certificate of insurance date now on "
         f"file: Granite Bay Roofing's certificate of insurance expired on "
         f"{PAST_2.isoformat()}." in events
     ), events
@@ -150,7 +150,7 @@ def test_a_current_or_cleared_date_lifts_the_hold_as_before(
     got = _ok(client.get(f"/api/bills/{bill['id']}"))
     assert got["on_hold"] is False and got["hold_placed_by"] is None
     assert (
-        "Hold released by SlowBooks Pro: the paperwork it was placed for is on "
+        "Hold released by PraxeumBooks: the paperwork it was placed for is on "
         "file or no longer needed." in _hold_events(client, bill["id"])
     )
 
@@ -172,7 +172,7 @@ def test_the_date_moved_and_another_fact_cleared(client, seed_accounts, db_sessi
     assert "W-9" not in got["hold_reason"]
     # the W-9 did arrive: said as what is still missing
     assert (
-        "Hold kept by SlowBooks Pro for what is still missing: Ridge Point "
+        "Hold kept by PraxeumBooks for what is still missing: Ridge Point "
         f"Masonry's certificate of insurance expired on {PAST_2.isoformat()}." in events
     ), events
 
@@ -196,7 +196,7 @@ def test_the_date_moved_and_another_fact_still_standing(
     assert got["on_hold"] is True
     assert (
         got["hold_reason"]
-        == "Placed by SlowBooks Pro: No W-9 on file for Summit Glass."
+        == "Placed by PraxeumBooks: No W-9 on file for Summit Glass."
     )
 
 
@@ -265,7 +265,7 @@ def test_a_person_released_hold_is_held_again_for_a_new_past_date(
 ):
     """As in round 12: a person's release covers the facts that stood then;
     another past date is a new fact there, and the setting on holds the
-    bill again for it, as SlowBooks Pro."""
+    bill again for it, as PraxeumBooks."""
     v, bill = _held_for_coi(client, seed_accounts, "Harbor Light Paving")
     _ok(client.post(f"/api/bills/{bill['id']}/release-hold"))
     assert _ok(client.get(f"/api/bills/{bill['id']}"))["on_hold"] is False
@@ -275,7 +275,7 @@ def test_a_person_released_hold_is_held_again_for_a_new_past_date(
     assert f"expired on {PAST_2.isoformat()}" in got["hold_reason"]
 
 
-# ── a placed hold is SlowBooks Pro's in the audit log ────────────────────
+# ── a placed hold is PraxeumBooks's in the audit log ────────────────────
 
 
 def _placed(rows):
@@ -301,7 +301,7 @@ def test_a_hold_placed_on_a_new_bill_is_slowbooks_pros(
     assert placed[0].username == PROGRAM and placed[0].source == "paperwork missing"
     events = _hold_events(client, bill["id"])
     assert (
-        "Put on hold by SlowBooks Pro: No W-9 on file for Oakmont Framing." in events
+        "Put on hold by PraxeumBooks: No W-9 on file for Oakmont Framing." in events
     ), events
 
 
@@ -321,10 +321,10 @@ def test_a_hold_placed_by_a_vendors_paperwork_changing_is_slowbooks_pros(
     assert len(placed) == 1
     assert placed[0].username == PROGRAM and placed[0].source == "paperwork missing"
     assert placed[0].id > vendor_rows[-1].id
-    # the Activity names SlowBooks Pro and the fact, and guesses at no one
+    # the Activity names PraxeumBooks and the fact, and guesses at no one
     events = _hold_events(client, bill["id"])
     assert (
-        "Put on hold by SlowBooks Pro: No W-9 on file for Pinecrest Concrete." in events
+        "Put on hold by PraxeumBooks: No W-9 on file for Pinecrest Concrete." in events
     ), events
     assert not any("after a change by" in e for e in events)
 
@@ -376,6 +376,6 @@ def test_a_hold_placed_with_no_change_before_it_names_no_one(
     assert len(placed) == 1 and placed[0].username == PROGRAM
     events = _hold_events(client, bill["id"])
     assert (
-        "Put on hold by SlowBooks Pro: Lakeshore Tile's certificate of insurance "
+        "Put on hold by PraxeumBooks: Lakeshore Tile's certificate of insurance "
         f"expired on {PAST_1.isoformat()}." in events
     ), events

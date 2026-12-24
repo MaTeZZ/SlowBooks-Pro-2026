@@ -252,7 +252,7 @@ class PayRunCreate(StrictModel):
     run_type: str = "regular"
     stubs: list[PayStubInput] = []
     # A person's tick on the pay run form (#1590): figure each state with no
-    # tables of the pay date's year with the newest tables SlowBooks Pro
+    # tables of the pay date's year with the newest tables PraxeumBooks
     # keeps for it. Left out of the API's published schema, and refused on
     # a request made with an API token: an AI assistant does not make this
     # choice.
@@ -436,7 +436,7 @@ class YTDResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Opening YTD balances (#433) — what was paid before the first SlowBooks run
+# Opening YTD balances (#433) — what was paid before the first PraxeumBooks run
 # ---------------------------------------------------------------------------
 class OpeningStateInput(StrictModel):
     """One state's figures for one quarter. SUTA is a state's own: its
@@ -483,7 +483,7 @@ class OpeningQuarterInput(StrictModel):
 
 class PayrollOpeningInput(StrictModel):
     """An employee's opening balance for a year: the old system's figures
-    quarter by quarter through `as_of`, the day before the first SlowBooks
+    quarter by quarter through `as_of`, the day before the first PraxeumBooks
     pay run. Benefit amounts are for the year. Once a run in the year is
     processed for the employee a change needs `reason` (it is a
     correction, and the audit trail keeps it)."""

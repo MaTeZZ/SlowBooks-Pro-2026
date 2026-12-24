@@ -804,7 +804,7 @@ def _figure_em(token: str) -> float:
 
 # An amount as a report sets it: a sign, a currency, digits in groups of
 # three or with cents, a percent. An amount prints whole on one line up to
-# the largest one SlowBooks keeps (thirteen figures and cents); anything
+# the largest one PraxeumBooks keeps (thirteen figures and cents); anything
 # else, a bare run of digits (a trace number) or a reference of numbers
 # with commas, points or a sign in it, is judged by its width.
 _AMOUNT = re.compile(
@@ -1399,7 +1399,7 @@ def render_deposit_html(deposit: dict, company_settings: dict) -> str:
     GET /api/deposits/{id} answers it. With deposit slip stock set to
     pre-printed (#798) it is the figures alone, laid onto the bank's slip.
 
-    A deposit with a fee taken off (#1689) is always SlowBooks' own slip: the
+    A deposit with a fee taken off (#1689) is always PraxeumBooks' own slip: the
     bank's has no place for a fee, so its checks and cash would not add up
     to its total, and money a processor sent net never went to the teller."""
     if deposit_slip_stock(company_settings) == "preprinted" and not deposit.get("fee"):
@@ -1408,7 +1408,7 @@ def render_deposit_html(deposit: dict, company_settings: dict) -> str:
 
 
 def deposit_slip_stock(company_settings: dict) -> str:
-    """What the deposit slip prints on (#798): "plain" paper, SlowBooks'
+    """What the deposit slip prints on (#798): "plain" paper, PraxeumBooks'
     own slip (the default), or the bank's "preprinted" slip."""
     stock = company_settings.get("deposit_slip_stock")
     return "preprinted" if stock == "preprinted" else "plain"

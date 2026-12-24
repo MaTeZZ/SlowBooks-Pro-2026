@@ -70,7 +70,7 @@ jobs:
           fi
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "APP_BUILD_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
-          echo "BUILD_BASENAME=SlowBooksPro-${APP_VERSION}-macos-arm64" >> "$GITHUB_ENV"
+          echo "BUILD_BASENAME=PraxeumBooks-${APP_VERSION}-macos-arm64" >> "$GITHUB_ENV"
 
       - name: Install WeasyPrint native dependencies
         run: |
@@ -93,19 +93,19 @@ jobs:
       - name: Build the application icon
         run: |
           python packaging/macos/build_icon.py \
-            assets/icon-1024.png "$RUNNER_TEMP/SlowBooksPro.iconset"
-          iconutil -c icns "$RUNNER_TEMP/SlowBooksPro.iconset" \
+            assets/icon-1024.png "$RUNNER_TEMP/PraxeumBooks.iconset"
+          iconutil -c icns "$RUNNER_TEMP/PraxeumBooks.iconset" \
             -o packaging/macos/slowbookspro-sbp.icns
 
       - name: Build the app with PyInstaller
         run: |
           cd packaging/macos
-          pyinstaller --noconfirm --clean SlowBooksPro-mac.spec
+          pyinstaller --noconfirm --clean PraxeumBooks-mac.spec
 
       - name: Validate the frozen bundle
         run: |
           set -euo pipefail
-          app="packaging/macos/dist/SlowBooks Pro.app"
+          app="packaging/macos/dist/PraxeumBooks.app"
           # Hosted and File Provider workspaces can add Finder/resource-fork
           # xattrs after PyInstaller's ad-hoc signing. They are not bundle
           # content and make strict codesign verification reject the app.
@@ -139,7 +139,7 @@ jobs:
           echo "Declared minimum macOS $min_os; highest library minimum $highest"
           test -n "$highest"
           test "$(printf '%s\n%s\n' "$highest" "$min_os" | sort -V | tail -1)" = "$min_os"
-          test "$(lipo -archs "$app/Contents/MacOS/SlowBooksPro")" = "arm64"
+          test "$(lipo -archs "$app/Contents/MacOS/PraxeumBooks")" = "arm64"
           codesign --verify --deep --strict --verbose=2 "$app"
           python packaging/macos/audit_bundle.py "$app" \
             --expected-arch arm64 \
@@ -151,7 +151,7 @@ jobs:
           SLOWBOOKS_DATA_DIR: ${{ runner.temp }}/slowbooks-smoke/data
         run: |
           set +e
-          "packaging/macos/dist/SlowBooks Pro.app/Contents/MacOS/SlowBooksPro" \
+          "packaging/macos/dist/PraxeumBooks.app/Contents/MacOS/PraxeumBooks" \
             --smoke-test
           status=$?
           set -e
@@ -176,14 +176,14 @@ jobs:
       - name: Package unsigned transport artifacts and provenance
         run: |
           set -euo pipefail
-          app="packaging/macos/dist/SlowBooks Pro.app"
+          app="packaging/macos/dist/PraxeumBooks.app"
           artifact_dir="$RUNNER_TEMP/macos-artifact"
           stage="$RUNNER_TEMP/dmg-stage"
           mkdir -p "$artifact_dir" "$stage"
 
           ditto -c -k --sequesterRsrc --keepParent "$app" \
             "$artifact_dir/${BUILD_BASENAME}-unsigned-app.zip"
-          ditto "$app" "$stage/SlowBooks Pro.app"
+          ditto "$app" "$stage/PraxeumBooks.app"
           ln -s /Applications "$stage/Applications"
           # hdiutil create fails with "Resource busy" now and then on
           # GitHub's macOS runners right after a large copy like the ditto
@@ -191,7 +191,7 @@ jobs:
           # the copy settle, and give the create a few tries.
           sync
           for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "SlowBooks Pro" \
+            if hdiutil create -volname "PraxeumBooks" \
                 -srcfolder "$stage" -ov -format UDZO \
                 "$artifact_dir/${BUILD_BASENAME}-unsigned.dmg"; then
               break
@@ -247,7 +247,7 @@ jobs:
       - name: Upload exact-commit unsigned artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SlowBooksPro-macos-arm64-${{ github.sha }}-unsigned
+          name: PraxeumBooks-macos-arm64-${{ github.sha }}-unsigned
           path: ${{ runner.temp }}/macos-artifact/
           if-no-files-found: error
           retention-days: 7
@@ -277,7 +277,7 @@ jobs:
       - name: Download unsigned artifact
         uses: actions/download-artifact@v4
         with:
-          name: SlowBooksPro-macos-arm64-${{ github.sha }}-unsigned
+          name: PraxeumBooks-macos-arm64-${{ github.sha }}-unsigned
           path: ${{ runner.temp }}/macos-artifact
 
       - name: Import Developer ID certificate into a throwaway keychain
@@ -341,17 +341,17 @@ jobs:
         run: |
           set -euo pipefail
           report_dir="$(find "$RUNNER_TEMP/release-out" -mindepth 1 -maxdepth 1 -type d)"
-          dmg="$(find "$report_dir" -maxdepth 1 -name 'SlowBooksPro-*-macos-arm64.dmg')"
+          dmg="$(find "$report_dir" -maxdepth 1 -name 'PraxeumBooks-*-macos-arm64.dmg')"
           test -f "$dmg"
           stage="$RUNNER_TEMP/signed-stage"
           mkdir -p "$stage"
           cp "$dmg" "$stage/"
           # Stable asset name: the website's direct-download links depend on it.
-          cp "$dmg" "$stage/SlowBooksPro-macos-arm64.dmg"
+          cp "$dmg" "$stage/PraxeumBooks-macos-arm64.dmg"
           cp "$report_dir/SHA256SUMS" "$stage/SHA256SUMS.macos"
           # The stable-named copy needs its own checksum line — same bytes,
           # second name — so the README's direct download is verifiable too.
-          ( cd "$stage" && shasum -a 256 SlowBooksPro-macos-arm64.dmg >> SHA256SUMS.macos )
+          ( cd "$stage" && shasum -a 256 PraxeumBooks-macos-arm64.dmg >> SHA256SUMS.macos )
           tar -czf "$stage/release-evidence.tar.gz" --exclude='*.dmg' \
             -C "$(dirname "$report_dir")" "$(basename "$report_dir")"
           ls -la "$stage"
@@ -376,7 +376,7 @@ jobs:
       - name: Upload signed artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SlowBooksPro-macos-arm64-${{ github.sha }}-signed
+          name: PraxeumBooks-macos-arm64-${{ github.sha }}-signed
           path: ${{ runner.temp }}/signed-stage/
           if-no-files-found: error
           retention-days: 14
@@ -394,7 +394,7 @@ jobs:
       - name: Download signed artifact
         uses: actions/download-artifact@v4
         with:
-          name: SlowBooksPro-macos-arm64-${{ github.sha }}-signed
+          name: PraxeumBooks-macos-arm64-${{ github.sha }}-signed
           path: dist
 
       - name: Attach to release
@@ -403,7 +403,7 @@ jobs:
           # a -rc.N or -beta.N tag's release is a pre-release (see windows.yml)
           prerelease: ${{ contains(github.ref_name, '-rc.') || contains(github.ref_name, '-beta.') }}
           files: |
-            dist/SlowBooksPro-*-macos-arm64.dmg
-            dist/SlowBooksPro-macos-arm64.dmg
+            dist/PraxeumBooks-*-macos-arm64.dmg
+            dist/PraxeumBooks-macos-arm64.dmg
             dist/SHA256SUMS.macos
             dist/release-evidence.tar.gz

@@ -34,7 +34,7 @@ const CompaniesPage = {
 
     // A company's own logo on its card (2.32.0): only when the list gave
     // its address, which it does for a company that turned "Show the
-    // company logo in SlowBooks Pro" on (routes/companies.py). An <img> of
+    // company logo in PraxeumBooks" on (routes/companies.py). An <img> of
     // the server's own logo route, named by the company, gone if it fails
     // to load; every other card is drawn as before.
     _logoHTML(c) {
@@ -96,12 +96,12 @@ const CompaniesPage = {
         return html;
     },
 
-    // ---- SlowBooks' own Accountant's Copy (#346) --------------------------
+    // ---- PraxeumBooks' own Accountant's Copy (#346) --------------------------
     showSendToAccountant() {
         openModal('Send to accountant', `
             <form onsubmit="CompaniesPage.sendToAccountant(event)">
                 <div class="form-grid">
-                    <div class="form-group"><label>Dividing date * ${hint('A copy of these books, encrypted under a passphrase shown once, for your accountant to open in their own SlowBooks Pro. They work on or before the dividing date; you keep working after it. Their changes come back as one small file you apply here.', 'Send to accountant')}</label><input name="dividing_date" type="date" required value="${todayISO()}"></div>
+                    <div class="form-group"><label>Dividing date * ${hint('A copy of these books, encrypted under a passphrase shown once, for your accountant to open in their own PraxeumBooks. They work on or before the dividing date; you keep working after it. Their changes come back as one small file you apply here.', 'Send to accountant')}</label><input name="dividing_date" type="date" required value="${todayISO()}"></div>
                     <div class="form-group"><label>Type the company's name to confirm *</label><input name="company_name" required autocomplete="off"></div>
                 </div>
                 <div id="ac-make-status" role="status" aria-live="polite" style="font-size:11px; color:var(--text-muted); min-height:14px; margin-top:6px;"></div>
@@ -121,7 +121,7 @@ const CompaniesPage = {
         if (status) status.textContent = 'Copying the books and encrypting the copy; this takes a few seconds.';
         try {
             const r = await API.post('/accountants-copy/make', { dividing_date: form.dividing_date.value, company_name: form.company_name.value });
-            const note = `File: ${r.file_name}\nPassphrase: ${r.passphrase}\nDividing date: ${r.dividing_date}\n\nOpen it in SlowBooks Pro: Companies → Open accountant's copy…, with this passphrase. Post the adjustments dated on or before the dividing date, then Companies → Send changes back and return that file.`;
+            const note = `File: ${r.file_name}\nPassphrase: ${r.passphrase}\nDividing date: ${r.dividing_date}\n\nOpen it in PraxeumBooks: Companies → Open accountant's copy…, with this passphrase. Post the adjustments dated on or before the dividing date, then Companies → Send changes back and return that file.`;
             // The file name and the passphrase each copy on their own
             // (NEW-167); the whole note sits under them, selectable like
             // any text.

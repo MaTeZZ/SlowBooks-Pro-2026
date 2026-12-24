@@ -1,4 +1,4 @@
-"""Amount boxes say SlowBooks Pro's own sentence, app-wide (#1442).
+"""Amount boxes say PraxeumBooks's own sentence, app-wide (#1442).
 
 Many amount boxes were number boxes with min and step="0.01" on a form that
 saves by submitting. A minus, a zero where an amount is wanted or a figure

@@ -91,7 +91,7 @@ async function scenario(name, companyAnswer, statuses) {
   vm.runInContext(fs.readFileSync('app/static/js/hint.js', 'utf8'), ctx);  // hint(), hintList() (#977)
   vm.runInContext(SRC, ctx);
 
-  await win.SlowbooksAuth.promptAuth();
+  await win.PraxeumBooksAuth.promptAuth();
   const overlay = () => body.children.find((c) => c.id === 'auth-overlay' && !c.removed);
   const select = overlay().querySelector('#auth-company');
   const hasSelect = overlay().innerHTML.includes('id="auth-company"'); // at first paint

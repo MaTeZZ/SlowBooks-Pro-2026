@@ -378,7 +378,7 @@ company. **Plain / voucher stock** (the default) prints the full face —
 borders — and the two stubs, onto blank paper or voucher stock. **Pre-printed
 stock: values only** is for stock that already carries those labels, lines
 and the signature rule, the company's name and address and the check number:
-SlowBooks then prints only the values — payee, amount, amount in words, date
+PraxeumBooks then prints only the values — payee, amount, amount in words, date
 and memo — in exactly the places they take on plain stock (what the stock
 carries is left blank, not taken out, so nothing shifts), with nothing of its
 own on top. The stubs are the same either way.
@@ -507,7 +507,7 @@ apart, their baseline 3/16 inch above the check's bottom edge, the fields
 counted from the right edge. From left to right it carries the check number
 between two On-Us symbols, the routing number between two Transit symbols,
 and the account number followed by an On-Us symbol. The characters are the
-E-13B set, drawn by SlowBooks, so no MICR font is needed.
+E-13B set, drawn by PraxeumBooks, so no MICR font is needed.
 
 **Encode the amount in the MICR line** (off by default) also prints the
 amount, in cents, between two Amount symbols at the right end of the line.
@@ -531,7 +531,7 @@ or a bad value is a 422.
 
 ### Pre-printed deposit slips
 
-A deposit prints as SlowBooks' own slip on plain paper (the account, the
+A deposit prints as PraxeumBooks' own slip on plain paper (the account, the
 date, each payment with who, number, method and amount, the subtotals and
 the total). A company whose bank gives it pre-printed deposit slips, with the
 bank's labels, boxes and MICR line already on them, can print the deposit
@@ -548,7 +548,7 @@ slip layout** table:
 | Figure | Left is | Default left, top (in) |
 |---|---|---|
 | Date (MM/DD/YYYY) | where it starts | 1.00, 0.90 |
-| Account (the bank account's name in SlowBooks) | where it starts | 1.00, 0.55 |
+| Account (the bank account's name in PraxeumBooks) | where it starts | 1.00, 0.55 |
 | Cash | where it ends | 7.90, 0.55 |
 | Check number (first line) | where it starts | 4.90, 0.85 |
 | Check amount (first line) | where it ends | 7.90, 0.85 |
@@ -579,7 +579,7 @@ any other line goes on a check line, with its check number when it has one; a
 deposit of other lines alone prints the same way, and the slip's figures
 always add up to the deposit's total. A void deposit prints its date, its
 account and VOID in the total's box, and no figures. A deposit with a fee
-taken off (#1689) prints on SlowBooks Pro's plain slip even with this stock
+taken off (#1689) prints on PraxeumBooks's plain slip even with this stock
 chosen: the bank's slip has no place for a fee, so its figures would not add
 up to the total.
 
@@ -647,14 +647,14 @@ sentence naming the figure, and nothing is saved. `GET
 `GET /api/deposits/{id}/pdf` and `/print-preview` print by the layout when
 the stock is pre-printed.
 
-The layout file is JSON with exactly these keys: `format` (always `"SlowBooks
+The layout file is JSON with exactly these keys: `format` (always `"PraxeumBooks
 Pro deposit slip layout"`), `version` (`1`), `layout` (the setting's object:
 every figure written out, or only what differs from the defaults) and,
 optionally, `nudge_x_in` and `nudge_y_in` (left out, 0):
 
 ```json
 {
-  "format": "SlowBooks Pro deposit slip layout",
+  "format": "PraxeumBooks deposit slip layout",
   "version": 1,
   "layout": {"date": {"x": 1.25}, "office_copy": {"show": true, "y": 4}},
   "nudge_x_in": 0.05,

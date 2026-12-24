@@ -1,10 +1,10 @@
 """Round 15 on the holds from the paperwork (#1569), P14-1.
 
-A hold SlowBooks Pro placed whose own facts are all gone while another fact
+A hold PraxeumBooks placed whose own facts are all gone while another fact
 stands for the bill was written as a release and, in the same second, a new
 hold: the bill's Activity said its paperwork was on file though the bill
 was never payable. With the setting on the hold is now kept, in one row as
-SlowBooks Pro's, naming what is missing now. With the setting off nothing
+PraxeumBooks's, naming what is missing now. With the setting off nothing
 new holds a bill, so that hold is released as before; and a fact a person
 released does not keep it.
 
@@ -34,7 +34,7 @@ from tests.test_program_holds_r14 import (
 
 PAST = TODAY - timedelta(days=30)
 RELEASED = (
-    "Hold released by SlowBooks Pro: the paperwork it was placed for is on "
+    "Hold released by PraxeumBooks: the paperwork it was placed for is on "
     "file or no longer needed."
 )
 
@@ -44,7 +44,7 @@ def _held_for_w9(client, seed_accounts, name):
     v = _sub(client, name, w9=False)
     bill = _ok(_bill(client, seed_accounts, v["id"]))
     assert bill["on_hold"] is True and bill["hold_placed_by"] == "program"
-    assert bill["hold_reason"] == f"Placed by SlowBooks Pro: No W-9 on file for {name}."
+    assert bill["hold_reason"] == f"Placed by PraxeumBooks: No W-9 on file for {name}."
     return v, bill
 
 
@@ -77,7 +77,7 @@ def test_the_paper_arrives_as_another_goes_missing_in_one_save(
     )
     assert "W-9" not in got["hold_reason"]
     assert (
-        "Hold kept by SlowBooks Pro for what is still missing: Gate Glazing's "
+        "Hold kept by PraxeumBooks for what is still missing: Gate Glazing's "
         f"certificate of insurance expired on {PAST.isoformat()}." in events
     ), events
     # looked at again, nothing more is written
@@ -104,7 +104,7 @@ def test_a_fact_that_arose_while_held_keeps_the_hold_when_the_first_goes(
         client, db_session, bill, since, f"coi_expired:{PAST.isoformat()}"
     )
     assert got["hold_reason"] == (
-        "Placed by SlowBooks Pro: Tall Pine Electric's certificate of insurance "
+        "Placed by PraxeumBooks: Tall Pine Electric's certificate of insurance "
         f"expired on {PAST.isoformat()}."
     )
 
@@ -126,7 +126,7 @@ def test_a_voided_payment_with_the_certificate_expired_keeps_the_hold(
         client, db_session, second, since, f"coi_expired:{PAST.isoformat()}"
     )
     assert "waiver" not in got["hold_reason"]
-    assert [e for e in events if e.startswith("Hold kept by SlowBooks Pro")], events
+    assert [e for e in events if e.startswith("Hold kept by PraxeumBooks")], events
 
 
 def test_with_the_setting_off_the_hold_is_released_and_nothing_new_holds(
@@ -165,7 +165,7 @@ def test_a_fact_a_person_released_does_not_keep_the_hold(
     again = _ok(client.get(f"/api/bills/{bill['id']}"))
     assert again["on_hold"] is True
     assert again["hold_reason"] == (
-        "Placed by SlowBooks Pro: No W-9 on file for Far Field Fencing."
+        "Placed by PraxeumBooks: No W-9 on file for Far Field Fencing."
     )
     # and the W-9 back releases it: the certificate was a person's to waive
     _age(db_session)

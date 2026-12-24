@@ -456,7 +456,7 @@ def create_pay_run(data: PayRunCreate, request: Request, db: Session = Depends(g
             ),
         )
 
-    # every table is the pay date's year's (#818): a year SlowBooks Pro keeps
+    # every table is the pay date's year's (#818): a year PraxeumBooks keeps
     # no federal schedules for is refused before anything is written, and so
     # is a year after the newest a stub's work or withholding state has
     # tables for (#835) unless a person ticked to figure that state with its

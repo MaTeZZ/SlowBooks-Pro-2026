@@ -45,7 +45,7 @@ def mac_home(monkeypatch, tmp_path):
     yield home, data
     # Put the bits back or tmp_path cleanup cannot remove the tree.
     for p in (
-        home / "Documents" / "SlowBooks Pro" / "Reports",
+        home / "Documents" / "PraxeumBooks" / "Reports",
         home / "Documents",
         home / "Downloads",
     ):
@@ -61,7 +61,7 @@ def test_consent_granted_writes_to_documents(mac_home):
 
     assert note is None
     assert (
-        dest == home / "Documents" / "SlowBooks Pro" / "Reports" / "Balance Sheet.pdf"
+        dest == home / "Documents" / "PraxeumBooks" / "Reports" / "Balance Sheet.pdf"
     )
     assert dest.read_bytes() == b"%PDF-1.7"
 
@@ -72,7 +72,7 @@ def test_denied_on_first_save_falls_back_and_explains(mac_home):
 
     home, data = mac_home
     docs = home / "Documents"
-    refused = docs / "SlowBooks Pro" / "Reports"
+    refused = docs / "PraxeumBooks" / "Reports"
     docs.chmod(0o500)
 
     dest, note = desktop_launcher._save_report("Balance Sheet.pdf", b"%PDF-1.7")
@@ -87,7 +87,7 @@ def test_denied_on_first_save_falls_back_and_explains(mac_home):
     assert "Files and Folders" in note
     assert "Documents Folder" in note
     # Nothing was left behind in the refused tree.
-    assert not (docs / "SlowBooks Pro").exists()
+    assert not (docs / "PraxeumBooks").exists()
 
 
 def test_denied_after_folder_exists_falls_back(mac_home):
@@ -96,7 +96,7 @@ def test_denied_after_folder_exists_falls_back(mac_home):
     import desktop_launcher
 
     home, data = mac_home
-    reports = home / "Documents" / "SlowBooks Pro" / "Reports"
+    reports = home / "Documents" / "PraxeumBooks" / "Reports"
     reports.mkdir(parents=True)
     reports.chmod(0o500)
 

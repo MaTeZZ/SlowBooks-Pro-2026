@@ -219,5 +219,5 @@
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
     fit();
 
-    window.SlowbooksTopbar = { fit: fit, level: function () { return level; } };
+    window.PraxeumBooksTopbar = { fit: fit, level: function () { return level; } };
 }());

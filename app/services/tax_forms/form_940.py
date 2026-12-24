@@ -39,7 +39,7 @@ from app.services.pdf_service import _jinja_env, render_pdf
 # updated November 10, 2026, https://oui.doleta.gov/unemploy/docs/
 # final_credit_states_2026.xlsx (read 2026-11-15). Schedule A (Form 940)
 # for 2026 prints the same rates when the IRS posts it.
-# A year with no row has no credit-reduction states that SlowBooks knows of.
+# A year with no row has no credit-reduction states that PraxeumBooks knows of.
 FUTA_CREDIT_REDUCTION: dict[int, dict[str, Decimal]] = {
     2025: {"CA": Decimal("0.012"), "VI": Decimal("0.045")},
     2026: {"CA": Decimal("0.015")},
@@ -82,7 +82,7 @@ def compute_940(db, year: int, legacy: bool = False) -> dict:
     exempt payments, line 4) and the earnings FUTA does not apply to
     (#1690), never a 401(k).
 
-    `legacy` measures each stub's gross instead, as SlowBooks did before
+    `legacy` measures each stub's gross instead, as PraxeumBooks did before
     2.29.0: Form history's Check uses it (document_check).
     """
     stubs = _year_stubs(db, year)
@@ -158,7 +158,7 @@ def compute_940(db, year: int, legacy: bool = False) -> dict:
     # Line 11 — credit reduction (Schedule A), when the company's state is a
     # credit-reduction state for the return year. Every FUTA taxable wage is
     # taken as paid in the company's state (Schedule A wants the wages paid
-    # in THAT state; SlowBooks has one employer state per company). The
+    # in THAT state; PraxeumBooks has one employer state per company). The
     # lines are added only when a reduction applies, so a form for any other
     # employer keeps the figures — and the Form history hash — it had.
     from app.services.payroll_documents import employer_block

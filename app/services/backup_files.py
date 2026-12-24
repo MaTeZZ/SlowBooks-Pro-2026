@@ -45,11 +45,11 @@ BACKUP_FILE_MAX_BYTES = 1024 * 1024 * 1024
 _ENCRYPTED_MIN_BYTES = 4096
 _PAGE_MULTIPLE = 512
 
-# Tables every SlowBooks Pro company file has.
+# Tables every PraxeumBooks company file has.
 _COMPANY_TABLES = frozenset({"settings", "alembic_version", "accounts", "users"})
 
 NOT_A_BACKUP_MESSAGE = (
-    "This file is not a SlowBooks Pro company backup. Nothing was changed."
+    "This file is not a PraxeumBooks company backup. Nothing was changed."
 )
 NOT_A_FILE_MESSAGE = (
     "Choose the backup file itself, not a folder or a shortcut to it. "
@@ -61,16 +61,16 @@ TOO_LARGE_MESSAGE = (
 )
 UNREADABLE_MESSAGE = "This file could not be read. Nothing was changed."
 NEEDS_KEY_MESSAGE = (
-    "This file is encrypted, or it is not a SlowBooks Pro company backup. If "
+    "This file is encrypted, or it is not a PraxeumBooks company backup. If "
     "it is an encrypted backup, enter the recovery key it was made under to "
     "open it."
 )
 WRONG_KEY_MESSAGE = (
     "That recovery key does not open this file. If the key is right, the file "
-    "is not a SlowBooks Pro company backup. Nothing was changed."
+    "is not a PraxeumBooks company backup. Nothing was changed."
 )
 NOT_UPDATED_MESSAGE = (
-    "This backup could not be brought up to this version of SlowBooks Pro. "
+    "This backup could not be brought up to this version of PraxeumBooks. "
     "Nothing was changed."
 )
 
@@ -222,7 +222,7 @@ def inspect(
 ) -> dict:
     """What a staged copy says about itself: {"company_name", "revisions"}.
     Opened read-only and immutable with the schema untrusted; refused when it
-    is not a SlowBooks Pro company file. ``with_revision=False`` (a restore of
+    is not a PraxeumBooks company file. ``with_revision=False`` (a restore of
     a file in the backups folder, which a restore before #1312 took with no
     migration revision) lets alembic_version be missing or empty; every
     other check stays."""
@@ -237,7 +237,7 @@ def inspect(
                 pass  # an older SQLite: it has no such setting
             objects = conn.execute("SELECT type, name FROM sqlite_master").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            # SlowBooks Pro makes no triggers: a file with one is not its own
+            # PraxeumBooks makes no triggers: a file with one is not its own
             if any(kind == "trigger" for kind, _ in objects) or not (
                 required <= tables
             ):

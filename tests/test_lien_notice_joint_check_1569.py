@@ -4,7 +4,7 @@ A preliminary notice from a supplier or sub-subcontractor of one of the
 contractor's Subs names the Sub it stands behind and may ask to be paid by
 joint check. While the notice keeps that mark, an open bill of that Sub on
 that job gets the paperwork fact "a joint check with <party> was asked for
-on this job": a suggestion, or a hold SlowBooks Pro places when Hold bills
+on this job": a suggestion, or a hold PraxeumBooks places when Hold bills
 for missing paperwork is on, through the same facts, release and recheck as
 the other paperwork reasons. Never a new hard block, and no date is worked
 out from any law.
@@ -112,7 +112,7 @@ def test_on_the_program_holds_and_lifts_it_with_the_mark(
     held = _ok(client.get(f"/api/bills/{bill['id']}"))
     assert held["on_hold"] is True and held["hold_placed_by"] == "program"
     assert held["hold_reason"] == (
-        "Placed by SlowBooks Pro: A joint check with Valley Electric Supply was "
+        "Placed by PraxeumBooks: A joint check with Valley Electric Supply was "
         "asked for on this job."
     )
     from app.models.bills import Bill
@@ -120,7 +120,7 @@ def test_on_the_program_holds_and_lifts_it_with_the_mark(
     stored = db_session.get(Bill, bill["id"])
     db_session.refresh(stored)
     assert stored.hold_facts == f"joint_check:{n['id']}"
-    # the arrangement made: the mark cleared, SlowBooks Pro lifts its hold
+    # the arrangement made: the mark cleared, PraxeumBooks lifts its hold
     _ok(client.put(f"/api/lien-notices/{n['id']}", json={"joint_check": False}))
     lifted = _ok(client.get(f"/api/bills/{bill['id']}"))
     assert (lifted["on_hold"], lifted["hold_placed_by"]) == (False, None)

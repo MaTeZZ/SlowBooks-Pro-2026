@@ -1,4 +1,4 @@
-# SlowBooks Pro 2026
+# PraxeumBooks
 
 **A personal bookkeeping application raised from the ashes of QuickBooks 2003 Pro.**
 
@@ -10,13 +10,13 @@ Server Edition is built into the same signed installer — no Docker
 required** (Docker remains an optional path for Linux servers).
 
 **Get started:**
-[Windows installer](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-Setup-x64.exe) ·
-[macOS DMG](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-macos-arm64.dmg) ·
+[Windows installer](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-Setup-x64.exe) ·
+[macOS DMG](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-macos-arm64.dmg) ·
 [Docker / Linux](#quick-start) ·
 [slowbookspro.com](https://www.slowbookspro.com) ·
-[🐢 Support SlowBooks Pro](https://ko-fi.com/Y7G628VSJ3)
+[🐢 Support PraxeumBooks](https://ko-fi.com/Y7G628VSJ3)
 
-![SlowBooks Pro 2026 Edition and Server Edition](screenshots/hero-abouts.png)
+![PraxeumBooks Edition and Server Edition](screenshots/hero-abouts.png)
 
 *One free product, two shapes: your desktop — or the whole office from one PC.*
 
@@ -45,7 +45,7 @@ source code or binaries were available, decompiled, or used.
 
 ## Accessibility
 
-SlowBooks Pro strives to conform to WCAG 2.1 AA: every form field has a
+PraxeumBooks strives to conform to WCAG 2.1 AA: every form field has a
 name a screen reader can say, AA contrast in both themes on every page and
 dialog, real dialogs, announced notifications, and every generated PDF
 tagged (PDF/UA-1) so tax forms read to a screen reader.
@@ -78,13 +78,13 @@ selected from the keyboard (#1317); and every form's main button reads Save
 and what it saves, with Save & New on the forms entered in runs, Ctrl+Enter
 (⌘Return on a Mac) saving any form and plain Enter no longer saving a record
 (#1316). Settings → Company → Features turns off the areas a company does not
-use (#1320). The dashboard has a Weekly Revenue card, and SlowBooks Pro
+use (#1320). The dashboard has a Weekly Revenue card, and PraxeumBooks
 reached in a browser over HTTPS installs as an app. A job's Budget tab
 lists the cost codes the job uses, with Add a code (#1413). Federal
 withholding for 2027 pay dates follows Publication 15-T (2027), in the
 17 states that have their 2027 tables so far. A document line goes in above
 or below any line, with Alt+Enter and Alt+Shift+Enter (#1411); Pay Bills
-opens on a default pay-from account (#1423); an amount box shows SlowBooks
+opens on a default pay-from account (#1423); an amount box shows PraxeumBooks
 Pro's own sentence when a figure is refused (#1442); and renaming an account
 the app posts to on its own no longer splits it in two (#1432). The
 Financial Statements Pack takes an accountant's choices: the Statement of
@@ -127,7 +127,7 @@ self-documenting local REST API (1060 operations) — built for Claude
 Code and Grok first, and any agentic CLI works; the
 [AI setup guide](https://www.slowbookspro.com/ai/) has the paste-prompt.
 Settings → Connections → **Connect to AI assistant** connects Claude or
-Grok to the books through the free SlowBooks relay with one button: no
+Grok to the books through the free PraxeumBooks relay with one button: no
 second program, no account, email or password, and a one-time sign-in code
 so only someone at the books can approve it; one connection reaches every
 company you add to it, and what the assistant reads passes through the
@@ -195,7 +195,7 @@ Full catalog in **[docs/features.md](docs/features.md)**. Highlights:
   receipts, and QuickBooks Online from its own Export data zip with no
   Intuit developer app ([docs/migrate-from-quickbooks.md](docs/migrate-from-quickbooks.md)),
   Migrate Data for Xero / MYOB / Sage 50 / Wave / Zoho Books / GnuCash,
-  invoices from a CSV in SlowBooks' own template, Opening Balances wizard
+  invoices from a CSV in PraxeumBooks' own template, Opening Balances wizard
 - **Fixed assets** — register, depreciation runs, disposal with
   gain/loss, reconciliation report
 - **Nonprofit mode** — your own words on every screen and document; funds
@@ -226,7 +226,7 @@ Full catalog in **[docs/features.md](docs/features.md)**. Highlights:
 
 ### Windows — signed installer
 
-Download **[SlowBooksPro-Setup-x64.exe](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-Setup-x64.exe)**
+Download **[PraxeumBooks-Setup-x64.exe](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-Setup-x64.exe)**
 and double-click. Fully self-contained (64-bit Windows 10/11); a portable
 .zip is on the [releases page](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest)
 — it needs the Microsoft Edge WebView2 runtime, 101 or later, which Windows 11
@@ -234,7 +234,7 @@ has and the installer sets up or updates; without it, or with an older one,
 the app says so and offers to open in your browser instead.
 Unblock the .zip before extracting it (right-click → Properties → tick
 **Unblock** → OK), and extract each version into its own folder.
-Each company is one SQLite file under `%LOCALAPPDATA%\SlowBooksPro` —
+Each company is one SQLite file under `%LOCALAPPDATA%\PraxeumBooks` —
 upgrades and even uninstalls never touch your books.
 
 **Serve the office (Server Edition):** on the host PC, run the bundled
@@ -244,8 +244,8 @@ startup task, and machine-wide data location handled. Details in
 
 ### macOS — signed Apple Silicon app
 
-Download **[SlowBooksPro-macos-arm64.dmg](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/SlowBooksPro-macos-arm64.dmg)**,
-drag **SlowBooks Pro** to Applications, launch. Signed and notarized with
+Download **[PraxeumBooks-macos-arm64.dmg](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/releases/latest/download/PraxeumBooks-macos-arm64.dmg)**,
+drag **PraxeumBooks** to Applications, launch. Signed and notarized with
 the project's Apple Developer ID on every release; macOS 15+, Apple
 Silicon. Intel Macs: Docker.
 
@@ -287,7 +287,7 @@ Production checklist: **[docs/release-checklist.md](docs/release-checklist.md)**
 | [docs/local-templates.md](docs/local-templates.md) | Your own invoice, statement and other printed layouts: the local templates folder and what each template receives |
 | [docs/payroll-hr-module.md](docs/payroll-hr-module.md) | Payroll / HR module reference |
 | [docs/release-checklist.md](docs/release-checklist.md) | Production deployment checklist |
-| [docs/tls-proxy-setup.md](docs/tls-proxy-setup.md) | Real certs in front of SlowBooks (Caddy, nginx, Traefik) |
+| [docs/tls-proxy-setup.md](docs/tls-proxy-setup.md) | Real certs in front of PraxeumBooks (Caddy, nginx, Traefik) |
 | [docs/cloud-hosting.md](docs/cloud-hosting.md) | Your own books on a cloud server: VPS, Docker, Caddy, backups off the box, what it does and does not give you |
 | [docs/working-with-your-accountant.md](docs/working-with-your-accountant.md) | The Accountant role, adjusting entries, the package, the IIF round trip and the Accountant's Copy |
 | [docs/security-hardening.md](docs/security-hardening.md) | Security pass — what changed, why, how it's tested |
@@ -304,7 +304,7 @@ Production checklist: **[docs/release-checklist.md](docs/release-checklist.md)**
 | [docs/setup-mercury.md](docs/setup-mercury.md) | Mercury read-only bank feed and signed balance webhooks |
 | [Stripe](docs/setup-stripe.md) · [PayPal](docs/setup-paypal.md) · [Square](docs/setup-square.md) | Payment integrations |
 | [docs/migrate-from-myob.md](docs/migrate-from-myob.md) | MYOB migration walkthrough |
-| [docs/community-tools.md](docs/community-tools.md) | Tools written and published by people who use SlowBooks Pro: the list, and how to get one listed |
+| [docs/community-tools.md](docs/community-tools.md) | Tools written and published by people who use PraxeumBooks: the list, and how to get one listed |
 | [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) | Policy, contributing, history |
 
 ---

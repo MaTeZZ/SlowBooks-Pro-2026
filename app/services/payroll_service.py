@@ -350,11 +350,11 @@ TABLES_YEAR = 2026
 
 
 class PayrollYearError(ValueError):
-    """A pay date in a year SlowBooks keeps no payroll tables for."""
+    """A pay date in a year PraxeumBooks keeps no payroll tables for."""
 
 
 def has_tables(year: int | None) -> bool:
-    """Whether SlowBooks keeps the federal schedules for `year`."""
+    """Whether PraxeumBooks keeps the federal schedules for `year`."""
     return year in FEDERAL_TABLES
 
 
@@ -362,7 +362,7 @@ def tables_year_refusal(year: int) -> str:
     """The sentence a pay run dated in a year with no tables is refused with."""
     years = [str(y) for y in TABLE_YEARS]
     return (
-        f"SlowBooks Pro keeps payroll tables for {_and(years)}, not for {year}, "
+        f"PraxeumBooks keeps payroll tables for {_and(years)}, not for {year}, "
         f"so a pay run dated {year} cannot be figured. Date the run in "
         f"{_and(years, 'or')}."
     )
@@ -375,7 +375,7 @@ def tables_refusal(
     by_person: bool = True,
 ) -> str | None:
     """The sentence a run dated in `year` is refused with: the federal one
-    when SlowBooks Pro keeps no federal schedules for the year (never
+    when PraxeumBooks keeps no federal schedules for the year (never
     overridden), else the one naming each of `states` (work and withholding
     states) with no tables of the year (#835); None when the run can be
     figured. `prior_state_tables` is a person's choice to figure those
@@ -456,7 +456,7 @@ def federal_income_tax(
 
     `taxable_wages` is gross for the period already net of any pre-tax
     deductions that reduce federal taxable wages. `year` is the pay date's:
-    the schedules are that year's (the newest SlowBooks keeps when None).
+    the schedules are that year's (the newest PraxeumBooks keeps when None).
     """
     tables = _federal_tables(year)
     taxable_wages = Decimal(str(taxable_wages))
@@ -552,12 +552,12 @@ def supplemental_aggregate_tax(
 
 
 def has_wage_base_table(year: int | None) -> bool:
-    """Whether SlowBooks has the year's Social Security wage base."""
+    """Whether PraxeumBooks has the year's Social Security wage base."""
     return year in SS_WAGE_BASES
 
 
 def ss_wage_base(year: int | None = None) -> Decimal:
-    """The Social Security wage base for `year`. A year SlowBooks has no
+    """The Social Security wage base for `year`. A year PraxeumBooks has no
     base for uses the nearest one it has (a pay run in January, before the
     release with the new year's base, still runs); wage_base_note says so."""
     if year is None or year in SS_WAGE_BASES:
@@ -603,7 +603,7 @@ def tables_year_note(year: int | None, states=(), chosen=()) -> str | None:
         f"{got}'s tables for {_and(names)}" for got, names in sorted(used.items())
     )
     return (
-        f"This run is dated {year}. SlowBooks Pro keeps {year}'s federal "
+        f"This run is dated {year}. PraxeumBooks keeps {year}'s federal "
         f"schedules but not every state's {year} tables: this run used "
         f"{parts}. Check those figures against the state's {year} "
         f"publications before relying on them."
@@ -618,7 +618,7 @@ def legacy_tables_note(year: int | None) -> str | None:
         return None
     return (
         f"This run is dated {year} and was figured by an earlier version of "
-        f"SlowBooks Pro, which kept one year's federal schedules, state tables "
+        f"PraxeumBooks, which kept one year's federal schedules, state tables "
         f"and leave rates ({LEGACY_TABLES_YEAR}'s) and used them whatever "
         f"the pay date; only the Social Security wage base is {year}'s own. "
         f"Check the figures against {year}'s publications before relying on "
@@ -639,9 +639,9 @@ def wage_base_note(year: int | None) -> str | None:
         return None
     nearest = max(SS_WAGE_BASES) if year > max(SS_WAGE_BASES) else min(SS_WAGE_BASES)
     return (
-        f"SlowBooks Pro has the Social Security wage base for {min(SS_WAGE_BASES)} "
+        f"PraxeumBooks has the Social Security wage base for {min(SS_WAGE_BASES)} "
         f"through {max(SS_WAGE_BASES)}, not for {year}: {year} was measured "
-        f"against {nearest}'s (${SS_WAGE_BASES[nearest]:,}). Update SlowBooks Pro "
+        f"against {nearest}'s (${SS_WAGE_BASES[nearest]:,}). Update PraxeumBooks "
         f"before filing {year}'s forms."
     )
 
@@ -720,7 +720,7 @@ def social_security(
     gross: Decimal, ytd_gross: Decimal = Decimal("0"), year: int | None = None
 ) -> tuple:
     """Return (employee_ss, employer_ss) honouring the annual wage-base cap
-    for `year` (the newest SlowBooks has when None)."""
+    for `year` (the newest PraxeumBooks has when None)."""
     taxable = _capped_wages(
         Decimal(str(gross)), Decimal(str(ytd_gross)), ss_wage_base(year)
     )
@@ -812,7 +812,7 @@ def calculate_withholdings(
     (the work state's capped taxes). Any key left out is measured by
     ``ytd_gross``, as before. ``year`` is the pay date's: the Social
     Security wage base is that year's (ss_wage_base), and so are the
-    federal schedules and the state tables (#818); a year SlowBooks keeps
+    federal schedules and the state tables (#818); a year PraxeumBooks keeps
     no federal schedules for, or a year after the newest it keeps for the
     work or withholding state (#835), raises PayrollYearError with the
     sentence. ``prior_state_tables`` is a person's choice to go on in such

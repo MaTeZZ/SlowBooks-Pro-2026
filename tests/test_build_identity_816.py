@@ -240,10 +240,10 @@ def test_the_written_file_is_what_the_app_reads(tmp_path, monkeypatch):
 
 
 def test_both_specs_bundle_the_build_file_as_app_build_sha():
-    win = (ROOT / "packaging" / "windows" / "SlowBooksPro.spec").read_text("utf-8")
+    win = (ROOT / "packaging" / "windows" / "PraxeumBooks.spec").read_text("utf-8")
     assert "_version_info.build_sha(" in win
     assert 'datas += [(str(BUILD_SHA_FILE), "app")]' in win
-    mac = (ROOT / "packaging" / "macos" / "SlowBooksPro-mac.spec").read_text("utf-8")
+    mac = (ROOT / "packaging" / "macos" / "PraxeumBooks-mac.spec").read_text("utf-8")
     assert 'datas += [(_BUILD_SHA_FILE, "app")]' in mac
     # the file is written before Analysis collects the datas
     assert mac.index("_BUILD_SHA_FILE =") < mac.index("Analysis(")

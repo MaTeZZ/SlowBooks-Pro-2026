@@ -1,7 +1,7 @@
-# Vendored from SlowBooks Switchboard: sbplive/store.py
+# Vendored from PraxeumBooks Switchboard: sbplive/store.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
-# Where SlowBooks Switchboard keeps its own things, for this user only: the
+# Where PraxeumBooks Switchboard keeps its own things, for this user only: the
 # API token, the app's address, the remote door's connector secret and its
 # OAuth records, and the log. One folder in the user's own configuration
 # directory:
@@ -54,7 +54,7 @@ def _home() -> Path:
 
 
 def config_dir() -> Path:
-    """This user's configuration directory for SlowBooks Switchboard."""
+    """This user's configuration directory for PraxeumBooks Switchboard."""
     if platform() == "win32":
         base = os.environ.get("APPDATA")
         root = Path(base) if base else _home() / "AppData" / "Roaming"

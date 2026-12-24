@@ -360,7 +360,7 @@ def _email_reminders_refusal(db: Session, settings: dict) -> Optional[str]:
     if not rules:
         return None
     return (
-        "Email Reminders stays on while SlowBooks Pro sends reminders itself "
+        "Email Reminders stays on while PraxeumBooks sends reminders itself "
         f"({_n(rules, 'rule is', 'rules are')} on): hidden, they would go on "
         "emailing customers with nothing in the window to say so. Set Send "
         "reminders automatically to Off under Settings → Collections first."

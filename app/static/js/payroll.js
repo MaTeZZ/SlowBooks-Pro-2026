@@ -93,8 +93,8 @@ const PayrollPage = {
     showOpeningImport() {
         openModal('Import opening balances', `
             <form onsubmit="PayrollPage.previewOpeningImport(event)">
-                <div class="form-group"><label>File ${hint(`What each employee was paid this year before the first SlowBooks Pro pay run: the
-                    <a href="/api/payroll/opening-ytd/template" download>SlowBooks Pro template</a>
+                <div class="form-group"><label>File ${hint(`What each employee was paid this year before the first PraxeumBooks pay run: the
+                    <a href="/api/payroll/opening-ytd/template" download>PraxeumBooks template</a>
                     (one row per employee; a second state on a row with only the state columns).
                     A row with an Employee number is matched by that number; one without, by the name.
                     No journal entry is made.`, 'File')}</label>
@@ -117,7 +117,7 @@ const PayrollPage = {
         const q = new URLSearchParams({ dry_run: dryRun ? '1' : '0' });
         if (form.reason.value.trim()) q.append('reason', form.reason.value.trim());
         const resp = await fetch(`/api/payroll/opening-ytd/import?${q.toString()}`,
-            { method: 'POST', body: fd, headers: { 'X-Slowbooks-Desktop': '1' } });
+            { method: 'POST', body: fd, headers: { 'X-PraxeumBooks-Desktop': '1' } });
         if (!resp.ok) throw new Error(await API.responseError(resp, 'Import failed'));
         return resp.json();
     },
@@ -254,7 +254,7 @@ const PayrollPage = {
 
     // A state with no tables of the pay date's year (#1590): the run is
     // refused until a person ticks to figure it with the newest tables
-    // SlowBooks Pro keeps for it. The tick is shown only after the refusal,
+    // PraxeumBooks keeps for it. The tick is shown only after the refusal,
     // names each state and year, and starts unticked; changing the pay date
     // or who is paid takes it away again, so it always names the run saved.
     _listed(names) {
@@ -291,7 +291,7 @@ const PayrollPage = {
         box.setAttribute('role', 'note');
         box.style.cssText = 'padding:10px 12px;margin:8px 0;font-size:12px;';
         box.innerHTML = `
-            <p style="margin:0 0 6px">SlowBooks Pro does not yet have ${escapeHtml(String(year))} payroll tables for ${escapeHtml(names)}.
+            <p style="margin:0 0 6px">PraxeumBooks does not yet have ${escapeHtml(String(year))} payroll tables for ${escapeHtml(names)}.
             To run payroll now, figure ${escapeHtml(words)}; federal taxes stay ${escapeHtml(String(year))}'s. The choice is recorded on the run and in the audit log.</p>
             ${leftOut}
             <label style="display:flex;align-items:center;gap:8px;">
@@ -474,13 +474,13 @@ const PayrollPage = {
     // fetches rather than opening the address in a window.
     async downloadDirectDeposit(id) {
         try {
-            const res = await fetch(`/api/payroll/${id}/nacha`, { headers: { 'X-Slowbooks-Desktop': '1' } });
+            const res = await fetch(`/api/payroll/${id}/nacha`, { headers: { 'X-PraxeumBooks-Desktop': '1' } });
             if (!res.ok) throw new Error(await API.responseError(res, 'Direct deposit file failed'));
             const disposition = res.headers.get('Content-Disposition') || '';
             const match = disposition.match(/filename="?([^";]+)"?/);
             const filename = match ? match[1] : `Direct-Deposit_${id}.ach`;
             const blob = await res.blob();
-            const desktop = window.SlowbooksDesktop;
+            const desktop = window.PraxeumBooksDesktop;
             if (!(desktop && await desktop.saveFile(blob, filename))) {
                 const a = document.createElement('a');
                 a.href = URL.createObjectURL(blob);

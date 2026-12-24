@@ -1,7 +1,7 @@
 """A change an employee makes in the self-service portal names the employee
 in the audit log, not "system".
 
-The portal has no SlowBooks Pro sign-in, so its writes fell through to the
+The portal has no PraxeumBooks sign-in, so its writes fell through to the
 audit hook's machine principal. The actor now comes from the employee the
 portal session resolved to, in a form no staff username can take (staff
 usernames are lowercase letters, digits, dots, dashes and underscores), and

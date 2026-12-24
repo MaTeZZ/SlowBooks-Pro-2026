@@ -303,7 +303,7 @@ const App = {
     // The desktop window (desktop_shim.js), where Ctrl+F (⌘F) opens Find
     // on this screen (find.js); in a browser it stays the browser's find
     // in page (#695).
-    inDesktopShell() { return !!(window.SlowbooksDesktop && window.SlowbooksDesktop.inShell && window.SlowbooksDesktop.inShell()); },
+    inDesktopShell() { return !!(window.PraxeumBooksDesktop && window.PraxeumBooksDesktop.inShell && window.PraxeumBooksDesktop.inShell()); },
     // The search box names its keys to a screen reader: Ctrl+K (⌘K) and /.
     // Ctrl+F (⌘F) was one in the desktop window until the window had a
     // find bar of its own; the bar's box names it now.
@@ -1764,7 +1764,7 @@ const App = {
                         ${inactive
                             ? `<button class="btn btn-sm btn-secondary" data-write onclick="App.setAccountActive(${a.id}, true)">Reactivate</button>`
                             : `<button class="btn btn-sm btn-secondary" data-write onclick="App.setAccountActive(${a.id}, false)">Deactivate</button>`}
-                        ${rowAction('Delete', `App.deleteAccount(${a.id})`, { attrs: 'data-destructive data-write', off: a.is_control ? 'SlowBooks Pro finds this account by its number, so it cannot be deleted' : '' })}
+                        ${rowAction('Delete', `App.deleteAccount(${a.id})`, { attrs: 'data-destructive data-write', off: a.is_control ? 'PraxeumBooks finds this account by its number, so it cannot be deleted' : '' })}
                     </td>
                 </tr>`;
             }
@@ -2077,7 +2077,7 @@ const App = {
         fd.append('file', form.file.files[0]);
         const replace = form.replace.checked ? 1 : 0;
         const resp = await fetch(`/api/csv/import/accounts?dry_run=${dryRun ? 1 : 0}&replace=${replace}`,
-            { method: 'POST', body: fd, headers: { 'X-Slowbooks-Desktop': '1' } });
+            { method: 'POST', body: fd, headers: { 'X-PraxeumBooks-Desktop': '1' } });
         if (!resp.ok) throw new Error(await API.responseError(resp, 'Import failed'));
         return resp.json();
     },
@@ -2405,7 +2405,7 @@ const App = {
             // a Name written Parent:Child with Parent blank is a sub-account (W-119)
             columns: 'Number, Name (a sub-account may be written Parent:Child, its type left blank to take the parent\'s), Type, Parent, Description, Active',
         },
-        // SlowBooks' own invoice layout (#882; app/services/csv_invoice_import.py):
+        // PraxeumBooks' own invoice layout (#882; app/services/csv_invoice_import.py):
         // the headings exactly, one row per line, a note per column.
         invoices: {
             templateUrl: '/api/csv/import/invoices/template',
@@ -3175,8 +3175,8 @@ const App = {
     async switchServedCompany(file) {
         try {
             const r = await API.post('/auth/company', { file });
-            if (!r.authenticated && window.SlowbooksAuth) {
-                window.SlowbooksAuth.rememberUsername(r.username || App.username || '');
+            if (!r.authenticated && window.PraxeumBooksAuth) {
+                window.PraxeumBooksAuth.rememberUsername(r.username || App.username || '');
             }
         } catch (err) {
             toast(err.message, 'error');
@@ -3189,7 +3189,7 @@ const App = {
 
     // The desktop window's own title bar (W-206): WebView2 and macOS's
     // WebKit never take document.title, so the launcher is handed the
-    // company's name (it builds "<company> — SlowBooks Pro 2026" the same
+    // company's name (it builds "<company> — PraxeumBooks" the same
     // way). In a browser there is no bridge, and the tab shows
     // document.title already.
     setWindowTitle(name) {
@@ -3218,7 +3218,7 @@ const App = {
         const companyEl = $('#status-company');
         if (companyEl) companyEl.textContent = `Company: ${name}`;
         // the window / tab title and the topbar brand say whose books these are
-        document.title = `${name} — SlowBooks Pro 2026`;
+        document.title = `${name} — PraxeumBooks`;
         App.setWindowTitle(name);
         const brand = $('#topbar-company');
         if (brand) brand.textContent = name;
@@ -3226,7 +3226,7 @@ const App = {
 
     // The company's own logo in the top bar (2.32.0), where the product's
     // mark sat before #978 moved it to the sidebar: only when the company
-    // turned "Show the company logo in SlowBooks Pro" on and has a logo.
+    // turned "Show the company logo in PraxeumBooks" on and has a logo.
     // An <img> of the logo's own address (an SVG shown this way runs
     // nothing), never its markup; named by the company; put away if it
     // fails to load. Off, the bar is exactly as index.html draws it: the
@@ -3683,7 +3683,7 @@ const App = {
             // The first page has started (its status bar says Loading):
             // boot_check.js stops waiting for a first screen. Its data can
             // take a while on a big company, and that is not a failed start.
-            if (window.SlowBooksBoot) window.SlowBooksBoot.drawn();
+            if (window.PraxeumBooksBoot) window.PraxeumBooksBoot.drawn();
             App.checkReminders();
         });
     },
@@ -3764,7 +3764,7 @@ const App = {
                 const a = await auth.json();
                 if (a.user) App.setRole(a.user.role, a.user.username);
                 // the installed app's icon: the company logo's, or the turtle's (pwa.js)
-                if (window.SlowBooksAppIcon) window.SlowBooksAppIcon(a.app_manifest_url, a.app_touch_icon_url);
+                if (window.PraxeumBooksAppIcon) window.PraxeumBooksAppIcon(a.app_manifest_url, a.app_touch_icon_url);
                 if (a.user && a.user.must_change_password) {
                     // the first page (init awaits this) draws the form
                     App.mustChangePassword = true;

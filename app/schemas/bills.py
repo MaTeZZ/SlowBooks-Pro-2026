@@ -132,7 +132,7 @@ class HoldSuggestion(BaseModel):
     """A fact in the books that says a Sub's bill should wait (#1569): an
     expired certificate of insurance, no W-9, or an earlier paid bill with
     no unconditional lien waiver on file. Shown while the bill is not on
-    hold; with Settings -> program_payment_holds on, SlowBooks Pro places
+    hold; with Settings -> program_payment_holds on, PraxeumBooks places
     the hold itself."""
 
     kind: str
@@ -285,7 +285,7 @@ class BillResponse(BaseModel):
     notes: Optional[str] = None
     on_hold: bool = False
     hold_reason: Optional[str] = None
-    # "program" when SlowBooks Pro placed the hold from the paperwork
+    # "program" when PraxeumBooks placed the hold from the paperwork
     # (#1569); null for a person's hold or no hold.
     hold_placed_by: Optional[str] = None
     # The paperwork facts that stand for an open Sub's bill not on hold

@@ -8,7 +8,7 @@
  * showing the waivers that are theirs.
  *
  * A lien notice received on a job keeps the dates typed from the paper.
- * SlowBooks Pro works out no deadline from them: lien periods are each
+ * PraxeumBooks works out no deadline from them: lien periods are each
  * state's law. A notice from a second-tier party names the Sub it stands
  * behind and may ask for a joint check, which joins the paperwork facts
  * Pay Bills suggests a hold for.
@@ -147,7 +147,7 @@ const LienPapers = {
             <div class="settings-h-row"><h3 style="margin:0;font-size:14px;">Lien waivers received</h3>${hint('The waivers subs and suppliers on this job gave you, with the signed paper attached. An unconditional one for a paid bill is what Pay Bills looks for before it suggests holding the Sub\'s next bill on the job.', 'Lien waivers received')}</div>
             ${LienPapers.waiversTableHtml(waivers, { job: true })}
             <div style="margin:8px 0 18px;"><button class="btn btn-sm btn-primary" data-write onclick="LienPapers.waiverForm(null, { job_id: ${Number(job.id)} })">+ Record waiver</button></div>
-            <div class="settings-h-row"><h3 style="margin:0;font-size:14px;">Lien notices received</h3>${hint('Preliminary notices, notices of intent to lien and lien claims you received on this job, with the dates on the paper as you type them. SlowBooks Pro works out no deadline from them: lien periods are set by each state\'s law and change, so check them with your attorney.', 'Lien notices received')}</div>
+            <div class="settings-h-row"><h3 style="margin:0;font-size:14px;">Lien notices received</h3>${hint('Preliminary notices, notices of intent to lien and lien claims you received on this job, with the dates on the paper as you type them. PraxeumBooks works out no deadline from them: lien periods are set by each state\'s law and change, so check them with your attorney.', 'Lien notices received')}</div>
             ${LienPapers.noticesTableHtml(notices)}
             <div style="margin-top:8px;"><button class="btn btn-sm btn-primary" data-write onclick="LienPapers.noticeForm(null, ${Number(job.id)})">+ Record notice</button></div>`;
     },
@@ -357,7 +357,7 @@ const LienPapers = {
             </div>`).join('');
         openModal(id ? 'Lien notice received' : 'Record a lien notice received', `
             <form id="lien-notice-form" onsubmit="LienPapers.saveNotice(event, ${id ? Number(id) : 'null'}, ${Number(job)})" data-amount-form>
-                <p style="color:var(--text-muted);margin-top:0; font-size:12px;">Type the dates as the notice shows them. SlowBooks Pro works out no deadline from them.</p>
+                <p style="color:var(--text-muted);margin-top:0; font-size:12px;">Type the dates as the notice shows them. PraxeumBooks works out no deadline from them.</p>
                 <div class="form-grid">
                     <div class="form-group"><label for="ln-vendor">From vendor</label>
                         <select id="ln-vendor" name="vendor_id"><option value="">Not a vendor (type the name)</option>${vendorOpts}</select></div>

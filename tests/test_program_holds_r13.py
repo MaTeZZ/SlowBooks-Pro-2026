@@ -1,6 +1,6 @@
 """Round 13 on the holds from the paperwork (#1569).
 
-NEW-307: a hold SlowBooks Pro placed is stored with "Placed by SlowBooks
+NEW-307: a hold PraxeumBooks placed is stored with "Placed by PraxeumBooks
 Pro:" in front of its reason. No sentence a person reads shows that lead:
 the refusal to pay the bill, the bill's Activity, Pay Bills. None ends with
 two full stops, whatever the stored reason ends with. The stored value is
@@ -32,10 +32,10 @@ def _b(reason, placed_by=None, number="H-1"):
 
 
 def test_a_program_holds_reason_is_shown_without_its_stored_lead():
-    stored = "Placed by SlowBooks Pro: No W-9 on file for Lakeview Masonry."
+    stored = "Placed by PraxeumBooks: No W-9 on file for Lakeview Masonry."
     assert shown_reason(stored, "program") == "No W-9 on file for Lakeview Masonry."
     assert hold_sentence(_b(stored, "program")) == (
-        "SlowBooks Pro put bill H-1 on payment hold: No W-9 on file for "
+        "PraxeumBooks put bill H-1 on payment hold: No W-9 on file for "
         "Lakeview Masonry."
     )
     # a person's own words are theirs, even the same ones
@@ -50,7 +50,7 @@ def test_the_refusal_ends_each_sentence_once_whatever_the_reason_ends_with():
             "Release the hold on the bill before paying it."
         ), msg
     # a reason cut at the column's length ends with its ellipsis alone
-    cut = held_message(_b("Placed by SlowBooks Pro: No W-9 on file for La…", "program"))
+    cut = held_message(_b("Placed by PraxeumBooks: No W-9 on file for La…", "program"))
     assert "La… Release" in cut and ".." not in cut
     assert held_message(_b(None)) == (
         "Bill H-1 is on payment hold. Release the hold on the bill before paying it."
@@ -63,11 +63,11 @@ def test_paying_a_program_held_bill_is_refused_in_the_phrased_sentence(
     _holds_on(client)
     v, job, first, second = _paid_draw(client, seed_accounts, seed_customer.id)
     # the stored reason is as it was
-    assert second["hold_reason"].startswith("Placed by SlowBooks Pro: ")
+    assert second["hold_reason"].startswith("Placed by PraxeumBooks: ")
     r = _pay(client, seed_accounts, v["id"], second["id"])
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
-    assert detail.startswith("SlowBooks Pro put bill D-2 on payment hold: Bill D-1 ")
+    assert detail.startswith("PraxeumBooks put bill D-2 on payment hold: Bill D-1 ")
     assert "Placed by" not in detail and ".." not in detail
     assert detail.endswith(
         "is on file. Release the hold on the bill before paying it."
@@ -83,10 +83,10 @@ def test_the_bills_activity_tells_the_program_hold_without_the_lead(
         "events"
     ]
     texts = [str(e.get("text") or e.get("sentence") or e) for e in events]
-    held = [t for t in texts if "Put on hold by SlowBooks Pro" in t]
+    held = [t for t in texts if "Put on hold by PraxeumBooks" in t]
     assert held, texts
-    # round 14: the hold is SlowBooks Pro's own row, and names no person
-    assert held[0].startswith("Put on hold by SlowBooks Pro: Bill D-1 ")
+    # round 14: the hold is PraxeumBooks's own row, and names no person
+    assert held[0].startswith("Put on hold by PraxeumBooks: Bill D-1 ")
     assert "after a change by" not in held[0]
     assert ": Bill D-1 was paid on" in held[0]
     assert "Placed by" not in held[0] and ".." not in held[0]
@@ -105,7 +105,7 @@ def test_turning_it_on_says_how_many_bills_were_held_and_their_total(
     assert r["program_holds_placed"] == 2
     assert r["program_holds_total"] == "1250.50"
     assert r["program_holds_note"] == (
-        "SlowBooks Pro put 2 open bills on payment hold ($1,250.50) for missing "
+        "PraxeumBooks put 2 open bills on payment hold ($1,250.50) for missing "
         "paperwork. To pay one, open the bill and choose Release hold."
     )
     for b in (second, third):

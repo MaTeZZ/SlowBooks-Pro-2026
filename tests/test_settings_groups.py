@@ -63,7 +63,7 @@ EXPECTED = {
         "settings-h-bill-payments",
         "settings-h-online-payments",
         "settings-h-ai-insights",
-        "settings-h-claude-agents",  # SlowBooks Switchboard (#829)
+        "settings-h-claude-agents",  # PraxeumBooks Switchboard (#829)
         "settings-h-receipt-scanning",
         # bank feed setup, moved here from Banking (#1322)
         "settings-h-bank-feeds",

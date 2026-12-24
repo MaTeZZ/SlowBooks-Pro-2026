@@ -2,14 +2,14 @@
 
 Year-to-date payroll was summed from processed stubs only, and payroll
 history does not come across from QuickBooks, so a company that switched to
-SlowBooks mid-year had no way to say what was already paid: every W-2, 941
+PraxeumBooks mid-year had no way to say what was already paid: every W-2, 941
 and wage-base cutoff (Social Security, FUTA, SUTA) was wrong for the rest of
 the year.
 
 Four tables:
 
 - payroll_opening_balances: one row per employee per year, dated the day
-  before the first SlowBooks pay run (as_of).
+  before the first PraxeumBooks pay run (as_of).
 - payroll_opening_quarters: the old system's federal figures per calendar
   quarter (gross, withholding, Social Security / Medicare / FUTA wages and
   tax both sides, deductions, garnishments, net), the way QuickBooks takes

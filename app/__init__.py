@@ -7,7 +7,7 @@ __version__ = "2.33.4"
 # its title, the company picker, the sign-in pages, the pay page and the
 # portal, the launcher's dialogs, the exe's properties, the Windows
 # installer and the license all say this.
-PRODUCT_NAME = "SlowBooks Pro 2026"
+PRODUCT_NAME = "PraxeumBooks"
 
 # The edition year, set at a release and never read from the clock: a copy
 # installed years ago still says which edition it is. It goes beside the
@@ -16,4 +16,4 @@ PRODUCT_NAME = "SlowBooks Pro 2026"
 # it are static files that carry both as text; tests/test_edition_year.py
 # keeps each of them equal to these.
 EDITION_YEAR = "2027"
-EDITION_NAME = f"SlowBooks Pro {EDITION_YEAR}"
+EDITION_NAME = f"PraxeumBooks {EDITION_YEAR}"

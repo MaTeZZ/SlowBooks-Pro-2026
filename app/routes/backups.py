@@ -54,7 +54,7 @@ class AtCloseUpdate(StrictModel):
 
 
 def _signed_in_admin(request: Request) -> bool:
-    """An administrator signed in to SlowBooks Pro: never an API token, the
+    """An administrator signed in to PraxeumBooks: never an API token, the
     AI assistant's included, whatever it was allowed (the setting is not
     one of the things a token's "Can make backups" reaches)."""
     from app.routes._roles import is_admin
@@ -68,7 +68,7 @@ def _require_signed_in_admin(request: Request) -> None:
     if not _signed_in_admin(request):
         raise HTTPException(
             status_code=403,
-            detail="Only an administrator signed in to SlowBooks Pro can change this.",
+            detail="Only an administrator signed in to PraxeumBooks can change this.",
         )
 
 
@@ -371,7 +371,7 @@ async def upload_for_restore(request: Request, filename: str = ""):
 
     An administrator's, never an API token's: the middleware refuses every
     token under /api/backups/restore. Refused, with nothing kept: a body
-    over the size cap (413), a file that is not a SlowBooks Pro company
+    over the size cap (413), a file that is not a PraxeumBooks company
     backup (400), a backup from a newer version or from before the oldest
     this version migrates (409). A file that could be a backup encrypted
     under another key cannot be read without its recovery key: it is kept
@@ -389,7 +389,7 @@ async def upload_for_restore(request: Request, filename: str = ""):
         raise HTTPException(
             status_code=400,
             detail=(
-                "Restore from a file takes a SlowBooks Pro company file. This "
+                "Restore from a file takes a PraxeumBooks company file. This "
                 "company runs on PostgreSQL: restore it with the database's "
                 "own tools."
             ),

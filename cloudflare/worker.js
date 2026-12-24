@@ -1,8 +1,8 @@
 // ============================================================================
-// SlowBooks Pro 2026 — Cloudflare Worker AI Gateway (Hardened)
+// PraxeumBooks — Cloudflare Worker AI Gateway (Hardened)
 // ============================================================================
 //
-// Runs inside each LAN owner's own Cloudflare account. SlowBooks points at
+// Runs inside each LAN owner's own Cloudflare account. PraxeumBooks points at
 // this Worker instead of talking to an AI provider directly, so the real
 // credentials never leave Cloudflare. Every installation gets its own
 // Worker, its own shared secret, and its own usage quota.
@@ -22,7 +22,7 @@
 //   - Correct usage tracking
 //
 // Architecture:
-//   SlowBooks (your LAN)                  Cloudflare (worldwide edge)
+//   PraxeumBooks (your LAN)                  Cloudflare (worldwide edge)
 //   ────────────────────                  ───────────────────────────
 //   POST /v1/chat/completions   ───────►  Worker (this file)
 //   Authorization: Bearer <T>                │
@@ -46,7 +46,7 @@
 //                    (llama-3.1-8b-instruct was retired by Cloudflare on
 //                    2026-05-30 and is no longer listed.) Set via
 //                    wrangler.toml [vars] or the dashboard. GET /v1/models
-//                    answers this list, so SlowBooks' model picker shows it.
+//                    answers this list, so PraxeumBooks' model picker shows it.
 //
 //   DEFAULT_MODEL — Model to use if request doesn't specify one.
 //                   Must be in ALLOWED_MODELS.
@@ -65,7 +65,7 @@
 //   3. Generate shared secret:   openssl rand -hex 32
 //   4. Store it in Cloudflare:   wrangler secret put AUTH_TOKEN  (paste it)
 //   5. Deploy:                   wrangler deploy
-//   6. SlowBooks → Settings → AI Insights
+//   6. PraxeumBooks → Settings → AI Insights
 //                                Provider: Cloudflare Worker Gateway (self-hosted)
 //                                Worker URL: <printed by wrangler deploy>
 //                                API key: the shared secret from step 3
@@ -118,7 +118,7 @@ export default {
     // --- Method + path gating ------------------------------------------------
     const { pathname } = new URL(request.url);
 
-    // The model list SlowBooks' Settings page asks for (GET /v1/models,
+    // The model list PraxeumBooks' Settings page asks for (GET /v1/models,
     // OpenAI's shape): this Worker's allowlist. It answered 405 before, so
     // the picker was empty and Test said "No model chosen".
     if (request.method === "GET" && pathname.endsWith("/models")) {

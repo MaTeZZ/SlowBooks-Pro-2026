@@ -1,7 +1,7 @@
 /**
  * Union Payroll (#1654, piece 1): the locals, their classifications and
  * funds, and the dated rate sheets entered the way a local prints them.
- * SlowBooks Pro ships no local's numbers: each company types its own.
+ * PraxeumBooks ships no local's numbers: each company types its own.
  *
  *   #/hr/union             the locals, and the monthly fund reports
  *   #/hr/union/<id>        a local: classifications, funds, sheets
@@ -212,7 +212,7 @@ const UnionPage = {
         })}</div>` : '';
         return `
             <div class="page-header">
-                <div style="display:flex; gap:4px; align-items:center;"><h2>Union Payroll</h2>${hint('Enter each local you work under, its classifications and funds, and its wage sheet the way the local prints it. When a new sheet arrives, copy the last one forward to its start date and change what changed; the old one stays for history. SlowBooks Pro ships no local\'s rates.', 'Union Payroll')}</div>
+                <div style="display:flex; gap:4px; align-items:center;"><h2>Union Payroll</h2>${hint('Enter each local you work under, its classifications and funds, and its wage sheet the way the local prints it. When a new sheet arrives, copy the last one forward to its start date and change what changed; the old one stays for history. PraxeumBooks ships no local\'s rates.', 'Union Payroll')}</div>
                 <div><button class="btn btn-primary" data-write onclick="UnionPage.localForm()">+ Add Local</button></div>
             </div>
             ${rows || '<div class="empty-state"><p>No locals yet. Add the local your employees belong to, then its classifications, funds and wage sheet. A shop that is not union adds the prevailing wage determination for a covered project here the same way, as the kind Prevailing wage determination.</p></div>'}

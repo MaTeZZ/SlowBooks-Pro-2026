@@ -274,7 +274,7 @@ def _act_as(emp: Employee, db: Session) -> None:
     """Name the employee as the actor on every audit row this request writes
     from here on. Taken from the employee the portal session resolved to,
     server-side, never from the request's own fields; and it replaces any
-    staff sign-in that get_db stamped from a SlowBooks Pro session cookie the
+    staff sign-in that get_db stamped from a PraxeumBooks session cookie the
     same browser happens to carry, because the change is the employee's."""
     db.info["acting_username"] = portal_actor(emp)
 
@@ -647,7 +647,7 @@ def portal_paystubs(request: Request, db: Session = Depends(get_db)):
 def portal_paystub_pdf(request: Request, stub_id: str, db: Session = Depends(get_db)):
     """One of the employee's own pay stubs as a PDF: the Pay Stubs page's
     Download link. The payroll office's /api/payroll/.../paystub/... answers
-    a SlowBooks Pro sign-in only, which an employee in the portal does not
+    a PraxeumBooks sign-in only, which an employee in the portal does not
     have (#1426).
 
     The portal session is checked first, as on every portal page. Then only

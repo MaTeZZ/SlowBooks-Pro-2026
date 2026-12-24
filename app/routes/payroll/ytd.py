@@ -94,7 +94,7 @@ def wage_base_ytd(
     941, 940 and SUI report measure the same way, so a run and the forms
     agree.
 
-    Each SlowBooks Pro stub counts the wages the paycheck taxed: its gross
+    Each PraxeumBooks stub counts the wages the paycheck taxed: its gross
     less the pre-tax amounts that reduce FICA (Section 125, HSA; a 401(k)
     does not) and the earnings lines each tax does not apply to (#1690),
     with what it taxed and did not pay in cash (#1729), toward Social

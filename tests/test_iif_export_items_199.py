@@ -2,7 +2,7 @@
 
 It wrote the customer without the job and split rows with no item,
 quantity or price, so an invoice that went out and came back (into
-QuickBooks, or back into SlowBooks) arrived with no job, no item and a
+QuickBooks, or back into PraxeumBooks) arrived with no job, no item and a
 quantity of 1. Per Intuit's own sample import files: the TRNS row's NAME
 is the full Customer:Job; INVITEM, QNTY, PRICE and TAXABLE sit on the
 !SPL rows only, the quantity negative and the price positive on a sale,

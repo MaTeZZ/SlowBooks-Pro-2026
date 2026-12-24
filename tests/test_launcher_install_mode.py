@@ -4,7 +4,7 @@ Files (issue #699).
 The installer now installs for one user (under %LOCALAPPDATA%\\Programs)
 as well as for all users (Program Files). Two things could have tied the
 app to the old place: the data folder, and the update path. The data folder
-is %LOCALAPPDATA%\\SlowBooksPro whatever folder the program runs from. The
+is %LOCALAPPDATA%\\PraxeumBooks whatever folder the program runs from. The
 update path never starts an installer: the app shows an "Update available"
 link to the download page, and the person runs the new installer, which
 keeps the mode the copy already there was installed in. So the launcher
@@ -25,15 +25,15 @@ def test_the_data_folder_does_not_depend_on_where_the_program_is(monkeypatch):
     monkeypatch.setattr(dl.sys, "platform", "win32")
     found = set()
     for exe in (
-        r"C:\Program Files\SlowBooks Pro 2026\SlowBooksPro.exe",
-        r"C:\Users\pat\AppData\Local\Programs\SlowBooks Pro 2026\SlowBooksPro.exe",
+        r"C:\Program Files\PraxeumBooks\PraxeumBooks.exe",
+        r"C:\Users\pat\AppData\Local\Programs\PraxeumBooks\PraxeumBooks.exe",
     ):
         monkeypatch.setattr(dl.sys, "executable", exe)
         found.add(str(dl.get_data_dir()))
     assert len(found) == 1, found
     (data,) = found
     assert data.startswith(r"C:\Users\pat\AppData\Local")
-    assert data.replace("\\", "/").endswith("/SlowBooksPro/data"), data
+    assert data.replace("\\", "/").endswith("/PraxeumBooks/data"), data
 
 
 def test_the_launcher_names_no_install_folder():
@@ -42,7 +42,7 @@ def test_the_launcher_names_no_install_folder():
 
 
 def test_the_launcher_never_starts_the_installer():
-    """Nothing in the launcher runs SlowBooksPro-Setup-x64.exe, so nothing
+    """Nothing in the launcher runs PraxeumBooks-Setup-x64.exe, so nothing
     has to pass /CURRENTUSER or ask a standard user for elevation."""
     src = (ROOT / "desktop_launcher.py").read_text(encoding="utf-8")
     for word in ("/CURRENTUSER", "/ALLUSERS", '"runas"', "'runas'", "ShellExecute"):

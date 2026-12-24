@@ -186,14 +186,14 @@ def test_the_answers_carry_no_referrer_and_no_cache(client):
 def test_the_page_swaps_only_the_two_addresses_the_status_gives():
     root = Path(__file__).resolve().parents[1]
     pwa_js = (root / "app" / "static" / "js" / "pwa.js").read_text(encoding="utf-8")
-    assert "window.SlowBooksAppIcon" in pwa_js
+    assert "window.PraxeumBooksAppIcon" in pwa_js
     assert "/static/manifest.webmanifest" in pwa_js
     assert "/static/img/apple-touch-icon.png" in pwa_js
     assert r"^\/api\/auth\/app-manifest" in pwa_js
     app_js = (root / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
     auth_js = (root / "app" / "static" / "js" / "auth.js").read_text(encoding="utf-8")
-    assert "SlowBooksAppIcon(" in app_js
-    assert "SlowBooksAppIcon(" in auth_js
+    assert "PraxeumBooksAppIcon(" in app_js
+    assert "PraxeumBooksAppIcon(" in auth_js
     settings_js = (root / "app" / "static" / "js" / "settings.js").read_text(
         encoding="utf-8"
     )

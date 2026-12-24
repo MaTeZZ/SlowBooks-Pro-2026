@@ -73,7 +73,7 @@ class _SetupChecks(StrictModel):
 
 class LaborRateSetupIn(_SetupChecks):
     """A whole setup. A percent left out is zero, except the payroll taxes,
-    which start from the figures SlowBooks Pro already has (GET
+    which start from the figures PraxeumBooks already has (GET
     /api/union/labor-rate/starting-figures) when left out."""
 
     name: str = Field(max_length=120)

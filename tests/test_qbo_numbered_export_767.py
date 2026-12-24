@@ -84,7 +84,7 @@ def test_the_statements_numbers_are_the_accounts_and_the_paths_are_the_journals(
     tb_names = qbo._tb_names((FIXTURES / "Trial_balance.csv").read_text())
     paths = {a["path"] for a in accounts}
     assert set(tb_names) <= paths, set(tb_names) - paths
-    # a number SlowBooks keeps for a control account is left off: the name
+    # a number PraxeumBooks keeps for a control account is left off: the name
     # stays, the path keeps the books' spelling, and one note says which
     assert by["Cash Box"]["code"] is None and by["Cash Box"]["path"] == "1000 Cash Box"
     assert by["Long-term loans"]["code"] is None

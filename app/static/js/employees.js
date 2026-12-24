@@ -133,7 +133,7 @@ const EmployeesPage = {
                         <input name="first_name" required value="${escapeHtml(emp.first_name)}"></div>
                     <div class="form-group"><label>Last Name *</label>
                         <input name="last_name" required value="${escapeHtml(emp.last_name)}"></div>
-                    <div class="form-group"><label for="emp-number">Employee number ${hint("Your company's own number for this employee, if you use one: letters, digits and dashes, up to 20. Each employee's is different. Optional; SlowBooks Pro never makes one up. Not the Social Security number.", 'Employee number', 'emp-number-hint')}</label>
+                    <div class="form-group"><label for="emp-number">Employee number ${hint("Your company's own number for this employee, if you use one: letters, digits and dashes, up to 20. Each employee's is different. Optional; PraxeumBooks never makes one up. Not the Social Security number.", 'Employee number', 'emp-number-hint')}</label>
                         <input id="emp-number" name="employee_number" maxlength="20" autocomplete="off" spellcheck="false" aria-describedby="emp-number-hint" value="${escapeHtml(emp.employee_number || '')}"></div>
                     ${EmployeesPage._ssnFieldHtml(id, emp)}
                     <div class="form-group"><label>Email</label>
@@ -375,7 +375,7 @@ const EmployeesPage = {
             { name: 'E-Verify', id: `emp-everify-hint-${id}`, text: 'Record-keeping only — submit cases via the federal E-Verify portal.' },
             {
                 name: 'Opening YTD', id: `emp-opening-hint-${id}`,
-                text: `What the old payroll paid this year before the first SlowBooks Pro pay run, quarter by quarter,
+                text: `What the old payroll paid this year before the first PraxeumBooks pay run, quarter by quarter,
                     through the day before it (a May switch fills Q1 and Q2 to date). Enter the old system's
                     taxable wages too: the Social Security, Medicare, FUTA and SUTA wage bases start from them.
                     No journal entry is made: the old system booked that payroll.`,
@@ -649,7 +649,7 @@ const EmployeesPage = {
         // a page with outbound links. The actual portal claim flow swaps the
         // token for an HttpOnly cookie on first hit, so the exposure window
         // is one request. Still worth the heads-up in the mailto body.
-        const subject = encodeURIComponent('Your SlowBooks Pro employee portal link');
+        const subject = encodeURIComponent('Your PraxeumBooks employee portal link');
         const body = encodeURIComponent(
             'Hi,\n\nUse the link below to access your pay stubs, W-4, and ' +
             'time-off requests:\n\n' + url + '\n\nThe link is personal — please ' +
@@ -714,7 +714,7 @@ const EmployeesPage = {
     },
 
     // ---- Opening YTD (#433) -------------------------------------------------
-    // What the old payroll paid this year before the first SlowBooks run.
+    // What the old payroll paid this year before the first PraxeumBooks run.
     // Counted by the YTD, the wage bases, the 941, 940 and W-2; never by
     // deposits, remittances or the journal. Locked once a run in the year is
     // processed: a change then is a correction, and asks for a reason.
@@ -904,7 +904,7 @@ const EmployeesPage = {
         if (r.reason) body.reason = r.reason;
         try {
             const saved = await API.put(`/employees/${id}/opening-ytd`, body);
-            // a year SlowBooks has no Social Security wage base for is
+            // a year PraxeumBooks has no Social Security wage base for is
             // saved, and said (checked against the nearest year's)
             const warn = (saved && saved.warnings) || [];
             toast(warn.length ? `Opening balance saved. ${warn.join(' ')}` : 'Opening balance saved', warn.length ? 'warning' : undefined);

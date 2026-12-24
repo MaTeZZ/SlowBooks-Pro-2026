@@ -1,6 +1,6 @@
-# SlowBooks Pro outgoing-email OAuth service for SMTP XOAUTH2.
+# PraxeumBooks outgoing-email OAuth service for SMTP XOAUTH2.
 #
-# What it does: signs an administrator in with Google or Microsoft so SlowBooks
+# What it does: signs an administrator in with Google or Microsoft so PraxeumBooks
 # Pro can send mail through the provider's SMTP server with XOAUTH2, keeps the
 # sign-in alive, and reports status to the Settings, Email screen.
 #
@@ -56,7 +56,7 @@ EARLY_REFRESH = 60  # refresh an access token with less than this left
 HTTP_TIMEOUT = 20
 
 # ---------------------------------------------------------------------------
-# MAINTAINER: the SlowBooks Pro app registered in Microsoft Entra
+# MAINTAINER: the PraxeumBooks app registered in Microsoft Entra
 # (multi-tenant + personal accounts, public client, no secret; see
 # docs/maintainer-microsoft-app.md). This is its Application (client) ID.
 # It is an identifier, not a secret. Every shipped copy signs in with it,
@@ -183,7 +183,7 @@ class OAuthError(Exception):
             )
         if kind == "network":
             return (
-                f"SlowBooks Pro could not reach {p}'s sign-in server. Check this "
+                f"PraxeumBooks could not reach {p}'s sign-in server. Check this "
                 "computer's internet connection and try again; nothing was sent."
             )
         if kind == "denied":
@@ -242,8 +242,8 @@ class OAuthError(Exception):
         if kind == "consent":
             return (
                 "Your Microsoft 365 organization lets only an administrator "
-                "approve SlowBooks Pro. An administrator opens the Entra admin "
-                "center, Enterprise applications, SlowBooks Pro, Permissions, "
+                "approve PraxeumBooks. An administrator opens the Entra admin "
+                "center, Enterprise applications, PraxeumBooks, Permissions, "
                 "presses Grant admin consent, and then you press Sign in again."
             )
         return (

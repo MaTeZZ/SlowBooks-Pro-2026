@@ -1,5 +1,5 @@
 /* ============================================================================
- * SlowBooks Pro — UI Stylesheet
+ * PraxeumBooks — UI Stylesheet
  * ============================================================================ */
 
 /* Skip links. The page's own, "Skip to main content", is a small icon
@@ -211,7 +211,7 @@
        success toast's ground: #339966 was 3.57:1 on white and #cc6633 3.81.
        2.23.1 (#308's release): the green is a leaf green, no longer the
        teal-leaning #277650 the QuickBooks palette gave it, and carries
-       SlowBooks' own name. It is 5.91:1 on white, 5.60 on a striped
+       PraxeumBooks' own name. It is 5.91:1 on white, 5.60 on a striped
        row, 5.30 on a totals row's tint and 4.86 on a hovered one
        (AA's 4.5 everywhere a figure sits), and white reads on it at
        5.91 for the toast. The orange is 4.82 on white. */
@@ -455,7 +455,7 @@ body {
 /* The top bar names nothing at its left end (#978): the brand is once in
    the app, in the sidebar, and the room goes to the Fast Rack. */
 /* The company's own logo (2.32.0), where the product's mark sat before
-   #978, when the company turned "Show the company logo in SlowBooks Pro"
+   #978, when the company turned "Show the company logo in PraxeumBooks"
    on (app.js App.showCompanyLogo adds it; with the setting off it is not
    in the bar at all). A fixed box, so a logo of any shape fits it whole
    and the bar measures the same before and after the image loads; on a

@@ -2,7 +2,7 @@
 
 - On a server that keeps several companies, a Bearer token that matches
   nothing in the company the request was answered from gets a 401 saying
-  tokens are per company and to name the company with X-SlowBooks-Company.
+  tokens are per company and to name the company with X-PraxeumBooks-Company.
 - That answer is the same, byte for byte, for a secret that matches nothing
   anywhere and for another company's real token: only the company asked is
   searched, and nothing in the answer names a company.
@@ -31,8 +31,8 @@ from tests.test_served_companies import (  # noqa: F401  (the fixture and helper
     served as served_fixture,
 )
 
-HEADER = "X-SlowBooks-Company"
-REFUSED = "X-SlowBooks-Token-Refused"
+HEADER = "X-PraxeumBooks-Company"
+REFUSED = "X-PraxeumBooks-Token-Refused"
 # headers whose value differs between two answers for reasons of their own
 _VOLATILE = {"date"}
 
@@ -161,7 +161,7 @@ def test_the_api_tokens_screen_says_a_token_is_one_companys():
     assert 'id="api-token-company"' in js
     assert "SettingsPage._showTokenCompany(status);" in js
     assert "A token works in this company only." in shown
-    assert "X-SlowBooks-Company: ${escapeHtml(file)}" in shown
+    assert "X-PraxeumBooks-Company: ${escapeHtml(file)}" in shown
 
 
 def test_the_header_is_shown_only_where_it_is_honored():

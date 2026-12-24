@@ -274,14 +274,14 @@ def test_vendor_payments_csv_non_latin1_name_is_not_a_500(client, db_session):
 
 
 def test_vendor_payments_csv_desktop_header_is_inline(client, db_session):
-    """The desktop shim's X-Slowbooks-Desktop header gets an inline
+    """The desktop shim's X-PraxeumBooks-Desktop header gets an inline
     disposition; request is passed through to _csv_response for it."""
     vendor = Vendor(name="City Water")
     db_session.add(vendor)
     db_session.commit()
     r = client.get(
         f"/api/vendors/{vendor.id}/payments/csv",
-        headers={"X-Slowbooks-Desktop": "1"},
+        headers={"X-PraxeumBooks-Desktop": "1"},
     )
     assert r.status_code == 200
     assert r.headers["content-disposition"].startswith("inline;")

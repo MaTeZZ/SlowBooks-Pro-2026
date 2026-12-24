@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro — Analytics API
+# PraxeumBooks — Analytics API
 # Built 2026-04-14; integrated 2026-04-15; enhanced 2026-04-15 (Phase 1).
 #
 # Read-only endpoints powered by AnalyticsEngine. Every endpoint accepts a

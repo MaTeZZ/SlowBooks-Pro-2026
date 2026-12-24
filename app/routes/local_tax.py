@@ -163,7 +163,7 @@ def create_jurisdiction(
     data: LocalTaxJurisdictionCreate, db: Session = Depends(get_db)
 ):
     """A jurisdiction with its first rates: typed in, or filled from the
-    state's register where SlowBooks Pro carries it (the register routes
+    state's register where PraxeumBooks carries it (the register routes
     below) and changed as the company needs."""
     fields = data.model_dump(exclude={"rate"})
     _check(db, fields)
@@ -275,7 +275,7 @@ def delete_rate(rate_id: int, db: Session = Depends(get_db)):
 # --- the state's register ---------------------------------------------------
 @router.get("/registers")
 def list_registers():
-    """The state registers SlowBooks Pro carries, each with its title, who
+    """The state registers PraxeumBooks carries, each with its title, who
     publishes it, the year, the date its rates take effect and the date it
     was read."""
     return local_tax_register.registers()
@@ -298,7 +298,7 @@ def lookup_register(state: str, code: str):
     """One municipality's line in the state's register, by its code."""
     found = local_tax_register.lookup(state, code)
     if found is None:
-        _refuse(f"{code} is not in the register SlowBooks Pro has for {state}.", 404)
+        _refuse(f"{code} is not in the register PraxeumBooks has for {state}.", 404)
     return found
 
 

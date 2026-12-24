@@ -1,5 +1,5 @@
 """The rest of the "job" words a nonprofit reads, in its own words: the
-accrual account SlowBooks Pro makes for it, the refusals its grant screens
+accrual account PraxeumBooks makes for it, the refusals its grant screens
 can bring up, and the grant reports and Cost Detail it saves as PDF or CSV.
 A business reads, posts and saves exactly what it did before, and an
 account already in a chart keeps the name it has."""

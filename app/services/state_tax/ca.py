@@ -8,7 +8,7 @@
 # Income tax follows EDD Method B (Exact Calculation Method) for 2026:
 #   Step 1  wages at or under the Low Income Exemption (Table 1) → no tax
 #   Step 2  additional allowances for estimated deductions (Table 2) — NOT
-#           modelled: SlowBooks keeps one allowance count per employee (the
+#           modelled: PraxeumBooks keeps one allowance count per employee (the
 #           regular allowances) and has no field for the DE 4 "estimated
 #           deductions" allowances, so none are subtracted.
 #   Step 3  less the standard deduction (Table 3)

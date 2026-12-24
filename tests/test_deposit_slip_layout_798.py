@@ -1,7 +1,7 @@
 """Deposits on the bank's pre-printed deposit slips (#798).
 
 Settings -> Payroll and checks -> Check Printing -> Deposit slips chooses
-the deposit slip stock: plain paper (SlowBooks' own slip, #260, the default)
+the deposit slip stock: plain paper (PraxeumBooks' own slip, #260, the default)
 or the bank's pre-printed slips. On pre-printed slips Print on a deposit lays
 only the figures -- the date, the account, the cash, each check's number and
 amount, the checks subtotal and the total -- each where the company's layout
@@ -287,7 +287,7 @@ def test_preprinted_slips_print_no_labels_no_micr_and_no_bank_digits(
         "Received from",
         "Acme Diner",
         "SLIP-7",
-        "SlowBooks",
+        "PraxeumBooks",
         "$",
     ):
         assert label not in text, label

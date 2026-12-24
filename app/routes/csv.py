@@ -45,7 +45,7 @@ router = APIRouter(prefix="/api/csv", tags=["csv"])
 # fetch() promise, which surfaces as a "Failed to fetch" error even though
 # the server logs a normal 200. Serving "inline" instead lets that fetch()
 # complete normally; the shim's own JS handles the actual save from there.
-_DESKTOP_HEADER = "X-Slowbooks-Desktop"
+_DESKTOP_HEADER = "X-PraxeumBooks-Desktop"
 
 # Excel on Windows reads a CSV in the machine's ANSI code page unless the
 # file opens with a UTF-8 byte-order mark: "Bäckerei Müller & Söhne" came
@@ -205,7 +205,7 @@ async def csv_import_accounts(
     replace: bool = Query(False),
     db: Session = Depends(get_db),
 ):
-    """Import a chart of accounts (#139 / #161): SlowBooks' own export
+    """Import a chart of accounts (#139 / #161): PraxeumBooks' own export
     columns, any CSV with Number/Name/Type headers, or hledger's account
     list (`hledger accounts`, `accounts --types`, `balance -O csv`).
 
@@ -237,7 +237,7 @@ async def csv_import_invoices(
     dry_run: bool = Query(True),
     db: Session = Depends(get_db),
 ):
-    """Import invoices in SlowBooks' own layout (#882; the template above):
+    """Import invoices in PraxeumBooks' own layout (#882; the template above):
     one row per invoice line, rows sharing an invoice_number one invoice.
     Each is made by the invoice form's own path. `dry_run=true` (the
     default) makes them and rolls them back, answering with what would

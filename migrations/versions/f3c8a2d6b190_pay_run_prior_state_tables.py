@@ -1,10 +1,10 @@
 """pay_runs.prior_state_tables: the states a person chose to figure with an
 earlier year's tables
 
-A pay run dated in a year SlowBooks Pro had no tables of for a work or
+A pay run dated in a year PraxeumBooks had no tables of for a work or
 withholding state was refused outright (#835), so payroll stopped for a
 business in a state that had not published yet. From here a person may
-tick to figure that state with the newest tables SlowBooks Pro keeps for it
+tick to figure that state with the newest tables PraxeumBooks keeps for it
 (#1590); the federal schedules stay the pay date's year. The run records
 the choice: which states, and the year of the tables each was figured with
 ("ID:2026,IL:2026").

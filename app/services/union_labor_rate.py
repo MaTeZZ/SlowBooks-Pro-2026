@@ -124,7 +124,7 @@ def _money(v) -> str:
 
 
 # ---------------------------------------------------------------------------
-# What SlowBooks Pro already knows: the starting figures for the taxes
+# What PraxeumBooks already knows: the starting figures for the taxes
 # ---------------------------------------------------------------------------
 
 

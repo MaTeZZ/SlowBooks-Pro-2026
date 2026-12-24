@@ -625,7 +625,7 @@ def test_a_file_that_only_looks_encrypted_says_it_may_not_be_a_backup(data):
     asked = api.open_backup("")
     assert asked["needs_key"] is True
     assert asked["error"] == backup_files.NEEDS_KEY_MESSAGE
-    assert "not a SlowBooks Pro company backup" in asked["error"]
+    assert "not a PraxeumBooks company backup" in asked["error"]
     wrong = api.open_backup(company_keyring.new_recovery_key())
     assert wrong["success"] is False
     assert wrong["error"] == backup_files.WRONG_KEY_MESSAGE

@@ -13,7 +13,7 @@ const vm = require('node:vm');
 
 const SRC = fs.readFileSync(path.join(__dirname, '../../app/static/js/payroll.js'), 'utf8');
 const CHOICE = 'Georgia figured with 2026 tables (chosen when the run was made).';
-const OLDER = "This run is dated 2025. SlowBooks Pro keeps 2025's federal schedules but not every state's 2025 tables: this run used 2026's tables for Georgia. Check those figures against the state's 2025 publications before relying on them.";
+const OLDER = "This run is dated 2025. PraxeumBooks keeps 2025's federal schedules but not every state's 2025 tables: this run used 2026's tables for Georgia. Check those figures against the state's 2025 publications before relying on them.";
 
 function element(id) {
     return {
@@ -62,7 +62,7 @@ const submit = (ctx) => ctx.PayrollPage.createRun({ preventDefault() {}, target:
 test('changing the pay date takes away the card and the red sentence together', () => {
     const ctx = context();
     ctx.PayrollPage._showPriorTables(2027, [{ state: 'GA', name: 'Georgia', year: 2026 }]);
-    ctx.els['pr-error'].textContent = 'SlowBooks Pro does not yet have 2027 payroll tables for Georgia.';
+    ctx.els['pr-error'].textContent = 'PraxeumBooks does not yet have 2027 payroll tables for Georgia.';
     assert.equal(ctx.els['pr-prior-tables'].hidden, false);
     ctx.PayrollPage._clearPriorTables();
     assert.equal(ctx.els['pr-prior-tables'].hidden, true);
@@ -100,7 +100,7 @@ test('with no card shown, a change leaves another refusal alone', () => {
 });
 
 test('a refusal with the card is brought into view', async () => {
-    const refusal = Object.assign(new Error('SlowBooks Pro does not yet have 2027 payroll tables for Georgia.'), {
+    const refusal = Object.assign(new Error('PraxeumBooks does not yet have 2027 payroll tables for Georgia.'), {
         body: { pay_date_year: 2027, prior_state_tables: [{ state: 'GA', name: 'Georgia', year: 2026 }] },
     });
     const ctx = context({ post: async () => { throw refusal; } });

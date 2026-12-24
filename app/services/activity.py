@@ -1103,9 +1103,9 @@ def _held(value) -> bool:
     return value is True or str(value).strip().lower() in ("1", "true")
 
 
-# a hold SlowBooks Pro placed, lifted or narrowed itself is written under
+# a hold PraxeumBooks placed, lifted or narrowed itself is written under
 # this name (app/services/program_holds.ACTOR)
-_PROGRAM_ACTOR = "SlowBooks Pro"
+_PROGRAM_ACTOR = "PraxeumBooks"
 # true of every way a hold's facts go: a paper recorded, a certificate date
 # of today or later (or none) on file, the payment that needed a waiver
 # voided (round 15: "is now on file" was not true of the last)
@@ -1113,7 +1113,7 @@ _PAPERWORK_ON_FILE = "the paperwork it was placed for is on file or no longer ne
 
 
 def _only_date_moved(old: dict, new: dict) -> bool:
-    """A hold SlowBooks Pro kept whose certificate date on file changed
+    """A hold PraxeumBooks kept whose certificate date on file changed
     and is still past (NEW-308), with no other fact gone from it."""
     was = [k for k in str(old.get("hold_facts") or "").split(",") if k]
     now = [k for k in str(new.get("hold_facts") or "").split(",") if k]
@@ -1125,7 +1125,7 @@ def _only_date_moved(old: dict, new: dict) -> bool:
 
 def _hold_reason(values: dict, placed_by=None) -> str | None:
     """A hold's reason as the feed says it: without the stored "Placed by
-    SlowBooks Pro:" of a hold the program placed (NEW-307); the sentence
+    PraxeumBooks:" of a hold the program placed (NEW-307); the sentence
     already says who placed it."""
     from app.services.bill_holds import shown_reason
 
@@ -2577,18 +2577,18 @@ def _audit_events(
                         if _held(new.get("on_hold")) and (
                             new.get("hold_placed_by") == "program"
                         ):
-                            # placed by SlowBooks Pro from the paperwork
+                            # placed by PraxeumBooks from the paperwork
                             # (#1569): said so. Since round 14 the row is
-                            # SlowBooks Pro's own, and the reason after it
+                            # PraxeumBooks's own, and the reason after it
                             # says why; a row a build before that wrote
                             # under a person still names whose change it
                             # followed.
                             head = (
                                 "hold",
                                 (
-                                    "Put on hold by SlowBooks Pro"
+                                    "Put on hold by PraxeumBooks"
                                     if r.username == _PROGRAM_ACTOR
-                                    else "Put on hold by SlowBooks Pro after "
+                                    else "Put on hold by PraxeumBooks after "
                                     f"a change by {who}"
                                 ),
                             )
@@ -2605,12 +2605,12 @@ def _audit_events(
                         elif not voided:
                             head = ("hold", f"Hold released by {who}")
                             if r.username == _PROGRAM_ACTOR:
-                                # SlowBooks Pro lifted its own hold: the
+                                # PraxeumBooks lifted its own hold: the
                                 # paperwork it waited for is on file (R13)
                                 reasons[id(head)] = _PAPERWORK_ON_FILE
                             heads.append(head)
                     elif r.username == _PROGRAM_ACTOR and "hold_reason" in changed:
-                        # SlowBooks Pro kept its hold for what is still
+                        # PraxeumBooks kept its hold for what is still
                         # missing, the rest now on file (R13), or for
                         # another paper missing now where every one it was
                         # placed for is in (round 15, P14-1)
@@ -2996,7 +2996,7 @@ def _check_record(db: Session, type_: str, doc_id: int) -> tuple[DocType, dict]:
     dt = DOC_TYPES.get(type_)
     if dt is None:
         raise ActivityNotFound(
-            f"SlowBooks Pro keeps no activity for a record of type '{type_}'."
+            f"PraxeumBooks keeps no activity for a record of type '{type_}'."
         )
     record = _row(db, dt.table, doc_id)
     if dt.table == "transactions" and record:

@@ -1,13 +1,13 @@
 """The guards a token's request passes before one AI assistant connection can
 reach several companies' books.
 
-- A request with no sign-in whose X-SlowBooks-Company header is repeated,
+- A request with no sign-in whose X-PraxeumBooks-Company header is repeated,
   blank, not a company file's name, not on the list, or not served now is
   refused with 421 before its token is looked up, with a sentence that
   names no company. It used to fall back to the company the server was
   started for.
 - Every answer to a token names the company it came from in
-  X-SlowBooks-Company-Served; a signed-in person's answers do not carry it.
+  X-PraxeumBooks-Company-Served; a signed-in person's answers do not carry it.
 - GET /api/whoami says which company, role and token a request carries. It
   needs a sign-in or a token, unlike /api/auth/.
 - A token reads only its own company from GET /api/companies.
@@ -46,8 +46,8 @@ LAN_ONLY = (
 LINK = api_token_service.LINK_TOKEN_LABEL
 LOOPBACK = ("127.0.0.1", 50000)
 LAN = ("192.168.1.50", 50000)
-HEADER = "X-SlowBooks-Company"
-SERVED = "X-SlowBooks-Company-Served"
+HEADER = "X-PraxeumBooks-Company"
+SERVED = "X-PraxeumBooks-Company-Served"
 
 
 def _token(company, label, role="bookkeeper", created_by="pat"):

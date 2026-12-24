@@ -256,7 +256,7 @@ def with_email_test_banner(
         '<div style="background:#fff8db;border:1px solid #8a5a00;'
         "padding:10px 12px;margin:0 0 14px 0;font-family:Arial,sans-serif;"
         'font-size:13px;color:#4a3200;">'
-        "<strong>SlowBooks Pro test mode:</strong> this email was for "
+        "<strong>PraxeumBooks test mode:</strong> this email was for "
         f"{html.escape(_clip(_header_text(to), MAX_ADDRESS_LENGTH) or 'no recipient')}"
         f"{copies}. It was sent to {html.escape(test_address)} instead."
         "</div>"
@@ -505,7 +505,7 @@ def send_email(
     user = smtp.get("smtp_user", "")
     password = smtp.get("smtp_password", "")
     from_email = smtp.get("smtp_from_email", user)
-    from_name = smtp.get("smtp_from_name", "SlowBooks Pro")
+    from_name = smtp.get("smtp_from_name", "PraxeumBooks")
     from_email = (from_email or "").replace("\r", "").replace("\n", "")
     from_name = (from_name or "").replace("\r", "").replace("\n", "")
     use_tls = smtp.get("smtp_use_tls", "true").lower() == "true"

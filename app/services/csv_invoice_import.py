@@ -1,6 +1,6 @@
 # ============================================================================
-# CSV invoice import (#882) — invoices from any program, in SlowBooks' own
-# column layout. SlowBooks publishes the layout (the template below); the
+# CSV invoice import (#882) — invoices from any program, in PraxeumBooks' own
+# column layout. PraxeumBooks publishes the layout (the template below); the
 # person moves their export's columns to match it. No per-program importer.
 #
 # One row is one invoice line; rows that share an invoice_number are one

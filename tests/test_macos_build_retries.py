@@ -41,7 +41,7 @@ def test_hdiutil_create_retries_only_on_resource_busy(monkeypatch):
 
     monkeypatch.setattr(release, "_run", fake_run)
     monkeypatch.setattr(release, "_sleep", slept.append)
-    release._run_hdiutil_create("-volname", "SlowBooks Pro", "-ov", "x.dmg")
+    release._run_hdiutil_create("-volname", "PraxeumBooks", "-ov", "x.dmg")
     assert len(calls) == 3 and all(c[:2] == ("hdiutil", "create") for c in calls)
     assert slept == [5, 10]
 
@@ -57,7 +57,7 @@ def test_hdiutil_create_retries_only_on_resource_busy(monkeypatch):
 
     monkeypatch.setattr(release, "_run", fake_run_other)
     with pytest.raises(subprocess.CalledProcessError):
-        release._run_hdiutil_create("-volname", "SlowBooks Pro", "-ov", "x.dmg")
+        release._run_hdiutil_create("-volname", "PraxeumBooks", "-ov", "x.dmg")
     assert len(calls) == 1 and slept == []
 
     outcomes[:] = ["busy"] * release.HDIUTIL_ATTEMPTS
@@ -65,7 +65,7 @@ def test_hdiutil_create_retries_only_on_resource_busy(monkeypatch):
     slept.clear()
     monkeypatch.setattr(release, "_run", fake_run)
     with pytest.raises(subprocess.CalledProcessError):
-        release._run_hdiutil_create("-volname", "SlowBooks Pro", "-ov", "x.dmg")
+        release._run_hdiutil_create("-volname", "PraxeumBooks", "-ov", "x.dmg")
     assert len(calls) == release.HDIUTIL_ATTEMPTS
     assert len(slept) == release.HDIUTIL_ATTEMPTS - 1
 
@@ -154,7 +154,7 @@ def test_hdiutil_create_also_retries_on_temporarily_unavailable(monkeypatch):
 
     monkeypatch.setattr(release, "_run", fake_run)
     monkeypatch.setattr(release, "_sleep", slept.append)
-    release._run_hdiutil_create("-volname", "SlowBooks Pro", "-ov", "x.dmg")
+    release._run_hdiutil_create("-volname", "PraxeumBooks", "-ov", "x.dmg")
     assert len(calls) == 2 and slept == [5]
 
 

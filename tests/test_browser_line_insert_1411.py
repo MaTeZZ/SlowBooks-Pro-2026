@@ -253,7 +253,7 @@ def test_a_long_description_reads_whole_while_its_box_has_the_keyboard(
             try:
                 if page.evaluate(ROW_COUNT, sel) < 1:
                     _add_line(page, sel)
-                page.evaluate(f"() => window.SlowbooksTextSize.apply({size})")
+                page.evaluate(f"() => window.PraxeumBooksTextSize.apply({size})")
                 settle(page, handled)
                 before = page.evaluate(DESC, sel)
                 page.evaluate(
@@ -293,7 +293,7 @@ def test_a_long_description_reads_whole_while_its_box_has_the_keyboard(
                 page.keyboard.press("Tab")
                 assert page.evaluate(DESC, sel)["full"] is None, name
             finally:
-                page.evaluate("() => window.SlowbooksTextSize.apply(100)")
+                page.evaluate("() => window.PraxeumBooksTextSize.apply(100)")
                 page.close()
 
 

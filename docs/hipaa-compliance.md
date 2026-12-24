@@ -1,6 +1,6 @@
 # HIPAA Compliance Assessment
 
-**Status:** SlowBooks Pro 2026 is **not a HIPAA-covered system by default.**
+**Status:** PraxeumBooks is **not a HIPAA-covered system by default.**
 It's accounting and payroll software, not a healthcare information system.
 This document is an honest accounting of where its controls already align
 with the HIPAA Security Rule and where the gaps are — so a business that
@@ -8,7 +8,7 @@ needs HIPAA-style assurances can make an informed decision.
 
 ---
 
-## 1. Does HIPAA apply to SlowBooks?
+## 1. Does HIPAA apply to PraxeumBooks?
 
 HIPAA applies to **Covered Entities** (healthcare providers, health plans,
 healthcare clearinghouses) and **Business Associates** that handle
@@ -16,7 +16,7 @@ healthcare clearinghouses) and **Business Associates** that handle
 that identifies an individual *and* relates to their physical or mental
 health, healthcare provision, or payment for healthcare.
 
-**What SlowBooks stores that is potentially HIPAA-adjacent:**
+**What PraxeumBooks stores that is potentially HIPAA-adjacent:**
 
 | Data | HIPAA classification | Notes |
 |------|----------------------|-------|
@@ -29,7 +29,7 @@ health, healthcare provision, or payment for healthcare.
 | Pre-tax FSA / dependent-care amount | Not PHI | Same |
 | Actual claims, diagnoses, treatment | Would be PHI | **We don't store any of this** |
 
-**Default verdict:** A business running SlowBooks for normal accounting +
+**Default verdict:** A business running PraxeumBooks for normal accounting +
 payroll is not a HIPAA-regulated workflow. Customer becomes a Business
 Associate only if they explicitly use the app to handle PHI on behalf of
 a Covered Entity, which isn't the design intent.
@@ -40,7 +40,7 @@ a Covered Entity, which isn't the design intent.
 
 For businesses that want HIPAA-aligned controls regardless of strict
 applicability, here's where each Security Rule technical safeguard maps
-to existing SlowBooks behavior.
+to existing PraxeumBooks behavior.
 
 ### § 164.312(a)(1) — Access Control
 
@@ -106,7 +106,7 @@ to existing SlowBooks behavior.
 
 ## 3. Administrative + Physical Safeguards
 
-These are deployment-time controls, not code controls. SlowBooks can be
+These are deployment-time controls, not code controls. PraxeumBooks can be
 configured to support them but doesn't enforce them on its own.
 
 | Safeguard | Notes |
@@ -115,19 +115,19 @@ configured to support them but doesn't enforce them on its own.
 | § 164.308 Workforce Security | Customer responsibility — background checks, termination procedures |
 | § 164.308 Information Access Management | Four roles with central enforcement, sign-in end dates, one-time passwords for new sign-ins, sessions ended on deactivation, role change or password reset; the access policy itself is the customer's |
 | § 164.308 Security Awareness and Training | Customer responsibility |
-| § 164.308 Security Incident Procedures | Customer responsibility; SlowBooks logs help with detection |
+| § 164.308 Security Incident Procedures | Customer responsibility; PraxeumBooks logs help with detection |
 | § 164.308 Contingency Plan | ✅ Backups and restore from Settings → Backups → Backup / Restore: a `pg_dump` on PostgreSQL, a copy of the company file on the desktop and Server Edition (encrypted when the file is) |
 | § 164.308 Evaluation | Periodic re-assessment — customer responsibility |
-| § 164.308 Business Associate Contracts | Customer responsibility — if SlowBooks operator becomes a BA |
+| § 164.308 Business Associate Contracts | Customer responsibility — if PraxeumBooks operator becomes a BA |
 | § 164.310 Facility Access Controls | Physical deploy environment (datacenter / office) — customer responsibility |
 | § 164.310 Workstation Use / Security | Customer responsibility |
 | § 164.310 Device and Media Controls | Customer responsibility |
 
 ---
 
-## 4. Gaps if you wanted to run SlowBooks in a HIPAA context
+## 4. Gaps if you wanted to run PraxeumBooks in a HIPAA context
 
-If a customer chose to store ePHI in SlowBooks (e.g. health-insurance
+If a customer chose to store ePHI in PraxeumBooks (e.g. health-insurance
 enrollment details beyond the deduction amount), here's what would need
 to change to fully align with the Security Rule:
 
@@ -139,7 +139,7 @@ to change to fully align with the Security Rule:
 | **No breach-notification flow** | Medium | If the audit log detects tampering or unauthorized access, there's no automated alerting. Would need email/webhook integration |
 | **No employee data-export endpoint** | Low | Right-to-access — the portal lets an employee see their own data, but there's no "give me everything you have on me as a JSON export" feature |
 | **No Business Associate Agreement (BAA) template** | Low | Documentation gap. Vendor would need to provide a signable BAA |
-| **No FIPS 140-2 attestation** | Low | Python's `cryptography` library uses OpenSSL underneath; FIPS mode depends on the OpenSSL build the customer's OS ships. SlowBooks doesn't enforce a FIPS-validated build |
+| **No FIPS 140-2 attestation** | Low | Python's `cryptography` library uses OpenSSL underneath; FIPS mode depends on the OpenSSL build the customer's OS ships. PraxeumBooks doesn't enforce a FIPS-validated build |
 | **Encryption-at-rest key escrow** | Low | `PAYROLL_ENCRYPTION_SECRET` is operator-managed. HIPAA HSM / KMS integration would be a customer-driven enhancement |
 
 ---
@@ -154,7 +154,7 @@ compliance regime (HIPAA, SOC 2, PCI-DSS):
 - **Idle session timeout** + automatic logoff
 - **Startup fail-hard checks** on production misconfig (an encryption secret that is the dev default, empty or short; DB TLS; FORCE_HTTPS)
 - **Whole-file encryption** of a company file (SQLCipher) with a recovery key shown once and per-administrator unlocking
-- **"Ask for the password each time SlowBooks Pro starts"**, revocable sessions, sign-in end dates and one-time passwords for new sign-ins
+- **"Ask for the password each time PraxeumBooks starts"**, revocable sessions, sign-in end dates and one-time passwords for new sign-ins
 - **Rate-limited login** + Argon2id password hashing (~100ms cost)
 - **Content-Security-Policy** + HSTS + strict CORS
 - **Atomic secret file writes** (`mkstemp` + `os.replace`)
@@ -166,7 +166,7 @@ compliance regime (HIPAA, SOC 2, PCI-DSS):
 
 ## 6. Recommendations for HIPAA-conscious deployments
 
-If a customer is running SlowBooks for a small healthcare-adjacent business
+If a customer is running PraxeumBooks for a small healthcare-adjacent business
 (e.g. a physical therapy practice's accounting, where they want HIPAA-style
 care even though only payroll/financial data is in scope):
 
@@ -175,7 +175,7 @@ care even though only payroll/financial data is in scope):
 3. **Restrict database access** — `pg_hba.conf` to only the app host, `sslmode=verify-full` with cert pinning
 4. **Configure encrypted backups** — `pg_dump` output should be GPG-encrypted at rest if it leaves the server
 5. **Set up offsite backup encryption keys** separately from the database — never co-locate the encryption secret with the data
-6. **Enable system audit logging** at the OS level (auditd / journald) — captures process-level events SlowBooks doesn't see
+6. **Enable system audit logging** at the OS level (auditd / journald) — captures process-level events PraxeumBooks doesn't see
 7. **Rotate `PAYROLL_ENCRYPTION_SECRET` annually** — use the `PAYROLL_ENCRYPTION_SECRET_PREV` flow for zero-downtime rotation
 8. **Review the Audit Log page and the `login_attempts` table weekly** — even a quick "show me failed logins in the last 7 days" run catches slow probes (`login_attempts` has no page of its own; query it in the database)
 

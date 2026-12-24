@@ -1,5 +1,5 @@
 # ============================================================================
-# SlowBooks Pro — Authentication
+# PraxeumBooks — Authentication
 #
 # Passwords hashed with argon2id, sessions via Starlette SessionMiddleware
 # (signed cookie). Two shapes, one code path:
@@ -395,7 +395,7 @@ def _check_against_the_books(session: dict):
 # gate (app.main) and by the routes outside it that re-check a session
 # themselves (sign_in_refusal below).
 SESSION_ENDED_MESSAGE = "Your sign-in has ended. Sign in again to continue."
-RESTARTED_MESSAGE = "SlowBooks Pro was restarted. Enter the password to continue."
+RESTARTED_MESSAGE = "PraxeumBooks was restarted. Enter the password to continue."
 ANOTHER_COMPANY_MESSAGE = (
     "That sign-in was for another company. Enter this company's password to "
     "continue."
@@ -409,7 +409,7 @@ SESSION_NOTICE_KEY = "sign_in_notice"
 # The header the sign-in screen's own status request carries: only that
 # request is handed the sentence, so another page's status check cannot use
 # it up before the sign-in screen is shown (W-255).
-SIGN_IN_SCREEN_HEADER = "X-SlowBooks-Sign-In-Screen"
+SIGN_IN_SCREEN_HEADER = "X-PraxeumBooks-Sign-In-Screen"
 
 
 def end_sign_in_keeping_company(session: dict, notice: str | None = None) -> None:
@@ -503,7 +503,7 @@ def require_auth(request: Request) -> None:
 
 
 # ---------------------------------------------------------------------------
-# "Ask for the password each time SlowBooks Pro starts" (explore 2.17.3,
+# "Ask for the password each time PraxeumBooks starts" (explore 2.17.3,
 # macbase1 S-j). The session cookie outlives the app — the desktop window
 # keeps a persistent profile so that print windows and downloads share the
 # sign-in — so quitting and relaunching reopened the company signed in. A

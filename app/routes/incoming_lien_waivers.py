@@ -10,7 +10,7 @@
 #
 # /api/lien-notices — the lien notices a contractor receives on a job, with
 # the dates the user typed from the paper. Nothing here computes a date or
-# a deadline: lien periods are each state's law, and SlowBooks Pro does not
+# a deadline: lien periods are each state's law, and PraxeumBooks does not
 # present one it worked out.
 #
 # Roles: the server's RBAC (app.main) lets a bookkeeper and an administrator
@@ -151,8 +151,8 @@ def _settle_links(db: Session, vendor: Vendor, fields: dict) -> dict:
 def _vendors_changed(db: Session, vendor_ids) -> None:
     """A waiver taken away or changed may leave a paid bill without one:
     the vendor's open bills are held where a fact now stands, in a company
-    that lets SlowBooks Pro hold bills. A waiver recorded or changed may
-    settle one: a hold SlowBooks Pro placed for it is read again."""
+    that lets PraxeumBooks hold bills. A waiver recorded or changed may
+    settle one: a hold PraxeumBooks placed for it is read again."""
     db.flush()
     program_holds.place_for_vendors(db, vendor_ids)
 
@@ -204,7 +204,7 @@ def create_incoming_lien_waiver(
         fields["received_date"] = _date.today()
     w = IncomingLienWaiver(vendor_id=vendor.id, **fields)
     db.add(w)
-    # a waiver recorded may be the paper a hold SlowBooks Pro placed waits
+    # a waiver recorded may be the paper a hold PraxeumBooks placed waits
     # for: that hold is lifted, or names only what is still missing
     _vendors_changed(db, [vendor.id])
     db.commit()
@@ -397,7 +397,7 @@ def update_lien_notice(
     after = n.subcontractor_id if n.joint_check else None
     if before != after:
         # a joint check asked for, moved or settled: the Subs' open bills
-        # are read again (a hold SlowBooks Pro placed for it is lifted)
+        # are read again (a hold PraxeumBooks placed for it is lifted)
         _vendors_changed(db, [v for v in (before, after) if v is not None])
     db.commit()
     db.refresh(n)

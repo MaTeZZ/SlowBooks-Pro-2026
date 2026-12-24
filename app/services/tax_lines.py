@@ -4,7 +4,7 @@
 #
 # A worksheet is one of Schedule C, Form 1065, Form 1120, Form 1120-S (the
 # returns the entity type picks, #488) or the company's own lines. Until a
-# company changes one, a worksheet is its starting set exactly as SlowBooks
+# company changes one, a worksheet is its starting set exactly as PraxeumBooks
 # Pro ships it, read from the tables below and never written by a read
 # (#662): the same lines, the same defaults by account number and type, and
 # the mappings saved before 2.33.0 (tax_category_mappings) read as they always
@@ -66,7 +66,7 @@ class TaxLineError(Exception):
 # #488 (app/services/tax_export.py), checked line by line against the
 # current IRS forms on 2026-12-17: Form 1065 (2026), Form 1120 (2025, the
 # current revision) and Form 1120-S (2026), page 1 of each. Schedule C keeps
-# SlowBooks Pro's original lines, so a company's figures never move under it;
+# PraxeumBooks's original lines, so a company's figures never move under it;
 # the 2026 Schedule C renumbered lines 16 and 27, and is its own set.
 # ---------------------------------------------------------------------------
 
@@ -157,8 +157,8 @@ STARTING_SETS = {
     "schedule_c": _from_form(
         "schedule_c",
         "Schedule C",
-        "Schedule C, SlowBooks Pro's original lines",
-        "The Schedule C lines SlowBooks Pro has always drawn. Lines 16 "
+        "Schedule C, PraxeumBooks's original lines",
+        "The Schedule C lines PraxeumBooks has always drawn. Lines 16 "
         "and 27 follow an earlier revision of the form; the 2026 Schedule C "
         "is its own starting set.",
     ),

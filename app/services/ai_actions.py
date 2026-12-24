@@ -1,5 +1,5 @@
 """
-SlowBooks Pro — Predefined AI analysis actions
+PraxeumBooks — Predefined AI analysis actions
 
 A curated set of "analyze X" actions exposed in the Analytics dropdown.
 Each action:

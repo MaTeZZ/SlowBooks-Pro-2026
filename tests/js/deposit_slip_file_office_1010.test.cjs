@@ -116,7 +116,7 @@ test('Save layout to a file asks for the form\'s values, inline, and saves the a
     const page = settingsPage(document, {
         URLSearchParams,
         fetch: async (url, opts) => { asked.push([url, opts]); return { ok: true, blob: async () => 'BLOB' }; },
-        window: { SlowbooksDesktop: { saveFile: async (blob, name) => { saved.push([blob, name]); return true; } } },
+        window: { PraxeumBooksDesktop: { saveFile: async (blob, name) => { saved.push([blob, name]); return true; } } },
     });
     await page.saveDepositSlipLayoutFile();
     assert.equal(asked.length, 1);
@@ -125,7 +125,7 @@ test('Save layout to a file asks for the form\'s values, inline, and saves the a
     const q = new URLSearchParams(url.split('?')[1]);
     assert.equal(q.get('deposit_slip_layout'), '{"total":{"x":6}}');
     assert.equal(q.get('deposit_slip_nudge_x_in'), '0.1');
-    assert.equal(opts.headers['X-Slowbooks-Desktop'], '1');
+    assert.equal(opts.headers['X-PraxeumBooks-Desktop'], '1');
     assert.deepEqual(saved, [['BLOB', 'Deposit slip layout.json']]);
 });
 

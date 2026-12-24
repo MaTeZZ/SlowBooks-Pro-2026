@@ -112,7 +112,7 @@ test('the relay cannot be reached: said in words', async () => {
     // and a Connect that fails to reach it says the server's sentence, kept
     // through the panel's refresh, with Connect offered again (W-208): no
     // link was made, so the state is Not connected
-    const sentence = 'The relay could not be reached. SlowBooks Pro is working normally; try again in a few minutes.';
+    const sentence = 'The relay could not be reached. PraxeumBooks is working normally; try again in a few minutes.';
     const err = new Error(sentence);
     err.status = 503;
     const g = fixture({ '/switchboard/status': { state: 'not_connected', linked: false, can_manage: true }, 'POST /switchboard/connect': err });

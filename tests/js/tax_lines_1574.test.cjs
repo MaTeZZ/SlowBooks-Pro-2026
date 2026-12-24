@@ -91,7 +91,7 @@ test('a summary row with no line number prints the words alone', () => {
 
 const SHEET = {
     worksheet: 'schedule_c', form: 'Schedule C', saved: false,
-    starting_set: 'schedule_c', starting_set_name: "Schedule C, SlowBooks Pro's original lines", source: 'The lines.',
+    starting_set: 'schedule_c', starting_set_name: "Schedule C, PraxeumBooks's original lines", source: 'The lines.',
     kinds: [{ value: 'receipts', label: 'Gross receipts' }, { value: 'expense', label: 'Expense or deduction' }],
     starting_sets: [{ key: 'schedule_c', name: 'original', source: 'a' }, { key: 'schedule_c_2026', name: '2026', source: 'b' }],
     lines: [
@@ -113,7 +113,7 @@ test('the Tax Lines page draws each line and each account\'s picker', async () =
     const html = await TaxLinesPage.render();
     assert.match(html, /Tax Lines — Schedule C/);
     assert.match(html, /<option value="" selected>Follow the entity type \(Schedule C\)<\/option>/);
-    assert.match(html, /exactly as SlowBooks Pro ships it/);
+    assert.match(html, /exactly as PraxeumBooks ships it/);
     // only a line no account is on can be removed: the other's Remove is
     // in its place, unavailable, saying why (#1647)
     assert.match(html, /<button class="btn btn-sm btn-secondary" data-destructive data-write aria-label="Remove Line 12 - Depletion" onclick="[^"]*">Remove<\/button>/);

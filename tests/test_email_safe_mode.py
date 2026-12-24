@@ -124,7 +124,7 @@ def test_safe_mode_redirects_and_strips_all_copies(db_session, smtp):
 
     # The top of the message names who it was for and where it went.
     body = _html(msg)
-    assert "SlowBooks Pro test mode" in body
+    assert "PraxeumBooks test mode" in body
     assert "live-customer@example.com" in body
     assert "cc-person@example.com" in body
     assert "bcc-person@example.com" in body
@@ -233,7 +233,7 @@ def test_the_note_goes_inside_the_body_of_a_whole_document(db_session, smtp):
     head, _, rest = body.partition('<body class="x">')
     assert "test mode" not in head
     assert rest.lstrip().startswith("<div")
-    assert "SlowBooks Pro test mode" in rest.split("<p>Please find attached")[0]
+    assert "PraxeumBooks test mode" in rest.split("<p>Please find attached")[0]
     names = [p.get_filename() for p in msg.walk() if p.get_filename()]
     assert names == ["Invoice_1044.pdf"]
     kinds = [p.get_content_type() for p in msg.walk() if not p.is_multipart()]

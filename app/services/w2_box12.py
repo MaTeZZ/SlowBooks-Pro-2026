@@ -46,7 +46,7 @@ def clean_code(value):
         return None
     if code not in BOX12_CODES:
         raise ValueError(
-            f"{code} is not a W-2 box 12 code SlowBooks Pro prints. Use one of "
+            f"{code} is not a W-2 box 12 code PraxeumBooks prints. Use one of "
             f"{', '.join(BOX12_CODES)}, or leave it blank."
         )
     return code
@@ -173,7 +173,7 @@ def box12_opening_notes(db, year: int, employee_id: int | None = None) -> list[s
     return [
         f"{o.employee.full_name}: the {year} opening balance has no benefit "
         "amounts for box 12 of the W-2, so box 12 (and the Retirement plan "
-        "mark in box 13) holds only what SlowBooks Pro recorded. Add the "
+        "mark in box 13) holds only what PraxeumBooks recorded. Add the "
         "earlier payroll's under Benefits in the opening balance."
         for emp_id, o in sorted(openings.items())
         if emp_id in applies and emp_id not in entered and o.employee is not None

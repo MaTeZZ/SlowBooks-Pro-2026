@@ -1,4 +1,4 @@
-# Vendored from SlowBooks Switchboard: sbplive/protocol.py
+# Vendored from PraxeumBooks Switchboard: sbplive/protocol.py
 # (see app/switchboard/SOURCE.md). Do not edit here: change the source and run scripts/sync_switchboard.py.
 # ============================================================================
 # The protocol: JSON-RPC 2.0 messages in both eras of MCP, one process per
@@ -58,7 +58,7 @@ UNSUPPORTED_PROTOCOL_VERSION = -32022  # 2026-07-28
 # Who the server is (Implementation, in both eras). The name is what
 # clients key on and never changes; the title is what a person sees.
 SERVER_NAME = "sbplive"
-SERVER_TITLE = "SlowBooks Pro"
+SERVER_TITLE = "PraxeumBooks"
 WEBSITE_URL = "https://www.slowbookspro.com/connect/"
 SERVER_INFO = {
     "name": SERVER_NAME,

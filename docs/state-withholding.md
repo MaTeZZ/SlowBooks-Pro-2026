@@ -200,7 +200,7 @@ These states have published some of their 2027 figures. When a person chooses to
 | **MS** Mississippi | Income tax rate on taxable income over $10,000 | 4% | 3.75% | Yes |
 | **ND** North Dakota | Unemployment wage base | $46,600 | $47,800 | Yes |
 | **RI** Rhode Island | Unemployment wage base | $30,800 | $32,000 | Yes |
-| **RI** Rhode Island | Unemployment wage base, employers at the highest tax rate | — | $33,500 | No. It is only for employers at the highest tax rate, and SlowBooks Pro does not know which employers those are. |
+| **RI** Rhode Island | Unemployment wage base, employers at the highest tax rate | — | $33,500 | No. It is only for employers at the highest tax rate, and PraxeumBooks does not know which employers those are. |
 | **RI** Rhode Island | Temporary Disability Insurance rate | 1.1% | 1.2% | Yes |
 | **RI** Rhode Island | Temporary Disability Insurance wage base | $100,000 | $100,000 | Yes |
 | **VA** Virginia | Unemployment wage base | $8,000 | $8,000 | Yes |

@@ -4,7 +4,7 @@
 # Backups: server installs keep the historical location (<repo>/backups) so
 # existing deployments and volume mounts are untouched. Desktop installs set
 # SLOWBOOKS_DATA_DIR (launcher-managed, per-user, e.g.
-# %LOCALAPPDATA%\SlowBooksPro\data) because the install dir (Program Files)
+# %LOCALAPPDATA%\PraxeumBooks\data) because the install dir (Program Files)
 # is read-only at runtime — everything writable is redirected under the data
 # dir.
 #

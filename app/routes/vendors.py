@@ -176,7 +176,7 @@ def update_vendor(vendor_id: int, data: VendorUpdate, db: Session = Depends(get_
     if data.bank_feed_rule is not None:
         set_vendor_rule(db, vendor, data.bank_feed_rule)
     # a Sub's paperwork changed (a certificate date, the W-9): its open
-    # bills a fact now stands for are held, when the company lets SlowBooks
+    # bills a fact now stands for are held, when the company lets PraxeumBooks
     # Pro hold bills (#1569)
     db.flush()
     from app.services import program_holds
