@@ -31,8 +31,8 @@ AppName={#ProductName}
 AppVersion={#AppVersion}
 AppPublisher=BEEON.NET LLC
 AppPublisherURL=https://beeon.net/craft
-DefaultDirName={autopf}\PraxeumBooks
-DefaultGroupName=PraxeumBooks
+DefaultDirName={autopf}\{#InstallName}
+DefaultGroupName={#InstallName}
 UninstallDisplayIcon={app}\PraxeumBooks.exe
 ; The installer and the uninstaller show the app icon (the .ico the CI build writes beside this file).
 SetupIconFile=slowbookspro.ico

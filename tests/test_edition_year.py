@@ -79,15 +79,15 @@ def test_the_static_page_and_scripts_carry_the_name_and_this_edition():
                 if m.group(1) != EDITION_YEAR:
                     wrong.append(f"{rel}:{n}: {line.strip()[:90]}")
     assert not wrong, "not the name, or not this edition:\n" + "\n".join(wrong)
-    assert names >= 6, names  # the title, the footer, and the scripts' own
-    assert editions == 2, editions  # the splash and the sidebar
+    assert names == 0, names  # PraxeumBooks is never named with a year on a page
+    assert editions == 0, editions  # the splash and the sidebar say Beeon.net instead
 
 
 def test_the_page_says_the_edition_where_a_person_looks():
     shell = _read("index.html")
     assert f"<title>{PRODUCT_NAME}</title>" in shell
-    assert f'<div class="splash-subtitle">{EDITION_YEAR} Edition</div>' in shell
-    assert f'<div class="sidebar-edition">{EDITION_YEAR} Edition · ' in shell
+    assert '<div class="splash-subtitle">by Beeon.net</div>' in shell
+    assert '<div class="sidebar-edition">Beeon.net · ' in shell
     assert f'<span id="app-version-footer">{PRODUCT_NAME}</span>' in shell
     assert f"document.title = `${{name}} — {PRODUCT_NAME}`;" in _read(
         "app/static/js/app.js"
@@ -191,7 +191,7 @@ def test_the_installer_keeps_what_is_on_disk_where_it_was():
     removes the old files first: one Start-menu entry and one desktop icon
     after an upgrade, not two."""
     iss = ISS.read_text(encoding="utf-8")
-    assert "AppId={{f67ccf1c-2072-4f4a-9102-4e3897758a97}" in iss
+    assert "AppId={{8B1D6F3A-4C52-4E8B-9A7D-2F5E0C6B91D4}" in iss
     assert '#define InstallName "PraxeumBooks"' in iss
     assert "\nDefaultDirName={autopf}\\{#InstallName}\n" in iss
     assert "\nDefaultGroupName={#InstallName}\n" in iss

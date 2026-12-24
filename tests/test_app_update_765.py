@@ -50,6 +50,31 @@ def _manifest(**extra):
     return data
 
 
+def test_as_shipped_nothing_is_checked_or_installed(monkeypatch):
+    """PraxeumBooks is not upstream's build: its update check and its in-app
+    update would bring upstream's installer, so both are off as shipped."""
+    monkeypatch.undo()
+    assert SHIPPED == ("", False)
+    monkeypatch.setattr(system_routes, "LATEST_URL", SHIPPED[0])
+    monkeypatch.setattr(app_update, "IN_APP_UPDATES", SHIPPED[1])
+    monkeypatch.setenv("SLOWBOOKS_DESKTOP", "1")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not system_routes._update_check_enabled()
+    assert not app_update.offered(True, False)
+
+
+# The two switches as shipped, before the fixture below turns them on.
+SHIPPED = (system_routes.LATEST_URL, app_update.IN_APP_UPDATES)
+
+
+@pytest.fixture(autouse=True)
+def _upstream_updates_on(monkeypatch):
+    """These tests exercise the updater itself, which PraxeumBooks switches off."""
+    monkeypatch.setattr(system_routes, "LATEST_URL", app_update.MANIFEST_URL)
+    monkeypatch.setattr(app_update, "IN_APP_UPDATES", True)
+
+
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     system_routes._cache["at"] = 0.0

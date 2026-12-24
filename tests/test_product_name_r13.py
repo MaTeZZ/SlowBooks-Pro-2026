@@ -1,8 +1,8 @@
 """The product's name in text a user reads is "PraxeumBooks" (round 13, P12-3).
 
 The desktop Sign Out confirmation said "Sign out of PraxeumBooks?". This pins
-that sentence, sweeps the page scripts and templates for a bare "PraxeumBooks"
-outside comments, and pins the server and launcher sentences fixed with it.
+that sentence, sweeps the page scripts and templates for the upstream
+project's name outside comments, and pins the server and launcher sentences fixed with it.
 """
 
 import re
@@ -12,11 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 JS = ROOT / "app" / "static" / "js"
 TEMPLATES = ROOT / "app" / "templates"
 
-# A bare "PraxeumBooks": not "PraxeumBooks", not the companion app's name
-# "PraxeumBooks Switchboard", not the relay's or the suggested Google project's
-# name, and not part of an identifier, header, path or URL
-# (PraxeumBooksBoot, X-PraxeumBooks-Company, SlowBooks-Pro-2026, ...).
-BARE = re.compile(r"PraxeumBooks(?! Pro| Switchboard| relay| Mail)(?![A-Za-z_\-.])")
+# The upstream project's name, which this edition never shows; not as part of
+# an identifier, header, path or URL (SlowBooks-Pro-2026, ...).
+BARE = re.compile(r"S[lL]ow[bB]ooks(?![A-Za-z_\-.])")
 COMMENT = re.compile(r"^\s*(//|\*|/\*|\{#)")
 
 
@@ -34,7 +32,7 @@ def _offending_lines(paths):
 def test_sign_out_confirmation_names_the_product():
     src = (JS / "bootstrap.js").read_text(encoding="utf-8")
     assert "confirm('Sign out of PraxeumBooks?')" in src
-    assert "Sign out of PraxeumBooks?" not in src
+    assert not BARE.search(src)
 
 
 def test_page_scripts_and_templates_never_say_bare_slowbooks():
