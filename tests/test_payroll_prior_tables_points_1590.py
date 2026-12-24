@@ -34,7 +34,7 @@ CHOICE = (
     "place of the matching 2026 ones (chosen when the run was made): "
     "unemployment wage base $8,000."
 )
-BARE_NAME = re.compile(r"PraxeumBooks(?! Pro)")
+BARE_NAME = re.compile(r"(?i)slow\s*books")
 
 
 # --- the older sentence and the choice --------------------------------------
