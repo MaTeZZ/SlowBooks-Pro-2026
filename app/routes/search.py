@@ -14,31 +14,59 @@
 # entry or register entry by its memo, an expense by its reference, a bill
 # payment by its check number are found here, each opening its document as
 # the report drill-downs do (a bank entry, its register).
+#
+# Names (#1276): a vendor's or customer's name (or company), inactive ones
+# included, also finds their documents and postings: a vendor's bills,
+# checks, bill payments and register entries, a customer's invoices, sales
+# receipts, estimates, credit memos, payments, and any deposit or register
+# entry with a line naming the customer. In every
+# section the direct matches (number, reference, memo, amount) come first,
+# newest first, and the name matches after them, so a name that holds the
+# text typed ("84 Lumber" for 84, "Co" in every "Co.") never pushes a
+# document matched by its own number or amount out of the section.
+#
+# Contacts (#1231): a contact's name, title, email, phone or mobile finds
+# its customer or vendor, listed after the ones matched by their own name,
+# and the result names the contact that matched. Phones match on their
+# digits, and only for text written as a phone number (phone_digits).
+#
+# Employees (2.33.1): an active employee by name or by the company's own
+# employee number, the number typed in full first. Only for a reader the
+# employee directory is open to (an accountant's sign-in or token is not,
+# app.main._role_allows); never by a Social Security number.
 # ============================================================================
 
 import re
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import false, func, select
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import case, false, func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.accounts import Account
 from app.models.bills import Bill, BillPayment, BillStatus
 from app.models.classes import TxnClass
-from app.models.contacts import Customer, Vendor
+from app.models.contacts import Contact, Customer, Vendor
 from app.models.credit_memos import CreditMemo
 from app.models.items import Item
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.estimates import Estimate
 from app.models.payments import Payment
+from app.models.payroll import Employee
+from app.models.users import ROLE_ACCOUNTANT
+from app.routes._roles import current_role
 from app.models.transactions import Transaction, TransactionLine
 from app.services.bank_register import (
     payees_for,
     references_for,
     source_link,
     voided_transaction_ids,
+)
+from app.services.contacts import (
+    contact_matching,
+    matched_contact_names,
+    phone_digits,
 )
 
 router = APIRouter(prefix="/api/search", tags=["search"])
@@ -68,46 +96,145 @@ def _is_amount(column, amount):
     return column.between(amount - _HALF_CENT, amount + _HALF_CENT)
 
 
+def _direct_first(direct):
+    """Order key: a row matched by its own number, reference, memo or amount
+    (0) before one found only by its vendor's or customer's name (1)."""
+    return case((direct, 0), else_=1)
+
+
+def _named_vendors(pattern):
+    """The vendors whose name or company holds the text,
+    inactive ones too (their history is still theirs), so a vendor's name
+    finds its bills, checks and bill payments, as QuickBooks' Find does."""
+    return select(Vendor.id).where(
+        Vendor.name.ilike(pattern) | Vendor.company.ilike(pattern)
+    )
+
+
+def _named_customers(pattern):
+    """The customers whose name or company holds the text, for the same."""
+    return select(Customer.id).where(
+        Customer.name.ilike(pattern) | Customer.company.ilike(pattern)
+    )
+
+
+def _by_contact(owner_column, pattern, digits):
+    """The customers (or vendors) with an active contact whose name, title
+    or email holds the text, or whose phone or mobile holds the digits of a
+    number typed as a phone number (#1231), as a subquery the way the name
+    matches are."""
+    return select(owner_column).where(
+        owner_column.isnot(None),
+        Contact.is_active,
+        contact_matching(pattern, digits),
+    )
+
+
 @router.get("")
-def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
+def unified_search(
+    request: Request, q: str = Query(min_length=2), db: Session = Depends(get_db)
+):
     pattern = f"%{q}%"
     amount = _amount(q)
     results = {}
+    vendors_named = _named_vendors(pattern)
+    customers_named = _named_customers(pattern)
+    digits = phone_digits(q)
 
-    # Customers
+    # Customers, and (#1231) a customer found by one of its active
+    # contacts: the contact's name, title, email, phone or mobile. A
+    # customer matched by its own name, company or email comes first; one
+    # found only by a contact says which contact (``contact``). Inactive
+    # customers stay out, as before, and so do inactive contacts.
+    direct = (
+        Customer.name.ilike(pattern)
+        | Customer.company.ilike(pattern)
+        | Customer.email.ilike(pattern)
+    )
     customers = (
-        db.query(Customer)
+        db.query(Customer, case((direct, True), else_=False))
         .filter(
             Customer.is_active,
-            (
-                Customer.name.ilike(pattern)
-                | Customer.company.ilike(pattern)
-                | Customer.email.ilike(pattern)
-            ),
+            direct | Customer.id.in_(_by_contact(Contact.customer_id, pattern, digits)),
         )
+        .order_by(_direct_first(direct), Customer.id)
         .limit(LIMIT_PER)
         .all()
     )
     if customers:
+        named = matched_contact_names(
+            db,
+            Contact.customer_id,
+            [c.id for c, own in customers if not own],
+            pattern,
+            digits,
+        )
         results["customers"] = [
-            {"id": c.id, "name": c.name, "company": c.company, "email": c.email}
-            for c in customers
+            {
+                "id": c.id,
+                "name": c.name,
+                "company": c.company,
+                "email": c.email,
+                "contact": None if own else named.get(c.id),
+            }
+            for c, own in customers
         ]
 
-    # Vendors
+    # Vendors, and a vendor found by one of its active contacts, the same way
+    direct = Vendor.name.ilike(pattern) | Vendor.company.ilike(pattern)
     vendors = (
-        db.query(Vendor)
+        db.query(Vendor, case((direct, True), else_=False))
         .filter(
             Vendor.is_active,
-            (Vendor.name.ilike(pattern) | Vendor.company.ilike(pattern)),
+            direct | Vendor.id.in_(_by_contact(Contact.vendor_id, pattern, digits)),
         )
+        .order_by(_direct_first(direct), Vendor.id)
         .limit(LIMIT_PER)
         .all()
     )
     if vendors:
+        named = matched_contact_names(
+            db,
+            Contact.vendor_id,
+            [v.id for v, own in vendors if not own],
+            pattern,
+            digits,
+        )
         results["vendors"] = [
-            {"id": v.id, "name": v.name, "company": v.company} for v in vendors
+            {
+                "id": v.id,
+                "name": v.name,
+                "company": v.company,
+                "contact": None if own else named.get(v.id),
+            }
+            for v, own in vendors
         ]
+
+    # Employees, by name or employee number
+    if current_role(request) != ROLE_ACCOUNTANT:
+        exact = func.lower(Employee.employee_number) == q.strip().lower()
+        emps = (
+            db.query(Employee)
+            .filter(
+                Employee.is_active,
+                Employee.first_name.ilike(pattern)
+                | Employee.last_name.ilike(pattern)
+                | (Employee.first_name + " " + Employee.last_name).ilike(pattern)
+                | Employee.employee_number.ilike(pattern),
+            )
+            .order_by(_direct_first(exact), Employee.last_name, Employee.first_name)
+            .limit(LIMIT_PER)
+            .all()
+        )
+        if emps:
+            results["employees"] = [
+                {
+                    "id": e.id,
+                    "name": f"{e.first_name} {e.last_name}",
+                    "employee_number": e.employee_number,
+                }
+                for e in emps
+            ]
 
     # Items
     items = (
@@ -163,18 +290,21 @@ def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
         ]
 
     # Invoices (a sales receipt is listed under its own heading below)
+    direct = (
+        Invoice.invoice_number.ilike(pattern)
+        | _is_amount(Invoice.total, amount)
+        | (
+            (Invoice.status != InvoiceStatus.VOID)
+            & _is_amount(Invoice.balance_due, amount)
+        )
+    )
     invoices = (
         db.query(Invoice)
         .filter(
             Invoice.is_sales_receipt.is_(False),
-            Invoice.invoice_number.ilike(pattern)
-            | _is_amount(Invoice.total, amount)
-            | (
-                (Invoice.status != InvoiceStatus.VOID)
-                & _is_amount(Invoice.balance_due, amount)
-            ),
+            direct | Invoice.customer_id.in_(customers_named),
         )
-        .order_by(Invoice.date.desc())
+        .order_by(_direct_first(direct), Invoice.date.desc())
         .limit(LIMIT_PER)
         .all()
     )
@@ -192,13 +322,14 @@ def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
         ]
 
     # Sales receipts
+    direct = Invoice.invoice_number.ilike(pattern) | _is_amount(Invoice.total, amount)
     receipts = (
         db.query(Invoice)
         .filter(
             Invoice.is_sales_receipt.is_(True),
-            Invoice.invoice_number.ilike(pattern) | _is_amount(Invoice.total, amount),
+            direct | Invoice.customer_id.in_(customers_named),
         )
-        .order_by(Invoice.date.desc())
+        .order_by(_direct_first(direct), Invoice.date.desc())
         .limit(LIMIT_PER)
         .all()
     )
@@ -215,14 +346,15 @@ def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
         ]
 
     # Bills
+    direct = (
+        Bill.bill_number.ilike(pattern)
+        | _is_amount(Bill.total, amount)
+        | ((Bill.status != BillStatus.VOID) & _is_amount(Bill.balance_due, amount))
+    )
     bills = (
         db.query(Bill)
-        .filter(
-            Bill.bill_number.ilike(pattern)
-            | _is_amount(Bill.total, amount)
-            | ((Bill.status != BillStatus.VOID) & _is_amount(Bill.balance_due, amount))
-        )
-        .order_by(Bill.date.desc())
+        .filter(direct | Bill.vendor_id.in_(vendors_named))
+        .order_by(_direct_first(direct), Bill.date.desc())
         .limit(LIMIT_PER)
         .all()
     )
@@ -239,12 +371,13 @@ def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
         ]
 
     # Credit memos
+    direct = CreditMemo.memo_number.ilike(pattern) | _is_amount(
+        CreditMemo.total, amount
+    )
     memos = (
         db.query(CreditMemo)
-        .filter(
-            CreditMemo.memo_number.ilike(pattern) | _is_amount(CreditMemo.total, amount)
-        )
-        .order_by(CreditMemo.date.desc())
+        .filter(direct | CreditMemo.customer_id.in_(customers_named))
+        .order_by(_direct_first(direct), CreditMemo.date.desc())
         .limit(LIMIT_PER)
         .all()
     )
@@ -261,12 +394,13 @@ def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
         ]
 
     # Estimates
+    direct = Estimate.estimate_number.ilike(pattern) | _is_amount(
+        Estimate.total, amount
+    )
     estimates = (
         db.query(Estimate)
-        .filter(
-            Estimate.estimate_number.ilike(pattern) | _is_amount(Estimate.total, amount)
-        )
-        .order_by(Estimate.date.desc())
+        .filter(direct | Estimate.customer_id.in_(customers_named))
+        .order_by(_direct_first(direct), Estimate.date.desc())
         .limit(LIMIT_PER)
         .all()
     )
@@ -282,17 +416,17 @@ def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
             for e in estimates
         ]
 
-    # Payments (search by reference/check number, or amount)
+    # Payments (by reference or check number, or amount; then by the
+    # customer's name)
+    direct = (
+        Payment.reference.ilike(pattern)
+        | Payment.check_number.ilike(pattern)
+        | _is_amount(Payment.amount, amount)
+    )
     payments = (
         db.query(Payment)
-        .filter(
-            (
-                Payment.reference.ilike(pattern)
-                | Payment.check_number.ilike(pattern)
-                | _is_amount(Payment.amount, amount)
-            )
-        )
-        .order_by(Payment.date.desc())
+        .filter(direct | Payment.customer_id.in_(customers_named))
+        .order_by(_direct_first(direct), Payment.date.desc())
         .limit(LIMIT_PER)
         .all()
     )
@@ -308,7 +442,7 @@ def unified_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
             for p in payments
         ]
 
-    txns = _transactions(db, pattern, amount)
+    txns = _transactions(db, pattern, amount, vendors_named, customers_named)
     if txns:
         results["transactions"] = txns
 
@@ -323,10 +457,19 @@ _OWN_SECTION = ("invoice", "bill", "credit_memo", "payment")
 _SIDE_POSTINGS = ("_void", "_edit", "_apply")
 
 
-def _transactions(db: Session, pattern: str, amount):
+def _transactions(
+    db: Session, pattern: str, amount, vendors_named=None, customers_named=None
+):
     """Posted transactions whose memo, description, reference or check
     number holds the text, or whose total is the amount to the cent; newest
-    first. Voided ones are found too, marked."""
+    first. Voided ones are found too, marked. Also those paid
+    to a vendor (a check, a bill payment, a register entry linked to it) or
+    naming a customer on a line, whose name holds the text, listed after
+    the direct matches."""
+    if vendors_named is None:
+        vendors_named = _named_vendors(pattern)
+    if customers_named is None:
+        customers_named = _named_customers(pattern)
     total = (
         select(func.coalesce(func.sum(TransactionLine.debit), 0))
         .where(TransactionLine.transaction_id == Transaction.id)
@@ -341,19 +484,40 @@ def _transactions(db: Session, pattern: str, amount):
         .exists()
     )
     bp_check = select(BillPayment.id).where(BillPayment.check_number.ilike(pattern))
+    bp_vendor = select(BillPayment.id).where(BillPayment.vendor_id.in_(vendors_named))
+    line_customer = (
+        select(TransactionLine.id)
+        .where(
+            TransactionLine.transaction_id == Transaction.id,
+            TransactionLine.customer_id.in_(customers_named),
+        )
+        .exists()
+    )
     kind = func.coalesce(Transaction.source_type, "")
-    query = db.query(Transaction, total).filter(
-        kind.notin_(_OWN_SECTION),
-        *[~kind.endswith(end, autoescape=True) for end in _SIDE_POSTINGS],
+    direct = (
         Transaction.description.ilike(pattern)
         | Transaction.memo.ilike(pattern)
         | Transaction.reference.ilike(pattern)
         | line_memo
         | ((kind == "bill_payment") & Transaction.source_id.in_(bp_check))
-        | _is_amount(total, amount),
+        | _is_amount(total, amount)
+    )
+    named = (
+        # an expense's source_id is its vendor (expenses.py)
+        ((kind == "expense") & Transaction.source_id.in_(vendors_named))
+        | ((kind == "bill_payment") & Transaction.source_id.in_(bp_vendor))
+        | Transaction.vendor_id.in_(vendors_named)
+        | line_customer
+    )
+    query = db.query(Transaction, total).filter(
+        kind.notin_(_OWN_SECTION),
+        *[~kind.endswith(end, autoescape=True) for end in _SIDE_POSTINGS],
+        direct | named,
     )
     rows = (
-        query.order_by(Transaction.date.desc(), Transaction.id.desc())
+        query.order_by(
+            _direct_first(direct), Transaction.date.desc(), Transaction.id.desc()
+        )
         .limit(LIMIT_PER)
         .all()
     )

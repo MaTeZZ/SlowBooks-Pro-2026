@@ -40,7 +40,7 @@ const App = {
         '/collections':   { page: 'collections',    label: 'Collections',        render: () => CollectionsPage.render() },
         '/payments':      { page: 'payments',        label: 'Receive Payments',   render: () => PaymentsPage.render() },
         '/payments/:id':      { page: 'payments',   label: 'Payment',       document: true, render: (id) => App.withDocument(() => PaymentsPage.render(), () => PaymentsPage.view(id)) },
-        '/banking':       { page: 'banking',         label: 'Banking',            render: () => BankingPage.render() },
+        '/banking':       { page: 'banking',         label: 'Bank Accounts',      render: () => BankingPage.render() },
         '/banking/:id':   { page: 'banking',         label: 'Register',           render: (id, query) => BankingPage.renderRegister(id, query), mount: () => BankingPage.mountRegister() },
         '/banking/transfers/:id': { page: 'banking', label: 'Transfer',     document: true, render: (id) => App.withDocument(() => BankingPage.render(), () => JournalPage.view(id)) },
         '/accounts':      { page: 'accounts',        label: 'Chart of Accounts',  render: () => App.renderAccounts() },
@@ -72,13 +72,18 @@ const App = {
         '/vendor-credits':{ page: 'vendor-credits',  label: 'Vendor Credits',     render: () => VendorCreditsPage.render() },
         '/vendor-credits/:id': { page: 'vendor-credits', label: 'Vendor Credit',  document: true, render: (id) => App.withDocument(() => VendorCreditsPage.render(), () => VendorCreditsPage.view(id)) },
         // Phase 3: Productivity
-        '/recurring':     { page: 'recurring',       label: 'Recurring Invoices', render: () => RecurringPage.render() },
         '/memorized':     { page: 'memorized',       label: 'Memorized Transactions', render: () => MemorizedPage.render() },
+        // Recurring Invoices is folded into Memorized Transactions (#1319):
+        // the sidebar has the one entry, and this page, at the address it
+        // always had, lights it and is reached from that page. Listed after
+        // '/memorized', which stays the page's own address (App.pageUnder).
+        '/recurring':     { page: 'memorized',       label: 'Recurring Invoices', render: () => RecurringPage.render() },
         '/batch-payments': { page: 'batch-payments', label: 'Batch Payments',     render: () => BatchPaymentsPage.render() },
         // Phase 4: CSV Import/Export
         '/csv':           { page: 'csv',             label: 'CSV Import/Export',  render: () => App.renderCSV() },
         // Phase 5: Advanced Integration
         '/tax':           { page: 'tax',             label: 'Tax Reports',        render: () => TaxPage.render() },
+        '/tax/lines':     { page: 'tax',             label: 'Tax Lines',          render: () => TaxLinesPage.render() },
         // Phase 6: Ambitious
         '/companies':     { page: 'companies',       label: 'Companies',          render: () => CompaniesPage.render() },
         '/employees':     { page: 'employees',       label: 'Employees',          render: () => EmployeesPage.render() },
@@ -89,6 +94,16 @@ const App = {
         '/hr/time-entries': { page: 'hr-time-entries', label: 'Time Entries',      render: () => TimeEntriesPage.render() },
         '/hr/pto':          { page: 'hr-pto',           label: 'Time Off',         render: () => PTOPage.render() },
         '/hr/benefits':     { page: 'hr-benefits',     label: 'Benefits',          render: () => BenefitsPage.render() },
+        // Earnings types and the payroll register (#1690)
+        '/hr/earnings-types': { page: 'hr-earnings',   label: 'Earnings Types',    render: () => EarningsTypesPage.render() },
+        '/payroll/register': { page: 'payroll',        label: 'Payroll Register',  render: () => PayrollRegisterPage.render(), mount: () => PayrollRegisterPage.mount() },
+        // Union Payroll (#1654): the locals, a local, a rate sheet
+        '/hr/union':        { page: 'hr-union',        label: 'Union Payroll',     render: () => UnionPage.render() },
+        '/hr/union/:id':    { page: 'hr-union',        label: 'Union Local',       render: (id) => UnionPage.renderLocal(id) },
+        '/hr/union/sheets/:id': { page: 'hr-union',    label: 'Rate Sheet',        render: (id) => UnionPage.renderSheet(id) },
+        '/hr/union/certified/:id': { page: 'hr-union', label: 'Certified Payroll', render: (id) => CertifiedPayrollPage.render(id) },
+        // Local Taxes (#1691): the jurisdictions and the quarterly report
+        '/hr/local-taxes':  { page: 'hr-local-tax',    label: 'Local Taxes',       render: () => LocalTaxPage.render() },
         '/hr/deductions':   { page: 'hr-deductions',   label: 'Garnishments',      render: () => DeductionsPage.render() },
         '/hr/tax-forms':    { page: 'hr-tax-forms',    label: 'Tax Forms',         render: () => TaxFormsPage.render() },
         '/reseller-permits':{ page: 'reseller-permits',label: 'Reseller Permits', render: () => ResellerPermitsPage.render() },
@@ -102,7 +117,7 @@ const App = {
         // The Check Register page is the Banking register now (2.10); old bookmarks land there.
         // (replaceState: Back from Banking must not land on the alias, which would send it forward again;
         // the entry keeps its state, so Back still knows what is behind it)
-        '/check-register': { page: 'banking',         label: 'Banking',            render: () => { history.replaceState(history.state, '', '#/banking'); App.navigate('#/banking'); return ''; } },
+        '/check-register': { page: 'banking',         label: 'Bank Accounts',      render: () => { history.replaceState(history.state, '', '#/banking'); App.navigate('#/banking'); return ''; } },
         '/cc-charges':    { page: 'cc-charges',      label: 'CC Charges',         render: () => CCChargesPage.render() },
         '/cc-charges/:id':    { page: 'cc-charges', label: 'CC Charge',     document: true, render: (id) => App.withDocument(() => CCChargesPage.render(), () => JournalPage.view(id)) },
         '/expenses':      { page: 'expenses',        label: 'Enter Expenses',     render: () => ExpensesPage.render() },
@@ -124,8 +139,12 @@ const App = {
         // opened over the page in view (App.openOver): its list isn't drawn
         const over = App._openOver;
         App._openOver = null;
+        // the move this document belongs to (App.navigate): one overtaken
+        // while its list loaded opens nothing over the page moved to since
+        const seq = App._navSeq;
         const html = over ? '' : await list();
         setTimeout(() => {
+            if (App._overtaken(seq)) return;
             // the dialog about to open is the address's own, over the list
             // (App.dialogClosed) — or over the page it was opened from
             App._dialogUnder = over ? (location.hash || '#/') : App.pageUnder(location.hash);
@@ -187,6 +206,10 @@ const App = {
     // is redrawn from it, so a document opened by its address comes back
     // updated and a customer's page comes back after an edit from it. Not
     // a dismissal: see closeModal (NEW-23 review).
+    // Resolves once the page is drawn again (App.navigate), so a caller
+    // that awaits it reads the new page. It used to return nothing: an
+    // `await App.refresh()` waited for nothing and read the page the move
+    // was about to replace (#1437).
     refresh() {
         // opened over another page (App.openOver, a register line): that
         // page is redrawn and the document comes back over it, not over
@@ -195,11 +218,10 @@ const App = {
         const under = App._dialogUnder;
         if (under && under !== doc && under !== App.pageUnder(doc)) {
             closeModal();
-            Promise.resolve(App.navigate(location.hash)).then(() => App.openOver(null, doc));
-            return;
+            return Promise.resolve(App.navigate(location.hash)).then(() => { App.openOver(null, doc); });
         }
         closeModal({ keepAddress: true });
-        App.navigate(location.hash);
+        return App.navigate(location.hash);
     },
 
     // ---- A dialog with an address of its own (NEW-30 review) --------------
@@ -228,6 +250,13 @@ const App = {
         setTimeout(() => { App._marking = false; }, 0);
         App.addressShown();
         App.screenShown(null);  // the dialog's own screen, with its title (#336)
+    },
+    // A dialog is open over the page, whatever it holds; or `el` is in a
+    // prompt drawn over everything (the closing-date password)
+    dialogOpen(el) {
+        const overlay = $('#modal-overlay');
+        if (overlay && !overlay.classList.contains('hidden')) return true;
+        return !!(el && el.closest && el.closest('[aria-modal="true"]'));
     },
     editingDialog() {
         const overlay = $('#modal-overlay'), m = $('#modal');
@@ -312,12 +341,23 @@ const App = {
     // rules in style.css need to know a frozen grid is on the page, and
     // whether it is in the open dialog. <body> carries that as classes for
     // as long as the page is being printed.
+    pageWidth() {
+        const page = $('#page-content');
+        if (!page || !page.classList || !page.querySelector) return;
+        page.classList.toggle('page-content--wide', !!page.querySelector('[data-page-wide]'));
+        // a record list takes the window's height, its box scrolling under
+        // held headings with the pager below (#1647, style.css)
+        page.classList.toggle('page-content--list', !!page.querySelector('[data-list-view]'));
+    },
     printClasses(printing) {
         if (typeof document === 'undefined' || !document.body) return;
         const grid = printing && document.querySelector('.table-container--frozen');
         const inDialog = printing && document.querySelector('#modal-overlay:not(.hidden) .table-container--frozen');
         document.body.classList.toggle('prints-month-grid', !!grid);
         document.body.classList.toggle('prints-month-grid-dialog', !!inDialog);
+        // a record list prints every row, not the page in view (#1647)
+        document.body.classList.toggle('prints-list', !!(printing && document.querySelector('[data-list-view]')));
+        if (typeof ListView !== 'undefined') ListView.printing(printing);
     },
     revealInTable(e) {
         const a = e.target, c = a && a.closest && a.closest('.table-container');
@@ -509,6 +549,9 @@ const App = {
             all_dates: 'all dates', this_month: 'this month', this_quarter: 'this quarter', this_year: 'this year',
             this_year_to_date: 'this year to date', last_month: 'last month',
             last_quarter: 'last quarter', last_year: 'last year', last_year_to_date: 'last year to date',
+            // a period calendar's presets (#1504)
+            this_period: 'this period', last_period: 'last period', period_to_date: 'period to date',
+            this_fiscal_quarter: 'this fiscal quarter', last_fiscal_quarter: 'last fiscal quarter',
         };
         if (query.period && names[query.period]) return names[query.period];
         if (query.as_of_date) return `as of ${formatDate(query.as_of_date)}`;
@@ -660,7 +703,12 @@ const App = {
             const link = e.target.closest('.recent-screens__link');
             if (btn && btn.dataset.recent === 'toggle') App.setRecentOpen(!App._recentOpen);
             else if (btn && btn.dataset.recent === 'clear') App.closeAllTabs();
-            else if (link) App._recentOpen = false;
+            // a screen picked: the list closes now, not once the screen it
+            // opens is drawn (#1445: it stayed open over the sidebar for as
+            // long as the page took to load). The link that had the
+            // keyboard is about to be hidden, so the button takes it, as the
+            // redraw keeps it there; the link still opens its screen.
+            else if (link) App.setRecentOpen(false, group.contains(document.activeElement) ? 'toggle' : null);
         });
         group.addEventListener('keydown', (e) => {
             if (!App._recentOpen && e.target.id === 'recent-toggle' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -750,10 +798,36 @@ const App = {
         return { path, query };
     },
 
+    // The last move wins. Two can be under way at once: the app's first
+    // page (App.init) still loading when a sidebar link, a shortcut or a
+    // save moves on, and whichever finished last was drawn, so a slow
+    // Dashboard landed over the Expenses list just chosen, with the address
+    // and the sidebar saying Expenses. Each move has a number; one
+    // overtaken by a later one draws nothing, and waiting on any of them
+    // waits until the page the address names is drawn.
+    _navSeq: 0,
+    _navRun: null,
+
     async navigate(hash) {
         // the way back to the entry a declined move left (App.stayPut):
         // the page is still that entry's, nothing to render
         if (App._stay) { App._stay = false; App.addressShown(); return; }
+        const seq = ++App._navSeq;
+        let run = App._navigateTo(hash, seq);
+        // a move started while this one's first steps ran (before its
+        // first wait) is the later one: its run stays the one awaited
+        if (!App._overtaken(seq)) App._navRun = run;
+        await run;
+        while (App._navRun !== run) {
+            run = App._navRun;
+            try { await run; } catch (e) { /* that move's own caller hears of it */ }
+        }
+    },
+
+    // a move overtaken by a later one (App.navigate)
+    _overtaken(seq) { return seq !== App._navSeq; },
+
+    async _navigateTo(hash, seq) {
         // an invited sign-in with its one-time password sets its own
         // before any page (#345); the server refuses everything else
         if (App.mustChangePassword) {
@@ -767,8 +841,15 @@ const App = {
         // re-rendered the Report Center under the report still showing
         // (R7 review). Every route that opens one ('/reports/:view', the
         // document routes) opens it afresh after rendering.
+        // The app's first move (App.init, seq 1) leaves no page: a dialog
+        // up by then was opened over the starting screen, from the toolbar
+        // or a shortcut while the settings, the sign-in and the update
+        // check were still being read, and is being filled in. It stays:
+        // closed under the typist, it took the half-typed field with it
+        // (and the decimal point placed itself in the one key typed so
+        // far: "1" of 12345 left $0.01, #1425).
         const overlay = $('#modal-overlay');
-        if (overlay && !overlay.classList.contains('hidden')) closeModal({ keepAddress: true });
+        if (seq !== 1 && overlay && !overlay.classList.contains('hidden')) closeModal({ keepAddress: true });
         App._dialogUnder = null;
         const { path, query } = App.parseHash(hash);
         const full = String(hash || '').replace(/^#/, '') || '/';
@@ -818,6 +899,16 @@ const App = {
             App.setStatus(`${route.label} — construction companies only`);
             return;
         }
+        // An area the company turned off (#1320): its pages say so, by any
+        // address. A posting's own address (a pay run opened from a
+        // register line) still opens, so what is on the books stays
+        // reachable; the API is not touched.
+        const offArea = route.document ? null : App.featureOfPage(route.page, true);
+        if (offArea) {
+            $('#page-content').innerHTML = App._featureOffHtml(route.label, App.FEATURES[offArea].label);
+            App.setStatus(`${route.label} — turned off for this company`);
+            return;
+        }
         // Payroll and HR are the administrator's: the server refuses them to
         // every other role, reads included, and the sidebar leaves them out.
         // A bookmark or a typed address still opened them half loaded, on
@@ -849,11 +940,17 @@ const App = {
         if (typeof API !== 'undefined' && API && typeof API.revalidate === 'function') {
             await App.refreshSettings('page');
         }
+        if (App._overtaken(seq)) return;
 
         try {
             const html = await route.render(param, query);
+            if (App._overtaken(seq)) return;
             if (adminOnly()) return showAdminOnly();
             $('#page-content').innerHTML = html;
+            // A page whose table needs more than the page's usual width
+            // asks for the window's (data-page-wide: a register's row
+            // buttons were past the edge however wide the window, #1550)
+            App.pageWidth();
             // Another page opens at its top. A register opens at its foot
             // (#728), and a page drawn again in place (a filter, a save)
             // keeps its place; a different page must not inherit either. A
@@ -874,6 +971,7 @@ const App = {
             // goes back on the row, as a report's rows have it (W-7)
             if (history.state && history.state.focus) ReportsPage._refocusRow($('#page-content'));
         } catch (err) {
+            if (App._overtaken(seq)) return;
             if (adminOnly()) return showAdminOnly();
             // a sign-in that must set its password first: the form, not
             // the refusal its page met (NEW-149)
@@ -922,6 +1020,22 @@ const App = {
         </div>`;
     },
 
+    // A page of an area the company turned off (#1320): reached by a
+    // bookmark, a typed address or Back. Nothing is wrong with the records;
+    // an administrator turns the area back on under Settings.
+    _featureOffHtml(label, area) {
+        const admin = App.isAdmin();
+        return `<div class="empty-state">
+            <h3>${escapeHtml(label)} is turned off for this company</h3>
+            <p>${escapeHtml(area)} is turned off under Settings → Company → Features. Nothing in it was
+               deleted, and turning it back on shows it again.${admin ? '' : ' An administrator can turn it on.'}</p>
+            <p style="margin-top:12px;">
+                <a href="#/" class="btn btn-secondary">Return to Dashboard</a>
+                ${admin ? '<a href="#/settings" class="btn btn-secondary">Open Settings</a>' : ''}
+            </p>
+        </div>`;
+    },
+
     // Why a page is the administrator's; payroll and HR unless named here.
     _ADMIN_ONLY_WHY: {
         migrate: "Bringing books in from another program is open to an administrator's sign-in only.",
@@ -957,12 +1071,12 @@ const App = {
     _passwordChangeHtml() {
         return `<div class="page-header"><h2>Set your password</h2></div>
             <p style="max-width:520px; margin-bottom:12px;">The password you signed in with was for one use. Choose your own to continue; nothing else opens until you do.</p>
-            <form onsubmit="App.savePassword(event)" style="max-width:420px;" data-readonly-ok>
+            <form onsubmit="App.savePassword(event)" style="max-width:420px;" data-readonly-ok data-enter-submits>
                 <div class="form-group"><label>New password <span style="font-weight:normal; color:var(--gray-500);">(at least 8 characters)</span></label>
                     <input name="new_password" type="password" required minlength="8" autocomplete="new-password" autofocus></div>
                 <div class="form-group"><label>Again</label>
                     <input name="again" type="password" required minlength="8" autocomplete="new-password"></div>
-                <div class="form-actions"><button type="submit" class="btn btn-primary">Save password</button></div>
+                <div class="form-actions"><button type="submit" class="btn btn-primary">Save Password</button></div>
             </form>`;
     },
 
@@ -1071,6 +1185,8 @@ const App = {
     rolePass(root) {
         App.adminPass(root);
         App.readOnlyPass(root);
+        // a row's More with every item hidden goes too (#1647, utils.js)
+        if (typeof RowMore !== 'undefined') RowMore.prune(root);
     },
 
     // ---- The administrator's controls (Server Edition) ---------------------
@@ -1129,38 +1245,40 @@ const App = {
         'InvoicesPage.emailInvoice', 'InvoicesPage.copyPaymentLink', 'InvoicesPage.checkPaymentStatus',
         'EstimatesPage.convert', 'EstimatesPage.accept', 'EstimatesPage.markLost', 'EstimatesPage.void', 'EstimatesPage.confirmVoid', 'EstimatesPage.emailEstimate',
         'FieldTickets.del', 'FieldTickets.voidTicket', 'FieldTickets.deleteAttachment', 'FieldTickets.upload',
+        'BillingSchedulePage.edit', 'BillingSchedulePage.remove', 'BillingSchedulePage.complete', 'BillingSchedulePage.reopen', 'BillingSchedulePage.invoice',
         'SalesReceiptsPage.void', 'CreditMemosPage.void', 'CreditMemosPage.showApply',
         'CreditMemosPage.doApply', 'PaymentsPage.void', 'PaymentsPage.doVoid', 'PaymentsPage.showApplyCredit', 'DepositsPage.voidDeposit',
         'DepositsPage.makeDeposit', 'DepositsPage.editDeposit', 'DepositsPage.saveEdit', 'DepositsPage.addOtherLine', 'DepositsPage.removeOtherLine', 'JournalPage.editEntry',
-        'BillsPage.void', 'BillsPage.voidBillPayment', 'BillsPage.uploadAttachment',
-        'BillsPage.deleteAttachment', 'BillsPage.showPayForm', 'BillsPage.saveLienWaiver', 'VendorCreditsPage.void', 'VendorCreditsPage.showApply',
+        'BillsPage.void', 'BillsPage.voidBillPayment', 'BillsPage.saveNumber', 'BillsPage.uploadAttachment',
+        'BillsPage.deleteAttachment', 'BillsPage.showPayForm', 'BillsPage.saveLienWaiver', 'BillsPage.toggleHold', 'BillsPage.confirmHold', 'VendorCreditsPage.void', 'VendorCreditsPage.showApply',
         'VendorCreditsPage.doApply', 'PurchaseOrdersPage.convertToBill', 'PurchaseOrdersPage.doConvert',
         'ExpensesPage.void', 'ExpensesPage.uploadAttachment', 'ExpensesPage.deleteAttachment', 'CCChargesPage.voidCharge',
+        'RecordAttachments.upload', 'RecordAttachments.remove',
         'CCChargesPage.uploadAttachment', 'CCChargesPage.deleteAttachment',
         'JournalPage.void', 'JournalPage.uploadAttachment', 'JournalPage.deleteAttachment',
-        'JobCostsPage.voidEntry', 'JobCostsPage.showAllocate', 'JobsPage.postTime', 'JobsPage.remove',
+        'JobCostsPage.voidEntry', 'JobsPage.postTime', 'JobsPage.remove',
         'JobsPage.saveBudget', 'JobsPage.seedBudget', 'JobsPage.saveContract', 'JobsPage.saveSov', 'JobsPage.buildSov',
         'JobsPage.coNew', 'JobsPage.coEdit', 'JobsPage.coSave', 'JobsPage.coAddLine', 'JobsPage.coRemoveLine',
         'JobsPage.coSubmit', 'JobsPage.coApprove', 'JobsPage.coReject', 'JobsPage.coVoid', 'JobsPage.coPromote',
-        'JobsPage.coMakeSub', 'JobsPage.coSubmitSubOrder',
+        'JobsPage.coMakeSub', 'JobsPage.coSubmitSubOrder', 'JobsPage.coWithdraw', 'JobsPage.coSubmitSend', 'SettingsPage.saveEquipmentAsset',
         'JobsPage.paNew', 'JobsPage.paEdit', 'JobsPage.paSave', 'JobsPage.paSubmit', 'JobsPage.paApprove',
         'JobsPage.paVoid', 'JobsPage.paDelete', 'JobsPage.paMakeWaiver', 'JobsPage.paAddDeposit', 'JobsPage.paSaveDeposit', 'JobsPage.paVoidDeposit',
-        'PurchaseOrdersPage.subPayApp', 'PurchaseOrdersPage.releaseRetainage',
+        'PurchaseOrdersPage.issue', 'PurchaseOrdersPage.subPayApp', 'PurchaseOrdersPage.releaseRetainage', 'PurchaseOrdersPage.doReleaseRetainage',
         'InKindPage.voidEntry', 'ReleasesPage.voidEntry',
         'AllocationsPage.voidEntry', 'AllocationsPage.deleteRule', 'AllocationsPage.showRun', 'RecurringPage.generateNow',
         'RecurringPage.del', 'MemorizedPage.enter', 'MemorizedPage.doEnter', 'MemorizedPage.pause', 'MemorizedPage.resume',
         'MemorizedPage.del', 'MemorizedPage.enterAllDue', 'MemorizedPage.memorizeBill', 'MemorizedPage.memorizeJournal',
         'ResellerPermitsPage.del', 'ResellerPermitsPage.verifyWorkflow', 'TimeEntriesPage.approve',
-        'TimeEntriesPage.reject', 'PayrollPage.process', 'PTOPage.approveRequest', 'PTOPage.rejectRequest',
+        'TimeEntriesPage.reject', 'PayrollPage.process', 'PayrollPage.discard', 'PayrollPage.void', 'PTOPage.approveRequest', 'PTOPage.rejectRequest', 'PTOPage.cancelRequest',
         'PTOPage.runAccrual', 'PTOPage.revalue', 'DeductionsPage.endGarnishment', 'BenefitsPage.endEnrollment',
         'BenefitsPage.retireCode', 'BenefitsPage.seedStandard', 'BenefitsPage.setupAccounts', 'BenefitsPage.rebuildYTD',
-        'BenefitsPage.createRemittanceBill', 'BenefitsPage.deleteRate', 'BenefitsPage.deleteGroup',
+        'EarningsTypesPage.setActive', 'EarningsTypesPage.del', 'EarningsTypesPage.addRunLine', 'BenefitsPage.createRemittanceBill', 'BenefitsPage.deleteRate', 'BenefitsPage.deleteGroup',
         'OnboardingPage.completeTask', 'FixedAssetsPage.showPostPurchaseForm', 'FixedAssetsPage.showDisposeForm',
         'FixedAssetsPage.showDepreciationForm', 'FixedAssetsPage.showImportForm', 'ItemsPage.showAdjust', 'ItemsPage.showAdjustMany',
         'BankingPage.voidEntry', 'BankingPage.toggleRegCleared', 'BankingPage.editEntry', 'BankingPage.uploadAttachment', 'BankingPage.deleteAttachment', 'BankingPage.saveEntryAnyway', 'BankingPage.voidTransfer', 'BankingPage.showEntryForm', 'BankingPage.showTransferForm',
         'BankingPage.showAccountForm', 'BankingPage.showOFXImport', 'BankingPage.confirmOFXImport', 'BankingPage.startReconcile',
         'BankingPage.finishReconcile', 'BankingPage.abandonReconcile', 'BankingPage.matchLine', 'BankingPage.showMatch',
-        'BankingPage.excludeLine', 'BankingPage.findMatches', 'BankingPage.addAll', 'BankingPage.postLegacy',
+        'BankingPage.excludeLine', 'BankingPage.findMatches', 'BankingPage.applyRules', 'BankingPage.addAll', 'BankingPage.postLegacy',
         'BankingPage.dismissLegacy', 'BankingPage.syncSimpleFIN', 'BankingPage.disconnectSimpleFIN',
         'BankingPage.showSimpleFINHistory', 'BankingPage.refreshSimpleFIN', 'BankingPage.showSimpleFINMove',
         'BankingPage.showSimpleFINUpdateToken', 'BankRulesPage.deleteRule', 'BankRulesPage.applyAll', 'TaxPage.showPaySalesTax',
@@ -1169,6 +1287,8 @@ const App = {
         'ReportsPage.dismissDuplicate', 'ReportsPage.restoreDuplicate', 'IIFPage.importFile',
         'IIFPage.importQbReportCsv', 'MigrationPage.doImport', 'OpeningBalancesPage.save', 'BudgetsPage.saveAll',
         'PayrollPage.showOpeningImport', 'PayrollPage.applyOpeningImport', 'EmployeesPage.deleteOpening',
+        'EmployeesPage._showEditBankForm', 'EmployeesPage._updateBankAccount', 'EmployeesPage._saveBankAccount',
+        'EmployeesPage._deleteBankAccount',
     ]),
 
     // "+ New Invoice", "+ Record Payment", "New Account": a create button is
@@ -1440,7 +1560,7 @@ const App = {
         try { preview = await API.get('/accounts/unused-seeded'); } catch (err) { toast(err.message, 'error'); return; }
         const rows = preview.removable.map(a => `<li>${accountLabel(a, null, ' ')}</li>`).join('');
         const kept = preview.kept.map(a => `<li>${accountLabel(a, null, ' ')} <span style="color:var(--gray-500);">— ${escapeHtml(a.reason)}</span></li>`).join('');
-        const about = hint('Every new company starts with a seeded chart of accounts. When a real chart is imported the seeded accounts stay beside it. These seeded accounts have never been used and can go now; any with postings, sub-accounts, a register or a job in the settings stay.', 'Seeded accounts');
+        const about = hint(Terms.text('Every new company starts with a seeded chart of accounts. When a real chart is imported the seeded accounts stay beside it. These seeded accounts have never been used and can go now; any with postings, sub-accounts, a register or a job in the settings stay.'), 'Seeded accounts');
         openModal('Remove unused seeded accounts', `
             ${preview.removable.length ? `<p style="font-size:12px; margin-bottom:4px;"><strong>${preview.removable.length} to remove:</strong> ${about}</p><ul style="font-size:12px; columns:2; margin:0 0 8px 16px;">${rows}</ul>` : `<p style="font-size:12px;">Nothing to remove: every seeded account is in use or already gone. ${about}</p>`}
             ${preview.kept.length ? `<details style="font-size:11px; margin-bottom:8px;"><summary>${preview.kept.length} seeded account(s) stay</summary><ul style="margin:4px 0 0 16px;">${kept}</ul></details>` : ''}
@@ -1607,7 +1727,7 @@ const App = {
                 </div>
             </div>
             <nav aria-labelledby="accounts-heading"><div class="table-container"><table>
-                <thead><tr>${numbers ? '<th scope="col" style="width:80px;">Number</th>' : ''}<th scope="col">Name</th><th scope="col" style="width:160px;">Type</th><th scope="col" class="amount" style="width:100px;">Balance</th><th scope="col" style="width:190px;">Actions</th></tr></thead>
+                <thead><tr>${numbers ? '<th scope="col" style="width:80px;">Number</th>' : ''}<th scope="col">Name</th><th scope="col" style="width:160px;">Type</th><th scope="col" class="amount" style="width:100px;">Balance</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>`;
 
         for (const type of typeOrder) {
@@ -1644,7 +1764,7 @@ const App = {
                         ${inactive
                             ? `<button class="btn btn-sm btn-secondary" data-write onclick="App.setAccountActive(${a.id}, true)">Reactivate</button>`
                             : `<button class="btn btn-sm btn-secondary" data-write onclick="App.setAccountActive(${a.id}, false)">Deactivate</button>`}
-                        ${a.is_control ? '' : `<button data-destructive class="btn btn-sm btn-secondary" data-write onclick="App.deleteAccount(${a.id})">Delete</button>`}
+                        ${rowAction('Delete', `App.deleteAccount(${a.id})`, { attrs: 'data-destructive data-write', off: a.is_control ? 'PraxeumBooks finds this account by its number, so it cannot be deleted' : '' })}
                     </td>
                 </tr>`;
             }
@@ -1660,6 +1780,8 @@ const App = {
         const [loaded, accounts] = await Promise.all([id ? API.get(`/accounts/${id}`) : null, API.get('/accounts')]);
         if (loaded) acct = loaded;
         App._accountFormState = { acct, accounts, tree: App._accountTree(accounts) };
+        // the tax line it lands on, on the worksheet Tax Reports draws (#1574)
+        App._accountFormState.tax = await App._accountTaxState(acct);
 
         // One picker (#390): a group per base type, QuickBooks' types inside;
         // the base type follows from the choice. Accounts Receivable and
@@ -1710,15 +1832,69 @@ const App = {
                             ${App._accountParentOptions(acct.parent_id)}
                         </select>
                         <span id="account-parent-status" class="hint" role="status"></span></div>
+                    ${App._accountTaxField(acct)}
                     <div class="form-group full-width"><label>Description</label>
                         <textarea name="description">${escapeHtml(acct.description || '')}</textarea></div>
                 </div>
                 <div id="account-form-error" role="alert" style="color:var(--danger); font-size:12px; margin-top:8px;"></div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">${id ? 'Update' : 'Create'} Account</button>
+                    <button type="submit" class="btn btn-primary">Save Account</button>
                 </div>
             </form>`);
+    },
+
+    // The worksheet the Tax Reports page draws and this account's place on
+    // it (#1574), or null when the page draws none (a nonprofit that has
+    // not chosen one) or it cannot be read: the form then has no tax field.
+    async _accountTaxState(acct) {
+        try {
+            const overview = await API.get('/tax/worksheets');
+            if (!overview.draws) return null;
+            const sheet = await API.get(`/tax/worksheets/${encodeURIComponent(overview.draws)}`);
+            const mine = acct.id ? sheet.accounts.find(a => a.id === acct.id) : null;
+            return { slug: overview.draws, sheet, mine };
+        } catch (e) { return null; }
+    },
+
+    _TAX_TYPES: ['income', 'cogs', 'expense'],
+
+    // The Tax line picker: shown for an income, cost of goods sold or
+    // expense account; the account's default line first, every line of the
+    // worksheet, then No tax line. No name: it is not part of the account.
+    _accountTaxField(acct) {
+        const tax = App._accountFormState.tax;
+        if (!tax) return '';
+        const { sheet, mine } = tax;
+        const was = mine && mine.placed ? (mine.line === null ? '__none' : mine.line) : '__default';
+        const defLine = mine && mine.default_line ? sheet.lines.find(l => l.key === mine.default_line) : null;
+        const defText = mine ? (defLine ? defLine.text : 'no tax line') : 'by its number and type';
+        const opts = [`<option value="__default"${was === '__default' ? ' selected' : ''}>Default: ${escapeHtml(defText)}</option>`]
+            .concat(sheet.lines.map(l => `<option value="${escapeHtml(l.key)}"${was === l.key ? ' selected' : ''}>${escapeHtml(l.text)}</option>`))
+            .concat([`<option value="__none"${was === '__none' ? ' selected' : ''}>No tax line</option>`]).join('');
+        const shown = App._TAX_TYPES.includes(acct.account_type);
+        return `<div class="form-group" id="account-tax-group"${shown ? '' : ' hidden'}><label for="account-tax-line">Tax line <span style="font-weight:normal; color:var(--gray-500);">(${escapeHtml(sheet.form)}; all lines under Tax Reports → Tax Lines)</span></label>
+                        <select id="account-tax-line" data-was="${escapeHtml(was)}">${opts}</select></div>`;
+    },
+
+    // Shown for the three P&L types only, as the Type picker says.
+    _accountTaxShown() {
+        const group = $('#account-tax-group');
+        const picker = document.querySelector('select[name=detail_type]');
+        if (!group || !picker || !picker.selectedOptions[0]) return;
+        group.hidden = !App._TAX_TYPES.includes(picker.selectedOptions[0].dataset.accountType);
+    },
+
+    // After the account is saved: its tax line, when the picker moved.
+    async _saveAccountTax(accountId) {
+        const tax = App._accountFormState && App._accountFormState.tax;
+        const sel = $('#account-tax-line');
+        const group = $('#account-tax-group');
+        if (!tax || !sel || !group || group.hidden || sel.value === sel.dataset.was) return;
+        const change = sel.value === '__default'
+            ? { account_id: accountId, line: null, use_default: true }
+            : { account_id: accountId, line: sel.value === '__none' ? null : sel.value, use_default: false };
+        await API.put(`/tax/worksheets/${encodeURIComponent(tax.slug)}/accounts`, { accounts: [change] });
     },
 
     // The parents the server would take for the account on the form (#416):
@@ -1842,6 +2018,7 @@ const App = {
     // type does; one that cannot take the type is let go, the status saying
     // so: a type change and a move out from under the parent in one save.
     accountTypeChanged() {
+        App._accountTaxShown();
         const state = App._accountFormState;
         const sel = $('#account-parent');
         const picker = document.querySelector('select[name=detail_type]');
@@ -2023,8 +2200,16 @@ const App = {
         const box = $('#account-form-error');
         if (box) box.textContent = '';
         try {
-            if (id) { await API.put(`/accounts/${id}`, data); toast('Account updated'); }
-            else { await API.post('/accounts', data); toast('Account created'); }
+            const saved = id ? await API.put(`/accounts/${id}`, data) : await API.post('/accounts', data);
+            try {
+                await App._saveAccountTax(id || (saved && saved.id));
+            } catch (err) {
+                toast(`${id ? 'Account updated' : 'Account created'}, but its tax line was not saved: ${err.message}`, 'error');
+                closeModal();
+                App.navigate('#/accounts');
+                return;
+            }
+            toast(id ? 'Account updated' : 'Account created');
             closeModal();
             App.navigate('#/accounts');
         } catch (err) {
@@ -2052,6 +2237,11 @@ const App = {
         else if (e.key === 'ArrowDown' && items[i + 1]) { e.preventDefault(); focusFor(items[i + 1], true); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); focusFor(i > 0 ? items[i - 1] : $('#global-search'), true); }
         else if (e.key === 'Escape') { e.preventDefault(); closeSearchDropdown(); $('#global-search')?.focus(); }
+    },
+    // A customer or vendor found by one of its contacts (#1231):
+    // "Harbor Supply · Contact: Avery Quill".
+    searchContactText(owner) {
+        return owner.contact ? `${owner.name} · Contact: ${owner.contact}` : owner.name;
     },
     // A Transactions hit (#695): "Check #1042 · 09/02/2026 · City Water ·
     // August water · $125.00", and "(void)" on one that was voided.
@@ -2087,8 +2277,17 @@ const App = {
                 // amount (612.30) shows which document matched.
                 const doc = (num, who, amt) => [num, who, formatCurrency(amt)].filter(Boolean).join(' · ');
                 const sections = [
-                    { key: 'customers', label: T('Customers'), onClick: (item) => `App.navigate('#/customers');closeSearchDropdown();` },
-                    { key: 'vendors', label: 'Vendors', onClick: (item) => `App.navigate('#/vendors');closeSearchDropdown();` },
+                    // a customer or vendor opens its own page (its documents and
+                    // payments), not the whole list; one found by a contact
+                    // (#1231) names the contact that matched
+                    { key: 'customers', label: T('Customers'), onClick: (item) => `App.navigate('#/customers/${Number(item.id)}');closeSearchDropdown();`,
+                      text: (c) => App.searchContactText(c) },
+                    { key: 'vendors', label: 'Vendors', onClick: (item) => `App.navigate('#/vendors/${Number(item.id)}');closeSearchDropdown();`,
+                      text: (v) => App.searchContactText(v) },
+                    // an employee by name or employee number opens its details;
+                    // only the id crosses into the attribute
+                    { key: 'employees', label: 'Employees', onClick: (item) => `EmployeesPage.viewDetails(${Number(item.id)});closeSearchDropdown();`,
+                      text: (e) => e.employee_number ? `${e.name} · No. ${e.employee_number}` : e.name },
                     { key: 'items', label: 'Items', onClick: (item) => `App.navigate('#/items');closeSearchDropdown();` },
                     // an account opens its register (#240): the bank register for a
                     // bank or card account, the drill-down for the rest
@@ -2118,6 +2317,7 @@ const App = {
                 ];
                 App._searchTransactions = results.transactions || [];
                 for (const sec of sections) {
+                    if (App.featureOff('search', sec.key)) continue;  // an area turned off (#1320)
                     const items = results[sec.key];
                     if (items && items.length > 0) {
                         html += `<div class="search-section">${sec.label}</div>`;
@@ -2149,6 +2349,7 @@ const App = {
                     <div style="display:flex; flex-direction:column; gap:8px;">
                         <a href="/api/csv/export/customers" class="btn btn-secondary" download>Export ${T('Customers')}</a>
                         <a href="/api/csv/export/vendors" class="btn btn-secondary" download>Export Vendors</a>
+                        <a href="/api/csv/export/employees" class="btn btn-secondary" download data-admin>Export Employees</a>
                         <a href="/api/csv/export/items" class="btn btn-secondary" download>Export Items</a>
                         <a href="/api/csv/export/invoices" class="btn btn-secondary" download>Export ${T('Invoices')}</a>
                         <a href="/api/csv/export/bills" class="btn btn-secondary" download>Export Bills</a>
@@ -2352,6 +2553,8 @@ const App = {
         // files attached before the save (#881): this page's form holds
         // them, and leaving the page discards what is left (the route's mount)
         PendingFiles.reset();
+        // the save key as this system spells it (⌘Return on a Mac, #1316)
+        const saveKey = (typeof SaveKeys === 'undefined' ? 'Ctrl+Enter' : SaveKeys.shown().text);
         const custOpts = customers.map(c => `<option value="${c.id}">${escapeHtml(customerLabel(c))}</option>`).join('');
         // "+ New Customer", as on the New Invoice form (#484): the customer
         // is added in place and picked, and nothing else typed is lost. A
@@ -2363,7 +2566,7 @@ const App = {
                 <h2>Quick Entry Mode</h2>
                 <div style="font-size:10px; color:var(--text-muted);">
                     Batch invoice entry — for entering paper invoices quickly
-                    ${hint('Enter invoice details and press <strong>Save &amp; Next</strong> (or Ctrl+Enter) to save and immediately start a new invoice.', 'Quick Entry Mode')}
+                    ${hint(`Enter invoice details and press <strong>Save &amp; Next</strong> (or ${saveKey}) to save and immediately start a new invoice.`, 'Quick Entry Mode')}
                 </div>
             </div>
             <form id="qe-form" onsubmit="App.saveQuickEntry(event)">
@@ -2389,8 +2592,8 @@ const App = {
                         </select></div>
                     <div class="form-group"><label>PO #</label>
                         <input name="po_number" id="qe-po"></div>
-                    <div class="form-group"><label for="qe-tax-rate">Tax Rate (%)</label>
-                        <input name="tax_rate" id="qe-tax-rate" type="number" step="0.0001" min="0" value="${taxPct}" oninput="App.qeRecalc()"></div>
+                    <div class="form-group"><label for="qe-tax-rate">Sales Tax Rate (%)</label>
+                        <input name="tax_rate" id="qe-tax-rate" type="number" step="0.0001" value="${taxPct}" oninput="App.qeRecalc()"></div>
                 </div>
                 <h3 style="margin:12px 0 8px; font-size:14px;">Line Items</h3>
                 <table class="line-items-table">
@@ -2405,7 +2608,7 @@ const App = {
                         <div id="qe-total" style="font-size:16px; font-weight:700; color:var(--qb-navy);">Total: $0.00</div>
                     </div>
                     <div class="form-actions" style="margin:0;">
-                        <button type="submit" class="btn btn-primary" data-write>Save & Next (Ctrl+Enter)</button>
+                        <button type="submit" class="btn btn-primary" data-write>Save & Next (${saveKey})</button>
                     </div>
                 </div>
             </form>
@@ -2518,8 +2721,8 @@ const App = {
                 <td><select class="line-item" onchange="App.qeItemSelected(${idx})">${ItemQuickAdd.options(App._qeItems)}</select></td>
                 <td><input class="line-desc" value=""></td>
                 ${App.qeLineClasses() ? Nonprofit.classCellNoHeaderHtml('line-class', App._qeClassId) : ''}
-                <td><input class="line-qty" type="number" step="0.01" value="1" oninput="App.qeRecalc()"></td>
-                <td><input class="line-rate money" type="number" step="0.01" value="0" oninput="App.qeRecalc()"></td>
+                <td><input class="line-qty" type="number" step="0.0001" value="1" oninput="App.qeRecalc()"></td>
+                <td><input class="line-rate money" type="number" step="0.0001" min="0" value="0" oninput="App.qeRecalc()"></td>
                 <td class="col-amount line-amount">$0.00</td>
                 <td style="text-align:center"><input type="checkbox" class="line-taxable" title="Sales tax applies to this line" aria-label="Sales tax applies to this line" ${taxed} onchange="App.qeRecalc()"></td>
                 <td class="col-amount line-tax">${taxText}</td>
@@ -2613,7 +2816,10 @@ const App = {
         // lines that add up to $0.00: asked first, as the invoice form asks
         // (ZeroTotal), and before anything is sent, a new customer included;
         // Yes saves it, No leaves the entry as typed and adds nothing
-        let zero = ZeroTotal.ask(T('Invoice'), App.qeRecalc().total);
+        // named as the document it makes: Quick Entry sends no is_pledge,
+        // so a nonprofit's entry is a program-fee Invoice, not a Pledge
+        // (asSaid: the name is the document's own, not reworded to Pledge)
+        let zero = ZeroTotal.ask(invoiceDocName(App.qeInvoiceData(form)), App.qeRecalc().total, true);
         if (!zero) return;
         if (form.customer_id.value === '__new__') {
             if (!(await App.qeSaveNewCustomer())) return;
@@ -2623,7 +2829,7 @@ const App = {
         const total = App.qeRecalc().total;
         const entry = App.qeInvoiceData(form);
         if (ZeroTotal.isZero(total) && !zero.allow_zero_total) {
-            zero = ZeroTotal.ask(T('Invoice'), total);
+            zero = ZeroTotal.ask(invoiceDocName(entry), total, true);
             if (!zero) return;
         }
         try {
@@ -2640,7 +2846,7 @@ const App = {
                 `<div style="padding:4px 0; font-size:11px; border-bottom:1px solid var(--gray-200);">
                     <strong>#${escapeHtml(inv.invoice_number)}</strong> created — ${escapeHtml(inv.customer_name || '')} — ${formatCurrency(inv.total)}${Number(inv.tax_amount) ? ` (${formatCurrency(inv.tax_amount)} tax)` : ''}
                 </div>`);
-            toast(`${T('Invoice')} #${inv.invoice_number} created`);
+            toast(`${invoiceDocName(inv)} #${inv.invoice_number} created`);
             // Reset form for next entry; the tax rate stays as typed
             form.po_number.value = '';
             App._qeClassId = App.qeLastClass();
@@ -2730,6 +2936,162 @@ const App = {
     // shell shows it. Settings calls this after a save, so a rename shows at
     // once; it used to wait for the next start, and the Restore dialog
     // named the company by its old name meanwhile (2.18.0 gate, skytech N4).
+    // The company's optional areas (#1320), switched under Settings →
+    // Company → Features; the server's table, with what each switch is and
+    // when it cannot be turned off, is app/services/features.py. On unless
+    // the setting is "false", so an upgraded company sees no change. Off
+    // hides, from the window only: the sidebar entries and pages (`pages`,
+    // by data-page; a posting's own address still opens), the Fast Rack's
+    // buttons for them and its new-document buttons (`rack`), the Report
+    // Center's cards (`reports`), the global search's results (`search`),
+    // the Home page's cards (`widgets`) and the form fields that ask
+    // featureOn(key). Nothing is deleted and the API answers as before. An
+    // area marked `offByDefault` is off until the setting is "true". A
+    // construction company keeps the areas marked `construction`: its
+    // contractor features are built on them; a nonprofit keeps the ones
+    // marked `nonprofit` (Classes: its funds are its classes).
+    FEATURES: {
+        estimates: { setting: 'feature_estimates', label: 'Estimates', construction: true,
+            hides: "The Estimates page and its Fast Rack buttons, estimates in Search, the Estimate Closing Rate report and a job budget's Seed from an estimate.",
+            pages: ['estimates'], rack: ['new_estimate'], reports: ['estimate-closing-rate'], search: ['estimates'] },
+        purchase_orders: { setting: 'feature_purchase_orders', label: 'Purchase Orders', construction: true,
+            hides: "The Purchase Orders page, its Fast Rack buttons, the Open Purchase Orders card on the Home page and an invoice's Linked purchase orders section.",
+            pages: ['purchase-orders'], rack: ['new_purchase_order'], widgets: ['open_pos'] },
+        payroll: { setting: 'feature_payroll', label: 'Payroll & HR', construction: true,
+            hides: "Employees, Payroll, Onboarding, Time Entries, Time Off, Benefits, Earnings Types, Local Taxes and Garnishments, their Fast Rack buttons, and the payroll sections of Settings. Tax Forms stays, for vendors' 1099s and the year-end forms of payroll already run.",
+            pages: ['employees', 'payroll', 'hr-onboarding', 'hr-time-entries', 'hr-pto', 'hr-benefits', 'hr-earnings', 'hr-local-tax', 'hr-deductions'],
+            rack: ['new_employee', 'new_time_entry'], search: ['employees'] },
+        budgets: { setting: 'feature_budgets', label: 'Budgets',
+            hides: "The Budgets page and the Budget vs Actual report. A job's own budget stays with the job.",
+            pages: ['budgets'], reports: ['budget-vs-actual'] },
+        fixed_assets: { setting: 'feature_fixed_assets', label: 'Fixed Assets',
+            hides: 'The Fixed Assets page and the Fixed Asset Reconciliation report.',
+            pages: ['fixed-assets'], reports: ['fixed-asset-reconciliation'] },
+        reseller_permits: { setting: 'feature_reseller_permits', label: 'Reseller Permits',
+            hides: "The Reseller Permits page and its Fast Rack button. A customer's page still lists the permits on file.",
+            pages: ['reseller-permits'], rack: ['new_reseller_permit'] },
+        foreign_currency: { setting: 'feature_foreign_currency', label: 'Foreign currencies',
+            hides: 'The Currency and Exchange Rate fields on invoices, sales receipts and bills: every new document is in the home currency.' },
+        // Off until turned on (`offByDefault`): few companies pay union wages.
+        union_payroll: { setting: 'feature_union_payroll', label: 'Union Payroll', offByDefault: true,
+            hides: "Union and prevailing-wage payroll: the Union Payroll page with its locals, wage determinations, rate sheets and certified payroll reports, and an employee's Home local and Union classification. A shop that is not union turns it on for prevailing-wage jobs. It is off until turned on; what was entered stays.",
+            pages: ['hr-union'] },
+        // #1648: a pay link the company cannot see it is sending would be
+        // sent unseen, so documents and emails stop offering one while off
+        // (invoice_pay_url in app/services/payments). The pay page and the
+        // providers' webhooks are outside the window and keep working.
+        online_payments: { setting: 'feature_online_payments', label: 'Online Payments',
+            hides: "The Online Payments section of Settings, an invoice's Copy Payment Link button and No online payment box (each invoice keeps its choice), and the Pay Online link in invoice emails. A link already sent still works, and a payment made through it is recorded as before." },
+        email_reminders: { setting: 'feature_email_reminders', label: 'Email Reminders',
+            hides: "The Collections page and its Fast Rack button, the Collections section of Settings with the reminder rules, and a customer's Send invoice reminders box (each customer keeps its choice). No reminder is sent from the window while it is off. Statements and collection letters still go out from Reports.",
+            pages: ['collections'], rack: ['collections'] },
+        // #1648: every class field, column and filter is drawn by ClassPick
+        // (utils.js), which asks this switch; a hidden field keeps a
+        // record's own class through an edit.
+        // (its label in the company's words: a nonprofit's are Funds)
+        classes: { setting: 'feature_classes', get label() { return T('Classes'); }, nonprofit: true,
+            hides: "The Classes page and its Fast Rack button, classes in Search, the Classes section of Settings, the P&L by Class, P&L Unclassified and Reclassify Transactions reports, and the Class fields, line and list columns and filters on every form, register and report. Each record keeps its class, and a new one gets none. Exports keep their Class column, and imports go on reading a file's classes, archived ones included.",
+            pages: ['classes'], rack: ['classes'], reports: ['profit-loss-by-class', 'profit-loss-unclassified', 'reclassify'], search: ['classes'] },
+    },
+
+    // Is the area shown? An unknown key is: nothing hides by mistake.
+    featureOn(key) {
+        const f = App.FEATURES[key];
+        if (!f) return true;
+        if (f.construction && typeof Terms !== 'undefined' && Terms.isConstruction && Terms.isConstruction()) return true;
+        if (f.nonprofit && typeof Terms !== 'undefined' && Terms.isNonprofit && Terms.isNonprofit()) return true;
+        return String((App.settings || {})[f.setting] ?? (f.offByDefault ? 'false' : 'true')) !== 'false';
+    },
+
+    // The area a page (data-page), a Fast Rack id, a report view, a search
+    // section or a Home card belongs to, by the list it is named in; with
+    // `offOnly`, only when that area is off. null when none.
+    _featureOf(list, name, offOnly) {
+        for (const [key, f] of Object.entries(App.FEATURES)) {
+            if ((f[list] || []).includes(name) && (!offOnly || !App.featureOn(key))) return key;
+        }
+        return null;
+    },
+    featureOfPage(page, offOnly) { return App._featureOf('pages', page, offOnly); },
+    featureOff(list, name) { return App._featureOf(list, name, true) !== null; },
+
+    // The sidebar's mark for the areas turned off, and the Fast Rack drawn
+    // again when one changed after the start (a save, another window).
+    _featureSig: null,
+    applyFeatures() {
+        $$('#sidebar li').forEach(li => {
+            const link = li.querySelector && li.querySelector('.nav-link[data-page]');
+            if (!link) return;
+            li.dataset.hiddenFeature = App.featureOfPage(link.dataset.page, true) ? '1' : '';
+        });
+        const sig = Object.keys(App.FEATURES).filter(k => !App.featureOn(k)).join(',');
+        const changed = App._featureSig !== null && App._featureSig !== sig;
+        App._featureSig = sig;
+        if (changed && typeof FastRack !== 'undefined' && typeof FastRack.render === 'function') FastRack.render();
+    },
+
+    // The sections the sidebar no longer has (#1319), and the pages each
+    // held. A company that hid one whole keeps those pages hidden where they
+    // sit now: the stored key reads as its pages, here and in Settings →
+    // Sidebar, which writes the pages in its place at the next save.
+    RETIRED_SECTIONS: {
+        'section:Manage': ['items', 'employees', 'payroll'],
+        'section:Interop': ['iif', 'csv'],
+    },
+
+    // The sections that are still there but hold other pages than they did
+    // (#1319), and what hiding one whole meant before the move. One that
+    // took pages in reads as the pages it held then, so the newcomers stay
+    // shown (Employees and Payroll for a company that hid the HR pages);
+    // Banking only gave pages up, so it stays hidden whole and the three
+    // that left it stay hidden where they went. Settings itself is left out
+    // of System's: Settings → Sidebar has no box that would bring it back.
+    MOVED_SECTIONS: {
+        'section:Payroll & HR': ['hr-onboarding', 'hr-time-entries', 'hr-pto', 'hr-benefits', 'hr-earnings', 'hr-deductions', 'hr-tax-forms', 'reseller-permits'],
+        'section:Banking': ['section:Banking', 'fixed-assets', 'opening-balances', 'migrate'],
+        'section:Accounting': ['accounts', 'journal', 'classes', 'releases', 'functional-allocations', 'budgets', 'reports', 'analytics', 'tax'],
+        'section:System': ['audit', 'companies'],
+    },
+
+    // A stored list carries this once it was written against the sections
+    // as they are now. It names no page, so it hides nothing, here or in a
+    // version that does not know it. A list without it that holds one of
+    // the keys above was written before the move and is read as it was meant.
+    HIDDEN_MENU_LAYOUT: 'sidebar-layout:1319',
+
+    // The stored list as the sidebar is to read it: the pages and sections
+    // to hide today, without the mark.
+    hiddenMenuKeys(hidden) {
+        const stored = (Array.isArray(hidden) ? hidden : []).map(String);
+        const current = stored.includes(App.HIDDEN_MENU_LAYOUT);
+        // Recurring Invoices is reached from Memorized Transactions now. A
+        // company that hid Memorized Transactions and kept Recurring
+        // Invoices shown keeps a way to it: the entry shows again. One that
+        // hid both keeps the entry hidden.
+        const keepsRecurring = !current && !stored.includes('recurring');
+        const has = Object.prototype.hasOwnProperty;
+        const out = [];
+        stored.forEach(k => {
+            // Recurring Invoices has no entry of its own left to hide
+            if (k === App.HIDDEN_MENU_LAYOUT || k === 'recurring') return;
+            if (k === 'memorized' && keepsRecurring) return;
+            let keys = [k];
+            if (has.call(App.RETIRED_SECTIONS, k)) keys = App.RETIRED_SECTIONS[k];
+            else if (!current && has.call(App.MOVED_SECTIONS, k)) keys = App.MOVED_SECTIONS[k];
+            keys.forEach(p => { if (!out.includes(p)) out.push(p); });
+        });
+        return out;
+    },
+
+    // The list Settings → Sidebar stores: the keys, and the mark wherever
+    // one of them would read differently without it.
+    hiddenMenuToStore(keys) {
+        const out = [...new Set((Array.isArray(keys) ? keys : []).map(String))].filter(k => k !== App.HIDDEN_MENU_LAYOUT);
+        const has = Object.prototype.hasOwnProperty;
+        if (out.some(k => k === 'memorized' || has.call(App.MOVED_SECTIONS, k))) out.push(App.HIDDEN_MENU_LAYOUT);
+        return out;
+    },
+
     // The sidebar without the items the company hid (#334): a nav-link's
     // page, or a whole section ("section:Payroll & HR"), as the setting
     // lists them. Hidden pages still open by address; a section whose
@@ -2738,7 +3100,7 @@ const App = {
         let hidden = [];
         try { hidden = JSON.parse((s && s.hidden_menu) || '[]'); } catch (e) { hidden = []; }
         if (!Array.isArray(hidden)) hidden = [];
-        const set = new Set(hidden.map(String));
+        const set = new Set(App.hiddenMenuKeys(hidden));
         let sectionHidden = false;
         $$('#sidebar li').forEach(li => {
             if (li.classList.contains('nav-section')) {
@@ -2753,8 +3115,9 @@ const App = {
         App.syncSidebarHidden();
     },
 
-    // Three things hide a sidebar item, each with its own mark on the <li>,
-    // so the order they run in does not matter (#457): the menu setting
+    // Four things hide a sidebar item, each with its own mark on the <li>,
+    // so the order they run in does not matter (#457): an area the company
+    // turned off (data-hidden-feature, App.applyFeatures, #1320), the menu setting
     // (data-hidden-by-menu), the company's kind (data-hidden-kind: the
     // nonprofit pages on a business company, set in index.html and by
     // applyTerminology) and the sign-in's role (data-hidden-role: the admin
@@ -2766,7 +3129,7 @@ const App = {
         items.forEach(li => {
             if (li.classList.contains('nav-section') || !li.querySelector('.nav-link[data-page]')) return;
             const d = li.dataset;
-            li.hidden = !!(d.hiddenByMenu || d.hiddenKind || d.hiddenRole);
+            li.hidden = !!(d.hiddenByMenu || d.hiddenKind || d.hiddenRole || d.hiddenFeature);
         });
         items.forEach((li, i) => {
             if (!li.classList.contains('nav-section')) return;
@@ -2847,7 +3210,9 @@ const App = {
 
     showCompany(s) {
         App.settings = s || {};
+        App.applyFeatures();
         App.applyHiddenMenu(App.settings);
+        App.showCompanyLogo(App.settings);
         const name = App.settings.company_name;
         if (!name || name === 'My Company') return;
         const companyEl = $('#status-company');
@@ -2859,13 +3224,55 @@ const App = {
         if (brand) brand.textContent = name;
     },
 
+    // The company's own logo in the top bar (2.32.0), where the product's
+    // mark sat before #978 moved it to the sidebar: only when the company
+    // turned "Show the company logo in PraxeumBooks" on and has a logo.
+    // An <img> of the logo's own address (an SVG shown this way runs
+    // nothing), never its markup; named by the company; put away if it
+    // fails to load. Off, the bar is exactly as index.html draws it: the
+    // image is added here and taken out again, never left hidden in it.
+    // topbar_fit.js folds it away, as it did the mark, when the bar is
+    // short of room. Settings re-read on focus (refreshSettings) and a
+    // save both come here, so turning it on or off shows at once.
+    companyLogoSrc(s) {
+        s = s || {};
+        if (s.company_logo_in_app !== 'true') return '';
+        const path = String(s.company_logo_path || '');
+        return /^\/api\/uploads\/logo\/\d{1,12}$/.test(path) ? path : '';
+    },
+
+    showCompanyLogo(s) {
+        const src = App.companyLogoSrc(s);
+        let img = document.getElementById('topbar-logo');
+        if (!src) {
+            if (img) img.remove();
+            return;
+        }
+        const back = document.getElementById('back-btn');
+        if (!img) {
+            if (!back || !back.parentNode) return;
+            img = document.createElement('img');
+            img.id = 'topbar-logo';
+            img.className = 'topbar-logo';
+            img.decoding = 'async';
+            img.addEventListener('error', () => { img.hidden = true; });
+            back.parentNode.insertBefore(img, back);
+        }
+        const name = String((s && s.company_name) || '').trim();
+        img.alt = name || 'Company logo';
+        if (img.getAttribute('src') !== src) {
+            img.hidden = false;
+            img.setAttribute('src', src);
+        }
+    },
+
     // Rewrites the static shell into the company's words. index.html is
     // served raw, so the sidebar and toolbar arrive as business-worded
     // HTML; this runs once at boot, before the first page renders.
     // Sidebar entries the server serves to admins only (app.main RBAC).
     // Migrate Data too: its dry run and its import are refused to every
     // other role, so a bookkeeper had a page on which nothing worked.
-    ADMIN_ONLY_PAGES: ['employees', 'payroll', 'hr-onboarding', 'hr-benefits', 'hr-deductions', 'hr-tax-forms', 'users', 'migrate'],
+    ADMIN_ONLY_PAGES: ['employees', 'payroll', 'hr-onboarding', 'hr-benefits', 'hr-earnings', 'hr-union', 'hr-local-tax', 'hr-deductions', 'hr-tax-forms', 'users', 'migrate'],
     // Pages the server refuses a read-only sign-in, reads included.
     NOT_FOR_READONLY_PAGES: ['audit'],
 
@@ -2927,9 +3334,12 @@ const App = {
     // The section holding the page shown is open whenever the page changes,
     // the first page included; that opens it for the moment and keeps the
     // stored choice. Hide sidebar, in the top bar and on `[`, puts the
-    // whole menu away and the page takes the width; kept per computer. On
-    // a phone-width window (700px and under) the sidebar is as it was:
-    // the control is not shown there and the stored choice does not apply.
+    // whole menu away and the page takes the width; kept per computer, at
+    // any window width. On a phone-width window (700px and under) it starts
+    // hidden, since there it is half the screen: until someone chooses,
+    // the stored value is absent and the width decides; opening it there
+    // stores '0' (shown), hiding it anywhere '1', and showing it on a wider
+    // window clears the value, as before.
     SECTIONS_KEY: 'slowbooks-sidebar-folded',
     SIDEBAR_HIDDEN_KEY: 'slowbooks-sidebar-hidden',
     _sectionPage: null,
@@ -3010,20 +3420,22 @@ const App = {
         const btn = $('#sidebar-toggle');
         // the keyboard is not left in a menu that went away
         if (hide && sidebar && sidebar.contains(document.activeElement) && btn) btn.focus();
-        if (document.body) document.body.classList.toggle('sidebar-hidden', !!hide);
+        if (document.body) {
+            document.body.classList.toggle('sidebar-hidden', !!hide);
+            document.body.classList.toggle('sidebar-shown', !hide);
+        }
         if (btn) {
             btn.setAttribute('aria-pressed', hide ? 'true' : 'false');
             btn.title = `${hide ? 'Show the sidebar' : 'Hide the sidebar'} ([)`;
         }
         if (keep) {
             try {
-                App._pref(App.SIDEBAR_HIDDEN_KEY, hide ? '1' : null);
+                App._pref(App.SIDEBAR_HIDDEN_KEY, hide ? '1' : (App._phoneWidth() ? '0' : null));
             } catch (e) { /* this page load only */ }
         }
     },
 
     toggleSidebar() {
-        if (App._phoneWidth()) return;
         App.setSidebarHidden(!App.sidebarHidden());
     },
 
@@ -3033,9 +3445,20 @@ const App = {
             btn.dataset.wired = '1';
             btn.addEventListener('click', () => App.toggleSidebar());
         }
-        let hidden = false;
-        try { hidden = localStorage.getItem(App.SIDEBAR_HIDDEN_KEY) === '1'; } catch (e) { /* shown */ }
-        App.setSidebarHidden(hidden, false);
+        const stored = () => {
+            try { return localStorage.getItem(App.SIDEBAR_HIDDEN_KEY); } catch (e) { return null; }
+        };
+        const chosen = stored();
+        App.setSidebarHidden(chosen === '1' || (chosen !== '0' && App._phoneWidth()), false);
+        // with nothing chosen, a window that crosses 700px takes that
+        // width's way: hidden on a phone's, shown on a wider one
+        if (!App._sidebarWidthWatched && typeof window.matchMedia === 'function') {
+            App._sidebarWidthWatched = true;
+            const mq = window.matchMedia('(max-width: 700px)');
+            const follow = () => { if (stored() === null) App.setSidebarHidden(mq.matches, false); };
+            if (mq.addEventListener) mq.addEventListener('change', follow);
+            else if (mq.addListener) mq.addListener(follow);
+        }
     },
 
     init() {
@@ -3088,6 +3511,8 @@ const App = {
         window.addEventListener('resize', mark);
         window.addEventListener('resize', () => ReportsPage._gridFit());
         window.addEventListener('resize', () => ReportsPage._resizeSticky());
+        // a bill's vendor summary beside the form, or below it (#1452)
+        window.addEventListener('resize', () => typeof BillsPage !== 'undefined' && BillsPage.fitSummary());
 
         // Load saved theme
         App.loadTheme();
@@ -3150,13 +3575,17 @@ const App = {
             // behind and no form is open over the page (the Mac app's
             // window has no Back of its own, NEW-30)
             if (App.isBackKey(e) && App.backAllowed()) { e.preventDefault(); App.goBack(); return; }
-            // Ctrl+Enter: submit a quick entry form (invoices, or bills #487)
-            if (e.ctrlKey && e.key === 'Enter') {
+            // Ctrl+Enter (⌘Return on a Mac, #1316): submit a quick entry
+            // form (invoices, or bills #487). Every other form's Ctrl+Enter
+            // is utils.js SaveKeys (#1316): with a dialog open over the page
+            // (a form, the closing-date prompt) the key is that dialog's, and
+            // the rows under it are not sent along with it.
+            if (SaveKeys.isSaveKey(e) && !App.dialogOpen(e.target)) {
                 const qeForm = $('#qe-form') || $('#bqe-form');
                 if (qeForm) { qeForm.requestSubmit(); e.preventDefault(); }
             }
-            // Ctrl+S: save current modal form (Feature 13)
-            if (e.ctrlKey && e.key === 's') {
+            // Ctrl+S (⌘S on a Mac, #1316): save current modal form (Feature 13)
+            if (SaveKeys.isSaveS(e)) {
                 const modalForm = document.querySelector('#modal-body form');
                 if (modalForm) { modalForm.requestSubmit(); e.preventDefault(); }
             }
@@ -3186,7 +3615,8 @@ const App = {
             // over a form being filled in; ⌘[ is the Mac's Back, so only
             // the bare key
             if (e.key === '[' && !e.altKey && !e.ctrlKey && !e.metaKey && !editing && !App.editingDialog()) {
-                if (!App._phoneWidth()) { App.toggleSidebar(); e.preventDefault(); }
+                App.toggleSidebar();
+                e.preventDefault();
             }
             // Escape: close modal (not the Escape that closes a date
             // field's calendar: utils.js escapeLeavesPicker, NEW-33)
@@ -3263,13 +3693,17 @@ const App = {
     // role gets a 403). Not marked done on a 401: the sign-in reloads the
     // page, and the check should run then.
     checkReminders() {
+        // Email Reminders turned off (#1648): the window sends none
+        if (!App.featureOn('email_reminders')) return;
         const KEY = 'sb_reminders_checked';
         try { if (sessionStorage.getItem(KEY)) return; } catch (e) { return; }
         const done = () => { try { sessionStorage.setItem(KEY, '1'); } catch (e) { /* no storage */ } };
         API.post('/collections/reminders/run-if-due').then(res => {
             done();
             if (res && res.ran === true && res.sent > 0) {
-                toast(`Sent ${res.sent} ${T('invoice')} reminder${res.sent === 1 ? '' : 's'}`);
+                // where they went while test mode is on (#1556)
+                const sent = `Sent ${res.sent} ${T('invoice')} reminder${res.sent === 1 ? '' : 's'}`;
+                toast(res.test_mode_note ? `${sent}. ${res.test_mode_note}` : sent, res.test_mode_note ? 'warning' : 'success');
             }
         }).catch(err => { if (err && err.status !== 401) done(); });
     },
@@ -3329,6 +3763,8 @@ const App = {
             if (auth.ok) {
                 const a = await auth.json();
                 if (a.user) App.setRole(a.user.role, a.user.username);
+                // the installed app's icon: the company logo's, or the turtle's (pwa.js)
+                if (window.PraxeumBooksAppIcon) window.PraxeumBooksAppIcon(a.app_manifest_url, a.app_touch_icon_url);
                 if (a.user && a.user.must_change_password) {
                     // the first page (init awaits this) draws the form
                     App.mustChangePassword = true;
@@ -3351,6 +3787,7 @@ const App = {
                     const main = document.getElementById('page-content');
                     if (main && main.parentElement) main.parentElement.insertBefore(banner, main);
                 }
+                if (!a.user || a.user.role === 'admin') App.showAtCloseNotice();
                 if (a.multi_user && a.user && a.user.role !== 'admin') {
                     // HR and payroll are admin functions; the server refuses
                     // them for other roles, so do not offer the pages.
@@ -3401,7 +3838,113 @@ const App = {
                 + `<span class="update-badge__text">Version ${escapeHtml(check.latest_version)} is available`
                 + `<span class="update-badge__cta">See what changed &rarr;</span></span>`;
             mount.appendChild(link);
+            if (check.in_app_update) App.offerUpdateNow(mount, check);
         } catch (e) { /* offline or pre-auth — footer stays as shipped */ }
+    },
+
+    // Update now (#765), under the banner when an administrator turned on
+    // Settings > Users and security > Updates > "Install updates from inside
+    // the app". The server reads the release list itself, downloads this
+    // computer's installer, checks it and opens it; nothing here names a
+    // file or an address.
+    offerUpdateNow(mount, check) {
+        if (mount.querySelector('.update-install')) return;
+        const box = document.createElement('div');
+        box.className = 'update-install';
+        box.innerHTML = `<button type="button" class="btn btn-sm btn-secondary update-install__go">Update now</button>
+            <button type="button" class="btn btn-sm btn-secondary update-install__cancel" hidden>Cancel</button>
+            <div class="update-install__status" role="status" aria-live="polite"></div>`;
+        const go = box.querySelector('.update-install__go');
+        go.setAttribute('aria-label', `Update now to version ${check.latest_version}`);
+        go.addEventListener('click', () => App.startUpdate(box));
+        box.querySelector('.update-install__cancel').addEventListener('click', async (ev) => {
+            ev.currentTarget.disabled = true;
+            try { App.showUpdateJob(box, await API.post('/system/app-update/cancel', {})); } catch (e) { /* the next poll says */ }
+        });
+        mount.appendChild(box);
+    },
+
+    async startUpdate(box) {
+        const go = box.querySelector('.update-install__go');
+        go.disabled = true;
+        let job;
+        try {
+            job = await API.post('/system/app-update/start', {});
+        } catch (e) {
+            go.disabled = false;
+            box.querySelector('.update-install__status').textContent = e.message || 'The update could not be started.';
+            return;
+        }
+        App.showUpdateJob(box, job);
+        const poll = async () => {
+            let now;
+            try { now = await API.get('/system/app-update/status'); } catch (e) { setTimeout(poll, 2000); return; }
+            if (App.showUpdateJob(box, now)) setTimeout(poll, 700);
+        };
+        setTimeout(poll, 700);
+    },
+
+    // Draws one status answer; true while the update is still going.
+    showUpdateJob(box, job) {
+        const status = box.querySelector('.update-install__status');
+        const go = box.querySelector('.update-install__go');
+        const cancel = box.querySelector('.update-install__cancel');
+        const state = (job && job.state) || 'idle';
+        const going = ['checking', 'downloading', 'verifying', 'launching'].includes(state);
+        cancel.hidden = !going || state === 'launching';
+        cancel.disabled = false;
+        go.hidden = going || state === 'launched';
+        go.disabled = false;
+        if (state === 'checking') status.textContent = 'Reading the release list…';
+        else if (state === 'downloading') {
+            const mb = n => (n / 1048576).toFixed(1);
+            status.textContent = job.total
+                ? `Downloading the installer: ${mb(job.received)} of ${mb(job.total)} MB`
+                : `Downloading the installer: ${mb(job.received)} MB`;
+        } else if (state === 'verifying') status.textContent = 'Checking the installer…';
+        else if (state === 'launching') status.textContent = 'Opening the installer…';
+        else if (state === 'failed') {
+            status.innerHTML = `${escapeHtml(job.message)} <a href="${escapeHtml(job.download_url)}" target="_blank" rel="noopener">Download it from the website instead</a>.`;
+        } else status.textContent = (job && job.message) || '';
+        return going;
+    },
+
+    // The backup at close that was not made (#1538): an administrator is told
+    // when the company opens, with the reason, until they dismiss it. The
+    // server answers the notice to an administrator only.
+    async showAtCloseNotice() {
+        if (document.getElementById('at-close-banner')) return;
+        let st;
+        try {
+            st = await API.get('/backups/at-close');
+        } catch (e) { return; }
+        const n = st && st.notice;
+        if (!n || !n.reason) return;
+        const when = n.at ? new Date(n.at) : null;
+        const said = when && !Number.isNaN(when.getTime())
+            ? ` (${when.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })})`
+            : '';
+        const banner = document.createElement('div');
+        banner.id = 'at-close-banner';
+        banner.setAttribute('role', 'status');
+        banner.style.cssText = 'background:var(--primary-light); border-bottom:1px solid var(--gray-300); padding:6px 16px; font-size:12px; display:flex; gap:12px; align-items:center;';
+        banner.innerHTML = `<span>The automatic backup was not made when this company last closed${escapeHtml(said)}. ${escapeHtml(n.reason)}
+            Your books are as you left them, and no earlier backup was removed. You can make one now under Settings, Backups.</span>
+            <button type="button" class="btn btn-sm btn-secondary" id="at-close-dismiss">Dismiss</button>`;
+        const main = document.getElementById('page-content');
+        if (!main || !main.parentElement) return;
+        main.parentElement.insertBefore(banner, main);
+        const btn = document.getElementById('at-close-dismiss');
+        if (btn) btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            try {
+                await API.post('/backups/at-close/dismiss');
+                banner.remove();
+            } catch (err) {
+                btn.disabled = false;
+                toast(err.message, 'error');
+            }
+        });
     },
 };
 

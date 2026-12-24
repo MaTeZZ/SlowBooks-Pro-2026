@@ -48,6 +48,14 @@ test restore quarterly.
 
 ### Docker backups
 
+**A backup each time the server stops.** Settings → Backups → **Automatic
+backup when the company closes**, an administrator's setting, on in a new
+company since 2.33.3, makes a
+`pg_dump` into `/app/backups` every time the container stops and keeps the
+last 5 (or 1 to 30); backups made by hand are never removed by it. The
+compose files give the container `stop_grace_period: 2m` so a large dump is
+not cut off by Docker's default 10 seconds. See [backups.md](backups.md).
+
 When running under `docker compose`, backups land in a Docker volume
 inside the container. To copy them out to your host:
 
@@ -63,33 +71,109 @@ folder and is lost when the container is recreated):
 docker compose exec -e BACKUP_DIR=/app/backups slowbooks ./scripts/backup.sh
 ```
 
-Under `docker-compose.prod.yml` the app container has no `PG*` connection
-settings; dump from the `postgres` container instead, as in
-[cloud-hosting.md](cloud-hosting.md), "Backups that leave the machine".
+That command works with the plain `docker-compose.yml` only. Under
+`docker-compose.prod.yml` the app container has no `PG*` connection
+settings, so `backup.sh` there fails with a `socket "/var/run/postgresql/...`
+error. Dump from the `postgres` container instead, which reaches the
+database over its own socket with no password (cloud-hosting.md,
+"Backups that leave the machine", has the nightly version):
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T postgres \
+    pg_dump --clean --if-exists -U bookkeeper bookkeeper | gzip > "bookkeeper_$(date +%Y%m%d_%H%M%S).sql.gz"
+```
+
+This writes the file on the host, in the current folder.
 
 ### Restore
 
-Stop the app first, and always pass `-v ON_ERROR_STOP=1`: without it psql
-reports every failed statement and still exits 0, and a restore that
-collided with the existing tables looked successful while nothing was
-restored. A dump from `scripts/backup.sh` (or `pg_dump --clean --if-exists`)
-replaces the tables the app's first start made; a plain dump restores only
-into an empty database, so drop and recreate it first.
+Restore into a freshly created database, never over the existing one: stop
+the app, drop the database, create it empty, then load the dump in one
+transaction. Restoring over the existing database fails partway whenever a
+newer version than the one that took the dump has upgraded it, which is
+always the case when you go back to an older version: tables only the newer
+version has still hold foreign keys, and those block the dump's own drops.
 
-Native:
+- Check the file first with `gunzip -t bookkeeper_20260523_020000.sql.gz`
+  and stop if it reports an error. It reads the whole file before anything
+  is dropped; a cut-short or damaged file piped into psql could still load
+  partway and report success.
+- `--single-transaction` makes the restore all or nothing.
+- `scripts/end_sign_ins.py` ends every sign-in made before the restore, so
+  people sign in again against the users the dump holds. Run it before the
+  app starts: a sign-in from before keeps working until it runs.
+- `-v ON_ERROR_STOP=1` makes psql stop at the first error and exit non-zero;
+  without it psql reports each failed statement and still exits 0.
+- **If psql stops with an error**, nothing from the file was kept and the
+  database is left empty. Do not start the app on it: its first start would
+  set up a new, empty company there. Fix what the error names, then run the
+  drop, create and restore steps again.
+- A restore that failed by the steps in earlier versions of this guide (no
+  drop, no `--single-transaction`) may have left most keys and indexes
+  dropped while the app still starts and serves the books. Restore again by
+  the steps below.
+
+Docker, plain `docker-compose.yml`:
 
 ```bash
-gunzip -c bookkeeper_20260523_020000.sql.gz | PGHOST=localhost psql -v ON_ERROR_STOP=1 -U bookkeeper bookkeeper
-```
-
-Docker:
-
-```bash
+gunzip -t bookkeeper_20260523_020000.sql.gz   # stop here if it reports an error
 docker compose stop slowbooks
+docker compose exec -T postgres dropdb -U bookkeeper bookkeeper
+docker compose exec -T postgres createdb -U bookkeeper bookkeeper
 gunzip -c bookkeeper_20260523_020000.sql.gz | \
-    docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U bookkeeper bookkeeper
+    docker compose exec -T postgres psql --single-transaction -v ON_ERROR_STOP=1 -U bookkeeper bookkeeper
+docker compose run --rm --no-deps --entrypoint python slowbooks scripts/end_sign_ins.py
 docker compose start slowbooks
 ```
+
+Docker, `docker-compose.prod.yml` (the same steps; see also
+[cloud-hosting.md](cloud-hosting.md), "Backups that leave the machine"):
+
+```bash
+gunzip -t bookkeeper_20260523_020000.sql.gz   # stop here if it reports an error
+docker compose -f docker-compose.prod.yml stop slowbooks
+docker compose -f docker-compose.prod.yml exec -T postgres dropdb -U bookkeeper bookkeeper
+docker compose -f docker-compose.prod.yml exec -T postgres createdb -U bookkeeper bookkeeper
+gunzip -c bookkeeper_20260523_020000.sql.gz | \
+    docker compose -f docker-compose.prod.yml exec -T postgres \
+    psql --single-transaction -v ON_ERROR_STOP=1 -U bookkeeper bookkeeper
+docker compose -f docker-compose.prod.yml run --rm --no-deps --entrypoint python \
+    slowbooks scripts/end_sign_ins.py
+docker compose -f docker-compose.prod.yml start slowbooks
+```
+
+Native PostgreSQL (Linux; on macOS run `dropdb` and `createdb` as yourself,
+without `sudo -u postgres`, as INSTALL.md set the database up):
+
+```bash
+gunzip -t bookkeeper_20260523_020000.sql.gz   # stop here if it reports an error
+sudo systemctl stop slowbooks    # or stop the app however you run it
+sudo -u postgres dropdb bookkeeper
+sudo -u postgres createdb bookkeeper -O bookkeeper
+gunzip -c bookkeeper_20260523_020000.sql.gz | \
+    PGHOST=localhost psql --single-transaction -v ON_ERROR_STOP=1 -U bookkeeper bookkeeper
+python3 scripts/end_sign_ins.py  # in the app's folder, with the Python the app runs on
+sudo systemctl start slowbooks
+```
+
+`dropdb` says the database "is being accessed by other users": the app is
+still running. Stop it, then run `dropdb` again.
+
+**Going back to an older version.** Restore the backup you took before the
+upgrade, by the steps above, before the older version starts. An older
+version usually cannot start on a database a newer version upgraded (whenever
+the newer version changed the database): under Docker it
+restarts over and over and the browser only gets "connection refused"; the
+reason (`Can't locate revision`) is only in the log
+(`docker compose logs slowbooks`). The order is: stop the app, check out the
+older version (`git checkout v2.31.14`, the version the backup was taken
+on), check the file, drop, create and restore, then build and start that
+version (`docker compose up -d --build`, or the native start). Under Docker,
+leave out the last line of the restore block (`docker compose start
+slowbooks`): `git checkout` does not change the image already built, so
+`start` would boot the newer version, which upgrades the restored data
+again, and the older version then fails the same way. `up -d --build` builds
+the older version and starts it.
 
 `pg_dump` not found?
 - Docker: included automatically; nothing to do.
@@ -145,7 +229,9 @@ The app emits enough breadcrumbs to back-trace any change. Wire these
 into your SIEM, or just `tail -f` them for small deployments:
 
 - **`audit_log`** — every model insert/update/delete with
-  old/new values. Source = `api`.
+  old/new values. Source = `api`. `save_id` (2.33.1) is a random id
+  shared by every row one save wrote (one request, or one commit outside
+  a request); NULL on older rows.
 - **`login_attempts`** — every sign-in attempt, any role, with IP +
   user-agent, success or failure.
 - **`portal_accesses`** — every employee-portal hit (cookieless and
@@ -170,13 +256,20 @@ PostgreSQL server (Docker, or a native install on PostgreSQL) there is
 no picker to switch to, and the sign-in page never lists companies: it names
 the company the server serves.
 
+On a native install, the database user in `DATABASE_URL` must be allowed
+to create databases, or **Companies → + New Company** fails. A user made
+without `--createdb` gets it with
+`sudo -u postgres psql -c "ALTER ROLE bookkeeper CREATEDB"` (on macOS,
+`psql postgres -c "ALTER ROLE bookkeeper CREATEDB"`).
+
 **Companies → + New Company** on a server install creates the new company as
 its own PostgreSQL database, migrated and seeded, and lists it under Company
 Files. Nothing serves it until a server points at it. Two ways:
 
 1. **A second server, side by side** (the usual answer). In
-   `docker-compose.yml`, add a service beside `slowbooks` with the database
-   name you typed in the New Company dialog, another port, and its own
+   `docker-compose.yml`, add a service beside `slowbooks` with the **File
+   name** you typed in the New Company dialog (on a PostgreSQL server it is
+   the database's name), another port, and its own
    volumes, then `docker compose up -d`:
 
    ```yaml

@@ -12,7 +12,7 @@ internal hardening notes see
 
 | Component | Technology |
 |-----------|-----------|
-| Backend | Python 3.13 + FastAPI (89 routers, 735 API operations on 588 paths in 2.31.4) |
+| Backend | Python 3.13 + FastAPI (105 routers, 1060 API operations on 860 paths) |
 | Database | SQLite company files (desktop, Server Edition) or PostgreSQL 17 + SQLAlchemy 2.0 |
 | Migrations | Alembic; every table and column change needs one (see below) |
 | Frontend | Vanilla HTML/CSS/JS (no framework) + self-hosted Chart.js 4.4.6 for analytics |
@@ -38,7 +38,7 @@ SlowBooks-Pro-2026/
 │   ├── main.py               # FastAPI app + the routers, role policy, startup checks
 │   ├── config.py             # Environment-based settings (CORS, origins)
 │   ├── database.py           # SQLAlchemy engine + session + table auto-creation
-│   ├── models/               # 60 model modules (105 tables)
+│   ├── models/               # 65 model modules (119 tables)
 │   │   ├── accounts.py       # Chart of Accounts (self-referencing)
 │   │   ├── contacts.py       # Customers + Vendors
 │   │   ├── items.py          # Products, services, materials, labor
@@ -71,7 +71,7 @@ SlowBooks-Pro-2026/
 │   │   ├── reseller_permit.py # Per-entity reseller permits
 │   │   └── email_templates.py # Customizable email templates
 │   ├── schemas/              # Pydantic request/response models
-│   ├── routes/               # FastAPI routers (89; payroll and reports are packages)
+│   ├── routes/               # FastAPI routers (94 modules, plus the invoices, payroll and reports packages)
 │   ├── services/
 │   │   ├── accounting.py     # Double-entry journal entry engine
 │   │   ├── analytics.py      # Business intelligence aggregates (8 methods)
@@ -86,6 +86,7 @@ SlowBooks-Pro-2026/
 │   │   ├── tax_export.py     # Schedule C data + CSV export
 │   │   ├── backup_service.py # backups: pg_dump on PostgreSQL, a file copy on SQLite
 │   │   ├── company_service.py # Multi-company DB management
+│   │   ├── company_type.py   # Business, nonprofit or construction, and what each sets up
 │   │   ├── iif_export.py     # IIF export (8 export functions)
 │   │   ├── iif_import.py     # IIF parser + import + validation
 │   │   ├── pdf_service.py    # WeasyPrint PDF generation
@@ -103,7 +104,7 @@ SlowBooks-Pro-2026/
 │       │   ├── style.css     # QB2003 "Default Blue" skin
 │       │   └── dark.css      # Dark mode CSS overrides
 │       └── js/               # SPA router, API wrapper, 40+ page modules
-│           ├── app.js              # Main SPA router (76 routes)
+│           ├── app.js              # Main SPA router (77 routes)
 │           ├── api.js              # HTTP wrapper (API.get/post/put/del)
 │           ├── employees.js        # Employee CRUD + Details modal
 │           ├── onboarding.js       # Onboarding checklists + e-signature
@@ -232,7 +233,7 @@ release tag.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the full guide. The short
 version:
 
-1. Branch off `main`
+1. Branch off `release-candidate` for anything new, or off `main` for a fix to the released version
 2. Make changes; add/update tests
 3. `pytest` green locally
 4. Open a PR — CI runs lint, the full suite on Linux and Windows, pip-audit, CodeQL and the Docker build; the installer and DMG build on their own workflows

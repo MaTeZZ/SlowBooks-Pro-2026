@@ -20,6 +20,131 @@ from typing import Any
 
 REDACTED = "***"
 
+# Tables whose rows are HR's and payroll's, an administrator's to read: the
+# routes that serve them are refused to every other role, or blank the
+# private fields (app.main's role gate, the employees router). A snapshot of
+# one in the audit log holds those same fields, so the log's readers leave
+# these rows out for anyone but an administrator: GET /api/audit, its table
+# list and the Accountant's Package's audit CSV.
+HR_TABLES = frozenset(
+    {
+        "employees",
+        "employee_bank_accounts",
+        "portal_accesses",
+        "pay_runs",
+        "pay_stubs",
+        "pay_stub_benefits",
+        "benefit_codes",
+        "benefit_rates",
+        "employee_groups",
+        "employee_group_benefits",
+        "employee_benefits",
+        "benefit_ytd",
+        "garnishment_orders",
+        "onboarding_tasks",
+        "document_audits",
+        "payroll_opening_balances",
+        "payroll_opening_quarters",
+        "payroll_opening_state_balances",
+        "payroll_opening_benefits",
+        # union payroll (#1654): the locals' wage sheets and fund rates
+        "union_locals",
+        "union_classifications",
+        "union_funds",
+        "union_rate_sheets",
+        "union_wage_rows",
+        "union_fund_rates",
+        "union_sheet_extras",
+        # the account number with each fund office (piece 3)
+        "union_fund_office_accounts",
+        # the burden setups of the labor rate sheet (piece 4)
+        "union_labor_rate_setups",
+        # the sheet's options: a member's fund choices, the steps a run moved
+        "employee_union_fund_choices",
+        "pay_stub_union_steps",
+        # earnings types (#1690) and a stub's lines of them
+        "earnings_types",
+        "pay_stub_earnings",
+        # local taxes (#1691): the jurisdictions and what each stub paid
+        "local_tax_jurisdictions",
+        "local_tax_rates",
+        "pay_stub_local_taxes",
+    }
+)
+
+
+def _holds(column, text: str):
+    """The snapshot's text holds these words, with or without the space a
+    JSON writer puts after a colon."""
+    from sqlalchemy import Text, cast, or_
+
+    as_text = cast(column, Text)
+    return or_(as_text.like(f"%{text}%"), as_text.like(f"%{text.replace(': ', ':')}%"))
+
+
+def _employee_file_ids(table: str):
+    """The ids, in `attachments` or `stored_files`, of an employee's
+    documents (a W-4, an I-9): the ones on file now, and the ones the log
+    itself saw made or deleted. A change's snapshot holds only the fields
+    that moved, so the rows are told by their id, not by their own words."""
+    from sqlalchemy import and_, not_, or_, select
+
+    from app.models.attachments import Attachment
+    from app.models.audit import AuditLog
+    from app.models.stored_files import StoredFile
+    from app.services.file_store import KIND_EMPLOYEE_DOCUMENT
+
+    whole = and_(
+        AuditLog.table_name == table, AuditLog.action.in_(("INSERT", "DELETE"))
+    )
+    if table == "attachments":
+        on_file = select(Attachment.id).where(Attachment.employee_id.isnot(None))
+        # a whole snapshot that does not say "no employee" is an employee's
+        nobody = '"employee_id": null'
+        in_log = select(AuditLog.record_id).where(
+            whole,
+            not_(
+                or_(
+                    _holds(AuditLog.new_values, nobody),
+                    _holds(AuditLog.old_values, nobody),
+                )
+            ),
+        )
+    else:
+        on_file = select(StoredFile.id).where(StoredFile.kind == KIND_EMPLOYEE_DOCUMENT)
+        kind = f'"kind": "{KIND_EMPLOYEE_DOCUMENT}"'
+        in_log = select(AuditLog.record_id).where(
+            whole,
+            or_(_holds(AuditLog.new_values, kind), _holds(AuditLog.old_values, kind)),
+        )
+    return on_file, in_log
+
+
+def without_hr_rows(query, table_column):
+    """The audit query with the HR and payroll tables' rows left out, and
+    with them the rows of an employee's documents in the two tables every
+    attachment shares."""
+    from sqlalchemy import and_, not_, or_
+
+    from app.models.audit import AuditLog
+
+    query = query.filter(table_column.notin_(sorted(HR_TABLES)))
+    for table in ("attachments", "stored_files"):
+        on_file, in_log = _employee_file_ids(table)
+        query = query.filter(
+            not_(
+                and_(
+                    table_column == table,
+                    or_(
+                        AuditLog.record_id.in_(on_file),
+                        AuditLog.record_id.in_(in_log),
+                    ),
+                )
+            )
+        )
+    return query
+
+
 # Columns, on any table, whose value is a secret or a digest of one.
 REDACT_COLUMNS = frozenset(
     {
@@ -31,6 +156,9 @@ REDACT_COLUMNS = frozenset(
         "api_key_enc",
         "routing_number_enc",
         "account_number_enc",
+        # an employee's full Social Security number (#1654): a snapshot says
+        # it changed, never what it was or became, ciphertext included
+        "ssn_enc",
         "webhook_secret",
         "signing_secret",
     }

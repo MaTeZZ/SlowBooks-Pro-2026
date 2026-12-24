@@ -6,10 +6,14 @@ import calendar
 import re
 import unicodedata
 from contextvars import ContextVar
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import NamedTuple
 
-from jinja2 import Environment, FileSystemLoader, Template, pass_context
+from jinja2 import Environment, Template, pass_context
+
+from app import EDITION_NAME, EDITION_YEAR
+from app.services import local_templates
 
 TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
 
@@ -171,12 +175,197 @@ class _PrintedTemplate(Template):
     long words set to break (see LONG_WORD)."""
 
     def render(self, *args, **kwargs):
-        html = super().render(*args, **kwargs)
-        return break_long_words(html) if _PRINT_RULE in html else html
+        token = _local_drawn.set([])
+        try:
+            html = super().render(*args, **kwargs)
+            drawn = bool(_local_drawn.get())
+        except Exception as exc:
+            refusal = local_templates.render_failure(exc)
+            if refusal is None:
+                raise
+            raise refusal from exc
+        finally:
+            _local_drawn.reset(token)
+        html = break_long_words(html) if _PRINT_RULE in html else html
+        return _guard_local_page(html) if drawn else html
 
 
-_jinja_env = Environment(autoescape=True, loader=FileSystemLoader(str(TEMPLATE_DIR)))
+# Local templates (#1235, app/services/local_templates.py). A page drawn by
+# one (any part of it: the page, an include, a layout it extends) is also
+# the Print page a signed-in browser opens, on the app's own address. Its
+# scripts must not run there with the person's session: the page carries a
+# policy that lets only the print script (print_html adds it) run, and no
+# fetch, form or plugin. A policy in the page can only narrow the server's.
+# Built-in pages are untouched.
+_local_drawn: ContextVar[list | None] = ContextVar("local_drawn", default=None)
+
+
+class GuardedPage(str):
+    """A page a local template drew, as _PrintedTemplate.render returns it:
+    the renderer's own record that the page carries our script guard and
+    needs it wherever it goes (Print all, print_all.combine_documents).
+    Nothing in a page's text can make a page one, or stop it being one."""
+
+
+def is_guarded(page: str) -> bool:
+    """Whether a local template drew ``page`` (see GuardedPage)."""
+    return isinstance(page, GuardedPage)
+
+
+# The page is the template author's text, so these scan it with str.find and
+# patterns that cannot backtrack: each is linear in its length.
+_COMMENT_CLOSE = re.compile(r"--!?>")
+_TAG_STOP = re.compile(r"[>\"']")
+_ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?""")
+
+
+def _comment_end(html: str, i: int) -> int:
+    """Where the comment opened by the <!-- at ``i`` ends, or -1 when it is
+    never closed. As HTML reads it: <!--> and <!---> are whole comments,
+    and a comment ends at its first --> (or --!>)."""
+    j = i + 4
+    if html.startswith(">", j):
+        return j + 1
+    if html.startswith("->", j):
+        return j + 2
+    close = _COMMENT_CLOSE.search(html, j)
+    return close.end() if close else -1
+
+
+def _tag_end(html: str, i: int) -> int:
+    """Where the tag whose attributes start at ``i`` ends (just past its
+    >), or -1 when it never does. A > inside a quoted value does not end
+    it."""
+    while True:
+        stop = _TAG_STOP.search(html, i)
+        if stop is None:
+            return -1
+        if stop.group() == ">":
+            return stop.end()
+        close = html.find(stop.group(), stop.end())
+        if close < 0:
+            return -1
+        i = close + 1
+
+
+def doctype_end(html: str) -> int:
+    """Where the page's doctype ends, or 0 when it has none. Whitespace and
+    whole comments may come before it (still standards mode); a comment
+    ends where HTML ends it (_comment_end), and one never closed ends the
+    search. A doctype inside a comment is not one."""
+    i, n = 0, len(html)
+    while i < n:
+        if html[i].isspace():
+            i += 1
+        elif html.startswith("<!--", i):
+            i = _comment_end(html, i)
+            if i < 0:
+                return 0
+        else:
+            break
+    if html[i : i + 9].lower() != "<!doctype":
+        return 0
+    close = html.find(">", i + 9)
+    return close + 1 if close >= 0 else 0
+
+
+def _is_guard_tag(tag: str) -> bool:
+    for m in _ATTR.finditer(tag, 5):
+        if m.group(1).lower() == "http-equiv":
+            value = m.group(2) or m.group(3) or m.group(4) or ""
+            if value.strip().lower() == "content-security-policy":
+                return True
+    return False
+
+
+def _guard_spans(html: str):
+    """Where each script-policy meta tag in the page starts and ends, in
+    any case or quoting. Text inside a comment is not a tag."""
+    k, n = 0, len(html)
+    while True:
+        k = html.find("<", k)
+        if k < 0:
+            return
+        if html.startswith("<!--", k):
+            k = _comment_end(html, k)
+            if k < 0:
+                # the rest of the page is the comment
+                return
+            continue
+        if html[k + 1 : k + 5].lower() == "meta" and (
+            k + 5 == n or html[k + 5] in " \t\n\r\f/>"
+        ):
+            end = _tag_end(html, k + 5)
+            if end < 0:
+                # the rest of the page is this tag; nothing after it closes
+                return
+            if _is_guard_tag(html[k:end]):
+                yield k, end
+            k = end
+            continue
+        k += 1
+
+
+def guard_tags(html: str) -> list[str]:
+    """Every script-policy meta tag in the page, as a browser reads them."""
+    return [html[start:end] for start, end in _guard_spans(html)]
+
+
+def drop_guards(html: str) -> str:
+    """The page with every script-policy meta tag taken out."""
+    out, pos = [], 0
+    for start, end in _guard_spans(html):
+        out.append(html[pos:start])
+        pos = end
+    out.append(html[pos:])
+    return "".join(out)
+
+
+def _mark_local_drawn() -> str:
+    drawn = _local_drawn.get()
+    if drawn is not None:
+        drawn.append(True)
+    return ""
+
+
+def guard_meta() -> str:
+    """Our script guard for a page a local template drew: a policy that
+    lets only the print script (print_html adds it) run, and no fetch, form,
+    plugin or base change. Always this tag, never one found in a page."""
+    import base64
+    import hashlib
+
+    from app.routes._print import PRINT_SCRIPT
+
+    script = PRINT_SCRIPT.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    return (
+        '<meta http-equiv="Content-Security-Policy" content="'
+        f"script-src 'sha256-{digest}' 'unsafe-eval'; connect-src 'none'; "
+        "form-action 'none'; object-src 'none'; base-uri 'none'\">"
+    )
+
+
+def insert_guard(html: str) -> str:
+    """``html`` with our guard right after its doctype, so the page keeps
+    its standards mode (or first, when it has none)."""
+    at = doctype_end(html)
+    return html[:at] + guard_meta() + html[at:]
+
+
+def _guard_local_page(html: str) -> "GuardedPage":
+    return GuardedPage(insert_guard(html))
+
+
+_jinja_env = Environment(
+    autoescape=True, loader=local_templates.DocumentLoader(str(TEMPLATE_DIR))
+)
 _jinja_env.template_class = _PrintedTemplate
+_jinja_env.globals["_sb_local_template"] = _mark_local_drawn
+# What a printed document calls the product: the name with this edition's
+# year, for every footer (app/__init__.py).
+_jinja_env.globals["product_name"] = EDITION_NAME
+_jinja_env.globals["edition_year"] = EDITION_YEAR
 
 
 def _company_logo_data_uri(company_settings: dict) -> str:
@@ -980,6 +1169,22 @@ def _css_string(value):
 _jinja_env.filters["css_string"] = _css_string
 
 
+def _css_line(value):
+    """A value as a CSS string on one line, for a report's page footer
+    (#1483): runs of white space are one space and every character but a
+    letter, digit or space is a hex escape (statements_pack.css_string),
+    so nothing in it can end the string or the style block. Marked safe:
+    autoescape would print an entity as itself inside <style>."""
+    from markupsafe import Markup
+
+    from app.services.statements_pack import css_string
+
+    return Markup(css_string("" if value is None else str(value)))
+
+
+_jinja_env.filters["css_line"] = _css_line
+
+
 def _format_pct_label(value):
     """A markup percent as it reads on a label: 8, 1.5, 10 — the stored value
     (8 = 8%) with any trailing zeros dropped (#551)."""
@@ -1040,6 +1245,26 @@ def paper_size_of(company_settings: dict) -> str:
     return "a4" if size == "a4" else "letter"
 
 
+# How big the company logo prints on the forms (Settings, Company Logo, Logo
+# size when printed): its largest height and width, the width a limit only
+# for a wide logo. Small is the size it always printed. A bigger size
+# "yields": its width gives way to the document's title beside it
+# (_print_text.html), so a wide logo never prints under SALES RECEIPT.
+LOGO_SIZES = {
+    "small": {"height": "60px", "width": "200px"},
+    "medium": {"height": "0.9in", "width": "3in", "yields": True},
+    "large": {"height": "1.25in", "width": "3.75in", "yields": True},
+    "xlarge": {"height": "1.6in", "width": "4.25in", "yields": True},
+}
+
+
+def logo_size_of(company_settings) -> dict:
+    """The logo's largest height and width for the size chosen; small for a
+    company that has not chosen or an unknown value."""
+    chosen = str((company_settings or {}).get("invoice_logo_size") or "").strip()
+    return LOGO_SIZES.get(chosen, LOGO_SIZES["small"])
+
+
 def _render(template_name: str, company_settings: dict, **context) -> str:
     """Render a template with the company settings and its vocabulary
     (``terms('Invoice')`` in a template reads Pledge for a nonprofit)."""
@@ -1052,6 +1277,8 @@ def _render(template_name: str, company_settings: dict, **context) -> str:
         context["company_logo_data_uri"] = _company_logo_data_uri(company_settings)
     # Letter or A4, from the setting (#807)
     context.setdefault("paper_size", paper_size_of(company_settings))
+    # how big the logo prints, from the setting (invoice_logo_size)
+    context.setdefault("logo_size", logo_size_of(company_settings))
     terms = terms_for(company_settings)
     if "last_line_cut" in context:
         return template.render(company=company_settings, terms=terms, **context)
@@ -1077,6 +1304,49 @@ def _render(template_name: str, company_settings: dict, **context) -> str:
     )
 
 
+def invoice_totals_discounts(invoice, taken=None, db=None) -> dict:
+    """The discounts the printed invoice's totals show on rows of their own
+    (#1009), so Subtotal - Discount + Tax = Total and Total - Early-payment
+    discount - Paid = Balance Due, to the cent:
+
+    - ``line_discount``: the discount lines (a negative line on an item
+      that takes a negative price: one marked Discount or concession, or the
+      item a QuickBooks Online discount came in on), as a positive amount; 0
+      when there are none. inv.subtotal already has them taken off, so the
+      printed Subtotal is inv.subtotal + line_discount. Any other negative
+      line (an accepted deduct alternate carried over from an estimate, a
+      pay application's deduct or deductive change order) is a smaller
+      scope, not a discount, and stays netted in the Subtotal.
+    - ``early_discount``: the early-payment discount taken (#664), which a
+      credit applied to the invoice counts in amount_paid; never more than
+      amount_paid, and 0 on a sales receipt or a pledge, or with none."""
+    from decimal import Decimal
+
+    from app.services.discount_items import negative_price_item_ids
+
+    zero = Decimal("0")
+    discount_items = negative_price_item_ids(db) if db is not None else set()
+    line_discount = sum(
+        (
+            -Decimal(str(line.amount))
+            for line in (invoice.lines or [])
+            if line.amount is not None
+            and Decimal(str(line.amount)) < 0
+            and line.item_id in discount_items
+        ),
+        zero,
+    )
+    early = zero
+    if (
+        taken
+        and not getattr(invoice, "is_sales_receipt", False)
+        and not getattr(invoice, "is_pledge", False)
+    ):
+        paid = Decimal(str(invoice.amount_paid or 0))
+        early = max(zero, min(Decimal(str(taken.get("amount") or 0)), paid))
+    return {"line_discount": line_discount, "early_discount": early}
+
+
 def render_invoice_html(invoice, company_settings: dict) -> str:
     """Use the same invoice face and logo preference for PDF and Print."""
     from sqlalchemy.orm import object_session
@@ -1094,6 +1364,7 @@ def render_invoice_html(invoice, company_settings: dict) -> str:
 
     _db = object_session(invoice)
     number = pay_application_number(_db, invoice)
+    taken = document_discount_taken(_db, invoice) if _db is not None else None
     return _render(
         "invoice_pdf.html",
         company_settings,
@@ -1105,9 +1376,9 @@ def render_invoice_html(invoice, company_settings: dict) -> str:
         retainage_lines=invoice_retainage_lines(invoice, number),
         discount_line=document_discount_line(invoice),
         # the discount already taken, shown in place of the offer (#664)
-        discount_taken=(
-            document_discount_taken(_db, invoice) if _db is not None else None
-        ),
+        discount_taken=taken,
+        # the totals block's Discount and Early-payment discount rows (#1009)
+        **invoice_totals_discounts(invoice, taken, _db),
         company_logo_data_uri=(
             _company_logo_data_uri(company_settings)
             if company_settings.get("invoice_show_logo", "true") != "false"
@@ -1126,8 +1397,12 @@ def render_deposit_html(deposit: dict, company_settings: dict) -> str:
     payment the deposit took (who, number, amount) and the total, for the
     envelope that walks to the bank. `deposit` is the deposit detail as
     GET /api/deposits/{id} answers it. With deposit slip stock set to
-    pre-printed (#798) it is the figures alone, laid onto the bank's slip."""
-    if deposit_slip_stock(company_settings) == "preprinted":
+    pre-printed (#798) it is the figures alone, laid onto the bank's slip.
+
+    A deposit with a fee taken off (#1689) is always PraxeumBooks' own slip: the
+    bank's has no place for a fee, so its checks and cash would not add up
+    to its total, and money a processor sent net never went to the teller."""
+    if deposit_slip_stock(company_settings) == "preprinted" and not deposit.get("fee"):
         return render_deposit_slip_stock_html(deposit, company_settings)
     return _render("deposit_pdf.html", company_settings, deposit=deposit)
 
@@ -1295,7 +1570,7 @@ def deposit_slip_text_room(company_settings: dict) -> dict:
     slip."""
     from app.services.settings_service import (
         DEPOSIT_SLIP_AMOUNTS,
-        DEPOSIT_SLIP_DEFAULTS,
+        DEPOSIT_SLIP_FIELDS,
         deposit_slip_layout,
     )
 
@@ -1303,8 +1578,8 @@ def deposit_slip_text_room(company_settings: dict) -> dict:
     sheet = _SLIP_SHEET_IN[paper_size_of(company_settings)]
     figures = [float(layout[f]["x"]) for f in DEPOSIT_SLIP_AMOUNTS]
     room = {}
-    for field in DEPOSIT_SLIP_DEFAULTS:
-        if field in DEPOSIT_SLIP_AMOUNTS or "x" not in layout[field]:
+    for field in DEPOSIT_SLIP_FIELDS:
+        if field in DEPOSIT_SLIP_AMOUNTS:
             continue
         x = float(layout[field]["x"])
         right = [f - _SLIP_FIGURE_ROOM_IN for f in figures if f > x]
@@ -1313,13 +1588,31 @@ def deposit_slip_text_room(company_settings: dict) -> dict:
     return room
 
 
+def deposit_slip_office_copy(company_settings: dict) -> dict | None:
+    """Where the office copy of a pre-printed slip's figures goes (#1010):
+    {"left", "top"}, inches right of and below the slip's own figures, or
+    None when the layout leaves it off (the default). Every page prints
+    its figures again at that offset, the same figures at the same sizes;
+    a copy that runs past the sheet's edge is cut there."""
+    from app.services.settings_service import deposit_slip_layout
+
+    copy = deposit_slip_layout(company_settings.get("deposit_slip_layout"))[
+        "office_copy"
+    ]
+    if not copy.get("show"):
+        return None
+    return {"left": float(copy["x"]), "top": float(copy["y"])}
+
+
 def render_deposit_slip_stock_html(deposit: dict, company_settings: dict) -> str:
     """The deposit on the bank's pre-printed slip (#798): the figures alone,
     each at its place on the slip (deposit_slip_pages), with no labels, no
     logo, no MICR line and no routing or account digits, which the slip
-    already carries."""
+    already carries; and, when the layout turns it on, the same figures again
+    at the office copy's offset (#1010)."""
     return _jinja_env.get_template("deposit_slip_stock.html").render(
         pages=deposit_slip_pages(deposit, company_settings),
+        office_copy=deposit_slip_office_copy(company_settings),
         text_room=deposit_slip_text_room(company_settings),
         paper_size=paper_size_of(company_settings),
         amount_width=_SLIP_AMOUNT_WIDTH_IN,
@@ -1357,10 +1650,30 @@ def generate_labels_pdf(labels: list) -> bytes:
     return render_pdf(render_labels_html(labels))
 
 
+def render_credit_memo_html(credit_memo, company_settings: dict) -> str:
+    """The credit memo's page, for the PDF and the print preview. Its "For
+    Invoice #:" line names the original invoice by its own document on a
+    nonprofit (a program-fee invoice is an Invoice, a pledge a Pledge, a
+    donation receipt a Donation Receipt), as the window's line does; any
+    other company's reads "Invoice", as it always has."""
+    from app.services.donor_documents import invoice_name
+    from app.services.terminology import terms_for
+
+    original = getattr(credit_memo, "original_invoice", None)
+    return _render(
+        "credit_memo_pdf.html",
+        company_settings,
+        cm=credit_memo,
+        for_label=(
+            invoice_name(original, terms_for(company_settings)) if original else None
+        ),
+    )
+
+
 def generate_credit_memo_pdf(credit_memo, company_settings: dict) -> bytes:
     """A credit memo, printed the way an invoice is (credit memos had no
     PDF at all, so one could not be sent: 2.17.3 exploratory W-L19)."""
-    return render_pdf(_render("credit_memo_pdf.html", company_settings, cm=credit_memo))
+    return render_pdf(render_credit_memo_html(credit_memo, company_settings))
 
 
 def generate_estimate_pdf(estimate, company_settings: dict) -> bytes:
@@ -1656,14 +1969,25 @@ def blank_stock(company_settings: dict) -> dict:
     }
 
 
-def check_amount_figures(value, no_dollar_sign=False) -> str:
+def check_amount_figures(value, no_dollar_sign=False, asterisk_fill=False) -> str:
     """The amount in figures on the check face: "$1,234.56", or "1,234.56"
     when Settings -> Check Printing leaves the dollar sign off (#799), for
-    stock that prints its own "$" beside the amount box. Only the face's
-    amount box reads it; the amount in words, the stubs and the vouchers
-    print as they always have."""
+    stock that prints its own "$" beside the amount box. With the amount
+    filled with asterisks (#1239) two asterisks lead the figures, after the
+    sign when it prints ("$**1,234.56", "**1,234.56"), so nothing can be
+    written in front of them. A negative amount keeps its minus sign first
+    ("-$**25.00", "-**25.00"). Only the face's amount box reads it; the
+    amount in words, the stubs and the vouchers print as they always have."""
     text = _format_currency(value)
-    return text.replace("$", "", 1) if no_dollar_sign else text
+    if no_dollar_sign:
+        text = text.replace("$", "", 1)
+    if asterisk_fill:
+        # after the minus sign and the dollar sign, whichever print
+        at = 1 if text.startswith("-") else 0
+        if text.startswith("$", at):
+            at += 1
+        text = text[:at] + "**" + text[at:]
+    return text
 
 
 _jinja_env.filters["check_amount"] = check_amount_figures
@@ -1674,6 +1998,13 @@ def check_amount_no_dollar_sign(company_settings: dict) -> bool:
     apart from check_print_options() so its shape holds; off unless the
     setting is "true"."""
     return company_settings.get("check_amount_no_dollar_sign") == "true"
+
+
+def check_amount_asterisk_fill(company_settings: dict) -> bool:
+    """Whether the amount box leads the figures with asterisks (#1239).
+    Read apart from check_print_options() so its shape holds; off unless
+    the setting is "true"."""
+    return company_settings.get("check_amount_asterisk_fill") == "true"
 
 
 # Where each field of the check layout (#749) sits on the face: the element
@@ -1731,6 +2062,215 @@ def check_field_layout_css(company_settings: dict) -> tuple:
     return "\n".join(rules), wrapped
 
 
+# The check at the bottom, for check_payee_style(). Across the face, in
+# inches: the face is letter's 8.5 in less the page's two 0.5 in margins and
+# the body's 8 px each side, with 0.25 in of padding each side; the payee's
+# line starts at that padding and is at least 4 in long; the amount box is
+# right-aligned 0.25 in in from the face's right edge, its figures 14 pt,
+# with 12 px of padding and a 2 px border each side (check_pdf.html).
+_CHECK_FACE_WIDTH_IN = Decimal("7.5") - Decimal(16) / 96
+_CHECK_FACE_PADDING_IN = Decimal("0.25")
+_CHECK_PAYEE_MIN_WIDTH_IN = Decimal(4)
+_CHECK_AMOUNT_INSET_IN = Decimal("0.25")
+_CHECK_AMOUNT_SIZE_PT = Decimal(14)
+_CHECK_AMOUNT_BOX_CHROME_IN = Decimal(28) / 96
+_CHECK_PAYEE_SIZE_PT = Decimal(12)
+# the face's fonts are monospaced, 0.6 em a letter (Courier New, Courier,
+# Liberation Mono; DejaVu Sans Mono's 0.602 em is inside the clearance)
+_CHECK_FACE_ADVANCE_EM = Decimal("0.6")
+# what is left clear between the payee's last letter and the amount box's
+# border: small, so that a name that already cleared the box keeps every
+# letter (the letters are 0.1 in apart at 12 pt)
+_CHECK_PAYEE_CLEARANCE_IN = Decimal("0.02")
+# Down the face, in points, as WeasyPrint lays it out: the amount box's
+# border runs 24.86 pt down from its top edge, whatever the size of its
+# figures (a per-field size sets them in a span that takes no line height).
+# The payee's baseline sits 15.36 pt below the box's top edge with no
+# address line under the company's name, 27.6 pt with one and 36.48 pt with
+# two, at any payee size up to 12 pt (a larger one moves it down). The
+# lowest a name's letters reach above the baseline is a lowercase letter's
+# height, a little over 0.5 em. Only a name whose letters reach at least a
+# point into the box's height, and are at least a point below its top,
+# prints over the box: with two address lines the name is clear of it.
+_CHECK_AMOUNT_BOX_HEIGHT_PT = Decimal("24.86")
+_CHECK_PAYEE_BASELINE_PT = (Decimal("15.36"), Decimal("27.6"), Decimal("36.48"))
+_CHECK_PAYEE_LOW_TOP_EM = Decimal("0.5")
+_CHECK_PAYEE_OVERLAP_PT = Decimal(1)
+# A cut line clips to its own height, the 12 pt line's: a payee set larger
+# than that would lose the tops and bottoms of its letters, so it is not cut
+_CHECK_PAYEE_CUT_MAX_PT = Decimal(12)
+# the company's name (11 pt) and each address line (8 pt) above the payee
+# must surely take one line each for the face to know where the payee is;
+# a logo on blank stock takes 1.25 in of their width
+_CHECK_COMPANY_NAME_PT = Decimal(11)
+_CHECK_COMPANY_ADDRESS_PT = Decimal(8)
+_CHECK_LOGO_MARGIN_IN = Decimal("1.25")
+_CHECK_LINE_SPARE_IN = Decimal("0.1")
+
+
+# The characters the face's own font draws, each 0.6 em wide: the ones
+# Courier New and Liberation Mono both have (Latin, the Greek and Cyrillic
+# alphabets, and the punctuation a name is typed with). Any other character
+# is drawn from whatever font the system falls back to, at a width the face
+# cannot know: a circled digit (U+2460 on) prints about 1 em wide.
+_CHECK_FACE_CHARACTERS = (
+    (0x0020, 0x007E),
+    (0x00A0, 0x017F),
+    (0x0384, 0x03CE),
+    (0x0400, 0x045F),
+    (0x2013, 0x2014),
+    (0x2018, 0x2019),
+    (0x201C, 0x201D),
+    (0x2022, 0x2022),
+    (0x2026, 0x2026),
+    (0x20AC, 0x20AC),
+    (0x2122, 0x2122),
+)
+
+
+def _check_payee_letters(payee: str):
+    """How many letter widths the payee's name takes in the face's
+    monospaced font, a combining mark none; None when the name holds a
+    character the face's font does not draw, whose width is not known."""
+    letters = 0
+    for ch in payee:
+        if unicodedata.combining(ch):
+            continue
+        code = ord(ch)
+        if unicodedata.category(ch) == "Cn" or not any(
+            first <= code <= last for first, last in _CHECK_FACE_CHARACTERS
+        ):
+            return None
+        letters += 1
+    return letters
+
+
+def _check_company_address_lines(company: dict, logo: bool):
+    """How many address lines the face prints under the company's name (0,
+    1 or 2), as check_pdf.html prints them; None when the face cannot be
+    sure where the payee's line then sits: the name or a line may take two
+    lines, or holds a character the face's font does not draw."""
+
+    def text(key):
+        # as the template prints it: a missing value is "", None is "None"
+        return str(company[key]) if key in company else ""
+
+    def one_line(value, size_pt):
+        letters = _check_payee_letters(value)
+        if letters is None or not value.strip():
+            return False
+        room = _CHECK_FACE_WIDTH_IN - 2 * _CHECK_FACE_PADDING_IN - _CHECK_LINE_SPARE_IN
+        if logo:
+            room -= _CHECK_LOGO_MARGIN_IN
+        return letters * _CHECK_FACE_ADVANCE_EM * size_pt / 72 <= room
+
+    if not one_line(text("company_name") or "Company", _CHECK_COMPANY_NAME_PT):
+        return None
+    lines = []
+    if company.get("company_address1"):
+        lines.append(text("company_address1"))
+    if company.get("company_city"):
+        lines.append(
+            f"{text('company_city')}, {text('company_state')} {text('company_zip')}"
+        )
+    if not all(one_line(line, _CHECK_COMPANY_ADDRESS_PT) for line in lines):
+        return None
+    return len(lines)
+
+
+def _check_payee_meets_the_box(layout: dict, company: dict, logo: bool) -> bool:
+    """Whether a long payee's letters, with the check at the bottom, would
+    surely print over the amount box: its line shares the box's height. Not
+    when an address line or two under the company's name puts it below the
+    box, or the per-field layout's offsets move it clear, or the face cannot
+    be sure (see _check_company_address_lines), or the payee is set larger
+    than a cut line holds whole."""
+    payee_attrs = layout.get("payee") or {}
+    amount = layout.get("amount") or {}
+    size = Decimal(str(payee_attrs.get("size", _CHECK_PAYEE_SIZE_PT)))
+    if size > _CHECK_PAYEE_CUT_MAX_PT:
+        return False
+    lines = _check_company_address_lines(company, logo)
+    if lines is None:
+        return False
+    # the per-field layout's offsets move the payee and the box down
+    baseline = (
+        _CHECK_PAYEE_BASELINE_PT[lines]
+        + Decimal(str(payee_attrs.get("y", 0))) * 72
+        - Decimal(str(amount.get("y", 0))) * 72
+    )
+    top = baseline - _CHECK_PAYEE_LOW_TOP_EM * size
+    return (
+        top <= _CHECK_AMOUNT_BOX_HEIGHT_PT - _CHECK_PAYEE_OVERLAP_PT
+        and baseline >= _CHECK_PAYEE_OVERLAP_PT
+    )
+
+
+def check_payee_style(
+    position: str,
+    amount_text: str,
+    layout: dict,
+    payee: str,
+    company: dict,
+    logo: bool = False,
+) -> str:
+    """The payee line's inline style on the check face: "" for a line that
+    prints exactly as it always has; for a long name that would print over
+    the amount box, the widest the line may run, a clearance short of the
+    box's left edge. check_pdf.html cuts such a line there with an ellipsis
+    (.payee-cut).
+
+    Only the check at the bottom, and only where the payee's line shares
+    the amount box's height (_check_payee_meets_the_box): a name the box
+    is not beside prints whole, as it always has. With the check on top
+    every line prints as it always has (cut at its own longest, 5.2 in).
+
+    The amount box is right-aligned, so its left edge follows from the
+    figures it holds (the dollar sign and the asterisks included), their
+    size and the per-field layout's offsets (#749). The room is rounded
+    down to 0.0001 in; a room narrower than the line's own minimum width
+    takes the minimum down with it. A name within a letter of the room is
+    cut by the same rule, so a name the estimate misjudges by a letter is
+    still cut rather than printed over the box. A name with a character the
+    face's font does not draw (a wide East Asian one, a symbol from a
+    fallback font) always carries the room, so the line itself stops short
+    of the box whatever its letters measure; such a name that fits prints
+    where it would have."""
+    payee = payee or ""
+    if position == "top" or not any(ch.isalnum() for ch in payee):
+        return ""
+    if not _check_payee_meets_the_box(layout, company, logo):
+        return ""
+    amount = layout.get("amount") or {}
+    payee_attrs = layout.get("payee") or {}
+    size_pt = Decimal(str(amount.get("size", _CHECK_AMOUNT_SIZE_PT)))
+    figures = Decimal(len(amount_text)) * _CHECK_FACE_ADVANCE_EM * size_pt / 72
+    box_left = (
+        _CHECK_FACE_WIDTH_IN
+        - _CHECK_AMOUNT_INSET_IN
+        - _CHECK_AMOUNT_BOX_CHROME_IN
+        - figures
+        + Decimal(str(amount.get("x", 0)))
+    )
+    room = (
+        box_left
+        - _CHECK_FACE_PADDING_IN
+        - Decimal(str(payee_attrs.get("x", 0)))
+        - _CHECK_PAYEE_CLEARANCE_IN
+    )
+    room = max(room, Decimal(0)).quantize(Decimal("0.0001"), rounding=ROUND_FLOOR)
+    payee_size = Decimal(str(payee_attrs.get("size", _CHECK_PAYEE_SIZE_PT)))
+    letter = _CHECK_FACE_ADVANCE_EM * payee_size / 72
+    letters = _check_payee_letters(payee)
+    if letters is not None and (letters + 1) * letter <= room:
+        return ""
+    width = f"{room.normalize():f}in"
+    style = f"max-width: {width};"
+    if room < _CHECK_PAYEE_MIN_WIDTH_IN:
+        style += f" min-width: {width};"
+    return style
+
+
 def _blank_stock_fields(check_data: dict, micr_amount: bool) -> None:
     """The bank's lines and the MICR line of one check on blank stock, from
     its `bank_details`; a check without routing and account numbers prints
@@ -1785,13 +2325,37 @@ def render_checks_html(checks: list, company_settings: dict, options=None) -> st
             _blank_stock_fields(check_data, blank["micr_amount"])
         extra = {"blank": True, "logo": _company_logo_data_uri(company_settings)}
     field_css, field_wrap = check_field_layout_css(company_settings)
+    position = check_position(company_settings)
+    no_dollar_sign = check_amount_no_dollar_sign(company_settings)
+    asterisk_fill = check_amount_asterisk_fill(company_settings)
+    from app.services.settings_service import check_field_layout
+
+    layout = check_field_layout(company_settings.get("check_field_layout"))
+    logo = bool(extra.get("logo"))
+    # where each check's payee line is cut, if it is: short of its amount box
+    payee_styles = [
+        check_payee_style(
+            position,
+            check_amount_figures(
+                check_data.get("amount", 0), no_dollar_sign, asterisk_fill
+            ),
+            layout,
+            str(check_data.get("payee") or ""),
+            company_settings,
+            logo,
+        )
+        for check_data in checks
+    ]
     return template.render(
         checks=checks,
         company=company_settings,
-        position=check_position(company_settings),
+        position=position,
+        payee_styles=payee_styles,
+        payee_cut=any(payee_styles),
         field_css=field_css,
         field_wrap=field_wrap,
-        no_dollar_sign=check_amount_no_dollar_sign(company_settings),
+        no_dollar_sign=no_dollar_sign,
+        asterisk_fill=asterisk_fill,
         **opts,
         **extra,
     )
@@ -1806,7 +2370,7 @@ def generate_checks_pdf(checks: list, company_settings: dict) -> bytes:
 
 
 def generate_report_pdf(
-    sections: list, company_settings: dict, landscape: bool = False
+    sections: list, company_settings: dict, landscape: bool = False, pack=None
 ) -> bytes:
     """Render one or more financial-report sections into a single PDF.
 
@@ -1814,18 +2378,34 @@ def generate_report_pdf(
     Paper size comes from the pdf_paper_size setting (letter | a4) so US
     and international installs both print natively; `landscape` turns the
     page on its side for a grid with a column per class or job (#232).
+    `pack` is the Financial Statements Pack's front matter and legend
+    (render_report_html); every other report leaves it out.
     """
-    return render_pdf(render_report_html(sections, company_settings, landscape))
+    return render_pdf(
+        render_report_html(sections, company_settings, landscape, pack=pack)
+    )
 
 
 def render_report_html(
-    sections: list, company_settings: dict, landscape: bool = False
+    sections: list, company_settings: dict, landscape: bool = False, pack=None
 ) -> str:
     """The page a report PDF is rendered from (report_pdf.html), for a
     print page that has no PDF route of its own to run (the Budgets sheet
-    and Budget vs Actual, NEW-208)."""
+    and Budget vs Actual, NEW-208).
+
+    `pack` (the Financial Statements Pack only, #1446): a dict with any of
+    `cover` ({period, contents, basis_wording}), `letter`
+    (statements_pack.letter), `legend` (a line printed at the foot of every
+    statement page, beside the page number) and `basis_wording` (a line
+    under each statement's title). Without it the page is as it always was.
+    """
     from datetime import date
 
+    from markupsafe import Markup
+
+    from app.services.statements_pack import css_string
+
+    legend = ((pack or {}).get("legend") or "").strip()
     return _render(
         "report_pdf.html",
         company_settings,
@@ -1833,4 +2413,8 @@ def render_report_html(
         paper_size=paper_size_of(company_settings),
         landscape=landscape,
         generated_on=date.today().isoformat(),
+        pack=pack or None,
+        # the legend as a CSS string for the margin box: every character
+        # but a letter, digit or space hex-escaped (statements_pack.css_string)
+        pack_legend_css=Markup(css_string(legend)) if legend else None,
     )

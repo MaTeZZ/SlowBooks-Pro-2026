@@ -22,7 +22,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+)
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -93,8 +99,10 @@ from app.routes import construction as construction_routes
 from app.routes import trade_packages as trade_packages_routes
 from app.routes import change_orders as change_orders_routes
 from app.routes import field_tickets as field_tickets_routes
+from app.routes import billing_schedules as billing_schedules_routes
 from app.routes import pay_applications as pay_applications_routes
 from app.routes import lien_waivers as lien_waivers_routes
+from app.routes import incoming_lien_waivers as incoming_lien_waivers_routes
 from app.routes import donors as donors_routes
 from app.routes import in_kind as in_kind_routes
 from app.routes import fx as fx_routes
@@ -137,6 +145,10 @@ from app.routes import time_entries, pto, tax_forms
 
 # Tier 2: garnishments + the benefits engine
 from app.routes import deductions, benefits
+from app.routes import union_payroll as union_payroll_routes
+from app.routes import union_labor_rate as union_labor_rate_routes
+from app.routes import local_tax as local_tax_routes
+from app.routes import certified_payroll as certified_payroll_routes
 
 # Tier 3: HR admin + employee self-service portal
 from app.routes import onboarding, portal
@@ -151,9 +163,16 @@ from app.services.auth import (
     signed_in_to_another_company as _signed_in_to_another_company,
     check_session_user as _check_session_user,
     SESSION_VERSION_KEY as _SESSION_VERSION_KEY,
+    ANOTHER_COMPANY_MESSAGE as _ANOTHER_COMPANY_MESSAGE,
+    IDLE_EXPIRED_MESSAGE as _IDLE_EXPIRED_MESSAGE,
+    RESTARTED_MESSAGE as _RESTARTED_MESSAGE,
+    SESSION_ENDED_MESSAGE as _SESSION_ENDED_MESSAGE,
+    RESTORED_MESSAGE as _RESTORED_MESSAGE,
+    RESTORING_MESSAGE as _RESTORING_MESSAGE,
+    end_sign_in_keeping_company as _end_sign_in_keeping_company,
 )
 
-from app import __version__
+from app import PRODUCT_NAME, __version__
 from app.config import (
     CORS_ALLOW_ORIGINS,
     FORCE_HTTPS,
@@ -179,6 +198,7 @@ from app.services.api_token_service import from_the_link_itself as _from_the_lin
 from app.services.api_token_service import is_link_label as _is_link_label
 from app.services.api_token_service import resolve as _resolve_api_token
 from app.services.served_companies import CompanyUnavailable, sentence_of
+from app.services.local_templates import LocalTemplateError
 from app.services.pdf_service import PdfEngineMissing
 
 # An API token's request names the company it works in with this header
@@ -194,6 +214,17 @@ _COMPANY_SERVED_HEADER = "X-PraxeumBooks-Company-Served"
 # another company. The sentence names nothing: no one has signed in yet.
 UNSERVED_COMPANY_REFUSAL = (
     "This server does not serve that company for this request. Nothing was done."
+)
+# A token is looked up only in the company its request names (#1296). On a
+# server that keeps several companies, a token that matches nothing there is
+# told so, and how to name the company. The sentence is the same whether the
+# secret is a mistyped one or a real token of another company: no other
+# company is searched, so the answer says nothing about any of them.
+TOKEN_COMPANY_REFUSAL = (
+    "Not authenticated. An API token works only in the company it was made "
+    "in, and this server keeps more than one company: name the company with "
+    "the X-PraxeumBooks-Company header, set to its company file as Settings, "
+    "API Tokens shows it. Nothing was done."
 )
 # The AI assistant connection's tokens are used by this app's own line to
 # itself, never by another program or from another computer: a copied
@@ -614,6 +645,11 @@ async def lifespan(app: FastAPI):
         warn_if_manifest_missing()
     except Exception:
         pass  # a diagnostic, never a reason not to boot
+    # Local templates (#1235): on, off, or a setting naming a folder that
+    # cannot be used, said once. Never raises.
+    from app.services import local_templates, pdf_service
+
+    local_templates.report_at_startup(str(pdf_service.TEMPLATE_DIR))
     # Issue #119: say once, at boot, if this company's chart is missing an
     # account the posting code resolves by number. Before 2.10.1 the first
     # symptom was a document that looked saved and never reached the ledger;
@@ -781,6 +817,11 @@ async def lifespan(app: FastAPI):
     from app.services import scheduler as _scheduler
 
     _auto_enter = _scheduler.start()
+    # Sign in with Google or Microsoft: a weekly refresh keeps the saved
+    # sign-in from expiring while email goes unsent
+    from app.services import email_oauth_keepalive as _email_keepalive
+
+    _email_keepalive_task = _email_keepalive.start()
     # Connect to AI assistant (#1087): a kept link opens its line in a thread of its
     # own once the app is up; the relay being down never holds the start.
     from app.services import switchboard_link as _claude_line
@@ -793,13 +834,27 @@ async def lifespan(app: FastAPI):
         _claude_line.stop_retry(timeout=1.0)
         _claude_line.stop_owed_retry(timeout=1.0)
         await _scheduler.stop(_auto_enter)
+        await _email_keepalive.stop(_email_keepalive_task)
+        # #1538: the backup at close, when an administrator turned it on.
+        # A server the desktop launcher started has usually been asked for
+        # it already (POST /api/auth/company-closing), and then this makes
+        # none; a server run without the launcher (Docker, uvicorn) makes it
+        # here. It never raises and never holds the stop for a failure.
+        try:
+            import asyncio
+
+            from app.services import close_backup as _close_backup
+
+            await asyncio.to_thread(_close_backup.run_at_close)
+        except Exception:
+            logging.getLogger(__name__).exception("backup at close skipped")
 
 
 # FastAPI 0.121+ serializes return values to JSON bytes directly via Pydantic
 # (fast, and the reason ORJSONResponse was deprecated in 0.136). We let it use
 # its default response class rather than pinning the now-deprecated ORJSON one.
 app = FastAPI(
-    title="PraxeumBooks",
+    title=PRODUCT_NAME,
     version=__version__,
     lifespan=lifespan,
     # every write that names a class names one of this company's (W-199)
@@ -827,6 +882,12 @@ app = FastAPI(
         "A payment's `allocations[].discount` must be one the document's "
         "terms offer, else an administrator sends `allow_discount_override`, "
         "which the payment records.\n"
+        "- **An API token works in the company it was made in only.** On a "
+        "server that keeps more than one company, every request names that "
+        "company with `X-PraxeumBooks-Company: <file>.db` (the value Settings, "
+        "API Tokens shows); without it, or with another company's file, the "
+        "token is refused with a 401 that says so, the same answer a mistyped "
+        "token gets.\n"
         "- Enumerated fields are enums in this spec; read the allowed values "
         "here rather than guessing."
     ),
@@ -966,6 +1027,19 @@ async def _pdf_engine_missing_handler(request: Request, exc: Exception):
 app.add_exception_handler(PdfEngineMissing, _pdf_engine_missing_handler)
 
 
+# ---- A local template that fails (#1235) ----
+# The sentence names the local file and says it is a local template; the
+# built-in template is never used in its place, and no traceback is shown.
+# The person sees the name in the folder and the line; the server path and
+# the exception's own text go to the log only.
+async def _local_template_handler(request: Request, exc: Exception):
+    logging.getLogger(__name__).warning("%s", exc, exc_info=exc.__cause__)
+    return JSONResponse(status_code=500, content={"detail": exc.user_text})
+
+
+app.add_exception_handler(LocalTemplateError, _local_template_handler)
+
+
 # ---- A value the database refuses (422, not 500) ----
 # PostgreSQL enforces column widths and types that SQLite does not: a
 # 301-character split memo, a number out of range. That is a problem with
@@ -1015,16 +1089,34 @@ def _json_safe(value):
 ECHO_LIMIT = 200
 
 
+# Body keys whose value a 422 never repeats: a full Social Security number
+# (#1654) sent beside a field that fails is answered as *** (a body-level
+# error echoes the whole body).
+_NEVER_ECHOED = frozenset({"ssn"})
+
+
 def _trim_echo(value):
     """The echoed input with every text in it cut to ECHO_LIMIT characters
     and an ellipsis (a body-level error echoes the whole body)."""
     if isinstance(value, str):
         return value if len(value) <= ECHO_LIMIT else value[:ECHO_LIMIT] + "…"
     if isinstance(value, dict):
-        return {k: _trim_echo(v) for k, v in value.items()}
+        return {
+            k: ("***" if k in _NEVER_ECHOED and v not in (None, "") else _trim_echo(v))
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_trim_echo(v) for v in value]
     return value
+
+
+def _echo_of(error: dict):
+    """What a 422 repeats of one error's input: trimmed, and *** for a
+    field that is never repeated (an unknown ``ssn`` field elsewhere)."""
+    loc = error.get("loc") or ()
+    if loc and loc[-1] in _NEVER_ECHOED and error["input"] not in (None, ""):
+        return "***"
+    return _trim_echo(error["input"])
 
 
 async def _request_validation_handler(request: Request, exc: RequestValidationError):
@@ -1034,11 +1126,7 @@ async def _request_validation_handler(request: Request, exc: RequestValidationEr
     wording = terms.text if terms.has_words else None
     errors = _json_safe(jsonable_encoder(exc.errors()))
     detail = [
-        (
-            {**e, "input": _trim_echo(e["input"])}
-            if isinstance(e, dict) and "input" in e
-            else e
-        )
+        ({**e, "input": _echo_of(e)} if isinstance(e, dict) and "input" in e else e)
         for e in with_messages(errors, wording)
     ]
     return JSONResponse(status_code=422, content={"detail": detail})
@@ -1130,6 +1218,11 @@ def _csp_for(request: Request) -> str:
 _CSP = _CSP_DESKTOP if _DESKTOP_FLAG else _CSP_STRICT
 
 
+# Sent on every response (security_headers) and served as robots.txt's
+# reason below.
+_NO_INDEX = "noindex, nofollow, noarchive"
+
+
 def _set_if_unset(headers, name: str, value: str) -> None:
     """Only write a header the route handler did not already set. Lets
     sensitive routes (portal, public pay page) opt into stricter values
@@ -1179,6 +1272,14 @@ async def security_headers(request: Request, call_next):
     # forbids serving from cache without asking.
     _set_if_unset(response.headers, "Cache-Control", "no-cache")
     _set_if_unset(response.headers, "Content-Security-Policy", _csp_for(request))
+    # A server reachable from the internet must not be listed by a search
+    # engine: the sign-in and unlock screens it would list show the company's
+    # name. Set on every response, overriding any route, so the HTML shell,
+    # static files, the API, error and redirect responses, the portal and the
+    # pay page all carry it. /robots.txt deliberately allows crawling: a
+    # search engine only sees this header on a page it fetches, so a blanket
+    # Disallow would leave an address it already lists in its results.
+    response.headers["X-Robots-Tag"] = _NO_INDEX
     # HSTS instructs browsers to refuse plain HTTP for HSTS_MAX_AGE seconds.
     # Only emit when HTTPS is actually enforced; sending it under plain HTTP
     # would lock users out if they later visit via http://.
@@ -1223,6 +1324,11 @@ _AUTH_EXEMPT_EXACT = {
     "/openapi.json",
     "/analytics",  # redirect to SPA hash route
     "/favicon.ico",
+    # The service worker (install as an app). A browser fetches it before any
+    # sign-in and it has to answer at the site root to cover the whole site.
+    # It is one static file that holds no data and caches nothing from /api.
+    "/sw.js",
+    "/robots.txt",  # for search engines: no sign-in, no company opened
     "/api/stripe/webhook",  # legacy alias — Stripe auth via signature
     "/api/mercury/webhook",  # Mercury raw-body HMAC authenticates deliveries
 }
@@ -1278,6 +1384,9 @@ _ADMIN_WRITE_PREFIXES = (
     # Connect to AI assistant (#1087): linking to the relay makes a token, so it is
     # an administrator's like the tokens themselves; the status is a read.
     "/api/switchboard",
+    # Update now (#765): downloading and opening an installer is an
+    # administrator's (the route also refuses any API token).
+    "/api/system/app-update",
 )
 # HR and payroll are admin functions, reads included: pay stubs, W-2s and
 # 941s, NACHA files, benefit elections, garnishments and onboarding
@@ -1290,15 +1399,18 @@ _ADMIN_ONLY_PREFIXES = (
     "/api/benefits",
     "/api/deductions",
     "/api/onboarding",
+    # union locals, rate sheets and fund rates (#1654): payroll's
+    "/api/union",
 )
 # The parts of an employee record that are a credential or a bank account:
 # the self-service portal token (a full login as that employee —
 # GHSA-rh68-48w8-pj8r), direct-deposit accounts, I-9 and other documents,
-# E-Verify, year-to-date pay and its opening balance (#433). The record
+# E-Verify, year-to-date pay and its opening balance (#433), and the full
+# Social Security number (#1654; no token reaches it, grant or not). The record
 # itself stays listable by every role (time entries and job costing need
 # the names) but is redacted for non-admins in the employees router.
 _ADMIN_ONLY_EMPLOYEE_RE = _re.compile(
-    r"^/api/employees/[^/]+/(portal-token|portal-access|everify|bank-accounts|documents|ytd|opening-ytd)(/|$)"
+    r"^/api/employees/[^/]+/(portal-token|portal-access|everify|bank-accounts|documents|ytd|opening-ytd|ssn)(/|$)"
 )
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 _PRINT_TOKENS_PATH = "/api/print-tokens"
@@ -1392,6 +1504,7 @@ _TOKEN_PAYROLL_PREFIXES = (
     "/api/document-audits",
     "/api/benefits",
     "/api/deductions",
+    "/api/union",
 )
 _TOKEN_PAYROLL_EMPLOYEE_RE = _re.compile(
     r"^/api/employees(/\d+(/(ytd|opening-ytd))?)?/?$"
@@ -1400,6 +1513,15 @@ _TOKEN_PAYROLL_EMPLOYEE_RE = _re.compile(
 # and takes the company's originating account from the request: a bank
 # credential, so it stays with a signed-in administrator, grant or not.
 _TOKEN_PAYROLL_NEVER_RE = _re.compile(r"^/api/payroll/[^/]+/nacha(/|$)")
+
+
+# What a token's "Can read tax forms" permission reaches (#1755): the tax
+# forms, and the local tax report with its CSV, the same kind of figures for a
+# local collector. GET only, so a later POST beside them is not granted by
+# accident. Not pay runs, pay stubs, employee records, the forms' audit
+# history or the rest of local tax; and full Social Security numbers stay
+# refused to every token by the routes themselves (#1654).
+_TOKEN_LOCAL_TAX_REPORT_RE = _re.compile(r"^/api/payroll/local-tax/report(/csv)?$")
 
 
 def _under(path: str, prefix: str) -> bool:
@@ -1414,6 +1536,12 @@ def _is_token_payroll_route(method: str, path: str) -> bool:
     if any(_under(path, p) for p in _TOKEN_PAYROLL_PREFIXES):
         return True
     return method != "DELETE" and bool(_TOKEN_PAYROLL_EMPLOYEE_RE.match(path))
+
+
+def _is_token_tax_form_route(method: str, path: str) -> bool:
+    return method == "GET" and (
+        _under(path, "/api/tax-forms") or bool(_TOKEN_LOCAL_TAX_REPORT_RE.match(path))
+    )
 
 
 def _is_token_backup_route(method: str, path: str) -> bool:
@@ -1499,14 +1627,20 @@ def api_token_refusal(request: Request):
             headers={_TOKEN_REFUSED_HEADER: "1"},
         )
     if token_principal is None:
+        # On a server with several companies a Bearer token that matches
+        # nothing in the company the request was answered from is told that
+        # tokens are per company (#1296). Only this company was searched,
+        # so a wrong secret and another company's token get one answer.
+        bearer = auth_header.startswith("Bearer ")
+        from app.services import served_companies as _sc
+
+        detail = (
+            TOKEN_COMPANY_REFUSAL if bearer and _sc.enabled() else "Not authenticated"
+        )
         return token_principal, JSONResponse(
             status_code=401,
-            content={"detail": "Not authenticated"},
-            headers=(
-                {_TOKEN_REFUSED_HEADER: "1"}
-                if auth_header.startswith("Bearer ")
-                else None
-            ),
+            content={"detail": detail},
+            headers={_TOKEN_REFUSED_HEADER: "1"} if bearer else None,
         )
     if (
         token_principal.get("link") or _is_link_label(token_principal.get("label"))
@@ -1559,20 +1693,14 @@ async def _require_session(request: Request, call_next):
             request.session.clear()
             return JSONResponse(
                 status_code=401,
-                content={
-                    "detail": "PraxeumBooks was restarted. Enter the password "
-                    "to continue."
-                },
+                content={"detail": _RESTARTED_MESSAGE},
             )
         if _signed_in_to_another_company(request.session):
             # A sign-in belongs to the company it was made in (R6-1).
             request.session.clear()
             return JSONResponse(
                 status_code=401,
-                content={
-                    "detail": "That sign-in was for another company. Enter this "
-                    "company's password to continue."
-                },
+                content={"detail": _ANOTHER_COMPANY_MESSAGE},
             )
         # Revocable sessions: the signed cookie is no longer trusted
         # on its own. Re-read the user this session names (one cheap lookup
@@ -1588,12 +1716,26 @@ async def _require_session(request: Request, call_next):
             _check_session_user, request.session
         )
         if state == "revoked":
-            request.session.clear()
+            # the sign-in screen stays in this person's company (W-255)
+            _end_sign_in_keeping_company(request.session)
             return JSONResponse(
                 status_code=401,
-                content={
-                    "detail": "Your sign-in has ended. Sign in again to continue."
-                },
+                content={"detail": _SESSION_ENDED_MESSAGE},
+            )
+        if state == "restored":
+            # A backup was restored since this sign-in: its user row is
+            # gone with the books it was made in. The sign-in screen stays
+            # in this company and says why, once (W-255).
+            _end_sign_in_keeping_company(request.session, _RESTORED_MESSAGE)
+            return JSONResponse(
+                status_code=401,
+                content={"detail": _RESTORED_MESSAGE},
+            )
+        if state == "restoring":
+            # This company's books are being replaced: wait, signed in.
+            return JSONResponse(
+                status_code=503,
+                content={"detail": _RESTORING_MESSAGE},
             )
         if state == "ok":
             role = db_role
@@ -1647,6 +1789,8 @@ async def _require_session(request: Request, call_next):
         allow_imports = role == "bookkeeper" and bool(
             token_principal.get("allow_imports")
         )
+        # "Can read tax forms" (#1755) is a read, so it rides on any role.
+        allow_tax_forms = bool(token_principal.get("allow_tax_forms"))
         # get_db reads this to stamp audit attribution ("token:<label>")
         request.state.token_principal = {
             "username": "token:" + token_principal["label"],
@@ -1656,14 +1800,17 @@ async def _require_session(request: Request, call_next):
             "allow_backups": allow_backups,
             "allow_payroll": allow_payroll,
             "allow_imports": allow_imports,
+            "allow_tax_forms": allow_tax_forms,
         }
         # Permissions an administrator set on the token, on top of its role:
         # "Can make backups" (#434) makes, lists and downloads this
-        # company's backups; "Can run payroll" and "Can import" (#755).
+        # company's backups; "Can run payroll" and "Can import" (#755); "Can
+        # read tax forms" (#1755).
         token_grant = (
             (allow_backups and _is_token_backup_route(request.method, path))
             or (allow_payroll and _is_token_payroll_route(request.method, path))
             or (allow_imports and _under(path, "/api/migration"))
+            or (allow_tax_forms and _is_token_tax_form_route(request.method, path))
         )
 
     # A signed-in person's own preferences (#480: Enter moves between
@@ -1736,7 +1883,7 @@ async def _require_session(request: Request, call_next):
             request.session.clear()
             return JSONResponse(
                 status_code=401,
-                content={"detail": "Session expired (idle timeout)"},
+                content={"detail": _IDLE_EXPIRED_MESSAGE},
             )
         request.session["last_activity"] = now
 
@@ -1948,8 +2095,11 @@ app.include_router(construction_routes.router)
 app.include_router(trade_packages_routes.router)
 app.include_router(change_orders_routes.router)
 app.include_router(field_tickets_routes.router)
+app.include_router(billing_schedules_routes.router)
 app.include_router(pay_applications_routes.router)
 app.include_router(lien_waivers_routes.router)
+app.include_router(incoming_lien_waivers_routes.router)
+app.include_router(incoming_lien_waivers_routes.notices_router)
 app.include_router(donors_routes.router)
 app.include_router(in_kind_routes.router)
 app.include_router(fx_routes.router)
@@ -2046,6 +2196,10 @@ app.include_router(pto.router)
 # Tier 2: Advanced deductions, garnishments, and tax forms UI
 app.include_router(deductions.router)
 app.include_router(benefits.router)
+app.include_router(union_payroll_routes.router)
+app.include_router(union_labor_rate_routes.router)
+app.include_router(local_tax_routes.router)
+app.include_router(certified_payroll_routes.router)  # #1654 piece 5
 app.include_router(tax_forms.router)
 
 # Tier 3: Employee onboarding workflows + self-service portal
@@ -2159,16 +2313,110 @@ async def favicon():
     return FileResponse(static_dir / "favicon.ico")
 
 
+# The service worker for "install as an app" (static/sw.js). It is served from
+# the site root, not /static/, because a worker's scope is its own folder: from
+# /static/ it could not cover the app. Service-Worker-Allowed is stated anyway,
+# and no-cache makes a browser look for a new copy on each visit.
+#
+# The worker keeps the offline page and its icon in a cache named by VERSION.
+# The file on disk says 'dev'; here it becomes a digest of those two files, so
+# an upgrade that changes the offline page changes /sw.js too, a browser
+# installs the new worker, and the new copies replace the old cache.
+_SW_SHELL = ("offline.html", "img/pwa-icon-192.png")
+_SW_VERSION_LINE = "const VERSION = 'dev';"
+
+
+def _service_worker_source() -> str:
+    import hashlib
+
+    source = (static_dir / "sw.js").read_text(encoding="utf-8")
+    digest = hashlib.sha256()
+    for name in _SW_SHELL:
+        digest.update((static_dir / name).read_bytes())
+    stamped = f"const VERSION = '{digest.hexdigest()[:16]}';"
+    return source.replace(_SW_VERSION_LINE, stamped, 1)
+
+
+# Not in the desktop app's own window: pywebview's page at http://127.0.0.1
+# is a secure context, so a worker would register there too, and the desktop
+# app has nothing to install. A 404 makes register() fail there, and makes a
+# browser drop a worker an earlier build registered when it next checks.
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker(request: Request):
+    from app.routes.auth import _desktop_window
+
+    if _desktop_window(request):
+        return PlainTextResponse(
+            "Not Found", status_code=404, headers={"Cache-Control": "no-store"}
+        )
+    return Response(
+        _service_worker_source(),
+        media_type="text/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
+
+
+# robots.txt allows crawling on purpose. Every response says
+# "X-Robots-Tag: noindex" (security_headers), and the major search engines
+# only see that on a page they are allowed to fetch: a page robots.txt
+# blocks is never re-read, so an address already listed stays in the results
+# as a bare link (Google Search Central, "Block search indexing with
+# noindex"). Allowing the fetch lets a listed page drop out when it is next
+# crawled and keeps new ones out. Answered before the auth gate with no
+# database or company touched; the same file in Server Edition, encrypted
+# or locked companies included.
+_ROBOTS_TXT = (
+    "# PraxeumBooks: every page this server sends carries\n"
+    f"# X-Robots-Tag: {_NO_INDEX}, which a search engine reads only on a\n"
+    "# page it may fetch, so crawling is allowed and listing is not.\n"
+    "User-agent: *\n"
+    "Allow: /\n"
+)
+
+
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+async def robots_txt():
+    return PlainTextResponse(_ROBOTS_TXT)
+
+
 @app.get("/health")
 async def health_check():
     """Liveness probe. Always on, no auth. Used by load balancers,
     k8s probes, and uptime monitors."""
-    return {"status": "ok", "version": app.version}
+    answer = {"status": "ok", "version": app.version}
+    # The name the desktop launcher gave this server, so it knows its own from
+    # another on the same port (#1712). Not a secret; absent everywhere else.
+    instance = os.environ.get("SLOWBOOKS_SERVER_INSTANCE")
+    if instance:
+        answer["instance"] = instance
+    return answer
 
 
 @app.get("/")
-async def serve_index():
-    return FileResponse(str(index_path))
+async def serve_index(request: Request):
+    from html import escape
+
+    from app.routes.auth import page_app_icon_urls
+
+    urls = page_app_icon_urls(request)
+    if not urls:
+        return FileResponse(str(index_path))
+    html = index_path.read_text(encoding="utf-8")
+    manifest = escape(urls["app_manifest_url"], quote=True)
+    touch = escape(urls["app_touch_icon_url"], quote=True)
+    html = html.replace(
+        '<link rel="manifest" href="/static/manifest.webmanifest" '
+        'crossorigin="use-credentials">',
+        f'<link rel="manifest" href="{manifest}" crossorigin="use-credentials">',
+        1,
+    )
+    html = html.replace(
+        '<link rel="apple-touch-icon" sizes="180x180" '
+        'href="/static/img/apple-touch-icon.png">',
+        f'<link rel="apple-touch-icon" sizes="180x180" href="{touch}">',
+        1,
+    )
+    return HTMLResponse(html)
 
 
 @app.get("/analytics")

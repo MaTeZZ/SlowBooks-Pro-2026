@@ -192,8 +192,15 @@ def test_a_vendor_credits_edit_keeps_its_lines_accounts_outside_the_list(
         page.close()
 
 
-def _row(page, payee):
-    return page.locator(f"#page-content tbody tr:has-text('{payee}')").first
+def _row(page, expense_id):
+    """The Expenses list's row for that expense, once the list has drawn it:
+    every row, void or not, has its View button, named by the expense."""
+    row = page.locator(
+        "#page-content tbody tr:has("
+        f"button[onclick='ExpensesPage.showDetail({int(expense_id)})'])"
+    )
+    row.wait_for(state="attached", timeout=5000)
+    return row
 
 
 def _buttons(locator):
@@ -302,15 +309,29 @@ def test_a_new_expenses_picker_lists_only_active_purchase_accounts(
         page.close()
 
 
-def test_the_list_offers_edit_beside_view_and_void_and_not_on_a_void_expense(
+def test_the_list_offers_edit_beside_view_and_void_and_grays_them_on_a_void_expense(
     browser, company, mortgage, voided
 ):
     page, handled = _open(browser, company)
     try:
         _visit(page, handled, "#/expenses")
-        assert _buttons(_row(page, "Harbor Mortgage")) == ["View", "Edit", "Void"]
-        assert _buttons(_row(page, "Twice Entered Co.")) == ["View"]
-        edit = _row(page, "Harbor Mortgage").locator("button:has-text('Edit')")
+        assert _buttons(_row(page, mortgage["id"])) == [
+            "View",
+            "Edit",
+            "Duplicate",
+            "Void",
+        ]
+        # a void expense keeps every button in its place; Edit and Void are
+        # unavailable there, saying why (#1647)
+        assert _buttons(_row(page, voided)) == ["View", "Edit", "Duplicate", "Void"]
+        off = _row(page, voided).locator("button[aria-disabled='true']")
+        assert off.all_inner_texts() == ["Edit", "Void"]
+        assert off.evaluate_all("bs => bs.map(b => b.title)") == [
+            "A void expense cannot be edited",
+            "This expense is already void",
+        ]
+        assert _row(page, mortgage["id"]).locator("[aria-disabled]").count() == 0
+        edit = _row(page, mortgage["id"]).locator("button:has-text('Edit')")
         assert edit.get_attribute("data-write") is not None
         assert edit.get_attribute("data-destructive") is None
 

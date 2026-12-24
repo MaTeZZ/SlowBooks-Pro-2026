@@ -39,8 +39,9 @@ REMOVE_ONE = """(sel) => {
     b.click();
     return true;
 }"""
-# A grid with no Remove line of its own (the bill's): its amounts are cleared,
-# which is the other way a document comes to $0.00.
+# A grid with no Remove line (invoice Quick Entry's; the bill's and Bill Quick
+# Entry's have one since #1189, the memorized bill's since #1189's follow-up):
+# its amounts are cleared, which is the other way a document comes to $0.00.
 HAS_REMOVE = """(sel) => !!document.querySelector(sel).querySelector(
     '[aria-label^="Remove line"], [data-line-order="remove"],'
     + ' button[onclick*="emoveLine"]')"""
@@ -504,8 +505,9 @@ def test_every_line_form_asks_before_saving_nothing(browser, company):
     found = found.get("items") if isinstance(found, dict) else found
     assert not [c for c in found if c["name"] == "Zero Street Diner"]
 
-    # A nonprofit's invoice form is titled, and answers, as a pledge whether
-    # or not the box that prints PLEDGE is ticked: it asks about a pledge too.
+    # A nonprofit's invoice form is titled by the box that prints PLEDGE (an
+    # unticked one is an Invoice), and its zero-total question names the
+    # document the same way.
     edit_invoice = _forms_invoice_opener(company)
     assert (
         company.put("/api/settings", json={"company_type": "nonprofit"}).status_code
@@ -522,7 +524,7 @@ def test_every_line_form_asks_before_saving_nothing(browser, company):
             page.evaluate(
                 "() => document.getElementById('modal-title').textContent.trim()"
             )
-            == "Edit Pledge"
+            == "Edit Invoice"
         )
         assert not page.evaluate(
             "() => document.querySelector('#invoice-form [name=is_pledge]').checked"
@@ -532,7 +534,7 @@ def test_every_line_form_asks_before_saving_nothing(browser, company):
         page.evaluate(SUBMIT, "#invoice-form")
         settle(page, handled)
         page.wait_for_timeout(150)
-        assert asked == [QUESTION.format(noun="pledge")]
+        assert asked == [QUESTION.format(noun="invoice")]
         assert page.evaluate(MODAL_SHOWN)
     finally:
         page.close()
@@ -816,9 +818,24 @@ FLIP_SWITCH = """(form) => {
 }"""
 
 
-def _note(page, handled, form):
+NOTE_SAYS = """([form, text]) => {
+    const n = document.querySelector(form + ' .tax-exempt-warning');
+    const said = n ? n.textContent : '';
+    return text ? said.startsWith(text) : said === '';
+}"""
+
+
+def _note(page, handled, form, text=None):
+    """The note under the customer, once it says `text` (or begins with it;
+    "" for nothing). The note is a live region that is there before it is
+    filled, and its sentence is the server's: it arrives after the page has
+    gone quiet, so a pause of a fixed length read it empty, or still saying
+    the last answer, on a slow runner (#1740). With no `text` the note is
+    read as it stands after the pause."""
     settle(page, handled)
     page.wait_for_timeout(100)
+    if text is not None:
+        page.wait_for_function(NOTE_SAYS, arg=[form, text])
     return page.evaluate(NOTE, form)
 
 
@@ -892,7 +909,7 @@ def test_a_sales_form_warns_about_a_missing_or_expired_certificate(
                 assert page.evaluate(NOTE, form) is None, route
                 page.evaluate(SET_DATE, [form, "2026-09-21"])
                 page.evaluate(PICK, [picker, exempt])
-                note = _note(page, handled, form)
+                note = _note(page, handled, form, expected)
                 assert note == {
                     "text": expected,
                     "role": "status",
@@ -901,12 +918,12 @@ def test_a_sales_form_warns_about_a_missing_or_expired_certificate(
                 if expected == EXPIRED:
                     # as of the document's date: dated while it ran, quiet
                     page.evaluate(SET_DATE, [form, "2026-06-15"])
-                    assert _note(page, handled, form)["text"] == "", route
+                    assert _note(page, handled, form, "")["text"] == "", route
                     page.evaluate(SET_DATE, [form, "2026-09-21"])
-                    assert _note(page, handled, form)["text"] == EXPIRED, route
+                    assert _note(page, handled, form, EXPIRED)["text"] == EXPIRED, route
                 # a taxable customer: the warning goes
                 page.evaluate(PICK, [picker, taxable])
-                assert _note(page, handled, form)["text"] == "", route
+                assert _note(page, handled, form, "")["text"] == "", route
                 assert errors == [], route
             finally:
                 page.close()
@@ -959,7 +976,7 @@ def test_a_sales_form_warns_about_a_missing_or_expired_certificate(
         try:
             page.evaluate(f"async () => {{ await RecurringPage.showForm({rec_id}); }}")
             page.wait_for_function(MODAL_SHOWN)
-            note = _note(page, handled, "#modal-body form")
+            note = _note(page, handled, "#modal-body form", expected)
             assert (note["text"] if note else "") == expected, rec_id
         finally:
             page.close()
@@ -991,20 +1008,20 @@ def test_a_sales_form_warns_about_a_missing_or_expired_certificate(
             settle(page, handled)
             page.evaluate(SET_DATE, [form, "2026-09-21"])
             page.evaluate(PICK, [picker, taxable])
-            note = _note(page, handled, form)
+            note = _note(page, handled, form, "")
             assert (note["text"] if note else "") == "", route
             page.evaluate(PICK, [form + ' select[name="job_id"]', library["id"]])
-            note = _note(page, handled, form)
+            note = _note(page, handled, form, JOB_EXPIRED)
             assert page.evaluate(SWITCH, form) is True, route
             assert note == {"text": JOB_EXPIRED, "role": "status", "shown": True}, route
             page.evaluate(SET_DATE, [form, "2026-06-15"])
-            assert _note(page, handled, form)["text"] == "", route
+            assert _note(page, handled, form, "")["text"] == "", route
             page.evaluate(SET_DATE, [form, "2026-09-21"])
-            assert _note(page, handled, form)["text"] == JOB_EXPIRED, route
+            assert _note(page, handled, form, JOB_EXPIRED)["text"] == JOB_EXPIRED, route
             page.evaluate(FLIP_SWITCH, form)
-            assert _note(page, handled, form)["text"] == "", route
+            assert _note(page, handled, form, "")["text"] == "", route
             page.evaluate(FLIP_SWITCH, form)
-            assert _note(page, handled, form)["text"] == JOB_EXPIRED, route
+            assert _note(page, handled, form, JOB_EXPIRED)["text"] == JOB_EXPIRED, route
             assert errors == [], route
         finally:
             page.close()
@@ -1014,7 +1031,12 @@ def test_a_sales_form_warns_about_a_missing_or_expired_certificate(
     try:
         page.evaluate(f"async () => {{ await CustomersPage.showDetails({exempt}); }}")
         page.wait_for_function(MODAL_SHOWN)
-        note = _note(page, handled, "#modal-body")
+        note = _note(
+            page,
+            handled,
+            "#modal-body",
+            "Cedar Hill School's exemption certificate expired on",
+        )
         assert note["role"] == "status" and note["shown"]
         assert note["text"].startswith(
             "Cedar Hill School's exemption certificate expired on"

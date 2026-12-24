@@ -32,7 +32,11 @@ const SalesLines = {
 
     // Fill a line from the item picked in its .line-item select: description,
     // price and the item's tax flag. Returns the item, or null for "--".
-    fillFromItem(row, items) {
+    // `allowNegative: false` is for a form whose server takes no discount
+    // line (estimate, credit memo, recurring schedule): a Discount item's
+    // price box keeps its floor there, so the form never offers a negative
+    // price the save then refuses.
+    fillFromItem(row, items, { allowNegative = true } = {}) {
         const itemId = row.querySelector('.line-item')?.value;
         const item = (items || []).find(i => i.id == itemId);
         if (!item) return null;
@@ -43,7 +47,7 @@ const SalesLines = {
             rate.value = item.rate;
             // A Discount item's price is entered negative (-10.00); any other
             // item gets back the floor its box had.
-            if (item.is_discount && rate.dataset) {
+            if (item.is_discount && allowNegative && rate.dataset) {
                 if (rate.dataset.floor === undefined) rate.dataset.floor = rate.getAttribute('min') || '';
                 rate.removeAttribute('min');
                 rate.placeholder = '-10.00';
@@ -206,31 +210,101 @@ window.TaxDefault = TaxDefault;
 
 const InvoicesPage = {
     // The document's literal face, as the PDF prints it: a flagged pledge is a
-    // PLEDGE, everything else an INVOICE regardless of company vocabulary.
-    docLabel(inv) { return inv.is_pledge ? 'Pledge' : 'Invoice'; }, // literal face
+    // PLEDGE, a sales receipt a SALES RECEIPT (a nonprofit's a DONATION
+    // RECEIPT), everything else an INVOICE regardless of company vocabulary.
+    docLabel(inv) {
+        if (inv.is_sales_receipt) return Terms.isNonprofit() ? 'Donation Receipt' : 'Sales Receipt'; // literal face
+        return inv.is_pledge ? 'Pledge' : 'Invoice'; // literal face
+    },
 
-    showAll() {
-        InvoicesPage._showAll = true;
-        App.navigate(location.hash || '#/invoices');
+    // The form's title, Save button and saved toast. A nonprofit's follow
+    // the pledge box (a program fee is an Invoice, a pledge a Pledge); every
+    // other company keeps the dictionary's words.
+    formTitle(id, pledge) {
+        if (!Terms.isNonprofit()) return Terms.text(id ? 'Edit Invoice' : 'New Invoice');
+        return `${id ? 'Edit' : 'New'} ${InvoicesPage.docLabel({ is_pledge: pledge })}`; // literal face
+    },
+    // Whether a nonprofit's form starts with "This is a pledge" ticked: an
+    // edit shows the saved flag; a new document is a pledge, except one
+    // opened from a grant's Bill grant costs, which asks the donor to repay
+    // costs and so is an invoice.
+    pledgeStarts(id, inv, opts) {
+        if (id) return !!(inv && inv.is_pledge);
+        return !(opts && opts.openJobCosts);
+    },
+    saveNoun(pledge) {
+        return Terms.isNonprofit() ? InvoicesPage.docLabel({ is_pledge: pledge }) : T('Invoice');
+    },
+    saveLabel(id, pledge) {
+        return `Save ${InvoicesPage.saveNoun(pledge)}`;
+    },
+    // The document's word inside the form's sentences (the create note,
+    // Save & New, the $0.00 and credit-limit questions), lower case: a
+    // nonprofit's follows the pledge box, every other company keeps the
+    // dictionary's word.
+    noun(pledge) {
+        return Terms.isNonprofit() ? InvoicesPage.docLabel({ is_pledge: pledge }).toLowerCase() : T('invoice');
+    },
+    // Whether the form's pledge box is ticked (a nonprofit's form only)
+    formPledge(form) {
+        return !!(form && form.is_pledge && form.is_pledge.checked);
+    },
+    // The view window's word for the document: a nonprofit's names its
+    // printed face (a milestone or program-fee invoice is an Invoice);
+    // every other company keeps the dictionary's word.
+    viewNoun(inv) {
+        return Terms.isNonprofit() ? InvoicesPage.docLabel(inv) : T('Invoice');
+    },
+    // The same word inside a sentence ("on this pledge"), lower case
+    viewWord(inv) {
+        return Terms.isNonprofit() ? InvoicesPage.docLabel(inv).toLowerCase() : T('invoice');
+    },
+    // Why a row's Mark Sent or Write Off is unavailable ('' when it is
+    // not): the row keeps the button, grayed, with this as its reason (#1647)
+    markSentOff(inv) {
+        if (inv.status === 'draft') return '';
+        const w = InvoicesPage.viewWord(inv);
+        return inv.status === 'void' ? `A void ${w} cannot be marked sent` : `This ${w} is already sent`;
+    },
+    writeOffOff(inv) {
+        const w = InvoicesPage.viewWord(inv);
+        if (inv.status === 'void') return `A void ${w} has nothing to write off`;
+        return parseFloat(inv.balance_due) > 0 ? '' : `Nothing is open on this ${w}`;
+    },
+    // viewNoun as an onclick argument, so a dialog or toast opened from the
+    // window names the same document the window does
+    nounArg(inv) {
+        return escapeHtml(JSON.stringify(InvoicesPage.viewNoun(inv)));
+    },
+    savedToast(updated, form) {
+        if (!Terms.isNonprofit()) return Terms.text(updated ? 'Invoice updated' : 'Invoice created');
+        const pledge = !!(form && form.is_pledge && form.is_pledge.checked);
+        return `${InvoicesPage.docLabel({ is_pledge: pledge })} ${updated ? 'updated' : 'created'}`; // literal face
+    },
+    pledgeToggled(pledge, id) {
+        const title = $('#modal-title');
+        if (title) title.textContent = InvoicesPage.formTitle(id, pledge);
+        const btn = $('#invoice-form .form-actions button[type="submit"]:not([data-save-new])');
+        if (btn) btn.textContent = InvoicesPage.saveLabel(id, pledge);
+        const noun = InvoicesPage.noun(pledge);
+        const said = $('#inv-create-note [data-doc-noun]');
+        if (said) said.textContent = noun;
+        const andNew = $('#invoice-form [data-save-new]');
+        if (andNew) andNew.title = `Save this ${noun} and start the next one`;
     },
 
     async render() {
         // Sales receipts are invoices under the hood; they get their own
-        // page, so keep them out of this list.
-        // The newest 500, and a way to see the rest (issue #191).
-        const all = InvoicesPage._showAll;
-        InvoicesPage._showAll = false;
-        const rows = all ? await fetchAllPages('/invoices?is_sales_receipt=false')
-            : await API.get('/invoices?is_sales_receipt=false&limit=501');
-        const invoices = all ? rows : rows.slice(0, 500);
+        // page, so keep them out of this list. The first page at once and
+        // the rest in the background (#1647; issue #191 is why every row).
+        const source = await listSource('/invoices?is_sales_receipt=false');
+        const invoices = source.rows;
         return renderListPage({
             title: T('Invoices'),
             headerHtml: `<button class="btn btn-primary" ${App.shortcutAttrs('N', T('New Invoice'))} onclick="InvoicesPage.showForm()">+ ${T('New Invoice')}</button>`
-                + (invoices.length ? ` <button class="btn btn-secondary" data-invoice-print-all onclick="InvoicesPage.printAll()" title="Print every ${T('invoice')} the list shows, each on its own page">Print all</button>` : '')
-                + (all ? '' : listCapNote(rows, 500, 'InvoicesPage.showAll()', Terms.text('invoices'))),
+                + (invoices.length ? ` <button class="btn btn-secondary" data-invoice-print-all onclick="InvoicesPage.printAll()" title="Print every ${T('invoice')} the list holds, as filtered and sorted, each on its own page">Print all</button>` : ''),
             filter: {
                 id: 'inv-status-filter',
-                rowSelector: '.inv-row',
                 options: [['draft', 'Draft'], ['sent', 'Sent'], ['partial', 'Partial'], ['paid', 'Paid'], ['void', 'Void']],
             },
             empty: Terms.text(`<p>No invoices yet.</p>
@@ -249,6 +323,7 @@ const InvoicesPage = {
             ],
             sort: { id: 'inv-list' },
             items: invoices,
+            source,
             row: inv => `<tr class="inv-row" data-status="${inv.status}" data-id="${inv.id}">
                     <td><strong>${escapeHtml(inv.invoice_number)}</strong></td>
                     <td>${escapeHtml(inv.customer_name || '')}</td>
@@ -261,47 +336,73 @@ const InvoicesPage = {
                         <button class="btn btn-sm btn-secondary" onclick="InvoicesPage.view(${inv.id})">View</button>
                         <button class="btn btn-sm btn-secondary" onclick="window.open('/api/invoices/${inv.id}/print-preview','_blank')">Print</button>
                         <button class="btn btn-sm btn-secondary" onclick="InvoicesPage.showForm(${inv.id})">Edit</button>
-                        ${inv.status === 'draft' ? `<button class="btn btn-sm btn-primary" onclick="InvoicesPage.markSent(${inv.id})">Mark Sent</button>` : ''}
-                        ${inv.status !== 'void' && parseFloat(inv.balance_due) > 0 ? `<button class="btn btn-sm btn-secondary" onclick="InvoicesPage.showWriteOff(${inv.id}, ${parseFloat(inv.balance_due)})">Write Off</button>` : ''}
+                        ${rowAction('Mark Sent', `InvoicesPage.markSent(${inv.id}, ${InvoicesPage.nounArg(inv)})`, { cls: 'btn-primary', off: InvoicesPage.markSentOff(inv) })}
+                        ${rowAction('Write Off', `InvoicesPage.showWriteOff(${inv.id}, ${parseFloat(inv.balance_due) || 0}, ${InvoicesPage.nounArg(inv)})`, { off: InvoicesPage.writeOffOff(inv) })}
                     </td>
                 </tr>`,
         });
     },
 
-    // Print all (#1007): every invoice the list shows, as filtered and in
-    // the order it is sorted, in one print preview, each on a page of its
-    // own. The same window.open as one invoice's Print, so the desktop app
-    // opens its print window (#823). Printing marks nothing as sent.
-    printAll() {
-        const ids = $$('.inv-row')
-            .filter(row => row.style.display !== 'none')
-            .map(row => row.dataset.id)
-            .filter(Boolean);
+    // Print all (#1007): every invoice the list holds, as filtered and in
+    // the order it is sorted, across all its pages (#1647), in one print
+    // preview, each on a page of its own. The same window.open as one
+    // invoice's Print, so the desktop app opens its print window (#823).
+    // Printing marks nothing as sent. A print preview draws up to
+    // PRINT_ALL_MAX (the server's print_all.MAX_INVOICES: a Mac prints the
+    // run's PDF, about 19 seconds for 200 and a minute and a half for
+    // 1,000); a longer list is offered in consecutive parts.
+    async printAll() {
+        const ids = (await ListView.whole('inv-list')).map(inv => inv.id).filter(Boolean);
         if (!ids.length) {
             toast(`No ${T('invoices')} in the list to print.`, 'error');
             return;
         }
-        if (ids.length > InvoicesPage.PRINT_ALL_MAX) {
-            toast(`Print all prints up to ${InvoicesPage.PRINT_ALL_MAX} ${T('invoices')} at a time. Narrow the list and print it in parts.`, 'error');
+        const max = InvoicesPage.PRINT_ALL_MAX;
+        if (ids.length <= max) {
+            InvoicesPage.printPart(ids);
             return;
         }
-        window.open(`/api/invoices/print-preview?ids=${ids.join(',')}`, '_blank');
+        InvoicesPage._printIds = ids;
+        const n = v => Number(v).toLocaleString('en-US');
+        const parts = [];
+        for (let from = 0; from < ids.length; from += max) {
+            const to = Math.min(ids.length, from + max);
+            parts.push(`<button type="button" class="btn btn-secondary" data-print-part="${from}" onclick="InvoicesPage.printPartAt(this)">${n(from + 1)}–${n(to)}</button>`);
+        }
+        openModal(`Print all ${T('invoices')}`, `
+            <p style="margin:0 0 10px;">The list holds ${n(ids.length)} ${T('invoices')}. They print ${n(max)} at a time:
+                print each part in turn, in the list's order.</p>
+            <div class="btn-group" style="flex-wrap:wrap;">${parts.join('')}</div>
+            <div class="form-actions"><button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button></div>`);
     },
     PRINT_ALL_MAX: 200,
+
+    // One part of a long Print all; the button says it was opened.
+    printPartAt(button) {
+        const from = Number(button.dataset.printPart);
+        const ids = (InvoicesPage._printIds || []).slice(from, from + InvoicesPage.PRINT_ALL_MAX);
+        if (!ids.length) return;
+        InvoicesPage.printPart(ids);
+        if (!/opened/.test(button.textContent)) button.textContent = `${button.textContent.trim()} (opened)`;
+    },
+
+    printPart(ids) {
+        window.open(`/api/invoices/print-preview?ids=${ids.join(',')}`, '_blank');
+    },
 
     // Forgive an open balance (a pledge that will never be paid, a balance
     // too small to collect): a write-off credit memo to Bad Debt Expense,
     // applied at once. Any company, since 2.22.2 (#255); it was drawn for
     // a nonprofit only, though the route never minded.
-    showWriteOff(id, balance) {
+    showWriteOff(id, balance, noun = T('Invoice')) {
         openModal('Write Off Balance', `
-            <form onsubmit="InvoicesPage.saveWriteOff(event, ${id})">
+            <form onsubmit="InvoicesPage.saveWriteOff(event, ${id})" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label>Date *</label><input name="date" type="date" required value="${todayISO()}"></div>
-                    <div class="form-group"><label>Amount *</label><input name="amount" class="money" type="number" step="0.01" min="0.01" max="${balance}" required value="${balance.toFixed(2)}"></div>
+                    <div class="form-group"><label>Amount *</label><input name="amount" class="money" type="number" step="any" required value="${balance.toFixed(2)}"></div>
                     <div class="form-group full-width"><label>Memo</label><input name="memo" placeholder="${Terms.isNonprofit() ? 'e.g. pledge withdrawn' : 'e.g. too small to collect'}"></div>
                 </div>
-                <div style="font-size:11px;color:var(--gray-500);margin-top:6px">Posts a credit memo to Bad Debt Expense and applies it to this ${T('invoice')}. Void the credit memo to undo.</div>
+                <div style="font-size:11px;color:var(--gray-500);margin-top:6px">Posts a credit memo to Bad Debt Expense and applies it to this ${noun.toLowerCase()}. Void the credit memo to undo.</div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
                     <button type="submit" class="btn btn-primary">Write Off</button>
@@ -319,7 +420,7 @@ const InvoicesPage = {
             toastPosted(`Written off as credit memo ${cm.memo_number}`);
             closeModal();
             App.navigate('#/invoices');
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { AmountProblem.show(form, err, { amount: ['Write-off'] }); toast(err.message, 'error'); }
     },
 
     async view(id) {
@@ -328,8 +429,14 @@ const InvoicesPage = {
             API.get('/settings'),
         ]);
         const money = (v) => SalesLines.money(v, inv.currency);
+        // the item the line holds, as the server names it: an item made
+        // inactive since is still named (NEW-318)
+        const itemLabel = (l) => {
+            if (!l.item_name) return '';
+            return l.item_code ? `${l.item_code} — ${l.item_name}` : l.item_name;
+        };
         let linesHtml = inv.lines.map(l =>
-            `<tr><td>${escapeHtml(l.description || '')}</td><td class="amount">${l.quantity}</td>
+            `<tr><td>${escapeHtml(itemLabel(l))}</td><td>${escapeHtml(l.description || '')}</td><td class="amount">${l.quantity}</td>
              <td class="amount">${SalesLines.rate(l.rate, inv.currency)}</td><td class="amount">${money(l.amount)}</td></tr>`
         ).join('');
         // A pay application's invoice with no lines (#751, #815): name what it
@@ -340,26 +447,27 @@ const InvoicesPage = {
         const lineless = retainageLines.length > 0;
         if (lineless) {
             linesHtml = retainageLines.map(r =>
-                `<tr><td>${escapeHtml(r.description)}</td><td class="amount">1</td>
+                `<tr><td></td><td>${escapeHtml(r.description)}</td><td class="amount">1</td>
              <td class="amount">${money(r.amount)}</td><td class="amount">${money(r.amount)}</td></tr>`
             ).join('');
         }
         const zeroTotal = lineless && !Number(inv.total) && !Number(inv.tax_amount);
         const held = Number(inv.retainage_held);
 
-        openModal(`${T('Invoice')} #${inv.invoice_number}`, `
+        openModal(`${InvoicesPage.viewNoun(inv)} #${inv.invoice_number}`, `
             ${InvoicesPage.logoOptionHtml(settings)}
             <div style="margin-bottom:12px;">
                 <strong>${T('Customer')}:</strong> ${escapeHtml(inv.customer_name || '')}<br>
+                ${inv.contact_name ? `<strong>Attn:</strong> ${escapeHtml(inv.contact_name)}<br>` : ''}
                 <strong>Date:</strong> ${formatDate(inv.date)}<br>
                 <strong>Due:</strong> ${formatDate(inv.due_date)}<br>
                 ${inv.terms ? `<strong>Terms:</strong> ${escapeHtml(inv.terms)}<br>` : ''}
                 ${PaymentTerms.viewHtml(inv)}
                 <strong>Status:</strong> ${statusBadge(inv.status)}<br>
-                ${inv.po_number ? `<strong>PO#:</strong> ${escapeHtml(inv.po_number)}<br>` : ''}
+                ${inv.po_number ? `<strong>${Terms.isNonprofit() ? 'PO / Award #' : 'PO#'}:</strong> ${escapeHtml(inv.po_number)}<br>` : ''}
             </div>
             <div class="table-container"><table>
-                <thead><tr><th scope="col">Description</th><th scope="col" class="amount">Qty</th><th scope="col" class="amount">Rate</th><th scope="col" class="amount">Amount</th></tr></thead>
+                <thead><tr><th scope="col">Item</th><th scope="col">Description</th><th scope="col" class="amount">Qty</th><th scope="col" class="amount">Rate</th><th scope="col" class="amount">Amount</th></tr></thead>
                 <tbody>${linesHtml}</tbody>
             </table></div>
             <div class="invoice-totals">
@@ -374,7 +482,9 @@ const InvoicesPage = {
                 <div class="total-row grand-total"><span class="label">Balance Due</span><span class="value">${money(inv.balance_due)}</span></div>
             </div>
             ${inv.notes ? `<p style="margin-top:12px;color:var(--gray-500);">${escapeHtml(inv.notes)}</p>` : ''}
+            ${inv.no_online_payment && featureOn('online_payments') ? `<p class="hint" id="inv-no-online-payment" style="margin-top:12px;">No online payment: this ${T('invoice')} has no pay link, and its emails carry none. Record payments for it under Receive Payments.</p>` : ''}
             <div id="inv-credit-note"></div>
+            ${InvoicesPage.appliedMoneyHtml(inv)}
             ${InvoicesPage.linkedPOsPanelHtml(inv)}
             ${InvoicesPage.attachmentsPanelHtml('invoice', inv.id)}
             ${typeof activityPanelHtml === 'undefined' ? '' : activityPanelHtml('invoice', inv.id)}
@@ -382,18 +492,50 @@ const InvoicesPage = {
                 <button class="btn btn-secondary" data-invoice-logo-action onclick="window.open('/api/invoices/${inv.id}/pdf','_blank')">Save PDF</button>
                 <button class="btn btn-secondary" data-invoice-logo-action onclick="window.open('/api/invoices/${inv.id}/print-preview','_blank')">Print</button>
                 <button class="btn btn-secondary" onclick="InvoicesPage.duplicate(${inv.id})">Duplicate</button>
-                <button class="btn btn-secondary" data-invoice-logo-action onclick="InvoicesPage.emailInvoice(${inv.id})">Email ${T('Invoice')}</button>
-                <button class="btn btn-secondary" onclick="InvoicesPage.copyPaymentLink(${inv.id})">Copy Payment Link</button>
+                <button class="btn btn-secondary" data-invoice-logo-action onclick="InvoicesPage.emailInvoice(${inv.id})">Email ${InvoicesPage.viewNoun(inv)}</button>
+                ${inv.no_online_payment || !featureOn('online_payments') ? '' : `<button class="btn btn-secondary" onclick="InvoicesPage.copyPaymentLink(${inv.id})">Copy Payment Link</button>`}
                 ${inv.checkout_provider && inv.status !== 'paid' && inv.status !== 'void' ? `<button class="btn btn-secondary" onclick="InvoicesPage.checkPaymentStatus(${inv.id}, '${inv.checkout_provider}')">Check Payment Status</button>` : ''}
-                ${inv.status === 'draft' ? `<button class="btn btn-primary" onclick="InvoicesPage.markSent(${inv.id})">Mark Sent</button>` : ''}
-                ${inv.status !== 'void' && parseFloat(inv.balance_due) > 0 ? `<button class="btn btn-secondary" onclick="InvoicesPage.showWriteOff(${inv.id}, ${parseFloat(inv.balance_due)})">Write Off</button>` : ''}
-                ${inv.status !== 'void' ? `<button data-destructive class="btn btn-danger" onclick="InvoicesPage.void(${inv.id})">Void ${T('Invoice')}</button>` : ''}
+                ${inv.status === 'draft' ? `<button class="btn btn-primary" onclick="InvoicesPage.markSent(${inv.id}, ${InvoicesPage.nounArg(inv)})">Mark Sent</button>` : ''}
+                ${inv.status !== 'void' && parseFloat(inv.balance_due) > 0 ? `<button class="btn btn-secondary" onclick="InvoicesPage.showWriteOff(${inv.id}, ${parseFloat(inv.balance_due)}, ${InvoicesPage.nounArg(inv)})">Write Off</button>` : ''}
+                ${inv.status !== 'void' ? `<button data-destructive class="btn btn-danger" onclick="InvoicesPage.void(${inv.id}, ${InvoicesPage.nounArg(inv)})">Void ${InvoicesPage.viewNoun(inv)}</button>` : ''}
                 <button class="btn btn-secondary" onclick="closeModal()">Close</button>
             </div>`);
         // the document's own address, so Back returns to the list and the Open group lists it (NEW-164)
         if (App.documentAddress) App.documentAddress(`#/invoices/${Number(id)}`);
         InvoicesPage.loadAttachments('invoice', inv.id);
         InvoicesPage.loadCreditNote(inv);
+    },
+
+    // Payments and credit memos applied to this invoice (#1653), each a
+    // link to its own document. The rows come from GET /invoices/{id}
+    // (applied_money); the link is marked as the row's opener so a
+    // double-click opens it too.
+    appliedMoneyHtml(inv) {
+        const rows = (inv && inv.applied_money) || [];
+        if (!rows.length) return '';
+        const money = (v) => SalesLines.money(v, inv.currency);
+        const link = (r) => {
+            const kind = r.kind || '';
+            const href = kind === 'payment' ? `#/payments/${Number(r.id)}` : `#/credit-memos/${Number(r.id)}`;
+            const word = kind === 'payment' ? 'Payment'
+                : kind === 'write_off' ? 'Write-off'
+                    : kind === 'discount' ? 'Early-payment credit'
+                        : 'Credit memo';
+            const num = r.number ? ` ${escapeHtml(r.number)}` : ` #${Number(r.id)}`;
+            return `<a href="${href}" data-row-open style="color:var(--text-link); text-decoration:none;">${escapeHtml(word)}${num}</a>`;
+        };
+        const body = rows.map(r => `<tr>
+                <td>${formatDate(r.date)}</td>
+                <td>${link(r)}</td>
+                <td class="amount">${money(r.amount)}</td>
+            </tr>`).join('');
+        return `<div class="invoice-applied-money" style="margin-top:16px;">
+                <h3 style="font-size:13px; margin-bottom:8px;">Payments and Credit Memos</h3>
+                <div class="table-container"><table>
+                    <thead><tr><th scope="col">Date</th><th scope="col">Applied by</th><th scope="col" class="amount">Amount</th></tr></thead>
+                    <tbody>${body}</tbody>
+                </table></div>
+            </div>`;
     },
 
     // Credit the customer already holds — the unapplied part of a payment,
@@ -435,7 +577,7 @@ const InvoicesPage = {
         const cents = PaymentsPage._cents;
         const money = (v) => SalesLines.money(v, inv.currency);
         const due = cents(inv.balance_due);
-        InvoicesPage._applying = { due, currency: inv.currency };
+        InvoicesPage._applying = { due, currency: inv.currency, word: InvoicesPage.viewWord(inv) };
         let left = due;
         const rows = usable.map(c => {
             const take = Math.max(0, Math.min(left, cents(c.available)));
@@ -445,13 +587,13 @@ const InvoicesPage = {
                 <td>${escapeHtml(label)}</td>
                 <td class="amount">${money(c.available)}</td>
                 <td><input class="credit-take money" data-kind="${escapeHtml(c.kind)}" data-id="${c.id}" data-max="${c.available}" data-label="${escapeHtml(label)}"
-                    type="number" step="0.01" min="0" max="${c.available}" value="${take > 0 ? (take / 100).toFixed(2) : ''}"
+                    type="number" step="any" value="${take > 0 ? (take / 100).toFixed(2) : ''}"
                     aria-label="Apply from ${escapeHtml(label)}" oninput="InvoicesPage._applyCreditStatus()" style="width:100px;"></td>
             </tr>`;
         }).join('');
-        openModal(`Apply Credit to ${T('Invoice')} #${inv.invoice_number}`, `
-            <form onsubmit="InvoicesPage.saveApplyCredit(event, ${inv.id})">
-                <p style="margin-bottom:8px;">${escapeHtml(inv.customer_name || '')} owes <strong>${money(inv.balance_due)}</strong> on this ${T('invoice')}.</p>
+        openModal(`Apply Credit to ${InvoicesPage.viewNoun(inv)} #${inv.invoice_number}`, `
+            <form onsubmit="InvoicesPage.saveApplyCredit(event, ${inv.id})" data-amount-form>
+                <p style="margin-bottom:8px;">${escapeHtml(inv.customer_name || '')} owes <strong>${money(inv.balance_due)}</strong> on this ${InvoicesPage.viewWord(inv)}.</p>
                 ${usable.length ? `<div class="table-container"><table><thead><tr>
                     <th scope="col">Credit</th><th scope="col" class="amount">Available</th><th scope="col" class="amount">Apply</th>
                 </tr></thead><tbody>${rows}</tbody></table></div>
@@ -482,7 +624,7 @@ const InvoicesPage = {
         el.textContent = over
             ? 'One of the amounts is more than that credit has left.'
             : used > state.due
-                ? `That is ${money(used - state.due)} more than the ${T('invoice')} owes.`
+                ? `That is ${money(used - state.due)} more than the ${state.word || T('invoice')} owes.`
                 : `Applying ${money(used)}; ${money(state.due - used)} still due.`;
     },
 
@@ -494,6 +636,9 @@ const InvoicesPage = {
     // second Apply never sends a credit the server already took.
     async saveApplyCredit(e, invoiceId) {
         e.preventDefault();
+        const form = e.target;
+        // a figure finer than a cent, or a minus, at its box (#1442)
+        if (AmountProblem.rows(form, $$('.credit-take'))) return;
         const state = InvoicesPage._applying || {};
         const money = (v) => SalesLines.money(v, state.currency);
         const picks = [];
@@ -503,7 +648,9 @@ const InvoicesPage = {
             if (c <= 0) continue;
             const label = input.dataset.label || `Credit ${input.dataset.id}`;
             if (input.dataset.max !== undefined && c > PaymentsPage._cents(input.dataset.max)) {
-                toast(`${label}: ${money(c / 100)} is more than the ${money(input.dataset.max)} it has left. Nothing was applied.`, 'error');
+                const said = `${label}: ${money(c / 100)} is more than the ${money(input.dataset.max)} it has left. Nothing was applied.`;
+                AmountProblem.say(form, input, said);
+                toast(said, 'error');
                 return;
             }
             total += c;
@@ -511,7 +658,7 @@ const InvoicesPage = {
         }
         if (!picks.length) { toast('Enter an amount to apply', 'error'); return; }
         if (typeof state.due === 'number' && total > state.due) {
-            toast(`${money(total / 100)} is more than the ${money(state.due / 100)} the ${T('invoice')} owes. Nothing was applied.`, 'error');
+            toast(`${money(total / 100)} is more than the ${money(state.due / 100)} the ${state.word || T('invoice')} owes. Nothing was applied.`, 'error');
             return;
         }
         const applied = [];
@@ -579,21 +726,22 @@ const InvoicesPage = {
         }
     },
 
-    async void(id) {
-        if (!confirm('Void this invoice? This cannot be undone.')) return;
+    // `noun` is the document's name as its window gives it (viewNoun)
+    async void(id, noun = T('Invoice')) {
+        if (!confirm(`Void this ${noun.toLowerCase()}? This cannot be undone.`)) return;
         try {
             const r = await API.post(`/invoices/${id}/void`);
-            toast(`${T('Invoice')} voided`);
+            toast(`${noun} voided`);
             // where the balance went: one carried over from QuickBooks Online
             if (r && r.notice) toast(r.notice);
             App.refresh();
         } catch (err) { toast(err.message, 'error'); }
     },
 
-    async markSent(id) {
+    async markSent(id, noun = T('Invoice')) {
         try {
             await API.post(`/invoices/${id}/send`);
-            toast(`${T('Invoice')} marked as sent`);
+            toast(`${noun} marked as sent`);
             App.refresh();
         } catch (err) { toast(err.message, 'error'); }
     },
@@ -603,7 +751,7 @@ const InvoicesPage = {
             const inv = await SalesLines.sendAllowingZero(flags =>
                 API.post(`/invoices/${id}/duplicate`, Object.keys(flags).length ? flags : undefined));
             if (!inv) return;
-            toast(`Duplicated as ${T('Invoice')} #${inv.invoice_number}`);
+            toast(`Duplicated as ${InvoicesPage.viewNoun(inv)} #${inv.invoice_number}`);
             // another customer's job stored on the original was left off
             if (inv.jobs_left_off && inv.jobs_left_off.length) toast(JobPicker.leftOffNote(inv.jobs_left_off), 'info');
             closeModal();
@@ -647,16 +795,22 @@ const InvoicesPage = {
         const inv = await API.get(`/invoices/${id}`);
         // The invoice has no address of its own; send to the customer's. It
         // read a field the invoice never had, so the box was always empty (W-L3).
-        let email = '';
-        try { email = (await API.get(`/customers/${inv.customer_id}`)).email || ''; }
-        catch (e) { /* the user types it */ }
-        openModal(Terms.text('Email Invoice'), `
-            <form onsubmit="InvoicesPage.sendEmail(event, ${id})">
+        // The customer's contacts that receive invoices start in the CC
+        // box (#1231); with no email on the customer, the first of them is
+        // the recipient. Either box can be changed before sending.
+        const sendTo = await ContactsPanel.sendTo(inv.customer_id, 'invoice');
+        const email = sendTo.to;
+        // titled, and toasted once sent, by the document's own name: a
+        // nonprofit's program-fee invoice is an Invoice, a donation receipt
+        // a Donation Receipt
+        const noun = InvoicesPage.viewNoun(inv);
+        openModal(`Email ${noun}`, `
+            <form onsubmit="InvoicesPage.sendEmail(event, ${id}, ${InvoicesPage.nounArg(inv)})" data-sends-email>
                 <div class="form-grid">
                     <div class="form-group full-width"><label>Recipient Email *</label>
                         <input name="recipient" type="email" required value="${escapeHtml(email)}"></div>
                     <div class="form-group"><label>CC ${hint('Optional. Separate addresses with commas.', 'CC')}</label>
-                        <input name="cc" placeholder="office@example.com"></div>
+                        <input name="cc" placeholder="office@example.com" value="${escapeHtml(sendTo.cc)}"></div>
                     <div class="form-group"><label>BCC ${hint('Optional. Hidden from the recipient.', 'BCC')}</label>
                         <input name="bcc" placeholder="books@example.com"></div>
                     <div class="form-group full-width"><label>Subject</label>
@@ -698,7 +852,7 @@ const InvoicesPage = {
                 recipient: form.recipient.value || null,
                 subject: fillSubject ? null : (form.subject.value || null),
                 message: form.message.value || null,
-            });
+            }, { readOnly: true });
             if (fillSubject && !form.subject.value) form.subject.value = out.subject;
             if (target) target.innerHTML = out.html_body;
         } catch (err) {
@@ -706,7 +860,7 @@ const InvoicesPage = {
         }
     },
 
-    async sendEmail(e, id) {
+    async sendEmail(e, id, noun = T('Invoice')) {
         e.preventDefault();
         const form = e.target;
         try {
@@ -718,7 +872,7 @@ const InvoicesPage = {
                 message: form.message.value,
             });
             // a copy the mail server refused is said with it
-            toast(res && res.note ? `${T('Invoice')} emailed. ${res.note}` : `${T('Invoice')} emailed`,
+            toast(res && res.note ? `${noun} emailed. ${res.note}` : `${noun} emailed`,
                 res && res.note ? 'warning' : 'success');
             closeModal();
         } catch (err) {
@@ -760,7 +914,13 @@ const InvoicesPage = {
         if (isSaved && current !== '') notes.value = '';
     },
 
-    async showForm(id = null, prefillCustomerId = null) {
+    // The date a new invoice starts on: Save & New sets it to the date just
+    // used (#1316), and the form takes it once; otherwise today.
+    _startDate: null,
+    // opts.jobId: a new invoice opened from a job's page starts on that job
+    async showForm(id = null, prefillCustomerId = null, opts = {}) {
+        const startDate = id ? null : InvoicesPage._startDate;
+        InvoicesPage._startDate = null;
         const [customers, items, settings, messages] = await Promise.all([
             API.get('/customers?active_only=true&tree=1'),
             API.get('/items?active_only=true'),
@@ -774,16 +934,28 @@ const InvoicesPage = {
 
         let inv = {
             customer_id: prefillCustomerId || '',
-            date: todayISO(),
+            date: startDate || todayISO(),
             terms: settings.default_terms || 'Net 30',
             po_number: '',
+            contact_id: null,
             tax_rate: (parseFloat(settings.default_tax_rate || '0') || 0) / 100,
             // a new invoice starts with the default message; with none, the
             // Default Invoice Notes setting as before
             notes: defaultMessage ? defaultMessage.body : (settings.invoice_notes || ''),
             lines: [],
         };
+        // opened from a job (Bill job costs, #1206): the job is chosen
+        if (!id && opts && opts.jobId) inv.job_id = opts.jobId;
         if (id) inv = await API.get(`/invoices/${id}`);
+        if (id) await ItemQuickAdd.hold(items, inv.lines);  // an item made inactive since stays on its line
+        // Bill job costs (#1206): what the Job costs to bill panel starts with
+        InvoicesPage._jobCosts = [];
+        InvoicesPage._jobCostSettings = {
+            item: settings.job_cost_item_id || '',
+            markupItem: settings.job_cost_markup_item_id || '',
+            markup: settings.job_cost_markup_pct || '',
+            home: (settings.home_currency || 'USD').toUpperCase(),
+        };
         // the invoice being edited, whose own terms answer by its own rule
         InvoicesPage._formInvoiceId = id || null;
         // A tax amount with no rate behind it (QuickBooks Online's, when its
@@ -799,7 +971,9 @@ const InvoicesPage = {
         // construction: a line's cost code and type (#1055)
         if (InvoicesPage.costCells()) await SalesCost.load();
         // Nonprofit: a pledge prints as one; program fees and rentals stay invoices
-        const pledgeGroup = Terms.isNonprofit() ? `<div class="form-group"><label>Document</label><label style="font-weight:normal;"><input type="checkbox" name="is_pledge" ${(id ? inv.is_pledge : true) ? 'checked' : ''}> This is a pledge (prints as PLEDGE)</label></div>` : '';
+        const pledgeGroup = Terms.isNonprofit() ? `<div class="form-group"><label>Document</label><label style="font-weight:normal;"><input type="checkbox" name="is_pledge" ${InvoicesPage.pledgeStarts(id, inv, opts) ? 'checked' : ''} onchange="InvoicesPage.pledgeToggled(this.checked, ${id})"> This is a pledge (prints as PLEDGE)</label></div>` : '';
+        // No online payment (#1295): no pay link, no Pay Online in its emails
+        const onlineGroup = noOnlinePaymentGroupHtml(inv.no_online_payment, 'Paid some other way: no pay link is made for it and its emails carry none. Payments are entered under Receive Payments.');
         if (inv.lines.length === 0) inv.lines = [{ item_id: '', description: '', quantity: 1, rate: 0 }];
 
         InvoicesPage.lineCount = inv.lines.length;
@@ -809,7 +983,9 @@ const InvoicesPage = {
         const custOpts = customers.map(c => `<option value="${c.id}" ${inv.customer_id==c.id?'selected':''}>${escapeHtml(customerLabel(c))}</option>`).join('');
 
         PendingFiles.reset();  // files attached before the first save (#881)
-        openModal(Terms.text(id ? 'Edit Invoice' : 'New Invoice'), `
+        // Nonprofit: the title and Save button name what the pledge box makes
+        const pledgeOn = Terms.isNonprofit() ? InvoicesPage.pledgeStarts(id, inv, opts) : false;
+        openModal(InvoicesPage.formTitle(id, pledgeOn), `
             <form id="invoice-form" aria-labelledby="modal-title" data-skip-to="#inv-lines" data-skip-text="Skip to the line items" onsubmit="InvoicesPage.save(event, ${id})">
                 ${InvoicesPage.logoOptionHtml(settings)}
                 <div class="form-grid">
@@ -834,14 +1010,14 @@ const InvoicesPage = {
                             ${PaymentTerms.optionsHtml(inv.terms, null, !id || inv.payment_term_id != null)}
                         </select>
                         <div class="hint" id="invoice-terms-hint">${PaymentTerms.hintHtml({ note: inv.terms_note, discount_line: inv.discount_line })}</div></div>
-                    <div class="form-group"><label>Due Date</label>
-                        <input name="due_date" type="date" value="${inv.due_date || ''}"
-                            title="Auto-calculated from Date + Terms. Edit to override."></div>
-                    <div class="form-group"><label>PO #</label>
+                    ${PaymentTerms.dueHtml('invoice-due-date', inv.due_date, 'InvoicesPage._recomputeDueDate()')}
+                    <div class="form-group"><label>${Terms.isNonprofit() ? 'PO / Award #' : 'PO #'}</label>
                         <input name="po_number" value="${escapeHtml(inv.po_number || '')}"></div>
-                    ${classGroup}${jobGroup}${TaxExempt.switchHtml(!!inv.tax_exempt, 'InvoicesPage.recalc()')}${pledgeGroup}
+                    <div class="form-group"><label for="inv-contact-select">Attn:</label>
+                        <select name="contact_id" id="inv-contact-select">${InvoicesPage.contactOptions(inv.customer_id, inv.contact_id, inv.contact_name)}</select></div>
+                    ${classGroup}${jobGroup}${TaxExempt.switchHtml(!!inv.tax_exempt, 'InvoicesPage.recalc()')}${pledgeGroup}${onlineGroup}
                     ${currencyFormGroupsHtml(inv.currency, inv.exchange_rate)}
-                    <div class="form-group"><label>Tax Rate (%)</label>
+                    <div class="form-group"><label>Sales Tax Rate (%)</label>
                         <input name="tax_rate" type="number" step="0.0001" value="${+((inv.tax_rate || 0) * 100).toFixed(4)}"
                             oninput="InvoicesPage.recalc()">
                         ${InvoicesPage._keptTax != null ? `<div class="hint" id="inv-kept-tax">Tax stays at ${formatCurrency(InvoicesPage._keptTax)}, the amount it came in with. Enter a rate to work it out instead, or untick Tax on the lines for none.</div>` : ''}</div>
@@ -857,6 +1033,8 @@ const InvoicesPage = {
                     </tbody>
                 </table>
                 <button type="button" class="btn btn-sm btn-secondary" style="margin-top:8px;" onclick="InvoicesPage.addLine()">+ Add Line</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="inv-add-job-costs" style="margin-top:8px;" data-write hidden aria-expanded="false" aria-controls="inv-job-costs" onclick="InvoicesPage.openJobCosts()">${Terms.text('Add job costs')}</button>
+                <div id="inv-job-costs" role="group" aria-labelledby="inv-job-costs-h" hidden style="margin-top:10px; padding:10px; border:1px solid var(--gray-300); border-radius:4px;"></div>
                 <div class="invoice-totals" id="inv-totals">
                     <div class="total-row"><span class="label">Subtotal</span><span class="value" id="inv-subtotal">$0.00</span></div>
                     <div class="total-row"><span class="label">Tax</span><span class="value" id="inv-tax">$0.00</span></div>
@@ -870,31 +1048,51 @@ const InvoicesPage = {
                 <div class="form-group" style="margin-top:12px;"><label>Notes</label>
                     <textarea name="notes">${escapeHtml(inv.notes || '')}</textarea></div>
                 ${id ? '' : PendingFiles.stripHtml()}
-                ${id ? '' : `<div class="hint" id="inv-create-note">Creating this ${T('invoice')} posts it to the books now; Draft means not yet marked sent. Items tracked in inventory come out of stock when it is created.</div>`}
+                ${id ? '' : `<div class="hint" id="inv-create-note">Creating this <span data-doc-noun>${InvoicesPage.noun(pledgeOn)}</span> posts it to the books now; Draft means not yet marked sent. Items tracked in inventory come out of stock when it is created.</div>`}
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary" data-invoice-logo-action${id ? '' : ' aria-describedby="inv-create-note"'}>${id ? 'Update' : 'Create'} ${T('Invoice')}</button>
+                    <button type="submit" class="btn btn-primary" data-invoice-logo-action${id ? '' : ' aria-describedby="inv-create-note"'}>Save ${InvoicesPage.saveNoun(pledgeOn)}</button>
+                    ${id || typeof SaveAndNew === 'undefined' ? '' : SaveAndNew.html(InvoicesPage.noun(pledgeOn))}
                 </div>
             </form>`, { onClose: () => PendingFiles.discard() });
         if (!id && inv.customer_id) InvoicesPage.customerSelected(inv.customer_id);
         // the Tax exempt switch follows a change of job (#864)
         TaxExempt.watchJob($('#invoice-form'), () => InvoicesPage.recalc());
+        // opened from a job's page: the switch starts at that job's
+        if (!id && inv.job_id && Terms.isNonprofit()) TaxExempt.followJob($('#invoice-form'), () => InvoicesPage.recalc());
         // the totals carry the document's currency; follow a change of it
         $('#invoice-form [name="currency"]')?.addEventListener('change', () => InvoicesPage.recalc());
+        // the job costs waiting follow the customer, the job and the currency (#1206)
+        for (const name of ['customer_id', 'job_id', 'currency']) {
+            $(`#invoice-form [name="${name}"]`)?.addEventListener('change', () => InvoicesPage.refreshJobCosts());
+        }
         typeof LineOrder !== 'undefined' && LineOrder.attach('#inv-lines', { add: () => InvoicesPage.addLine(), changed: () => InvoicesPage.recalc() });
         InvoicesPage.recalc();
-        // Populate due_date for fresh invoices that don't already have one.
-        if (!inv.due_date) InvoicesPage._recomputeDueDate();
+        // Populate due_date for fresh invoices that don't already have one;
+        // one the form opens with that its terms don't give was set by hand
+        // and stays (#1496).
+        InvoicesPage._recomputeDueDate(true);
         // A pay application's invoice is changed on the application, not here:
-        // only the notes are editable (the server refuses the rest, #576).
+        // only the notes and No online payment are editable (the server
+        // refuses the rest, #576, #1295).
         InvoicesPage._payAppInvoice = !!inv.pay_application_id;
+        if (!InvoicesPage._payAppInvoice) {
+            const waiting = InvoicesPage.refreshJobCosts().catch(() => {});
+            if (opts && opts.openJobCosts) waiting.then(() => InvoicesPage.openJobCosts());
+        }
         if (InvoicesPage._payAppInvoice) {
             $$('#invoice-form input, #invoice-form select, #invoice-form textarea, #invoice-form button[type="button"]').forEach(el => {
-                if (el.name !== 'notes' && !/Cancel/.test(el.textContent || '')) el.disabled = true;
+                if (el.name !== 'notes' && el.name !== 'no_online_payment' && !/Cancel/.test(el.textContent || '')) el.disabled = true;
             });
             $('#invoice-form .form-actions').insertAdjacentHTML('beforebegin',
-                '<div class="form-hint">This invoice comes from a payment application. Change the application to change the amounts; only the notes can be edited here.</div>');
+                '<div class="form-hint">This invoice comes from a payment application. Change the application to change the amounts; only the notes and No online payment can be edited here.</div>');
         }
+    },
+
+    // The contacts the invoice's customer has, for its Attn picker (#1231).
+    contactOptions(customerId, selectedId = '', savedName = '') {
+        if (typeof ContactsPanel === 'undefined') return '<option value="">None</option>';
+        return ContactsPanel.contactOptions(InvoicesPage._customers, customerId, selectedId, savedName);
     },
 
     customerSelected(customerId) {
@@ -906,6 +1104,8 @@ const InvoicesPage = {
         }
         const ncf = $('#inv-new-customer-form');
         if (ncf) ncf.style.display = 'none';
+        const contactSel = $('#inv-contact-select');
+        if (contactSel) contactSel.innerHTML = InvoicesPage.contactOptions(customerId, '');
         const customer = InvoicesPage._customers.find(c => c.id == customerId);
         const termsField = $('#invoice-terms');
         if (customer && termsField && customer.terms) {
@@ -930,7 +1130,10 @@ const InvoicesPage = {
             const opt = document.createElement('option');
             opt.value = cust.id; opt.textContent = cust.name; opt.selected = true;
             sel.appendChild(opt);
+            const contactSel = $('#inv-contact-select');
+            if (contactSel) contactSel.innerHTML = InvoicesPage.contactOptions(cust.id, '');
             $('#inv-new-customer-form').style.display = 'none';
+            InvoicesPage.refreshJobCosts();
             toast(`${T('Customer')} "${cust.name}" created`);
         } catch (err) { toast(err.message, 'error'); }
     },
@@ -977,10 +1180,15 @@ const InvoicesPage = {
         // where no cell is drawn.
         const dim = (v) => (v == null ? '' : escapeHtml(String(v)));
         const costAttrs = InvoicesPage.costCells() ? SalesCost.dataAttrs(line) : `data-cost-code-id="${dim(line.cost_code_id)}" data-cost-type="${dim(line.cost_type)}"`;
-        return `<tr data-line="${idx}" data-job-id="${dim(line.job_id)}" data-class-id="${dim(line.class_id)}" ${costAttrs}>
+        // Bill job costs (#1206): the costs the line bills ride on the row, so
+        // a save sends them back and removing the row lets them go
+        const billed = (line.billed_costs || []).length ? line.billed_costs : null;
+        const billedAttr = billed ? ` data-billed-costs="${escapeHtml(JSON.stringify(billed))}"` : '';
+        const billedBadge = billed ? ` <span class="badge line-job-cost" style="font-size:9px" title="${escapeHtml(Terms.text('This line bills a job cost. Remove the line to bill the cost later.'))}">${escapeHtml(Terms.text('job cost'))}</span>` : '';
+        return `<tr data-line="${idx}" data-job-id="${dim(line.job_id)}" data-class-id="${dim(line.class_id)}" ${costAttrs}${billedAttr}>
             <td><select class="line-item" onchange="InvoicesPage.itemSelected(${idx})">
                 ${ItemQuickAdd.options(items, line.item_id)}</select></td>
-            <td><input class="line-desc" value="${escapeHtml(line.description || '')}"></td>
+            <td><input class="line-desc" value="${escapeHtml(line.description || '')}">${billedBadge}</td>
             ${InvoicesPage.lineClasses() ? Nonprofit.classCellHtml('line-class', line.class_id) : ''}
             ${InvoicesPage.costCells() ? SalesCost.cellHtml(line) : ''}
             <td><input class="line-qty" type="number" step="0.0001" value="${line.quantity || 1}" oninput="InvoicesPage.recalc()">${SalesLines.onHandHtml(line.item_id, items)}</td>
@@ -1002,6 +1210,263 @@ const InvoicesPage = {
         const row = $(`[data-line="${idx}"]`);
         // the shared Remove line: names follow, and the keyboard stays on the form
         if (!row || !LineOrder.removeLine(row, () => InvoicesPage.recalc())) InvoicesPage.recalc();
+        // a job cost the line billed is waiting again (#1206)
+        InvoicesPage.showJobCostCount();
+    },
+
+    // ── Bill job costs (#1206) ──────────────────────────────────────────
+    // The costs marked billable on the customer's jobs, picked onto the
+    // invoice as lines. "Add job costs (N)" shows while any wait; it opens
+    // the Job costs to bill panel inside the form.
+
+    // The costs a row of the form bills: [{bill_line_id, transaction_line_id, amount, markup_pct}]
+    rowBilledCosts(row) {
+        try { return JSON.parse((row.dataset && row.dataset.billedCosts) || '[]'); } catch (e) { return []; }
+    },
+
+    jobCostKey(c) {
+        return c.bill_line_id != null ? `b${c.bill_line_id}` : `e${c.transaction_line_id}`;
+    },
+
+    // What each waiting cost still has to bill once the form's own rows are
+    // counted; only those with something left.
+    jobCostsLeft() {
+        const onForm = {};
+        $$('#inv-lines tr').forEach(row => {
+            for (const c of InvoicesPage.rowBilledCosts(row)) {
+                const key = InvoicesPage.jobCostKey(c);
+                onForm[key] = (onForm[key] || 0) + (parseFloat(c.amount) || 0);
+            }
+        });
+        return (InvoicesPage._jobCosts || [])
+            .map(c => ({ ...c, left: SalesLines.cents((parseFloat(c.unbilled) || 0) - (onForm[InvoicesPage.jobCostKey(c)] || 0)) }))
+            .filter(c => c.left > 0);
+    },
+
+    // Ask the server what waits for this customer (and the header's job, if
+    // one is chosen). What the invoice being edited already bills counts as
+    // waiting: its rows on the form are taken off again in jobCostsLeft.
+    async refreshJobCosts() {
+        const form = $('#invoice-form');
+        // no button, no asking (a page that draws the form without it)
+        if (!form || !$('#inv-add-job-costs')) return;
+        const seq = InvoicesPage._jobCostSeq = (InvoicesPage._jobCostSeq || 0) + 1;
+        let costs = [];
+        // a count that cannot be read leaves the button off, never the form
+        try {
+            const customerId = parseInt(form.customer_id.value);
+            const currency = (form.currency ? form.currency.value : '').toUpperCase();
+            const home = (InvoicesPage._jobCostSettings || {}).home || 'USD';
+            if (customerId && (!currency || currency === home)) {
+                let url = `/reports/unbilled-job-costs?customer_id=${customerId}`;
+                const jobId = jobIdFromForm(form);
+                if (jobId) url += `&job_id=${jobId}`;
+                if (InvoicesPage._formInvoiceId) url += `&invoice_id=${InvoicesPage._formInvoiceId}`;
+                const data = await API.get(url);
+                costs = ((data && data.jobs) || []).flatMap(j => j.costs || []);
+            }
+        } catch (e) { costs = []; }
+        if (seq !== InvoicesPage._jobCostSeq) return; // a later choice answered first
+        InvoicesPage._jobCosts = costs;
+        InvoicesPage.closeJobCosts(false);
+        InvoicesPage.showJobCostCount();
+    },
+
+    showJobCostCount() {
+        const btn = $('#inv-add-job-costs');
+        if (!btn) return;
+        const n = InvoicesPage.jobCostsLeft().length;
+        btn.textContent = Terms.text(`Add job costs (${n})`);
+        btn.hidden = n === 0;
+        if (n === 0) InvoicesPage.closeJobCosts(false);
+    },
+
+    openJobCosts() {
+        const panel = $('#inv-job-costs');
+        const btn = $('#inv-add-job-costs');
+        const costs = InvoicesPage.jobCostsLeft();
+        if (!panel || !costs.length) return;
+        const cfg = InvoicesPage._jobCostSettings || {};
+        // never a stock item: a cost line at quantity 1 would sell one from stock
+        const items = (InvoicesPage._items || []).filter(i => !i.is_discount && !i.track_inventory);
+        const itemOpts = (picked) => '<option value="">Select...</option>'
+            + items.map(i => `<option value="${i.id}" ${String(i.id) === String(picked || '') ? 'selected' : ''}>${escapeHtml(ItemQuickAdd.label(i))}</option>`).join('');
+        const jobs = [...new Set(costs.map(c => c.job_id))];
+        const rows = jobs.map(jobId => {
+            const mine = costs.filter(c => c.job_id === jobId);
+            return `<tr><th scope="colgroup" colspan="9" style="text-align:left; background:var(--gray-50);">${escapeHtml(mine[0].job_name)}</th></tr>`
+                + mine.map(c => {
+                    const key = InvoicesPage.jobCostKey(c);
+                    const label = escapeHtml(c.label);
+                    const doc = `${c.source === 'bill' ? 'Bill' : 'Expense'} ${c.number || ''}`.trim();
+                    return `<tr data-cost="${key}">
+                        <td style="text-align:center"><input type="checkbox" class="jc-pick" aria-label="Bill ${label}" checked></td>
+                        <td>${escapeHtml(c.date)}</td>
+                        <td>${escapeHtml(c.vendor_name || '')}</td>
+                        <td>${escapeHtml(doc)}</td>
+                        <td>${escapeHtml(c.account_name || '')}</td>
+                        <td>${escapeHtml(c.description || '')}</td>
+                        <td class="amount">${formatCurrency(c.amount)}</td>
+                        <td class="amount">${formatCurrency(SalesLines.cents(c.amount - c.left))}</td>
+                        <td><input class="jc-now money" type="number" step="any" value="${c.left.toFixed(2)}" aria-label="Bill now for ${label}" style="width:100px"></td>
+                    </tr>`;
+                }).join('');
+        }).join('');
+        panel.innerHTML = `
+            <h3 id="inv-job-costs-h" tabindex="-1" style="margin:0 0 8px; font-size:14px;">${escapeHtml(T('Job'))} costs to bill</h3>
+            <div class="form-grid">
+                <div class="form-group"><label for="jc-markup">Markup %</label>
+                    <input id="jc-markup" type="number" step="0.0001" min="0" max="999.9999" value="${escapeHtml(cfg.markup || '0')}"></div>
+                <div class="form-group"><label for="jc-item">Bill on item</label>
+                    <select id="jc-item" aria-describedby="jc-item-help">${itemOpts(cfg.item)}</select>
+                    <div class="hint" id="jc-item-help">A cost whose bill line has an item of its own is billed on that item.</div></div>
+                <div class="form-group"><label style="font-weight:normal;"><input type="checkbox" id="jc-own-line" aria-describedby="jc-own-line-help" onchange="InvoicesPage.jobCostOwnLine()"> Markup on its own line</label>
+                    <div class="hint" id="jc-own-line-help">${escapeHtml(Terms.text("Off, the markup is in each line's rate. On, the costs go on at cost and one markup line is added per job; that line is yours to change if a cost is taken off later."))}</div></div>
+                <div class="form-group" id="jc-markup-item-group" hidden><label for="jc-markup-item">Item for markup</label>
+                    <select id="jc-markup-item">${itemOpts(cfg.markupItem)}</select></div>
+            </div>
+            <table class="line-items-table">
+                <thead><tr>
+                    <th scope="col">Bill</th><th scope="col">Date</th><th scope="col">Vendor</th><th scope="col">Document</th><th scope="col">Account</th><th scope="col">Memo</th>
+                    <th scope="col" class="col-amount">Cost</th><th scope="col" class="col-amount">Billed</th><th scope="col" class="col-amount">Bill now</th>
+                </tr></thead>
+                <tbody id="jc-costs">${rows}</tbody>
+            </table>
+            <p id="jc-problem" role="alert" style="color:var(--text-danger); margin:6px 0 0 0;"></p>
+            <div style="display:flex; gap:6px; margin-top:8px;">
+                <button type="button" class="btn btn-sm btn-primary" id="jc-add" onclick="InvoicesPage.addJobCosts()">Add selected costs</button>
+                <button type="button" class="btn btn-sm btn-secondary" onclick="InvoicesPage.closeJobCosts(true)">Cancel</button>
+            </div>`;
+        panel.hidden = false;
+        if (btn) btn.setAttribute('aria-expanded', 'true');
+        $('#inv-job-costs-h').focus();
+    },
+
+    jobCostOwnLine() {
+        const group = $('#jc-markup-item-group');
+        if (group) group.hidden = !$('#jc-own-line').checked;
+    },
+
+    closeJobCosts(refocus) {
+        const panel = $('#inv-job-costs');
+        const btn = $('#inv-add-job-costs');
+        if (!panel || panel.hidden) return;
+        panel.hidden = true;
+        panel.innerHTML = '';
+        if (btn) {
+            btn.setAttribute('aria-expanded', 'false');
+            if (refocus && !btn.hidden) btn.focus();
+        }
+    },
+
+    // A sentence in the panel, said to a screen reader, with the keyboard
+    // put on the field it is about.
+    jobCostProblem(text, field) {
+        const p = $('#jc-problem');
+        if (p) p.textContent = text;
+        if (field) field.focus();
+        return false;
+    },
+
+    addJobCosts() {
+        const costs = InvoicesPage.jobCostsLeft();
+        const byKey = Object.fromEntries(costs.map(c => [InvoicesPage.jobCostKey(c), c]));
+        const markupField = $('#jc-markup');
+        const markup = markupField.value.trim() === '' ? 0 : Number(markupField.value);
+        if (!(markup >= 0 && markup <= 999.9999)) {
+            return InvoicesPage.jobCostProblem('Markup % is a number from 0 to 999.9999.', markupField);
+        }
+        const ownLine = $('#jc-own-line').checked && markup > 0;
+        const item = $('#jc-item').value;
+        const markupItem = $('#jc-markup-item').value;
+        const picked = [];
+        for (const row of $$('#jc-costs tr[data-cost]')) {
+            if (!row.querySelector('.jc-pick').checked) continue;
+            const cost = byKey[row.dataset.cost];
+            const field = row.querySelector('.jc-now');
+            const now = SalesLines.cents(Number(field.value));
+            if (!(now > 0) || now !== Number(field.value)) {
+                return InvoicesPage.jobCostProblem(`Bill now for ${cost.label} is an amount in dollars and cents, more than 0.`, field);
+            }
+            if (now > cost.left) {
+                return InvoicesPage.jobCostProblem(`${cost.label} has ${formatCurrency(cost.left)} left to bill.`, field);
+            }
+            if (!cost.item_id && !item) {
+                return InvoicesPage.jobCostProblem('Pick the item to bill these costs on.', $('#jc-item'));
+            }
+            picked.push({ cost, now });
+        }
+        if (!picked.length) {
+            return InvoicesPage.jobCostProblem('Tick at least one cost to bill.', $('#jc-costs .jc-pick'));
+        }
+        if (ownLine && !markupItem) {
+            return InvoicesPage.jobCostProblem('Pick the item the markup line goes on.', $('#jc-markup-item'));
+        }
+        const byId = Object.fromEntries((InvoicesPage._items || []).map(i => [String(i.id), i]));
+        // The Tax box follows the line's item, as it does when the item is
+        // picked by hand (SalesLines.fillFromItem); an exempt customer's is
+        // held off by TaxExempt.enforce in recalc.
+        const taxable = (id) => !byId[String(id)] || byId[String(id)].is_taxable !== false;
+        const lines = picked.map(({ cost, now }) => {
+            const doc = `${cost.source === 'bill' ? 'Bill' : 'Expense'} ${cost.number || ''}`.trim();
+            const what = [cost.vendor_name, doc].filter(Boolean).join(', ');
+            // the bill line's own item when it is still on the list
+            const own = cost.item_id && byId[String(cost.item_id)] && !byId[String(cost.item_id)].track_inventory;
+            const itemId = own ? cost.item_id : (item ? parseInt(item) : '');
+            return {
+                item_id: itemId,
+                is_taxable: taxable(itemId),
+                description: cost.description ? `${what}: ${cost.description}` : what,
+                quantity: 1,
+                rate: ownLine ? now : SalesLines.cents(now * (1 + markup / 100)),
+                job_id: cost.job_id,
+                cost_code_id: cost.cost_code_id,
+                cost_type: cost.cost_type,
+                billed_costs: [{
+                    bill_line_id: cost.bill_line_id,
+                    transaction_line_id: cost.transaction_line_id,
+                    amount: now.toFixed(2),
+                    markup_pct: markup,
+                }],
+            };
+        });
+        if (lines.some(l => !l.item_id)) {
+            return InvoicesPage.jobCostProblem('Pick the item to bill these costs on.', $('#jc-item'));
+        }
+        if (ownLine) {
+            // one markup line per job, after that job's costs
+            for (const jobId of [...new Set(picked.map(p => p.cost.job_id))]) {
+                const atCost = picked.filter(p => p.cost.job_id === jobId).reduce((sum, p) => sum + p.now, 0);
+                lines.push({
+                    item_id: parseInt(markupItem),
+                    is_taxable: taxable(markupItem),
+                    description: Terms.text(`Markup ${+markup.toFixed(4)}% on job costs`),
+                    quantity: 1,
+                    rate: SalesLines.cents(atCost * markup / 100),
+                    job_id: jobId,
+                });
+            }
+        }
+        const tbody = $('#inv-lines');
+        // the empty line a new invoice starts with gives way to the costs
+        for (const row of $$('#inv-lines tr')) {
+            const empty = !ItemQuickAdd.itemId(row.querySelector('.line-item'))
+                && !(row.querySelector('.line-desc')?.value || '').trim()
+                && !(parseFloat(row.querySelector('.line-rate')?.value) || 0);
+            if (empty) row.remove();
+        }
+        let first = null;
+        for (const line of lines) {
+            const idx = InvoicesPage.lineCount++;
+            tbody.insertAdjacentHTML('beforeend', InvoicesPage.lineRowHtml(idx, line, InvoicesPage._items));
+            first = first || tbody.lastElementChild;
+        }
+        InvoicesPage.recalc();
+        InvoicesPage.closeJobCosts(false);
+        InvoicesPage.showJobCostCount();
+        // the keyboard goes to the first line added
+        first?.querySelector('.line-desc')?.focus();
+        return true;
     },
 
     itemSelected(idx) {
@@ -1035,8 +1500,10 @@ const InvoicesPage = {
     // Auto-fill due_date from date + terms when either changes, by the
     // server's one terms parser (#664): the terms list's rule, the discount
     // the terms offer, or a sentence when the terms aren't understood. The
-    // save makes the same date when due_date arrives null.
-    async _recomputeDueDate() {
+    // save makes the same date when due_date arrives null. A due date the
+    // person typed stays theirs until cleared or reset (#1496, the bill
+    // form's rule too); `opening` when the form has just been drawn.
+    async _recomputeDueDate(opening = false) {
         // Scope to the invoice form — a backced report page or another modal
         // could also have a [name="date"] input, and a bare document-level
         // query would grab whichever appears first in the DOM.
@@ -1046,9 +1513,8 @@ const InvoicesPage = {
         const termsEl = form.querySelector('[name="terms"]');
         const dueDateEl = form.querySelector('[name="due_date"]');
         if (!dateEl || !termsEl || !dueDateEl || !dateEl.value) return;
-        const d = await PaymentTerms.dates(dateEl.value, termsEl.value, 'invoice', InvoicesPage._formInvoiceId);
+        const d = await PaymentTerms.followDue(dueDateEl, dateEl.value, termsEl.value, 'invoice', InvoicesPage._formInvoiceId, opening);
         if (!d) return;
-        dueDateEl.value = d.due_date;
         const hint = $('#invoice-terms-hint');
         if (hint) hint.innerHTML = PaymentTerms.hintHtml(d);
     },
@@ -1056,11 +1522,17 @@ const InvoicesPage = {
     async save(e, id) {
         e.preventDefault();
         const form = e.target;
+        // Save & New (#1316): a new invoice only
+        const andNew = !id && typeof SaveAndNew !== 'undefined' && SaveAndNew.asked(e);
         if (id && InvoicesPage._payAppInvoice) {
             try {
-                // Notes only: nothing reposts, so no closed-period question here.
-                await API.put('/invoices/' + id, { notes: form.notes.value || null });
-                toastPosted(Terms.text('Invoice updated'));
+                // Notes and No online payment only: nothing reposts, so no
+                // closed-period question here.
+                await API.put('/invoices/' + id, {
+                    notes: form.notes.value || null,
+                    no_online_payment: form.no_online_payment ? form.no_online_payment.checked : false,
+                });
+                toastPosted(InvoicesPage.savedToast(true, form));
                 App.refresh();
             } catch (err) { toast(err.message, 'error'); }
             return;
@@ -1079,6 +1551,9 @@ const InvoicesPage = {
                 class_id: InvoicesPage.lineClassFromRow(row),
                 ...InvoicesPage.lineCostFromRow(row, form),
                 line_order: i,
+                // the job costs the line bills (#1206); always sent, so a
+                // line without them says it bills none
+                billed_costs: InvoicesPage.rowBilledCosts(row),
             });
         });
 
@@ -1092,7 +1567,9 @@ const InvoicesPage = {
             terms: termSel.terms,
             payment_term_id: termSel.payment_term_id,
             po_number: form.po_number.value || null,
+            ...(typeof ContactsPanel === 'undefined' ? {} : ContactsPanel.contactPayload(form)),
             is_pledge: form.is_pledge ? form.is_pledge.checked : false,
+            no_online_payment: form.no_online_payment ? form.no_online_payment.checked : false,
             class_id: classIdFromForm(form),
             job_id: jobIdFromForm(form),
             tax_exempt: TaxExempt.value(form),
@@ -1103,7 +1580,10 @@ const InvoicesPage = {
         };
 
         // no lines, or lines that add up to $0.00: asked first (ZeroTotal)
-        const zero = ZeroTotal.ask(T('Invoice'), InvoicesPage.recalc().total);
+        // a nonprofit's question names the document by its pledge box
+        const zero = Terms.isNonprofit()
+            ? ZeroTotal.ask(InvoicesPage.docLabel({ is_pledge: InvoicesPage.formPledge(form) }), InvoicesPage.recalc().total, true)
+            : ZeroTotal.ask(T('Invoice'), InvoicesPage.recalc().total);
         if (!zero) return;
         if (!(await TxnWarn.ok(form, { editing: !!id }))) return;
         if (!(await ClassWarn.ok(form, { rows: '#inv-lines tr', cls: 'line-class' }))) return;
@@ -1113,7 +1593,7 @@ const InvoicesPage = {
         if (!before || total > before.total) {
             const customer = InvoicesPage._customers.find(c => c.id == data.customer_id);
             const owed = (total - (before ? before.paid : 0)) * (data.exchange_rate || 1);
-            if (!(await InvoicesPage.creditLimitOk(customer, owed, id))) return;
+            if (!(await InvoicesPage.creditLimitOk(customer, owed, id, InvoicesPage.noun(InvoicesPage.formPledge(form))))) return;
         }
 
         try {
@@ -1125,10 +1605,17 @@ const InvoicesPage = {
             }, { ...zero, ...(InvoicesPage._overLimitOk ? { allow_over_credit_limit: true } : {}) });
             if (!saved) return; // $0.00 and the user said no: the form stays open
             if (!id) PendingFiles.saved();
-            toastPosted(Terms.text(id ? 'Invoice updated' : 'Invoice created'));
+            toastPosted(InvoicesPage.savedToast(!!id, form));
             // a stock item sold past what is on hand (#642): posted, and said
             for (const w of (saved && saved.warnings) || []) toast(w, 'warning');
-            App.refresh();
+            // the next invoice starts on this one's date (#1316)
+            if (andNew) {
+                await SaveAndNew.next(() => {
+                    InvoicesPage._startDate = data.date || null;
+                    return InvoicesPage.showForm();
+                });
+            }
+            else App.refresh();
         } catch (err) { toast(err.message, 'error'); }
     },
 
@@ -1138,7 +1625,9 @@ const InvoicesPage = {
     // What they owe is their open invoices' balances in home dollars, the
     // invoice being edited left out (its new amount is `owed`). Returns true
     // to go ahead; a failure to look is not a reason to stop.
-    async creditLimitOk(customer, owed, editingId = null) {
+    // `noun` is the document's word in the question (the invoice form's
+    // follows its pledge box); left out, the dictionary's.
+    async creditLimitOk(customer, owed, editingId = null, noun = null) {
         // set when the user said "save anyway", so the save carries
         // allow_over_credit_limit and the server (which asks too, #256)
         // doesn't ask twice
@@ -1156,7 +1645,7 @@ const InvoicesPage = {
         const after = SalesLines.cents(open + (Number(owed) || 0));
         if (after <= limit) return true;
         InvoicesPage._overLimitOk = confirm(`${customer.name}'s credit limit is ${formatCurrency(limit)}. `
-            + `With this ${T('invoice')} they would owe ${formatCurrency(after)}. Save it anyway?`);
+            + `With this ${noun || T('invoice')} they would owe ${formatCurrency(after)}. Save it anyway?`);
         return InvoicesPage._overLimitOk;
     },
 
@@ -1166,9 +1655,12 @@ const InvoicesPage = {
     // invoice set, linked on save; Link a PO… offers the open orders that
     // fill no invoice yet. The controls that change a link carry data-write,
     // so a read-only or accountant sign-in sees the list and nothing more.
-    // A void invoice keeps its links and takes no new one.
+    // A void invoice keeps its links and takes no new one. With Purchase
+    // Orders turned off (Settings → Company → Features, #1636) the section
+    // is not drawn: the links stay on the invoice and show again when the
+    // area is turned back on.
     linkedPOsPanelHtml(inv) {
-        if (inv.is_sales_receipt) return '';
+        if (inv.is_sales_receipt || !featureOn('purchase_orders')) return '';
         const id = Number(inv.id);
         const pos = inv.linked_purchase_orders || [];
         const rows = pos.map(p => `<tr>
@@ -1183,7 +1675,7 @@ const InvoicesPage = {
                     <thead><tr><th scope="col">PO</th><th scope="col">Vendor</th><th scope="col">Status</th><th scope="col" class="amount">Total</th><th scope="col"><span class="visually-hidden">Unlink</span></th></tr></thead>
                     <tbody>${rows}</tbody>
                 </table></div>`
-            : `<div style="margin-bottom:8px; font-size:11px; color:var(--text-muted);">No purchase orders fill this ${T('invoice')}.</div>`;
+            : `<div style="margin-bottom:8px; font-size:11px; color:var(--text-muted);">No purchase orders fill this ${InvoicesPage.viewWord(inv)}.</div>`;
         const actions = inv.status === 'void' ? '' : `
                 <div style="display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-top:6px;">
                     <button type="button" data-write class="btn btn-sm btn-secondary" onclick="InvoicesPage.createLinkedPO(${id})">Create PO</button>

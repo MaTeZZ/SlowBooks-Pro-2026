@@ -14,7 +14,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session, joinedload
 
-from app.services.terminology import said
+from app.services.terminology import said, terms_from_db
 from app.models.transactions import LEDGER_BASIS_OPTION, READ_ALL
 from app.database import get_db
 from app.routes._helpers import refuse_unknown_filters, reject_null_updates
@@ -24,6 +24,7 @@ from app.models.cost_codes import CostCode
 from app.models.trade_packages import TradePackage
 from app.models.jobs import Job, SovLine
 from app.models.transactions import Transaction, TransactionLine
+from app.schemas.common import BIGINT_MAX, BIGINT_MIN
 from app.schemas.job_costing import (
     CostToCompleteSave,
     JobBudgetResponse,
@@ -44,6 +45,10 @@ from app.schemas.jobs import (
 )
 from app.schemas.pay_applications import JobDepositCreate
 from app.models.estimates import Estimate
+from app.services.billing_schedules import (
+    refuse_pay_application_billing,
+    schedule_for_job,
+)
 from app.services.contracts import (
     build_sov,
     contract_is_locked,
@@ -224,6 +229,48 @@ _HIDE_ZERO_Q = Query(
 )
 
 
+@router.get("/{job_id}/unbilled-costs", dependencies=[Depends(refuse_unknown_filters)])
+def get_job_unbilled_costs(
+    job_id: int,
+    db: Session = Depends(get_db),
+    invoice_id: Optional[int] = Query(
+        default=None,
+        ge=BIGINT_MIN,
+        le=BIGINT_MAX,
+        description="Count what this invoice bills as not yet billed: the "
+        "reading its own editor needs.",
+    ),
+    include_billed: bool = Query(
+        default=False,
+        description="Also list the costs billed in full (unbilled 0.00).",
+    ),
+):
+    """Bill job costs (#1206): the job's bill lines and expense lines marked
+    billable, oldest first, each with its cost (`amount`), what is `billed`
+    and what is left (`unbilled`); only those with something left unless
+    `include_billed`. An invoice line bills one by naming its `bill_line_id`
+    or `transaction_line_id` in the line's `billed_costs`, with the amount.
+    """
+    from app.services import job_cost_billing
+
+    job = _get(db, job_id)
+    costs = job_cost_billing.cost_rows(
+        db,
+        job_ids=[job.id],
+        exclude_invoice_id=invoice_id,
+        include_billed=include_billed,
+    )
+    zero = Decimal("0")
+    return {
+        "job_id": job.id,
+        "job_name": job.name,
+        "customer_id": job.customer_id,
+        "costs": costs,
+        "count": len(costs),
+        "total_unbilled": sum((c["unbilled"] for c in costs), zero),
+    }
+
+
 def _cost_tree(db: Session, job_id: int, start_date, end_date, hide_zero) -> dict:
     tree = job_cost_tree(db, job_id, start_date, end_date)
     return hide_zero_rows(tree) if hide_zero is True else tree
@@ -243,9 +290,11 @@ def get_job_cost_tree(
     return _cost_tree(db, job_id, start_date, end_date, hide_zero)
 
 
-def _cost_tree_filename(job_id: int, start_date, end_date, ext: str) -> str:
+def _cost_tree_filename(job_id: int, start_date, end_date, ext: str, t=None) -> str:
+    """job-cost-detail_12_job-to-date.pdf; a nonprofit's says grant."""
+    word = t("job") if t is not None else "job"
     dates = "".join(f"_{d}" for d in (start_date, end_date) if d)
-    return f"job-cost-detail_{job_id}{dates or '_job-to-date'}.{ext}"
+    return f"{word}-cost-detail_{job_id}{dates or f'_{word}-to-date'}.{ext}"
 
 
 @router.get("/{job_id}/cost-tree/pdf", dependencies=[Depends(refuse_unknown_filters)])
@@ -269,10 +318,11 @@ def get_job_cost_tree_pdf(
     job = _get(db, job_id)
     tree = _cost_tree(db, job_id, start_date, end_date, hide_zero)
     opened = None if expanded is None else {k for k in expanded.split(",") if k}
+    t = terms_from_db(db)
     return _pdf_response(
-        cost_tree_sections(tree, job.full_name, opened),
+        cost_tree_sections(tree, job.full_name, opened, t.text),
         db,
-        _cost_tree_filename(job_id, start_date, end_date, "pdf"),
+        _cost_tree_filename(job_id, start_date, end_date, "pdf", t),
         landscape=True,
     )
 
@@ -293,9 +343,10 @@ def get_job_cost_tree_csv(
 
     job = _get(db, job_id)
     tree = _cost_tree(db, job_id, start_date, end_date, hide_zero)
+    t = terms_from_db(db)
     return _csv_download(
-        cost_tree_csv(tree, job.full_name, _company_name(db)),
-        _cost_tree_filename(job_id, start_date, end_date, "csv"),
+        cost_tree_csv(tree, job.full_name, _company_name(db), t.text),
+        _cost_tree_filename(job_id, start_date, end_date, "csv", t),
         request,
     )
 
@@ -349,39 +400,95 @@ def get_job_budgets(job_id: int, db: Session = Depends(get_db)):
     return [_budget_response(r) for r in rows]
 
 
+def _budget_sum(rows) -> tuple:
+    """(cost, revenue) of a set of budget rows, rounded."""
+    return (
+        _q(sum((Decimal(str(r.amount or 0)) for r in rows), Decimal("0"))),
+        _q(sum((Decimal(str(r.revenue_amount or 0)) for r in rows), Decimal("0"))),
+    )
+
+
+def _fold_twins(rows: list) -> tuple[list, list]:
+    """Split one cost code's rows into (kept, twins). Before this fix a plain
+    Save Budget after "Seed from an estimate" wrote a manual (code, no type)
+    copy of the code's typed estimate rows, so the reports counted the budget
+    twice. A manual untyped row whose cost and revenue equal the sum of the
+    code's other rows is such a copy; the save deletes it and the screen
+    leaves it out."""
+    manual = [r for r in rows if r.source == "manual" and r.cost_type is None]
+    others = [r for r in rows if not (r.source == "manual" and r.cost_type is None)]
+    if not others or not manual:
+        return rows, []
+    total = _budget_sum(others)
+    twins = [r for r in manual if _budget_sum([r]) == total]
+    return [r for r in rows if r not in twins], twins
+
+
 @router.put("/{job_id}/budgets", response_model=list[JobBudgetResponse])
 def save_job_budgets(job_id: int, data: JobBudgetSave, db: Session = Depends(get_db)):
-    """Replace the job's MANUAL budget rows with the given set (estimate-
-    seeded rows are kept unless the same key is supplied, which then takes
-    over as manual). Zero-amount rows are dropped. A row an accepted estimate
-    locked (#551) can't be overwritten — only that row's key is refused, so
-    manual rows on other codes still save after acceptance."""
+    """Save the budget screen. A coded row stands for every row on that cost
+    code (estimate rows carry the code's cost type, #550), a type row or the
+    whole-job row for its own key. A row sent with the amounts already stored
+    changes nothing, also on a locked budget. A changed row replaces what it
+    stands for with one manual row (zero amounts clear it); a changed row
+    over a locked one (#551) or a change order's key (#554) is refused, but
+    a code set back to its estimate rows' sum drops its manual extras.
+    Manual rows not sent are deleted, except on an inactive cost code (an
+    explicit zero clears those, #1412); estimate rows not sent are kept.
+    Change-order rows are never touched."""
     _get(db, job_id)
     types = cost_type_map(db)
     all_rows = db.query(JobBudget).filter(JobBudget.job_id == job_id).all()
     # Change-order rows (source="change", #554) are owned by their change order
     # and keep their own slot under the widened unique key — the manual save
-    # neither maps them nor overwrites them.
-    existing = {
-        (r.cost_code_id, r.cost_type): r for r in all_rows if r.source != "change"
-    }
+    # neither counts them nor overwrites them.
+    own = [r for r in all_rows if r.source != "change"]
     change_keys = {
         (r.cost_code_id, r.cost_type) for r in all_rows if r.source == "change"
     }
-    locked_keys = {k: r for k, r in existing.items() if r.locked}
-    keep: set = set()
+    handled: set = set()  # ids of rows a sent row stood for
     for row in data.rows:
         key = (row.cost_code_id, row.cost_type)
-        # a locked row's key is refused before anything else — it is the
-        # contract budget, moved only by a change order (#551)
-        if key in locked_keys:
-            _locked_budget_409(db, locked_keys[key])
         if row.cost_type and row.cost_type not in types:
             raise HTTPException(
                 status_code=422, detail=said("Unknown cost type '{}'", row.cost_type)
             )
         if row.cost_code_id and not db.get(CostCode, row.cost_code_id):
             raise HTTPException(status_code=404, detail="Cost code not found")
+        if row.cost_code_id:
+            group = [r for r in own if r.cost_code_id == row.cost_code_id]
+            group, twins = _fold_twins(group)
+        else:
+            group = [r for r in own if (r.cost_code_id, r.cost_type) == key]
+            twins = []
+        handled.update(r.id for r in group + twins)
+        for twin in twins:
+            db.delete(twin)
+        if _budget_sum(group) == (_q(row.amount), _q(row.revenue_amount)):
+            # sent back as stored (or blank where nothing is stored): nothing
+            # changes; a lone manual row on the same key still takes the
+            # notes sent, as it always did
+            if (
+                len(group) == 1
+                and group[0].source == "manual"
+                and ((group[0].cost_code_id, group[0].cost_type) == key)
+            ):
+                group[0].notes = row.notes
+            continue
+        # set back to the estimate (or locked) rows' own sum: the code's
+        # manual rows are extras, such as the stray row an older save wrote
+        # past the lock, and are dropped so the code reads as its estimate
+        kept = [r for r in group if r.source != "manual"]
+        if kept and len(kept) < len(group):
+            if _budget_sum(kept) == (_q(row.amount), _q(row.revenue_amount)):
+                for r in group:
+                    if r.source == "manual":
+                        db.delete(r)
+                continue
+        # a locked row is the contract budget, moved only by a change order
+        locked = next((r for r in group if r.locked), None)
+        if locked is not None:
+            _locked_budget_409(db, locked)
         if key in change_keys:
             raise HTTPException(
                 status_code=409,
@@ -390,17 +497,27 @@ def save_job_budgets(job_id: int, data: JobBudgetSave, db: Session = Depends(get
                     "message": "That budget line is owned by a change order; edit it there.",
                 },
             )
+        cur = next(
+            (
+                r
+                for r in group
+                if r.source == "manual" and (r.cost_code_id, r.cost_type) == key
+            ),
+            None,
+        )
+        for r in group:
+            if r is not cur:
+                db.delete(r)
         if row.amount == 0 and row.revenue_amount == 0:
+            if cur is not None:
+                db.delete(cur)
             continue
-        keep.add(key)
-        cur = existing.get(key)
-        if cur:
+        if cur is not None:
             cur.amount, cur.revenue_amount, cur.notes = (
                 row.amount,
                 row.revenue_amount,
                 row.notes,
             )
-            cur.source = "manual"
         else:
             db.add(
                 JobBudget(
@@ -413,8 +530,24 @@ def save_job_budgets(job_id: int, data: JobBudgetSave, db: Session = Depends(get
                     source="manual",
                 )
             )
-    for key, cur in existing.items():
-        if key not in keep and cur.source == "manual":
+    # A manual row not sent is deleted, unless its cost code is inactive: a
+    # page or API client that lists active codes only never sent it, and
+    # leaving it out must not destroy the figure (#1412). A zero sent for
+    # that code still clears it, above.
+    leftover = [r for r in own if r.id not in handled and r.source == "manual"]
+    leftover_codes = {r.cost_code_id for r in leftover if r.cost_code_id}
+    inactive_codes = (
+        {
+            c.id
+            for c in db.query(CostCode.id)
+            .filter(CostCode.id.in_(leftover_codes), CostCode.is_active.is_(False))
+            .all()
+        }
+        if leftover_codes
+        else set()
+    )
+    for cur in leftover:
+        if cur.cost_code_id not in inactive_codes:
             db.delete(cur)
     db.commit()
     return get_job_budgets(job_id, db)
@@ -571,7 +704,10 @@ def set_contract(job_id: int, data: ContractTerms, db: Session = Depends(get_db)
             detail="A GMP needs a contract amount — its guaranteed maximum.",
         )
     _stamp_contract_defaults(job)
-    if "contingency_amount" in changes:
+    # A job on a billing schedule keeps no schedule of values line (#1090):
+    # the contingency is saved as a term, and its line is written when the
+    # billing schedule is deleted.
+    if "contingency_amount" in changes and schedule_for_job(db, job.id) is None:
         sync_contingency_line(db, job)
     db.commit()
     db.refresh(job)
@@ -608,6 +744,8 @@ def contract_from_estimate(
     (and the original) to the estimate's bid total when the job has none
     yet. Replaces any existing SOV lines."""
     job = _get(db, job_id)
+    # one billing tool per job (#1090): none on a billing schedule
+    refuse_pay_application_billing(db, job.id)
     est = db.get(Estimate, estimate_id)
     if not est:
         raise HTTPException(status_code=404, detail="Estimate not found")
@@ -668,6 +806,9 @@ def save_sov(job_id: int, data: SovSave, db: Session = Depends(get_db)):
     shows whether the SOV balances to the contract sum). A schedule that does
     not add up to it is saved, with a warning (a job may be mid-setup)."""
     job = _get(db, job_id)
+    # one billing tool per job (#1090): none on a billing schedule
+    if data.lines:
+        refuse_pay_application_billing(db, job.id)
     for line in data.lines:
         if line.trade_package_id and not db.get(TradePackage, line.trade_package_id):
             raise HTTPException(status_code=404, detail="Trade package not found")

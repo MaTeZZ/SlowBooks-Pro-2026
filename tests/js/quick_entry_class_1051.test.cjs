@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
+const classPickSource = require('./class_pick_source.cjs');
 
 const JS = path.join(__dirname, '../../app/static/js');
 const read = (f) => fs.readFileSync(path.join(JS, f), 'utf8');
@@ -53,7 +54,7 @@ function context(classes, state) {
         focusFor() {},
         T: (s) => s,
         Terms: { text: (s) => s, isNonprofit: () => false, isConstruction: () => false },
-        PaymentTerms: { load: async () => [], optionsHtml: () => '' },
+        PaymentTerms: { load: async () => [], optionsHtml: () => '', dueHtml: () => '', followDue: async () => null },
         API: {
             get: async (url) => (url.startsWith('/classes') ? classes : url === '/settings' ? {} : []),
         },
@@ -62,6 +63,8 @@ function context(classes, state) {
     ctx.$ = (sel) => (sel === '#qe-lines' || sel === '#bqe-lines' ? state.tbody : state.cells[sel] || null);
     ctx.$$ = (sel) => (sel === '#qe-lines tr' || sel === '#bqe-lines tr' ? state.rows : []);
     vm.createContext(ctx);
+    // the class pickers Nonprofit's cells draw through (#1648)
+    vm.runInContext(classPickSource(), ctx);
     // the tortoise helper the forms' teaching text sits behind (#977)
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../app/static/js/hint.js'), 'utf8'), ctx);
     // Nonprofit alone: the rest of utils.js brings its own $ and $$
@@ -111,7 +114,7 @@ test('invoice Quick Entry draws a Class cell where the company has a class of it
     const html = await App.renderQuickEntry();
     assert.match(html, /<th scope="col">Description<\/th><th scope="col">Class<\/th>/);
     assert.match(html, /<select class="line-class-fund" data-no-search><option value="">No class<\/option>/);
-    assert.match(html, /<option value="7" >North Building<\/option>/);
+    assert.match(html, /<option value="7">North Building<\/option>/);
 });
 
 test('with Uncategorized alone there is no Class cell', async () => {
@@ -165,6 +168,29 @@ test('Bill Quick Entry draws the Class cell, sends each line its class and keeps
     assert.match(state.added.pop(), /<option value="8" selected>South Building<\/option>/);
 });
 
+// "Insert line below" gives the new line the class of the line it goes
+// under, not the last line's: LineOrder hands the add function that line.
+test('Bill Quick Entry inserts a line below with the class of the line above it', async () => {
+    const { B, state } = billPage(CLASSES);
+    await B.render();
+    const first = row({ '.line-item': '', '.line-account': '60', '.line-desc': 'Plumbing', '.line-amt': '200', '.line-class-fund': '7' });
+    state.rows = [
+        first,
+        row({ '.line-item': '', '.line-account': '60', '.line-desc': 'Roofing', '.line-amt': '90', '.line-class-fund': '8' }),
+    ];
+    B.addLine(first);
+    assert.match(state.added.pop(), /<option value="7" selected>North Building<\/option>/);
+    // + Add Line still starts from the last line
+    B.addLine();
+    assert.match(state.added.pop(), /<option value="8" selected>South Building<\/option>/);
+    // the mount hands LineOrder's line to addLine, and LineOrder passes it
+    const src = read('bill_quick_entry.js');
+    assert.match(src, /LineOrder\.attach\('#bqe-lines', \{ add: \(under\) => BillQuickEntry\.addLine\(under\),/);
+    const lo = read('line_order.js');
+    const insert = lo.slice(lo.indexOf('insertBelow(tbody, row) {'), lo.indexOf('focusFirst(row) {'));
+    assert.ok(insert.includes('opts.add(row);'));
+});
+
 test('Bill Quick Entry with Uncategorized alone has no Class cell and sends none', async () => {
     const { B, state } = billPage([CLASSES[0]]);
     const html = await B.render();
@@ -175,6 +201,7 @@ test('Bill Quick Entry with Uncategorized alone has no Class cell and sends none
 
 test('the shared cell keeps "Same as header" where a form has a header class', () => {
     const utils = read('utils.js');
-    assert.ok(utils.includes('classCellHtml(cls, fundSelected) {'));
-    assert.ok(utils.includes('<option value="">Same as header</option>${funds}'));
+    assert.ok(utils.includes("classCellHtml(cls, fundSelected, empty = 'Same as header') {"));
+    assert.ok(utils.includes('lead: `<option value="">${empty}</option>`'));
+    assert.ok(utils.includes("return Nonprofit.classCellHtml(cls, fundSelected, 'No class');"));
 });

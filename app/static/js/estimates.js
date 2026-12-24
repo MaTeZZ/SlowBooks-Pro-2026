@@ -4,26 +4,33 @@
  * item, then marks the estimate CONVERTED.
  */
 const EstimatesPage = {
-    showAll() { EstimatesPage._showAll = true; App.navigate(location.hash); },
-
     async render() {
-        const { rows: estimates, note: capNote } = await listRows(EstimatesPage, '/estimates', 'EstimatesPage.showAll()', 'estimates');
+        // every estimate, the first page at once (#1647)
+        const source = await listSource('/estimates');
+        const estimates = source.rows;
         const con = Terms.isConstruction();
         return renderListPage({
             title: 'Estimates',
             // a bid log needs a status filter; a business estimate list is as it was
             filter: con ? {
                 id: 'est-status-filter',
-                rowSelector: '.est-row',
                 options: [['pending', 'Pending'], ['accepted', 'Accepted'], ['rejected', 'Lost'], ['converted', 'Converted'], ['void', 'Void']],
             } : null,
-            headerHtml: `<button class="btn btn-primary" onclick="EstimatesPage.showForm()">+ New Estimate</button>` + capNote,
+            headerHtml: `<button class="btn btn-primary" onclick="EstimatesPage.showForm()">+ New Estimate</button>`,
             empty: `<p>No estimates yet.</p>
                 <button class="btn btn-primary" onclick="EstimatesPage.showForm()" style="margin-top:10px;">+ Create your first estimate</button>`,
-            columns: ['#', T('Customer'), 'Date', 'Expires', 'Status',
-                { label: 'Total', cls: 'amount' }, 'Actions'],
+            columns: [
+                { label: '#', key: 'estimate_number' },
+                { label: T('Customer'), key: 'customer_name' },
+                { label: 'Date', key: 'date' },
+                { label: 'Expires', key: 'expiration_date' },
+                { label: 'Status', key: 'status' },
+                { label: 'Total', cls: 'amount', key: 'total' },
+                'Actions'],
+            sort: { id: 'est-list' },
             items: estimates,
-            row: est => `<tr class="est-row" data-status="${est.status}">
+            source,
+            row: est => `<tr class="est-row" data-status="${est.status}" data-id="${Number(est.id)}">
                     <td><strong>${escapeHtml(est.estimate_number)}</strong></td>
                     <td>${escapeHtml(est.customer_name || '')}</td>
                     <td>${formatDate(est.date)}</td>
@@ -32,8 +39,8 @@ const EstimatesPage = {
                     <td class="amount">${formatCurrency(est.total)}</td>
                     <td class="actions">
                         <button class="btn btn-sm btn-secondary" onclick="EstimatesPage.view(${est.id})">View</button>
-                        ${est.status === 'void' ? '' : `<button class="btn btn-sm btn-secondary" onclick="EstimatesPage.showForm(${est.id})">Edit</button>`}
-                        ${est.status === 'void' ? '' : con ? EstimatesPage.constructionActionsHtml(est) : (est.status !== 'converted' ? `<button class="btn btn-sm btn-primary" onclick="EstimatesPage.convert(${est.id})">Convert</button>` : '')}
+                        ${rowAction('Edit', `EstimatesPage.showForm(${est.id})`, { off: est.status === 'void' ? 'A void estimate cannot be edited' : '' })}
+                        ${con ? EstimatesPage.constructionActionsHtml(est) : rowAction('Convert', `EstimatesPage.convert(${est.id})`, { cls: 'btn-primary', off: EstimatesPage.convertOff(est) })}
                     </td>
                 </tr>`,
         });
@@ -42,12 +49,33 @@ const EstimatesPage = {
     // A construction estimate's main action is Accept (the job is won), then
     // Convert only on a job that does not bill by pay application; a bid that
     // is still open can be marked lost.
+    // A button one row cannot use is drawn grayed with its reason (#1647).
     constructionActionsHtml(est) {
         const canAccept = est.status === 'pending' && !!est.job_id;
-        const canConvert = est.status !== 'converted' && est.status !== 'rejected' && !est.bills_by_pay_app;
-        return (canAccept ? `<button class="btn btn-sm btn-primary" onclick="EstimatesPage.accept(${est.id})">Accept</button>` : '')
-            + (canConvert ? `<button class="btn btn-sm ${canAccept ? 'btn-secondary' : 'btn-primary'}" onclick="EstimatesPage.convert(${est.id})">Convert</button>` : '')
-            + (est.status === 'pending' ? `<button class="btn btn-sm btn-secondary" onclick="EstimatesPage.markLost(${est.id})">Mark lost</button>` : '');
+        return rowAction('Accept', `EstimatesPage.accept(${est.id})`, { cls: 'btn-primary', off: EstimatesPage.acceptOff(est) })
+            + rowAction('Convert', `EstimatesPage.convert(${est.id})`, { cls: canAccept ? 'btn-secondary' : 'btn-primary', off: EstimatesPage.convertOff(est, true) })
+            + rowAction('Mark lost', `EstimatesPage.markLost(${est.id})`, { off: est.status === 'pending' ? '' : EstimatesPage.decidedWhy(est, 'marked lost') });
+    },
+
+    // Why a row's Accept, Convert or Mark lost is unavailable ('' when it
+    // is not), said on the grayed button (#1647).
+    decidedWhy(est, done) {
+        if (est.status === 'void') return `A void estimate cannot be ${done}`;
+        return {
+            accepted: 'This estimate is already accepted',
+            converted: 'This estimate is already converted',
+            rejected: 'This estimate is marked lost',
+        }[est.status] || `Only a pending estimate can be ${done}`;
+    },
+    acceptOff(est) {
+        if (est.status !== 'pending') return EstimatesPage.decidedWhy(est, 'accepted');
+        return est.job_id ? '' : Terms.text('This estimate needs a job to accept: Edit and pick one');
+    },
+    convertOff(est, construction = false) {
+        if (est.status === 'void' || est.status === 'converted') return EstimatesPage.decidedWhy(est, 'converted');
+        if (!construction) return '';
+        if (est.status === 'rejected') return EstimatesPage.decidedWhy(est, 'converted');
+        return est.bills_by_pay_app ? Terms.text('Its job bills by pay application, not from this estimate') : '';
     },
 
     // Why a pending estimate has no Accept: it has no job to budget.
@@ -82,6 +110,7 @@ const EstimatesPage = {
         openModal(`Estimate #${est.estimate_number}`, `
             <div style="margin-bottom:12px;">
                 <strong>${T('Customer')}:</strong> ${escapeHtml(est.customer_name || '')}<br>
+                ${est.contact_name ? `<strong>Attn:</strong> ${escapeHtml(est.contact_name)}<br>` : ''}
                 ${construction && est.job_name ? `<strong>Project:</strong> ${escapeHtml(est.job_name)}${est.job_site_address ? ', ' + escapeHtml(est.job_site_address) : ''}<br>` : ''}
                 <strong>Date:</strong> ${formatDate(est.date)}<br>
                 ${est.expiration_date ? `<strong>Expires:</strong> ${formatDate(est.expiration_date)}<br>` : ''}
@@ -179,7 +208,9 @@ const EstimatesPage = {
             // the new invoice may take the customer past their credit limit
             const est = await API.get(`/estimates/${id}`);
             const customer = await API.get(`/customers/${est.customer_id}`);
-            if (!(await InvoicesPage.creditLimitOk(customer, parseFloat(est.total) || 0))) return;
+            // named as the document it makes: a nonprofit's conversion is a
+            // program-fee Invoice, not a Pledge
+            if (!(await InvoicesPage.creditLimitOk(customer, parseFloat(est.total) || 0, null, invoiceDocName({}).toLowerCase()))) return;
         } catch (err) { /* the server still decides the conversion */ }
         try {
             // an estimate for $0.00 asks before it becomes a $0.00 invoice
@@ -187,7 +218,7 @@ const EstimatesPage = {
                 API.post(`/estimates/${id}/convert`, Object.keys(flags).length ? flags : undefined),
                 InvoicesPage._overLimitOk ? { allow_over_credit_limit: true } : {});
             if (!inv) return;
-            toastPosted(`Created ${T('Invoice')} #${inv.invoice_number}`);
+            toastPosted(`Created ${invoiceDocName(inv)} #${inv.invoice_number}`);
             // another customer's job stored on the estimate was left off
             if (inv.jobs_left_off && inv.jobs_left_off.length) toast(JobPicker.leftOffNote(inv.jobs_left_off), 'info');
             closeModal();
@@ -199,16 +230,17 @@ const EstimatesPage = {
     // Recent sends log); the recipient starts as the customer's email.
     async emailEstimate(id) {
         const est = await API.get(`/estimates/${id}`);
-        let email = '';
-        try { email = (await API.get(`/customers/${est.customer_id}`)).email || ''; }
-        catch (e) { /* the user types it */ }
+        // the customer's contacts that receive invoices and estimates
+        // start in the CC box (#1231); either box can be changed
+        const sendTo = await ContactsPanel.sendTo(est.customer_id, 'estimate');
+        const email = sendTo.to;
         openModal('Email Estimate', `
-            <form onsubmit="EstimatesPage.sendEmail(event, ${id})">
+            <form onsubmit="EstimatesPage.sendEmail(event, ${id})" data-sends-email>
                 <div class="form-grid">
                     <div class="form-group full-width"><label>Recipient Email *</label>
                         <input name="recipient" type="email" required value="${escapeHtml(email)}"></div>
                     <div class="form-group"><label>CC ${hint('Optional. Separate addresses with commas.', 'CC')}</label>
-                        <input name="cc" placeholder="office@example.com"></div>
+                        <input name="cc" placeholder="office@example.com" value="${escapeHtml(sendTo.cc)}"></div>
                     <div class="form-group"><label>BCC ${hint('Optional. Hidden from the recipient.', 'BCC')}</label>
                         <input name="bcc" placeholder="books@example.com"></div>
                     <div class="form-group full-width"><label>Subject</label>
@@ -254,6 +286,14 @@ const EstimatesPage = {
         }
         const ncf = $('#est-new-customer-form');
         if (ncf) ncf.style.display = 'none';
+        const contactSel = $('#est-contact-select');
+        if (contactSel) contactSel.innerHTML = EstimatesPage.contactOptions(customerId, '');
+    },
+
+    // The contacts the estimate's customer has, for its Attn picker (#1231).
+    contactOptions(customerId, selectedId = '', savedName = '') {
+        if (typeof ContactsPanel === 'undefined') return '<option value="">None</option>';
+        return ContactsPanel.contactOptions(EstimatesPage._customers, customerId, selectedId, savedName);
     },
 
     async saveNewCustomer() {
@@ -269,6 +309,8 @@ const EstimatesPage = {
             const opt = document.createElement('option');
             opt.value = cust.id; opt.textContent = cust.name; opt.selected = true;
             sel.appendChild(opt);
+            const contactSel = $('#est-contact-select');
+            if (contactSel) contactSel.innerHTML = EstimatesPage.contactOptions(cust.id, '');
             $('#est-new-customer-form').style.display = 'none';
             toast(`${T('Customer')} "${cust.name}" created`);
         } catch (err) { toast(err.message, 'error'); }
@@ -295,6 +337,7 @@ const EstimatesPage = {
             lines: [],
         };
         if (id) est = await API.get(`/estimates/${id}`);
+        if (id) await ItemQuickAdd.hold(items, est.lines);  // an item made inactive since stays on its line
         // a new construction estimate starts with the company's default terms
         else est.terms = settings.estimate_terms || '';
         // A construction estimate's layout (#774): an estimate's own (the
@@ -340,7 +383,9 @@ const EstimatesPage = {
                         <input name="date" type="date" required value="${est.date}"></div>
                     <div class="form-group"><label>Expiration Date</label>
                         <input name="expiration_date" type="date" value="${est.expiration_date || ''}"></div>
-                    <div class="form-group"><label>Tax Rate (%)</label>
+                    <div class="form-group"><label for="est-contact-select">Attn:</label>
+                        <select name="contact_id" id="est-contact-select">${EstimatesPage.contactOptions(est.customer_id, est.contact_id, est.contact_name)}</select></div>
+                    <div class="form-group"><label>Sales Tax Rate (%)</label>
                         <input name="tax_rate" type="number" step="0.0001" value="${+((est.tax_rate || 0) * 100).toFixed(4)}"
                             oninput="EstimatesPage.recalc()"></div>
                     ${classGroup}${jobGroup}${TaxExempt.switchHtml(!!est.tax_exempt, 'EstimatesPage.recalc()')}
@@ -369,7 +414,7 @@ const EstimatesPage = {
                 ${id ? '' : PendingFiles.stripHtml()}
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">${id ? 'Update' : 'Create'} Estimate</button>
+                    <button type="submit" class="btn btn-primary">Save Estimate</button>
                 </div>
             </form>`, { wide: true, onClose: () => PendingFiles.discard() });
         typeof LineOrder !== 'undefined' && LineOrder.attach('#est-lines', { add: () => EstimatesPage.addLine(), changed: () => EstimatesPage.recalc() });
@@ -654,9 +699,9 @@ const EstimatesPage = {
     // expired. Pure, for a probe.
     acceptConfirmText(est) {
         const t = est.totals || {};
-        let text = 'Accepting locks the job budget to this estimate.';
+        let text = Terms.text('Accepting locks the job budget to this estimate.');
         if (t.budget_cost !== undefined) {
-            text = `Accepting locks the job budget to this estimate: ${formatCurrency(t.budget_cost)} of cost against a ${formatCurrency(t.bid_total)} bid.`;
+            text = `${Terms.text('Accepting locks the job budget to this estimate')}: ${formatCurrency(t.budget_cost)} of cost against a ${formatCurrency(t.bid_total)} bid.`;
         }
         const uncoded = est.uncoded_lines || 0;
         if (uncoded) {
@@ -677,7 +722,7 @@ const EstimatesPage = {
         if (!confirm(EstimatesPage.acceptConfirmText(est))) return;
         try {
             await API.post(`/estimates/${id}/accept`, {});
-            toast('Estimate accepted; job budget locked');
+            toast(Terms.text('Estimate accepted; job budget locked'));
             closeModal();
             App.refresh();
         } catch (err) { toast(err.message, 'error'); }
@@ -828,7 +873,7 @@ const EstimatesPage = {
     itemSelected(idx) {
         const row = $(`[data-eline="${idx}"]`);
         if (row && ItemQuickAdd.selected(row.querySelector('.line-item'), EstimatesPage._items, () => EstimatesPage.itemSelected(idx))) return;
-        const item = row && SalesLines.fillFromItem(row, EstimatesPage._items);
+        const item = row && SalesLines.fillFromItem(row, EstimatesPage._items, { allowNegative: false });
         if (item) {
             // the item's standard cost is the budget side of the line; blank
             // when the item carries none, and the user can overwrite it
@@ -948,6 +993,7 @@ const EstimatesPage = {
             expiration_date: form.expiration_date.value || null,
             tax_rate: (parseFloat(form.tax_rate.value) || 0) / 100,
             notes: form.notes.value || null,
+            ...(typeof ContactsPanel === 'undefined' ? {} : ContactsPanel.contactPayload(form)),
             class_id: classIdFromForm(form),
             job_id: jobIdFromForm(form),
             tax_exempt: TaxExempt.value(form),

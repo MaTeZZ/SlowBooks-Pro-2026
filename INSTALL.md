@@ -91,6 +91,16 @@ other desktop app. If something goes wrong before the app window can open, a
 small popup explains it, and full details are written to
 `%LOCALAPPDATA%\PraxeumBooks\data\launcher.log`.
 
+### The portable .zip
+
+The release also has a portable `PraxeumBooks-windows-x64.zip`. Before you
+extract it, right-click the downloaded .zip, choose **Properties**, tick
+**Unblock** at the bottom and press **OK**; then extract each version into
+its own folder (for example `PraxeumBooks 2.32.0`). If it was extracted
+without that, PraxeumBooks removes the download mark from its own .NET
+DLLs when it starts, and says so in `launcher.log`. It keeps its books in
+the same `%LOCALAPPDATA%\PraxeumBooks` as the installed app.
+
 ### Microsoft Edge WebView2 (the app window)
 
 The app's window is drawn by Microsoft's Edge WebView2 runtime, which
@@ -112,6 +122,14 @@ which does it for you, then open PraxeumBooks. `launcher.log` records the
 version found at every start. And if the window does open but the app
 cannot start in it, the page says so in place of a white screen, with the
 error to send to support.
+
+### Where a saved PDF goes
+
+**Save PDF** writes to `Documents\PraxeumBooks\Documents` (an invoice, an
+estimate, a statement) or `Documents\PraxeumBooks\Reports` (a report), and the
+notice afterwards gives the full place with a **Show in folder** button. If your
+Documents folder is a OneDrive folder, the files there are copied to your
+OneDrive like anything else in it, and the notice says so.
 
 ### Windows Defender "Controlled folder access"
 
@@ -145,6 +163,37 @@ encrypt payroll bank numbers and saved credentials, which a restored company
 needs. An encrypted company also has a `.db.keyring` beside it and a recovery
 key you were shown once; keep that too.
 
+#### Moving your books to another computer
+
+1. On the old computer, **Settings → Backups → Backup / Restore → Create
+   Backup**, then **Download** (it lands in `Downloads`). Copy that file to
+   the new computer, with the old computer's `.env` if the company keeps
+   payroll bank numbers or saved connections.
+2. On the new computer, install PraxeumBooks and, on the first screen,
+   choose **Open a backup…** and pick the file (the dialog starts in
+   Downloads until this computer has backups of its own, and with those after
+   that). The company is added to the
+   list under the name stored in the backup (with "(2)" after it if a
+   company there already has that name) and opens at its sign-in screen;
+   sign in with the same usernames and passwords as before. An encrypted
+   backup asks for its recovery key and stays encrypted under it. An
+   encrypted file cannot be told from a file that is not a backup until
+   its recovery key opens it, so a key that does not open the file says the
+   file may not be a backup at all.
+3. If the old computer's `.env` came along and the new computer has no
+   other company yet, close PraxeumBooks and copy `PAYROLL_ENCRYPTION_SECRET`
+   and `SETTINGS_ENCRYPTION_KEY` from the old `.env` into the new one:
+   `%LOCALAPPDATA%\PraxeumBooks\.env` on Windows,
+   `~/Library/Application Support/PraxeumBooks/.env` on a Mac. Payroll bank
+   numbers and saved connections read with those keys.
+
+To replace the books of a company that is already on the new computer
+instead, open it and use **Settings → Backups → Backup / Restore → Restore
+from a file…**: the file joins that company's list of backups and restores
+like any other, with a safety copy taken first. A backup encrypted under
+another key is checked when the restore asks for its recovery key, not
+when it joins the list.
+
 ### Tradeoffs versus Option 1 (Docker + PostgreSQL)
 
 Out of the box this path is single-user on one machine, with nothing to
@@ -172,6 +221,10 @@ company is an ordinary SQLite file under
 `~/Library/Application Support/PraxeumBooks/data/companies/`. Settings,
 backups, uploads, and `launcher.log` live under the same `data` directory and
 remain outside the app bundle during upgrades.
+
+To bring your books over from another computer, Windows or Mac, see
+[Moving your books to another computer](#moving-your-books-to-another-computer):
+the steps are the same here.
 
 This path has the same single-user tradeoffs as the Windows desktop app. The
 app is built for Apple Silicon only; Intel Macs use Docker or the
@@ -224,6 +277,13 @@ Open **http://localhost:3001** in your browser.
 > is the whole recipe, and [docs/tls-proxy-setup.md](docs/tls-proxy-setup.md)
 > covers the proxy, `FORWARDED_ALLOW_IPS` and `RATE_LIMIT_STORAGE_URI`.
 
+> The **About** box of a Docker build shows the version alone, such as
+> `2.32.0`. To show the commit after it (`2.32.0+<commit>`), so two builds of
+> one version can be told apart, build with
+> `SLOWBOOKS_COMMIT=$(git rev-parse HEAD) docker compose up --build` (Linux
+> and macOS shells; in PowerShell run `$env:SLOWBOOKS_COMMIT = git rev-parse HEAD`
+> first, then `docker compose up --build`). It is optional.
+
 > On Windows, **Option 0** avoids all of this (no Docker at all, secret
 > generated for you, opens a desktop window, and serves the office as Server
 > Edition from the same install).
@@ -232,9 +292,9 @@ Open **http://localhost:3001** in your browser.
 
 1. PostgreSQL 17 starts and creates the `bookkeeper` database
 2. Alembic runs all migrations (the complete schema — no table depends on app startup)
-3. Chart of Accounts is seeded (56 accounts, including the payroll-liability accounts and 6810 Depreciation Expense; a corporation's or partnership's chart adds its equity accounts) and a default Equipment asset type
+3. Chart of Accounts is seeded (57 accounts, including the payroll-liability accounts and 6810 Depreciation Expense; a corporation's or partnership's chart adds its equity accounts) and a default Equipment asset type
 4. Uvicorn starts serving the app on port 3001
-5. On first visit, you'll be prompted to set an operator password (min 8 characters)
+5. On first visit, a setup form asks for your name and email, the company name, the company email (optional), the legal entity, whether to use account numbers, and a password (at least 8 characters, typed twice)
 
 ### Loading demo data
 
@@ -278,6 +338,14 @@ such as `ufw`; the bind address is what keeps it off the network.
 
 For production, use `docker-compose.prod.yml`, which publishes neither service
 and expects your own TLS-terminating reverse proxy in front.
+
+Wherever it is reachable, PraxeumBooks tells search engines not to list it:
+every response carries `X-Robots-Tag: noindex, nofollow, noarchive`, and
+`/robots.txt` lets them fetch pages so they see it. That is no substitute for
+the sign-in, a strong password and exposing the server no more than you need.
+An address a search engine already lists drops out as it is crawled again; to
+have it removed sooner, use that search engine's own removal request for a
+site you control.
 
 ### Allowing a different browser origin
 
@@ -341,7 +409,7 @@ sudo apt install -y tesseract-ocr poppler-utils
 sudo apt install -y gir1.2-webkit2-4.1
 
 # Create database
-sudo -u postgres createuser bookkeeper -P    # password: bookkeeper
+sudo -u postgres createuser bookkeeper -P --createdb    # password: bookkeeper; --createdb lets Companies → New Company work
 sudo -u postgres createdb bookkeeper -O bookkeeper
 
 # Clone
@@ -358,6 +426,7 @@ pip install -r requirements.txt
 
 # Set up environment
 cp .env.example .env
+chmod 600 .env    # it holds the database password and the encryption secret
 # Edit .env if your database credentials differ, and set these three:
 #     APP_DEBUG=true                # a development install; see below
 #     APP_HOST=127.0.0.1            # the example ships 0.0.0.0, the whole LAN
@@ -409,7 +478,7 @@ brew services start postgresql@17
 brew link --force postgresql@17
 
 # Create database
-createuser bookkeeper -P    # password: bookkeeper
+createuser bookkeeper -P --createdb    # password: bookkeeper; --createdb lets Companies → New Company work
 createdb bookkeeper -O bookkeeper
 
 # Clone and install into a virtual environment (Homebrew's Python refuses a
@@ -427,6 +496,7 @@ export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib"
 # Set up and run: the same .env edits as the Linux install above
 # (APP_DEBUG=true, APP_HOST=127.0.0.1, a real PAYROLL_ENCRYPTION_SECRET)
 cp .env.example .env
+chmod 600 .env
 alembic upgrade head
 python scripts/seed_database.py
 python run.py

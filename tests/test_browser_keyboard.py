@@ -43,6 +43,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import TimeoutError as PlaywrightTimeout  # noqa: E402
+from playwright.sync_api import expect  # noqa: E402
 
 from tests.test_browser_classes import classed as _classed  # noqa: E402,F401
 from tests.test_browser_grid import (  # noqa: E402,F401  (eleven classes)
@@ -64,7 +65,7 @@ from tests.test_dialog_contrast import (  # noqa: E402,F401  (the dialogs)
 from tests.test_theme_contrast import (  # noqa: E402,F401  (the fixtures)
     HOST_PLATFORM,
     REDIRECTS,
-    _open,
+    _open as _open_with_splash,
     _platform,
     _theme,
     _visit,
@@ -73,6 +74,18 @@ from tests.test_theme_contrast import (  # noqa: E402,F401  (the fixtures)
     contrast,
     settle,
 )
+from tests.splash import NO_SPLASH  # noqa: E402
+
+
+def _open(browser, client, served=None):
+    """The app, with the start-up splash put away as a person puts it away
+    before reaching any page or dialog. While the splash is up Tab stays on
+    it (the 2.33.3 gate, PM1-3), so a walk through a dialog behind it is not
+    one anybody can make; the splash's own Tab is test_browser_first_run_
+    short_window_1704's."""
+    page, handled = _open_with_splash(browser, client, served)
+    page.evaluate(NO_SPLASH)
+    return page, handled
 
 
 @pytest.fixture(name="classed")
@@ -503,15 +516,68 @@ AT = "(h) => location.hash === h"
 
 
 def _no_splash(page):
-    page.evaluate(
-        "() => { const s = document.getElementById('splash'); if (s) s.classList.add('hidden'); }"
-    )
+    page.evaluate(NO_SPLASH)
+
+
+# The page a move is drawing, drawn: App.navigate's own wait (the last move
+# wins, so a later one is waited out too).
+DRAWN = """async () => { let run;
+    do { run = App._navRun; try { await run; } catch (e) { /* drawn as an error page */ } }
+    while (run !== App._navRun); }"""
 
 
 def _sidebar(page, handled, href):
+    """A sidebar link clicked, and its page drawn. The address changes at
+    the click, before the page is asked for: the old page stays on screen
+    (the status bar says Loading) until the new one's data is in, so the
+    address alone does not say the page is there. The click's hashchange
+    starts a move (App._navSeq counts them); awaiting it waits for its
+    page, as _visit awaits App.navigate."""
+    moves = page.evaluate("() => App._navSeq")
     page.click(f'#sidebar a[href="{href}"]')
     page.wait_for_function(AT, arg=href)
+    page.wait_for_function("(n) => App._navSeq > n", arg=moves)
+    page.evaluate(DRAWN)
     settle(page, handled)
+
+
+def _back_to(page, handled, href, button=False):
+    """Back (Alt+←, or the toolbar's button) to `href`, and its page drawn.
+    As with a sidebar link, the address changes first: the page left (a
+    register) stays on screen until the page gone back to has its data, and
+    the row it was left from takes the focus only once that page is drawn.
+    The quiet settle waits for could fall between the move's two asks (the
+    settings, then the page's data), with the register still showing and
+    nothing focused yet. The hashchange starts a move (App._navSeq);
+    awaiting it waits for its page."""
+    moves = page.evaluate("() => App._navSeq")
+    if button:
+        page.click("#back-btn")
+    else:
+        page.keyboard.press("Alt+ArrowLeft")
+    page.wait_for_function(AT, arg=href)
+    page.wait_for_function("(n) => App._navSeq > n", arg=moves)
+    page.evaluate(DRAWN)
+    settle(page, handled)
+
+
+# Settings with its form drawn and this visit's saved state taken: only
+# then is an edit an unsaved change, and only then has the page a text box
+# to edit. SettingsPage._markClean takes the saved state just after the
+# form is drawn, as a new object each time; a clean leave keeps the last
+# visit's, so the wait is for one that is not the state held before the
+# click.
+SETTINGS_READY = """(before) => !!document.querySelector('#page-content #settings-form')
+    && !!document.querySelector('#page-content input[type=text], #page-content input:not([type])')
+    && !!SettingsPage._snapshot && SettingsPage._snapshot !== before"""
+
+
+def _settings(page, handled):
+    """Settings, from the sidebar, ready to be edited."""
+    before = page.evaluate_handle("() => SettingsPage._snapshot")
+    _sidebar(page, handled, "#/settings")
+    page.wait_for_function(SETTINGS_READY, arg=before)
+    before.dispose()
 
 
 def test_back_goes_back_within_the_app_while_there_is_somewhere_to_go(
@@ -1265,7 +1331,7 @@ def test_a_replaced_address_keeps_the_entrys_state_and_back_follows(
         assert page.evaluate("() => App.canGoBack()") and page.evaluate(CONSISTENT)
         # the Settings leave guard, declined: the address put back keeps the
         # entry's state, and the button follows what is behind
-        _sidebar(page, handled, "#/settings")
+        _settings(page, handled)
         assert page.evaluate(CONSISTENT)
         dirty = page.evaluate(
             """() => { const i = document.querySelector('#page-content input[type=text], #page-content input:not([type])');
@@ -1439,7 +1505,7 @@ def test_a_declined_leave_from_settings_stays_on_its_entry_and_back_goes_behind(
     try:
         _no_splash(page)
         _sidebar(page, handled, "#/reports")
-        _sidebar(page, handled, "#/settings")
+        _settings(page, handled)
         edited = page.evaluate(EDIT)
         assert page.evaluate("() => SettingsPage.isDirty()")
         # a sidebar link, declined: the Settings entry itself again, the
@@ -1780,12 +1846,7 @@ def test_back_from_a_register_or_a_drill_down_refocuses_the_charts_account(
             assert page.evaluate(ROW_KEY) != key  # left
 
         def back(key, words, button=False):
-            if button:
-                page.click("#back-btn")
-            else:
-                page.keyboard.press("Alt+ArrowLeft")
-            page.wait_for_function(AT, arg="#/accounts")
-            settle(page, handled)
+            _back_to(page, handled, "#/accounts", button)
             assert page.evaluate(ROW_KEY) == key
             assert page.evaluate(WORDS) == words
 
@@ -2439,7 +2500,7 @@ SPILL = """() => { const c = [...document.querySelectorAll('#page-content .table
         .find(c => c.offsetParent && !c.classList.contains('table-container--scroll')),
         content = document.getElementById('content'), r = c.getBoundingClientRect();
     return { content: [content.scrollWidth, content.clientWidth], box: [Math.round(r.left), Math.round(r.right)],
-             overflow: getComputedStyle(c).overflow }; }"""
+             overflow: getComputedStyle(c).overflow, list: c.classList.contains('list-scroll') }; }"""
 FIRST_IN_TABLE = """() => [...document.querySelectorAll('#page-content .table-container')]
     .find(c => c.offsetParent && !c.classList.contains('table-container--scroll'))
     .querySelector('tbody button, tbody a[href]')"""
@@ -2467,7 +2528,10 @@ def test_focus_in_a_wide_table_spills_nothing(browser, company, books):
                             c.querySelector('tbody button, tbody a[href]')), { focus: false })"""
                     )
                 rest = page.evaluate(SPILL)
-                assert rest["overflow"] == "auto hidden", (width, route, rest)
+                # a record list's box scrolls both ways, its headings held
+                # (#1647); any other table's box scrolls sideways only
+                held = "auto" if rest["list"] else "auto hidden"
+                assert rest["overflow"] == held, (width, route, rest)
                 # a mouse's focus: the button pressed, not released
                 box = page.evaluate(
                     f"""() => {{ const r = ({FIRST_IN_TABLE})().getBoundingClientRect();
@@ -2490,7 +2554,7 @@ def test_focus_in_a_wide_table_spills_nothing(browser, company, books):
                         now,
                     )
                     assert now["box"] == rest["box"], (width, route, what, rest, now)
-                    assert now["overflow"] == "auto hidden", (width, route, what, now)
+                    assert now["overflow"] == held, (width, route, what, now)
                 page.evaluate("() => document.activeElement.blur()")
     finally:
         page.set_viewport_size({"width": 1500, "height": 980})
@@ -2669,15 +2733,21 @@ def test_a_link_in_running_text_has_the_halo_where_the_gate_reads_its_ground(
         # (Settings' developer.intuit.com link left with the QuickBooks
         # Online connector in 2.23.2)
         # (the SimpleFIN card's line, link and all, is in its tortoise's
-        # note since #977: opened first, as a reader does)
-        for route, link, note in (
+        # note since #977: opened first, as a reader does; the card is in
+        # bank feed setup since #1322, Settings' Bank Feeds section, which
+        # is brought into view as Banking's link to it does)
+        for route, link, note, section in (
             (
-                "#/banking",
+                "#/settings",
                 'a[href="https://bridge.simplefin.org"]',
                 'button[aria-label="About Bank Feeds (SimpleFIN)"]',
+                "settings-h-bank-feeds",
             ),
         ):
             _visit(page, handled, route)
+            page.evaluate("(id) => SettingsPage.showSetting(id)", section)
+            page.wait_for_selector(note)
+            settle(page, handled)
             page.click(note)
             _keyed(page, f"document.querySelector('#page-content {link}')")
             _both_themes(page, (route, link), GOLD)
@@ -2981,7 +3051,10 @@ def test_a_click_on_blank_content_then_tab_goes_on_from_there(browser, company, 
     first control and scrolled back to the top (2.22.0 review). The content
     is a place only while the skip link puts focus there: a click on a row's
     plain cell, then Tab, goes to the next control after that point, with
-    the page where it was, as before the skip link's change."""
+    the page where it was, as before the skip link's change. Since #1317 a
+    row that opens is selected by the click and is its list's one Tab stop
+    among its rows, but the click leaves the focus where it was, so this
+    holds for such a row too."""
     page, handled = _open_at(browser, company, "#/accounts")
     try:
         page.wait_for_selector("#page-content tbody tr[data-account-row]")
@@ -3203,9 +3276,7 @@ def test_back_after_a_mouse_click_keys_on_the_link_not_on_focus(
         page.wait_for_function("() => location.hash.startsWith('#/banking/')")
         settle(page, handled)
         assert page.evaluate("() => window.__focusAtClick") == other[0]
-        page.keyboard.press("Alt+ArrowLeft")
-        page.wait_for_function(AT, arg="#/accounts")
-        settle(page, handled)
+        _back_to(page, handled, "#/accounts")
         assert page.evaluate(ROW_KEY) == bank[0]
         assert page.evaluate(WORDS) == bank[2]
         # a drill-down's line, the same
@@ -3674,8 +3745,8 @@ def test_every_report_center_card_is_reached_and_opened_by_the_keyboard(
         page.click('#all-reports-toggle[aria-expanded="false"]')
         cards = page.evaluate(CARD_LIST)
         assert (
-            len(cards) == 31
-        ), cards  # 2.24.0: four accountant's cards (#341–#343, #337); #395: one; #414: one; #435: two; #436: one; #477: one; #795: one; #893: one
+            len(cards) == 32
+        ), cards  # 2.24.0: four accountant's cards (#341–#343, #337); #395: one; #414: one; #435: two; #436: one; #477: one; #795: one; #893: one; #1206: one
         for c in cards:
             view = c["key"].split(":", 1)[1]
             assert c["href"] == f"#/reports/{view}", c
@@ -3954,6 +4025,12 @@ def test_every_field_keeps_a_fields_focus_style_on_every_page_and_dialog(
         for route, sel in FIELD_KINDS:
             _visit(page, handled, route)
             if route == "#/settings":  # the field's group, shown (#720)
+                # the field in the page first: the AI panel's are drawn
+                # when /analytics/ai-config answers, which can be after the
+                # page settles; asked for before that, showSetting has
+                # nothing to open, and the group the last step opened (a
+                # list's) stays on with the field drawn hidden in another
+                page.wait_for_selector(sel, state="attached")
                 page.evaluate(
                     "(s) => SettingsPage.showSetting(document.querySelector(s), { focus: false })",
                     sel,
@@ -4262,7 +4339,6 @@ WIDE_TABLES = [
     (1024, "#/jobs"),
     (900, "#/items"),
     (900, "#/hr/time-entries"),
-    (900, "#/hr/pto"),
     (900, "#/fixed-assets"),
     (390, "#/journal"),
     (390, "#/customers"),
@@ -4279,11 +4355,13 @@ def test_a_table_wider_than_its_container_scrolls_and_tab_shows_its_stops_whole(
     container scrolls it sideways now, and Tab brings a stop in whole. At
     1440 and 1280, on every page, no container that fits shows a scrollbar
     or overflows by a pixel of rounding; where a table is wider (Budgets at
-    1440; Fixed Assets and Jobs at 1024; Items, Time Entries, Time Off and
-    Fixed Assets at 900; the Journal and the customers at 390) its
+    1440; Fixed Assets and Jobs at 1024; Items, Time Entries and Fixed
+    Assets at 900; the Journal and the customers at 390) its
     container scrolls sideways, and each of its last row's stops, reached
     by Tab, ends with its ring and halo (a field, its border) inside what
-    the container shows, the ring painted on all four sides."""
+    the container shows, the ring painted on all four sides. (Time Off's
+    lists fit at 900 since their amount headings are set in the headings'
+    own type, #1647.)"""
     page, handled = _open(browser, company)
     try:
         _no_splash(page)
@@ -4579,7 +4657,13 @@ def test_a_wide_table_with_no_control_is_a_region_the_keyboard_scrolls(
     as the browser computes it, Tab reaches it and it draws the keyboard's
     ring as painted in both themes, and → scrolls it. A table that fits,
     or one that holds a control (Fixed Assets' at 1024, its Dispose
-    buttons), takes no Tab of its own."""
+    buttons), takes no Tab of its own.
+
+    Since #1647 the Rates table of a code with one rate holds a control
+    too: that rate's Delete, drawn but unavailable. The keyboard reaches
+    the table's far side through it, so the box takes no Tab of its own.
+    The region is then checked on the same dialog as it was before that
+    column: the table without its Actions cells, still wider than its box."""
     page, handled = _open(browser, company)
     try:
         _no_splash(page)
@@ -4589,6 +4673,24 @@ def test_a_wide_table_with_no_control_is_a_region_the_keyboard_scrolls(
             f"async () => {{ await BenefitsPage.showRates({books['benefit_code']}); }}"
         )
         page.wait_for_function(MODAL_SHOWN)
+        # the only rate's Delete is in the table: a control the keyboard
+        # reaches, which brings the table's far side into view
+        spent = page.locator(f"{SCROLL_REGION} td.actions button[aria-disabled=true]")
+        expect(spent).to_have_count(1)
+        settle(page, handled)
+        box = page.locator(SCROLL_REGION)
+        assert box.get_attribute("data-scroll-region") is None
+        assert box.get_attribute("tabindex") is None
+        assert box.evaluate("c => c.scrollWidth > c.clientWidth && c.scrollLeft === 0")
+        spent.focus()
+        assert box.evaluate("c => c.scrollLeft > 0")
+        # the table as it was before that column: no control, wider than its box
+        page.evaluate(f"""() => {{
+                const c = document.querySelector({SCROLL_REGION!r});
+                c.querySelectorAll('.actions').forEach(cell => cell.remove());
+                c.scrollLeft = 0;
+                App.markScrollRegions();
+            }}""")
         page.wait_for_selector(f"{SCROLL_REGION}[data-scroll-region]")
         settle(page, handled)
         title = page.evaluate(

@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -7,7 +8,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.services.settings_service import default_sales_tax_rate
 from app.database import get_db
-from app.routes._helpers import clamp_pagination, reject_null_updates
+from app.routes._helpers import (
+    clamp_pagination,
+    empty_tax_rate_is_zero,
+    reject_null_updates,
+)
 from app.models.invoices import Invoice, InvoiceLine, InvoiceStatus
 from app.models.items import Item
 from app.models.contacts import Customer
@@ -35,10 +40,11 @@ from app.services.payment_terms import (
     retie,
 )
 from app.services.closing_date import check_closing_date
-from app.services import pending_attachments
+from app.services import job_cost_billing, pending_attachments
 
 from app.routes.invoices._router import router
 from app.services.contact_balances import home_amount
+from app.services import attention
 from app.routes.invoices.helpers import (
     invoice_customer_name,
     confirm_credit_limit,
@@ -51,18 +57,20 @@ from app.routes.invoices.helpers import (
     _compute_totals,
     _post_invoice_journal,
     kept_tax,
+    money_applied,
     refuse_moving_money,
     refuse_negative_lines,
+    refuse_negative_sale,
     _reverse_and_delete_journal,
     warn_or_refuse_oversell,
 )
-from app.services.donor_documents import document_label
+from app.services.donor_documents import document_label, invoice_name
 from app.services.jobs_service import (
     refuse_other_customers_jobs,
     refuse_other_customers_jobs_on_edit,
 )
 from app.services.job_costing import refuse_unknown_line_costs
-from app.services.terminology import document_reference, terms_from_db
+from app.services.terminology import document_reference, said, terms_from_db
 from app.services.audit import audited_bulk_delete
 
 
@@ -92,6 +100,7 @@ def list_invoices(
     # access during model_validate.
     q = db.query(Invoice).options(
         joinedload(Invoice.customer),
+        joinedload(Invoice.contact),
         selectinload(Invoice.lines),
     )
     if status:
@@ -130,6 +139,7 @@ def list_invoices(
         if inv.customer:
             # "Parent: Sub" for a sub-customer's, as the pickers say it
             resp.customer_name = invoice_customer_name(inv)
+        resp.contact_name = attention.printed_name(inv)
         results.append(resp)
     fill_last_emailed(db, results)
     return results
@@ -144,10 +154,20 @@ def get_invoice(invoice_id: int, db: Session = Depends(get_db)):
     DocumentTerms(db, "invoice").fill(resp, inv)
     if inv.customer:
         resp.customer_name = invoice_customer_name(inv)
+    resp.contact_name = attention.printed_name(inv)
     resp.pay_application_number = pay_application_number(db, inv)
     resp.release_only = invoice_is_release_only(inv)
     resp.retainage_lines = invoice_retainage_lines(inv, resp.pay_application_number)
     resp.linked_purchase_orders = linked_purchase_orders(db, inv.id)
+    resp.applied_money = money_applied(db, inv)
+    # The View names each line's item as the invoice holds it, an item made
+    # inactive since included (NEW-318)
+    items = {line.id: line.item for line in inv.lines}
+    for line in resp.lines:
+        item = items.get(line.id)
+        if item is not None:
+            line.item_name = item.name
+            line.item_code = item.code
     fill_last_emailed(db, [resp])
     return resp
 
@@ -183,9 +203,24 @@ def post_invoice(data: InvoiceCreate, db: Session, *, number: str | None = None)
     customer = db.query(Customer).filter(Customer.id == data.customer_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
+    # the Attn contact (#1231): one of the customer's active contacts, saved
+    # with its name
+    contact = attention.for_new(db, customer, data.contact_id)
     noun = document_label(SimpleNamespace(is_pledge=data.is_pledge), words).lower()
     # The job, on the header or a line, is this customer's (NEW-36).
     refuse_other_customers_jobs(db, customer.id, data.job_id, data.lines, noun, words)
+    # Bill job costs (#1206): each cost a line bills is this customer's and
+    # has that much left, checked (and the line put on the cost's job)
+    # before anything is written.
+    from app.services.currency import home_currency
+
+    job_cost_billing.check_links(
+        db,
+        customer_id=customer.id,
+        lines=data.lines,
+        currency_is_home=(data.currency or home_currency(db)).upper()
+        == home_currency(db),
+    )
 
     # An explicit pick of a list entry (#664): validated here, so a bad one
     # is refused before anything is written.
@@ -204,6 +239,9 @@ def post_invoice(data: InvoiceCreate, db: Session, *, number: str | None = None)
     if data.tax_rate is None:
         data.tax_rate = default_sales_tax_rate(db)
     subtotal, tax_amount, total = _compute_totals(data.lines, data.tax_rate)
+    # discounts past the lines, or a taxable one past the taxed lines: said
+    # in a sentence before the $0.00 question, never a 500 at the posting
+    refuse_negative_sale(data.lines, data.tax_rate, total, noun)
     confirm_zero_total(total, data.allow_zero_total, noun)
     _check_fair_value(data.fair_value_amount, total)
 
@@ -253,6 +291,8 @@ def post_invoice(data: InvoiceCreate, db: Session, *, number: str | None = None)
             terms=data.terms,
             payment_term_id=term_id,
             po_number=data.po_number,
+            contact_id=contact["contact_id"],
+            contact_name=contact["contact_name"],
             subtotal=subtotal,
             tax_rate=data.tax_rate,
             tax_amount=tax_amount,
@@ -263,6 +303,7 @@ def post_invoice(data: InvoiceCreate, db: Session, *, number: str | None = None)
             job_id=data.job_id,
             tax_exempt=exempt,
             is_pledge=data.is_pledge,
+            no_online_payment=data.no_online_payment,
             fair_value_amount=data.fair_value_amount,
             fair_value_description=data.fair_value_description,
             **cust_fields,
@@ -294,6 +335,7 @@ def post_invoice(data: InvoiceCreate, db: Session, *, number: str | None = None)
             "retries; please retry the request.",
         ) from last_err
 
+    line_rows = []
     for i, line_data in enumerate(data.lines):
         line = InvoiceLine(
             invoice_id=invoice.id,
@@ -313,6 +355,10 @@ def post_invoice(data: InvoiceCreate, db: Session, *, number: str | None = None)
             line_order=i,
         )
         db.add(line)
+        line_rows.append(line)
+    if any(ln.billed_costs for ln in data.lines):
+        db.flush()
+        job_cost_billing.write_links(db, invoice, data.lines, line_rows)
 
     txn = _post_invoice_journal(db, invoice, data.lines, cust_name)
     # A $0.00 invoice posts no journal, so it keeps transaction_id NULL.
@@ -347,6 +393,7 @@ def post_invoice(data: InvoiceCreate, db: Session, *, number: str | None = None)
     resp = InvoiceResponse.model_validate(invoice)
     DocumentTerms(db, "invoice").fill(resp, invoice)
     resp.customer_name = cust_name
+    resp.contact_name = contact["contact_name"]
     resp.warnings = stock_warnings
     note_certificate(
         db, resp, customer, invoice.date, invoice.job_id, bool(invoice.tax_exempt)
@@ -375,21 +422,41 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
     if invoice.status == InvoiceStatus.VOID:
-        raise HTTPException(status_code=400, detail="Cannot edit voided invoice")
+        # the document by its own name (a program-fee invoice is no pledge)
+        raise HTTPException(
+            status_code=400,
+            detail=said(
+                "Cannot edit voided {}",
+                invoice_name(invoice, terms_from_db(db)).lower(),
+            ),
+        )
     check_closing_date(db, invoice.date)
     words = terms_from_db(db)
     # A pay application's invoice carries the retainage leg (1150); an edit here
-    # would repost it without that leg, so only the notes change (#576).
+    # would repost it without that leg, so only the notes change (#576), and
+    # the No online payment switch (#1295), which posts nothing.
     if invoice.pay_application_id is not None:
-        other = set(data.model_fields_set) - {"notes"}
+        other = set(data.model_fields_set) - {"notes", "no_online_payment"}
         if other:
             raise HTTPException(
                 status_code=409,
                 detail=(
                     "This invoice comes from a payment application; change the "
-                    "application instead. Only the notes can be edited here."
+                    "application instead. Only the notes and No online payment "
+                    "can be edited here."
                 ),
             )
+    # A billing schedule milestone's invoice keeps its lines, customer and
+    # job (#1090), so the schedule's invoiced and left to bill stay true.
+    from app.services.billing_schedules import refuse_invoice_edit
+
+    refuse_invoice_edit(db, invoice, data)
+    # Turning No online payment on ends the pay token; a checkout opened
+    # from it that could still take the money holds the switch back (#1295).
+    if data.no_online_payment and not invoice.no_online_payment:
+        from app.services.payments import refuse_open_checkout
+
+        refuse_open_checkout(db, invoice)
 
     # An open invoice carried over from QuickBooks Online onto 1100 has no
     # posting of its own: its balance is the history's. An edit of its lines
@@ -427,7 +494,26 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
 
     update_data = reject_null_updates(
         Invoice,
-        data.model_dump(exclude_unset=True, exclude={"lines", "allow_zero_total"}),
+        empty_tax_rate_is_zero(
+            data.model_dump(
+                exclude_unset=True,
+                exclude={"lines", "allow_zero_total", "release_billed_costs"},
+            )
+        ),
+    )
+    # The Attn contact (#1231), checked before anything changes: one of the
+    # customer's active contacts; the one already picked keeps the name saved
+    # with it, and a move to another customer clears it, the contact being
+    # the old customer's.
+    customer_after = db.get(
+        Customer, update_data.get("customer_id") or invoice.customer_id
+    )
+    if customer_after is not None:
+        attention.check_edit(db, invoice, customer_after, update_data)
+    # Bill job costs (#1206): lines resent with no word of the costs the
+    # invoice bills would let them all go; said, not done.
+    job_cost_billing.refuse_silent_release(
+        db, invoice, data.lines, data.release_billed_costs
     )
     # a discount taken under its terms and date keeps them (#664)
     from app.services.early_pay_discounts import refuse_moving_its_terms
@@ -467,14 +553,48 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
         update_data.get("date") or invoice.date,
         update_data.get("due_date", invoice.due_date),
     )
+    # Bill job costs (#1206): the costs the edit's lines bill, checked
+    # against the customer and currency the invoice has after it; what this
+    # invoice bills now is its own to keep or change.
+    from app.services.currency import home_currency
+
+    currency_after = (
+        update_data.get("currency") or invoice.currency or home_currency(db)
+    ).upper()
+    if data.lines is not None:
+        job_cost_billing.check_links(
+            db,
+            customer_id=update_data.get("customer_id") or invoice.customer_id,
+            lines=data.lines,
+            currency_is_home=currency_after == home_currency(db),
+            invoice_id=invoice.id,
+        )
+    elif job_cost_billing.invoice_bills_costs(db, invoice.id):
+        if currency_after != home_currency(db):
+            raise HTTPException(
+                status_code=400,
+                detail="This invoice bills job costs, which are billed in "
+                "the company's own currency. Take the job costs off the "
+                "invoice before changing its currency.",
+            )
+        if update_data.get("customer_id") not in (None, invoice.customer_id):
+            raise HTTPException(
+                status_code=400,
+                detail="This invoice bills job costs of this customer's "
+                "jobs. Take the job costs off the invoice before moving it "
+                "to another customer.",
+            )
     status_requested = "status" in update_data
     requested_status = update_data.pop("status", None)
     if status_requested and requested_status == InvoiceStatus.VOID:
         raise HTTPException(
             status_code=400,
-            detail=(
+            # the route is said as it is: the boundary's vocabulary swap
+            # must not turn it into /api/pledges/N/void, which is no route
+            detail=said(
                 "An invoice is voided with its void action, not by editing its "
-                f"status: use POST /api/invoices/{invoice_id}/void"
+                "status: use POST {}",
+                f"/api/invoices/{invoice_id}/void",
             ),
         )
     if status_requested and requested_status is None:
@@ -548,11 +668,22 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
             elif exempt_after and not invoice.tax_exempt:
                 # switched on without resending the lines (#864)
                 resolve_line_taxable(db, effective_lines, None, True)
-        tax_rate = data.tax_rate if data.tax_rate is not None else invoice.tax_rate
+        # the rate the edit leaves: a null sent is 0 (empty_tax_rate_is_zero),
+        # worked out as an explicit 0 is, not at the rate stored before
+        tax_rate = update_data.get("tax_rate", invoice.tax_rate)
         subtotal, tax_amount, total = _compute_totals(effective_lines, tax_rate)
         kept = kept_tax(invoice, tax_rate, effective_lines)
         if kept is not None:
             tax_amount, total = kept, _q(subtotal + kept)
+        # before the $0.00 question and the amount-paid check, so an edit
+        # to a negative total is told what is wrong (an unpaid invoice was
+        # told it was "less than the amount already paid")
+        refuse_negative_sale(
+            effective_lines,
+            tax_rate if kept is None else 0,
+            total,
+            document_label(invoice, words).lower(),
+        )
         confirm_zero_total(
             total, data.allow_zero_total, document_label(invoice, words).lower()
         )
@@ -562,7 +693,10 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
             part = discounted_on(db, invoice, "invoice")
             raise HTTPException(
                 status_code=400,
-                detail="Invoice total cannot be less than the amount already paid"
+                detail=said(
+                    "{} total cannot be less than the amount already paid",
+                    invoice_name(invoice, words),
+                )
                 + (f" (${invoice.amount_paid:,.2f}{part})" if part else ""),
             )
         # An edit that raises what this invoice leaves owing, or moves it to
@@ -636,10 +770,17 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
     # An explicit pick of a list entry is set through picked_term_id below,
     # not straight onto the column, so a bad one is refused (#664).
     pick = update_data.pop("payment_term_id", None)
+    kept_off_online = invoice.no_online_payment
     for key, val in update_data.items():
         if key == "is_pledge" and val is None:
             continue
         setattr(invoice, key, val)
+    # Kept off online payment (#1295): the pay token goes with the save
+    # (models.invoices._no_pay_token), so a link already sent stops
+    # working. Put back on, the invoice gets a new link, as a new invoice
+    # does; the old one is not brought back.
+    if kept_off_online and not invoice.no_online_payment:
+        invoice.payment_token = str(uuid.uuid4())
     # Terms the person changed tie the invoice to the entry they name now
     # (#664); the same terms sent back (the form always sends them) leave
     # it as it was saved, tied or not.
@@ -697,8 +838,9 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
                 db, db.query(InvoiceLine).filter(InvoiceLine.invoice_id == invoice_id)
             )
             db.flush()
+            line_rows = []
             for i, line_data in enumerate(data.lines):
-                db.add(
+                line_rows.append(
                     InvoiceLine(
                         invoice_id=invoice_id,
                         item_id=line_data.item_id,
@@ -722,7 +864,11 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
                         line_order=i,
                     )
                 )
+            db.add_all(line_rows)
             db.flush()
+            # the costs the new lines bill (#1206); the old lines' links
+            # went with the old lines, each a DELETE in the audit log
+            job_cost_billing.write_links(db, invoice, data.lines, line_rows)
             # Reload so invoice.lines reflects the new rows
             db.refresh(invoice)
         invoice.subtotal = subtotal
@@ -815,6 +961,7 @@ def update_invoice(invoice_id: int, data: InvoiceUpdate, db: Session = Depends(g
     DocumentTerms(db, "invoice").fill(resp, invoice)
     if invoice.customer:
         resp.customer_name = invoice_customer_name(invoice)
+    resp.contact_name = attention.printed_name(invoice)
     resp.warnings = stock_warnings
     note_certificate(
         db,

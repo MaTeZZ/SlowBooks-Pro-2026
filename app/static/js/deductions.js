@@ -34,9 +34,13 @@ const DeductionsPage = {
         if (items.length === 0) {
             return '<div class="empty-state"><p>No garnishments for this employee</p></div>';
         }
-        let rows = '';
-        for (const g of items) {
-            rows += `<tr>
+        return listViewHtml({
+            id: 'garnishments-list',
+            columns: [{ label: 'Priority', cls: 'amount', key: 'priority' }, 'Case #', 'Order Type', 'Method',
+                { label: 'Amount', cls: 'amount' }, 'CCPA modifiers', 'Status', 'Actions'],
+            sort: { id: 'garnishments-list' },
+            items,
+            row: g => `<tr data-id="${Number(g.id)}">
                 <td class="amount">${g.priority}</td>
                 <td>${escapeHtml(g.case_number || '')}</td>
                 <td>${escapeHtml(g.garnishment_type.replace(/_/g, ' '))}</td>
@@ -45,23 +49,10 @@ const DeductionsPage = {
                 <td style="font-size:12px;">${g.garnishment_type === 'child_support' ? [g.supports_secondary_family ? 'second family' : '', g.in_arrears_12_weeks ? '12+ wks arrears' : ''].filter(Boolean).join(', ') || '—' : '—'}</td>
                 <td>${g.is_active ? '<span class="badge badge-paid">Active</span>' : '<span class="badge badge-draft">Ended</span>'}</td>
                 <td class="actions">
-                    ${g.is_active ? `<button class="btn btn-sm btn-secondary" onclick="DeductionsPage.endGarnishment(${g.id}, ${empId})">End order</button>` : ''}
+                    ${rowAction('End order', `DeductionsPage.endGarnishment(${g.id}, ${empId})`, { off: g.is_active ? '' : 'This order has already ended' })}
                 </td>
-            </tr>`;
-        }
-        return `<div class="table-container"><table>
-            <thead><tr>
-                <th scope="col" class="amount">Priority</th>
-                <th scope="col">Case #</th>
-                <th scope="col">Order Type</th>
-                <th scope="col">Method</th>
-                <th scope="col" class="amount">Amount</th>
-                <th scope="col">CCPA modifiers</th>
-                <th scope="col">Status</th>
-                <th scope="col">Actions</th>
-            </tr></thead>
-            <tbody>${rows}</tbody>
-        </table></div>`;
+            </tr>`,
+        });
     },
 
     async loadGarnishments(empId) {
@@ -89,7 +80,7 @@ const DeductionsPage = {
         const orderOptions = orderTypes.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
 
         openModal('Add Garnishment', `
-            <form onsubmit="DeductionsPage.saveGarnishment(event)">
+            <form onsubmit="DeductionsPage.saveGarnishment(event)" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label>Employee *</label>
                         <select name="employee_id" required>
@@ -108,7 +99,7 @@ const DeductionsPage = {
                             <option value="percent_disposable">Percent of disposable earnings</option>
                         </select></div>
                     <div class="form-group"><label>Amount ($ or %) *</label>
-                        <input name="amount" type="number" step="0.01" min="0" required value="0"></div>
+                        <input name="amount" class="money" type="number" step="any" required value="0"></div>
                     <div class="form-group"><label>Priority (1 = first)</label>
                         <input name="priority" type="number" min="0" value="1"></div>
                 </div>
@@ -118,7 +109,7 @@ const DeductionsPage = {
                 </div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Add Garnishment</button>
+                    <button type="submit" class="btn btn-primary">Save Garnishment</button>
                 </div>
             </form>`);
     },
@@ -141,7 +132,7 @@ const DeductionsPage = {
             toast('Garnishment added');
             closeModal();
             await DeductionsPage.loadGarnishments(data.employee_id);
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { AmountProblem.show(f, err); toast(err.message, 'error'); }
     },
 
     // A court-ordered withholding is ended, never deleted: it stops being

@@ -17,12 +17,15 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from fastapi import HTTPException
+from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 
+from app.models.accounts import Account, AccountType
 from app.models.change_orders import ChangeOrder, ChangeOrderLine
 from app.models.job_costing import JobBudget
 from app.models.jobs import Job, SovLine
 from app.models.purchase_orders import POStatus, PurchaseOrder, PurchaseOrderLine
+from app.models.transactions import Transaction, TransactionLine
 from app.services.accounting import _q
 from app.services.contracts import change_order_sov_fields, next_item_no
 
@@ -336,14 +339,40 @@ def allowance_unspent(db: Session, job: Job, line: SovLine) -> Decimal:
     )
 
 
+def allowance_cost_posted(db: Session, job: Job, line: SovLine) -> Decimal | None:
+    """The job cost actually posted on the allowance line's cost code (cost
+    and expense lines on this job, the WIP entry left out), or None when the
+    line names no cost code. "Used" counts only allowance-funded change
+    orders, so cost posted beyond it was spent without one recording it."""
+    if not line.cost_code_id:
+        return None
+    from app.services.jobs_service import job_attribution, not_wip_entry
+
+    total = (
+        db.query(sqlfunc.sum(TransactionLine.debit - TransactionLine.credit))
+        .join(Transaction, TransactionLine.transaction_id == Transaction.id)
+        .join(Account, TransactionLine.account_id == Account.id)
+        .filter(
+            job_attribution() == job.id,
+            TransactionLine.cost_code_id == line.cost_code_id,
+            Account.account_type.in_((AccountType.COGS, AccountType.EXPENSE)),
+            not_wip_entry(),
+        )
+        .scalar()
+    )
+    return _q(Decimal(str(total or 0)))
+
+
 def allowances_summary(db: Session, job: Job) -> list[dict]:
-    """Per allowance SOV line: its scheduled value, used and remaining."""
+    """Per allowance SOV line: its scheduled value, used and remaining, and
+    the job cost posted on its cost code (None with no code)."""
     out = []
     for line in job.sov_lines:
         if line.kind != "allowance":
             continue
         value = _q(line.scheduled_value)
         used = allowance_used(db, job, line.id)
+        posted = allowance_cost_posted(db, job, line)
         out.append(
             {
                 "sov_line_id": line.id,
@@ -351,6 +380,7 @@ def allowances_summary(db: Session, job: Job) -> list[dict]:
                 "scheduled_value": float(value),
                 "used": float(used),
                 "remaining": float(allowance_unspent(db, job, line)),
+                "cost_posted": None if posted is None else float(posted),
             }
         )
     return out
@@ -373,6 +403,71 @@ def change_orders_summary(db: Session, job: Job) -> dict:
         "approved_count": len(approved),
         "pending_count": len(pending),
         "approved_total": float(_q(approved_total)),
+        "pending_exposure": pending_exposure(db, job),
+    }
+
+
+def open_change_orders(db: Session, job_ids=None) -> list[ChangeOrder]:
+    """The change orders priced but not yet approved (#1570): potential and
+    owner change orders in draft or pending, on the given jobs (every job
+    when None). A superseded PCO revision, a promoted PCO (its owner change
+    order stands for it), a rejected or withdrawn one and every sub change
+    order are left out."""
+    from app.models.change_orders import CO_OPEN_KINDS, CO_OPEN_STATUSES
+
+    q = db.query(ChangeOrder).filter(
+        ChangeOrder.kind.in_(CO_OPEN_KINDS),
+        ChangeOrder.status.in_(CO_OPEN_STATUSES),
+    )
+    if job_ids is not None:
+        q = q.filter(ChangeOrder.job_id.in_(list(job_ids)))
+    return q.order_by(ChangeOrder.job_id, ChangeOrder.number).all()
+
+
+def exposure_of(cos: list[ChangeOrder], job: Job) -> dict:
+    """Count, cost and price of open change orders on one job, and the part
+    of the price that would move the contract sum (contract-funded: an
+    allowance- or contingency-funded change spends what the contract already
+    holds). Read from each change order's live figures, as its own screen
+    shows them."""
+    cost = price = contract_price = _ZERO
+    for co in cos:
+        t = co_totals(co, job)
+        cost += t["cost_total"]
+        price += t["sell_total"]
+        if co.funding == "contract":
+            contract_price += t["sell_total"]
+    return {
+        "count": len(cos),
+        "cost": _q(cost),
+        "price": _q(price),
+        "contract_price": _q(contract_price),
+    }
+
+
+def pending_exposure(db: Session, job: Job) -> dict:
+    """The job's pending change orders (#1570): how many, their cost
+    estimate and proposed price, and the contract if every one were
+    approved (the contract sum now plus their contract-funded price; None
+    when the job has no contract sum). Exposure only: nothing here posts, and
+    neither the contract nor the budget moves until an owner change order is
+    approved."""
+    figs = exposure_of(open_change_orders(db, [job.id]), job)
+    contract = job.contract_amount
+    if_approved = (
+        _q(Decimal(str(contract)) + figs["contract_price"])
+        if contract is not None
+        else None
+    )
+    return {
+        "count": figs["count"],
+        "cost": float(figs["cost"]),
+        "price": float(figs["price"]),
+        "contract_price": float(figs["contract_price"]),
+        "contract": float(_q(contract)) if contract is not None else None,
+        "contract_if_all_approved": (
+            float(if_approved) if if_approved is not None else None
+        ),
     }
 
 
@@ -658,6 +753,48 @@ def _next_sov_line_no(job: Job) -> int:
     return (max((r.line_no for r in job.sov_lines), default=0)) + 1
 
 
+def _on_billing_schedule(db: Session, job: Job) -> bool:
+    """A job on a billing schedule keeps no schedule of values line (#1090):
+    an owner change order approved there moves the contract and the budget
+    and writes no line. restore_sov_lines writes it if the billing schedule
+    is deleted."""
+    from app.services.billing_schedules import schedule_for_job
+
+    return schedule_for_job(db, job.id) is not None
+
+
+def _add_sov_line(db: Session, job: Job, co: ChangeOrder, sell_total) -> None:
+    """The schedule of values line an approved owner change order appends."""
+    db.add(
+        SovLine(
+            job_id=job.id,
+            line_no=_next_sov_line_no(job),
+            description=f"{co.number} {co.title or ''}".strip(),
+            kind="change_order",
+            scheduled_value=sell_total,
+            change_order_id=co.id,
+            **change_order_sov_fields(db, job, co),
+        )
+    )
+
+
+def restore_sov_lines(db: Session, job: Job) -> None:
+    """Write the line of every approved contract-funded owner change order
+    that has none, from its frozen figures: the job was on a billing
+    schedule (#1090), which keeps no schedule of values line, and is not any
+    more."""
+    cos = sorted(
+        _approved_owner_cos(db, job.id, "contract"),
+        key=lambda c: (c.approved_on or date.min, c.id),
+    )
+    for co in cos:
+        if co.allowance_return or _co_sov_line_ids(db, co):
+            continue
+        _add_sov_line(db, job, co, co_totals(co, job)["sell_total"])
+        db.flush()
+        db.expire(job, ["sov_lines"])
+
+
 def _apply_allowance_return(db: Session, co: ChangeOrder, job: Job, sell_total):
     """The schedule-of-values side of returning an allowance's unspent amount.
     The unbilled part comes off the allowance line itself, so its balance to
@@ -815,18 +952,8 @@ def apply_change_order(
             job.contract_amount = _q(base + sell_total)
             if co.allowance_return:
                 _apply_allowance_return(db, co, job, sell_total)
-            else:
-                db.add(
-                    SovLine(
-                        job_id=job.id,
-                        line_no=_next_sov_line_no(job),
-                        description=f"{co.number} {co.title or ''}".strip(),
-                        kind="change_order",
-                        scheduled_value=sell_total,
-                        change_order_id=co.id,
-                        **change_order_sov_fields(db, job, co),
-                    )
-                )
+            elif not _on_billing_schedule(db, job):
+                _add_sov_line(db, job, co, sell_total)
             _write_change_budgets(db, job.id, co, with_revenue=True)
         elif co.funding == "contingency":
             limit = job.contingency_amount

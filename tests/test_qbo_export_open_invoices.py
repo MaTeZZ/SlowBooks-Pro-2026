@@ -51,13 +51,15 @@ BUNDLE = [
 ]
 
 
-def _files(aging_text=None, replace=None):
+def _files(aging_text=None, replace=None, journal_extra=""):
     """The bundle as CSVs, with the aging report (as given, or the
     fixture's); `replace` rewrites names in every file (a renamed
-    account)."""
+    account); `journal_extra` adds entries to the Journal."""
     out = []
     for name in BUNDLE:
         text = (FIXTURES / name).read_text()
+        if name == "Journal.csv" and journal_extra:
+            text = text.rstrip("\n") + "\n" + journal_extra
         for old, new in (replace or {}).items():
             text = text.replace(old, new)
         out.append(("files", (name, io.BytesIO(text.encode()), "text/csv")))
@@ -415,6 +417,48 @@ def test_a_row_of_another_kind_stays_with_a_note(client, db_session, seed_accoun
     assert any("Credit Memo CM-7" in w for w in data["warnings"])
 
 
+def _imported_counts_of_the_fixture():
+    return 2  # as test_the_open_invoices_and_unapplied_payments_come_across
+
+
+def test_a_deposit_row_comes_across_as_an_unapplied_payment(
+    client, db_session, seed_accounts
+):
+    """#1461: a customer's deposit with no invoice is on the report as a
+    Deposit row. It was left out, so the carried total differed from the
+    receivable; it is carried the way a Payment row is."""
+    row = ",10/01/2026,Payment,,Dana Reyes - CUST,10/01/2026,-100,-100\n"
+    original = (FIXTURES / AGING).read_text()
+    assert original.count(row) == 1
+    text = original.replace(row, row.replace(",Payment,", ",Deposit,"))
+    as_payment, _, _ = qbo.parse_ar_aging(original)
+    items, errors, notes = qbo.parse_ar_aging(text)
+    assert errors == []
+    assert [i["kind"] for i in items] == [i["kind"] for i in as_payment]
+    assert [i["open"] for i in items] == [i["open"] for i in as_payment]
+    assert not any("Deposit" in n and "not carried over" in n for n in notes)
+    data = client.post("/api/migration/qbo_export/import", files=_files(text)).json()
+    assert data["ok"] is True, data["errors"]
+    assert data["imported_unapplied_payments"] == _imported_counts_of_the_fixture()
+    assert not any("not carried over" in w and "Deposit" in w for w in data["warnings"])
+
+
+def test_a_deposit_row_with_an_amount_owed_stays_with_a_note():
+    """Only money received is carried: a Deposit row whose open amount is
+    owed (positive) is no payment, and stays on the export's receivable."""
+    row = ",10/01/2026,Payment,,Dana Reyes - CUST,10/01/2026,-100,-100\n"
+    text = (
+        (FIXTURES / AGING)
+        .read_text()
+        .replace(
+            row, row + ",10/06/2026,Deposit,D-9,Dana Reyes - CUST,10/06/2026,40,40\n"
+        )
+    )
+    items, errors, notes = qbo.parse_ar_aging(text)
+    assert errors == []
+    assert any("Deposit D-9" in n and "not carried over" in n for n in notes)
+
+
 def test_an_ap_aging_report_is_not_read_as_invoices(client, db_session, seed_accounts):
     text = (
         (FIXTURES / AGING)
@@ -513,7 +557,13 @@ def test_a_receivable_named_like_1100_is_refused_before_anything_is_written(
         files=_files(_short_report(), replace=rename),
     ).json()
     assert data["ok"] is False
-    assert any("would count twice" in e for e in data["errors"]), data["errors"]
+    assert any(
+        "open balances come to 625.00, and the Journal leaves 525.00" in e
+        and "-100.00 would sit in 1100 with no document behind it" in e
+        and "Rename 1100 in the Chart of Accounts here" in e
+        for e in data["errors"]
+    ), data["errors"]
+    assert not any("count twice" in e for e in data["errors"])
     assert data["imported_journals"] == 0
     assert (
         db_session.query(Transaction)
@@ -521,6 +571,95 @@ def test_a_receivable_named_like_1100_is_refused_before_anything_is_written(
         .count()
         == 0
     )
+
+
+# Two credit memos and a journal entry credit the receivable in the Journal
+# and sit on the report as negative rows, which are not carried over.
+CREDITS_JOURNAL = """\
+,10/05/2026,Credit Memo,CM-1,Dana Reyes - CUST,Fee refund,Accounts Receivable (A/R),,=40.00
+,,,,,Fee refund,Commission Income,=40.00,
+,,,,,,,=40.00,=40.00
+,,,,,,,,
+,10/06/2026,Credit Memo,CM-2,Sam Ortiz - CUST,Fee refund,Accounts Receivable (A/R),,=35.00
+,,,,,Fee refund,Commission Income,=35.00,
+,,,,,,,=35.00,=35.00
+,,,,,,,,
+,10/07/2026,Journal Entry,JE-9,Sam Ortiz - CUST,Small balance,Accounts Receivable (A/R),,=25.00
+,,,,,Small balance,Commission Income,=25.00,
+,,,,,,,=25.00,=25.00
+,,,,,,,,
+"""
+
+
+def _credits_report():
+    anchor = ",10/01/2026,Payment,,Dana Reyes - CUST,10/01/2026,-100,-100\n"
+    text = (FIXTURES / AGING).read_text()
+    assert anchor in text
+    return text.replace(
+        anchor,
+        anchor + ",10/05/2026,Credit Memo,CM-1,Dana Reyes - CUST,10/05/2026,-40,-40\n"
+        ",10/06/2026,Credit Memo,CM-2,Sam Ortiz - CUST,10/06/2026,-35,-35\n"
+        ",10/07/2026,Journal Entry,JE-9,Sam Ortiz - CUST,10/07/2026,-25,-25\n",
+    )
+
+
+def test_rows_not_carried_are_named_when_named_like_1100_is_refused(
+    client, db_session, seed_accounts
+):
+    control = db_session.query(Account).filter(Account.account_number == "1100").one()
+    rename = {"Accounts Receivable (A/R)": control.name}
+    data = client.post(
+        "/api/migration/qbo_export/dry-run",
+        files=_files(_credits_report(), rename, CREDITS_JOURNAL),
+    ).json()
+    assert data["ok"] is False
+    refusal = [e for e in data["errors"] if "not carried over" in e]
+    assert len(refusal) == 1, data["errors"]
+    said = refusal[0]
+    assert "has 3 rows that are not carried over" in said
+    assert "Credit Memo CM-1 for Dana Reyes - CUST (-40.00)" in said
+    assert "Credit Memo CM-2 for Sam Ortiz - CUST (-35.00)" in said
+    assert "Journal Entry JE-9 for Sam Ortiz - CUST (-25.00)" in said
+    assert "together -100.00" in said
+    assert "-100.00 would sit in 1100 with no document behind it" in said
+    assert "Rename 1100 in the Chart of Accounts here" in said
+    assert "rename the account in QuickBooks Online" in said
+    assert "import without the A/R Aging Detail report" in said
+    assert not any("count twice" in e for e in data["errors"])
+    # the per-row notes no longer send anyone to enter the credit again
+    assert not any("Enter it after" in w for w in data["warnings"])
+    assert any(
+        "Credit Memo CM-1" in w
+        and "the customer's aging here will read higher by 40.00" in w
+        for w in data["warnings"]
+    ), data["warnings"]
+
+
+def test_the_difference_note_names_the_rows_not_carried(
+    client, db_session, seed_accounts
+):
+    data = client.post(
+        "/api/migration/qbo_export/dry-run",
+        files=_files(_credits_report(), journal_extra=CREDITS_JOURNAL),
+    ).json()
+    assert data["ok"] is True, data["errors"]
+    assert any(
+        "the difference, -100.00, stays on Accounts Receivable (A/R). The rows not "
+        "carried over come to -100.00: Credit Memo CM-1 for Dana Reyes - CUST "
+        "(-40.00), Credit Memo CM-2" in w
+        and "Journal Entry JE-9 for Sam Ortiz - CUST (-25.00)." in w
+        and "another day" not in w
+        for w in data["warnings"]
+    ), data["warnings"]
+
+
+def test_more_than_five_rows_not_carried_are_counted():
+    rows = [
+        {"type": "Credit Memo", "num": f"CM-{n}", "customer": "Dana", "open": -n}
+        for n in range(1, 8)
+    ]
+    said = qbo._rows_not_carried(rows)
+    assert said.count("Credit Memo") == 5 and said.endswith(", and 2 more")
 
 
 # ── as QuickBooks Online hands it over ─────────────────────────────────────

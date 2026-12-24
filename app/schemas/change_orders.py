@@ -5,7 +5,7 @@ from typing import List, Optional
 from pydantic import BaseModel, field_validator
 
 from app.models.change_orders import CO_FUNDING, CO_KINDS
-from app.schemas.common import MAX_PERCENT, StrictModel, choice_error
+from app.schemas.common import MAX_PERCENT, StrictModel, WholeCents, choice_error
 
 _KIND_LABELS = dict(
     pco="Potential change order", owner="Owner change order", sub="Sub change order"
@@ -25,6 +25,17 @@ def _bounded_markup(v):
 
 
 # A line's quantity and unit cost are Numeric(15, 4): eleven whole digits.
+def _short_words(v):
+    """Sent to (#1570): a name, trimmed, at most 200 characters (its column);
+    blank is none."""
+    if v is None:
+        return v
+    v = v.strip()
+    if len(v) > 200:
+        raise ValueError("Sent to must be 200 characters or fewer.")
+    return v or None
+
+
 _LINE_LIMIT = Decimal("100000000000")
 
 
@@ -64,7 +75,12 @@ class ChangeOrderCreate(StrictModel):
     apply_markup: Optional[bool] = None
     commitment_id: Optional[int] = None
     owner_change_order_id: Optional[int] = None
+    sent_to: Optional[str] = None
+    sent_on: Optional[dt_date] = None
+    notes: Optional[str] = None
     lines: List[ChangeOrderLineIn] = []
+
+    _sent_to = field_validator("sent_to")(_short_words)
 
     _markup = field_validator("markup_pct")(_bounded_markup)
 
@@ -97,7 +113,12 @@ class ChangeOrderUpdate(StrictModel):
     apply_markup: Optional[bool] = None
     commitment_id: Optional[int] = None
     owner_change_order_id: Optional[int] = None
+    sent_to: Optional[str] = None
+    sent_on: Optional[dt_date] = None
+    notes: Optional[str] = None
     lines: Optional[List[ChangeOrderLineIn]] = None
+
+    _sent_to = field_validator("sent_to")(_short_words)
 
     _markup = field_validator("markup_pct")(_bounded_markup)
 
@@ -112,6 +133,16 @@ class ChangeOrderUpdate(StrictModel):
         return v
 
 
+class SubmitIn(StrictModel):
+    """Submit (send) a draft (#1570): who it went to and the day, both
+    optional; left out, what the change order already says stands."""
+
+    sent_to: Optional[str] = None
+    sent_on: Optional[dt_date] = None
+
+    _sent_to = field_validator("sent_to")(_short_words)
+
+
 class ApproveIn(StrictModel):
     # The day the change order takes effect. None = the change order's own
     # date, else today.
@@ -121,7 +152,7 @@ class ApproveIn(StrictModel):
 class AllowanceReturnIn(StrictModel):
     allowance_sov_line_id: int
     # None = everything the allowance has unspent.
-    amount: Optional[Decimal] = None
+    amount: Optional[WholeCents("An amount to return")] = None
     # The change order's date: approving it cannot take effect earlier.
     # None = today.
     date: Optional[dt_date] = None
@@ -182,6 +213,9 @@ class ChangeOrderOut(BaseModel):
     approved_on: Optional[dt_date] = None
     allowance_return: bool = False
     voided_at: Optional[datetime] = None
+    sent_to: Optional[str] = None
+    sent_on: Optional[dt_date] = None
+    notes: Optional[str] = None
     lines: List[ChangeOrderLineOut] = []
     # Server-computed roll-ups (cost / markup / sell, and per cost type).
     cost_total: float = 0.0

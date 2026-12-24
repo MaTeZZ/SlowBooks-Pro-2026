@@ -89,6 +89,7 @@ from app.services.migration_common import (
     strip_code_suffix,
 )
 from app.services.safe_errors import DataProblem
+from app.services.two_tense import TwoTense, as_done
 
 LABEL = "QuickBooks Online export"
 SOURCE_TYPE = "qbo_export_import"
@@ -910,18 +911,36 @@ def parse_coa(
             spec["code"] = None
     if kept_off:
         one = len(kept_off) == 1
+
+        def numbers_kept(left: str, come: str) -> str:
+            return (
+                f"{'A number' if one else 'Numbers'} "
+                f"PraxeumBooks keeps for its control accounts {left} left off, so "
+                f"{'that account' if one else 'those accounts'} {come} across "
+                f"without one: {', '.join(kept_off)}. Number them in Chart of "
+                f"Accounts if you like."
+            )
+
         notes.append(
-            f"{'A number' if one else 'Numbers'} PraxeumBooks keeps for its control "
-            f"accounts {'is' if one else 'are'} left off, so {'that account comes' if one else 'those accounts come'} "
-            f"across without one: {', '.join(kept_off)}. Number them in Chart of "
-            f"Accounts if you like."
+            TwoTense(
+                numbers_kept("is" if one else "are", "comes" if one else "come"),
+                numbers_kept("was" if one else "were", "came"),
+            )
         )
     deleted = sum(1 for spec in accounts if _DELETED.search(spec["name"]))
     if deleted:
-        notes.append(
+        head = (
             f"{deleted} account{'s' if deleted != 1 else ''} QuickBooks Online had "
-            f"deleted ('(deleted)' in the name) {'come' if deleted != 1 else 'comes'} "
+            f"deleted ('(deleted)' in the name)"
+        )
+        tail = (
             f"across inactive, with {'their' if deleted != 1 else 'its'} history posted"
+        )
+        notes.append(
+            TwoTense(
+                f"{head} {'come' if deleted != 1 else 'comes'} {tail}",
+                f"{head} came {tail}",
+            )
         )
     return accounts, errors
 
@@ -1420,16 +1439,20 @@ CUSTOMER_LABEL_COLUMN = re.compile(
 )
 
 
-def parse_ar_aging(csv_text: str) -> tuple[list[dict], list[str], list[str]]:
+def parse_ar_aging(
+    csv_text: str, left_out: list[dict] | None = None
+) -> tuple[list[dict], list[str], list[str]]:
     """The A/R Aging Detail report's rows as {kind, type, date, num,
     customer, due_date, amount, open}: kind "invoice" for an invoice with
-    an open balance, "payment" for a payment not (fully) applied, whose
-    open balance is negative. The report's own layout: the title rows, a
+    an open balance, "payment" for a payment or customer deposit not
+    (fully) applied, whose open balance is negative. The report's own
+    layout: the title rows, a
     header row (Date, Transaction type, Num, Customer full name, Due date,
     Amount, Open balance), a section per aging bucket with its "Total for"
     row, a TOTAL row and a footer with the time it was run. Returns the
     rows, the errors (nothing can be carried) and the notes (a row left
-    where it is)."""
+    where it is). ``left_out``, when given, collects each row with an open
+    balance that is not carried over as {type, num, customer, open}."""
     rows = _rows(csv_text)
     items: list[dict] = []
     errors: list[str] = []
@@ -1517,13 +1540,28 @@ def parse_ar_aging(csv_text: str) -> tuple[list[dict], list[str], list[str]]:
         if not customer:
             errors.append(f"A/R Aging Detail row {n}: {what} names no customer")
             continue
-        kind = {"invoice": "invoice", "payment": "payment"}.get(ttype.lower())
+        # A Deposit row is a customer's deposit with no invoice: money
+        # received and not applied, which is what a Payment row is (#1461).
+        kind = {
+            "invoice": "invoice",
+            "payment": "payment",
+            "deposit": "payment",
+        }.get(ttype.lower())
         if kind is None or (kind == "invoice") != (open_ > 0) or open_ == 0:
             left_alone += open_
-            notes.append(
-                f"{what} ({open_:,.2f} open) is not carried over: it stays on the "
-                "export's receivable account. Enter it after the import."
+            if open_ == 0:
+                notes.append(f"{what} is not carried over: nothing is open on it.")
+                continue
+            if left_out is not None:
+                left_out.append(
+                    {"type": ttype, "num": num, "customer": customer, "open": open_}
+                )
+            head = (
+                f"{what} ({open_:,.2f} open) is not carried over: the amount stays "
+                "on the export's receivable account, and the customer's aging here"
             )
+            tail = f"{'higher' if open_ < 0 else 'lower'} by {abs(open_):,.2f}."
+            notes.append(TwoTense(f"{head} will read {tail}", f"{head} reads {tail}"))
             continue
         if kind == "invoice":
             # QuickBooks Online lets two invoices share a number; ours are unique
@@ -1556,6 +1594,18 @@ def parse_ar_aging(csv_text: str) -> tuple[list[dict], list[str], list[str]]:
             "the sum of its rows: export it again"
         )
     return items, errors, notes
+
+
+def _rows_not_carried(rows: list[dict]) -> str:
+    """The A/R Aging Detail rows not carried over, for a sentence: type,
+    number, customer and amount of the first five, then "and N more"."""
+    said = [
+        f"{r['type']} {r['num']}".strip() + f" for {r['customer']} ({r['open']:,.2f})"
+        for r in rows[:5]
+    ]
+    if len(rows) > 5:
+        said.append(f"and {len(rows) - 5} more")
+    return ", ".join(said)
 
 
 def _receivable_name(
@@ -1720,7 +1770,9 @@ def _carry_plan(db: Session, bundle: dict) -> dict:
                 "and upload it with the export."
             )
         return plan
-    items, errors, notes = parse_ar_aging(bundle["ar_aging"])
+    left_out: list[dict] = []
+    items, errors, notes = parse_ar_aging(bundle["ar_aging"], left_out)
+    left_out_total = sum((r["open"] for r in left_out), Decimal("0"))
     plan["errors"].extend(errors)
     plan["notes"].extend(notes)
     if not items:
@@ -1736,7 +1788,22 @@ def _carry_plan(db: Session, bundle: dict) -> dict:
     except Exception:
         control = None
     total = sum((i["open"] for i in items), Decimal("0"))
-    found = books_by_name(db).get(receivable.lower())
+    # the account the chart import puts the receivable on: the books' own
+    # by that path, or, for a company with numbers, the same-named one
+    # without the number ("11000 Accounts Receivable" lands on the seeded
+    # 1100 Accounts Receivable, #767); the import looks it up the same way
+    # (#1448)
+    kind = next(
+        (
+            spec["type"]
+            for spec in _chart_specs(bundle, numbered)
+            if spec_path(spec).lower() == receivable.lower()
+        ),
+        None,
+    )
+    plan["numbered"] = numbered
+    plan["receivable_type"] = kind
+    found = _landed_account(db, receivable, numbered, kind)
     # The report carries every cent the Journal leaves on the receivable:
     # the Journal's receivable lands on 1100 itself, as the A/P account
     # lands on 2000, and no empty account is left beside it (#704). The
@@ -1750,14 +1817,34 @@ def _carry_plan(db: Session, bundle: dict) -> dict:
     if (
         control is not None
         and not plan["onto_control"]
-        and control.name.lower() == receivable.lower()
+        and found is not None
+        and found.id == control.id
     ):
+        if left_out:
+            why = (
+                f"The A/R Aging Detail report has {len(left_out)} "
+                f"{'row' if len(left_out) == 1 else 'rows'} that "
+                f"{'is' if len(left_out) == 1 else 'are'} not carried over: "
+                f"{_rows_not_carried(left_out)}, together {left_out_total:,.2f}. "
+            )
+        else:
+            why = (
+                f"The A/R Aging Detail report's open balances come to {total:,.2f}, "
+                f"and the Journal leaves {left:,.2f} on {receivable} (the report "
+                "may have been run on another day than the export). "
+            )
+        if control.name.lower() == receivable.lower():
+            named = f"is named {receivable!r}, as 1100 is here"
+        else:
+            # a numbered spelling of 1100's name (#1448)
+            named = f"is {receivable!r}, which is {label_for(control, db)} here"
         plan["errors"].append(
-            f"The export's receivable account is named {receivable!r}, as 1100 is "
-            "here, so the history already posts to 1100 and the open invoices "
-            "would count twice. Rename it in QuickBooks Online (its default name "
-            "is Accounts Receivable (A/R)) and export again, or import without the "
-            "A/R Aging Detail report."
+            why + f"The export's receivable account {named}, so the history posts "
+            "to 1100 and "
+            f"{left - total:,.2f} would sit in 1100 with no document behind it. "
+            "Rename 1100 in the Chart of Accounts here, or rename the account in "
+            "QuickBooks Online (its default name is Accounts Receivable (A/R)) and "
+            "export again, or import without the A/R Aging Detail report."
         )
         return plan
     names = _customer_names(db, bundle)
@@ -1771,9 +1858,12 @@ def _carry_plan(db: Session, bundle: dict) -> dict:
             name = item["customer"]
         item["customer"] = name
     for name in sorted(unknown):
+        head = f"{name} is on the A/R Aging Detail report but not on the Customer list:"
+        tail = "created with the carried-over documents"
         plan["notes"].append(
-            f"{name} is on the A/R Aging Detail report but not on the Customer "
-            "list: the customer is created with the carried-over documents"
+            TwoTense(
+                f"{head} the customer will be {tail}", f"{head} the customer was {tail}"
+            )
         )
     if plan["onto_control"]:
         receivable_id = control.id
@@ -1830,11 +1920,7 @@ def _carry_plan(db: Session, bundle: dict) -> dict:
         )
         return plan
     if plan["duplicates"]:
-        plan["notes"].append(
-            f"{plan['duplicates']} of the A/R Aging Detail report's {len(items)} "
-            "rows are in the books already from an earlier import and will be "
-            "skipped, not carried over twice"
-        )
+        plan["notes"].append(_rows_here_already("A/R", plan["duplicates"], len(items)))
     if plan["at_total"]:
         plan["notes"].append(
             f"{plan['at_total']} of the open invoices "
@@ -1844,26 +1930,48 @@ def _carry_plan(db: Session, bundle: dict) -> dict:
             "the customer's history reads as it did in QuickBooks Online."
         )
     if plan["onto_control"]:
-        plan["notes"].append(
+        head = (
             f"The A/R Aging Detail report's open invoices and unapplied payments "
             f"come to {total:,.2f}, what the Journal leaves on {receivable}: "
-            f"{receivable} is {control_name} here, so the Journal posts to it "
-            "and no second receivable account is made; they come across as its "
-            "invoices and customer credits."
+            f"{receivable} is {control_name} here, so the Journal"
+        )
+        tail = "across as its invoices and customer credits."
+        plan["notes"].append(
+            TwoTense(
+                f"{head} posts to it and no second receivable account is made; "
+                f"they come {tail}",
+                f"{head} posted to it and no second receivable account was made; "
+                f"they came {tail}",
+            )
         )
     elif total == left:
-        plan["notes"].append(
+        head = (
             f"The A/R Aging Detail report's open invoices and unapplied payments "
-            f"come to {total:,.2f}, what the Journal leaves on {receivable}: they "
-            f"move to {control_name} as invoices and customer credits, and "
-            f"{receivable} ends at zero."
+            f"come to {total:,.2f}, what the Journal leaves on {receivable}: they"
+        )
+        tail = f"to {control_name} as invoices and customer credits, and {receivable}"
+        plan["notes"].append(
+            TwoTense(
+                f"{head} move {tail} ends at zero.",
+                f"{head} moved {tail} ended at zero.",
+            )
         )
     else:
+        if not left_out:
+            why = " (a report run on another day than the export)"
+        else:
+            why = (
+                ". The rows not carried over come to "
+                f"{left_out_total:,.2f}: {_rows_not_carried(left_out)}"
+            )
+            if left_out_total != left - total:
+                why += (
+                    "; the rest is likely a report run on another day than the export"
+                )
         plan["notes"].append(
             f"The A/R Aging Detail report's open balances come to {total:,.2f}, and "
             f"the Journal leaves {left:,.2f} on {receivable}: the difference, "
-            f"{left - total:,.2f}, stays on {receivable} (a report run on another "
-            "day than the export, or a row not carried over)."
+            f"{left - total:,.2f}, stays on {receivable}{why}."
         )
     return plan
 
@@ -1889,6 +1997,36 @@ def _carry_item(db: Session, receivable_id: int):
     item.income_account_id = receivable_id
     db.flush()
     return item
+
+
+def _carried_receivable(db: Session, plan: dict):
+    """The books' account the export's receivable landed on, looked up as
+    the plan looked it up (_landed_account), for a carry-over that does
+    not post onto 1100 itself. One the books do not hold is a sentence for
+    the person importing, not a crash (#1448)."""
+    found = _landed_account(
+        db, plan["receivable"], plan.get("numbered"), plan.get("receivable_type")
+    )
+    if found is None:
+        raise DataProblem(
+            f"The export's receivable account {plan['receivable']!r} is not in "
+            "the Chart of Accounts here, so the A/R Aging Detail report's open "
+            "invoices and unapplied payments cannot be carried over. Import "
+            "without the A/R Aging Detail report, then enter them by hand."
+        )
+    return found
+
+
+def _check_carried_receivable(db: Session, plan: dict, accounts: list[dict]) -> None:
+    """Refuse, before anything is written, a carry-over whose receivable
+    neither the chart import makes or places (one of its accounts) nor
+    the books hold (#1448)."""
+    if not (plan["invoices"] or plan["payments"]) or plan.get("onto_control"):
+        return
+    wanted = plan["receivable"].lower()
+    if any(spec_path(spec).lower() == wanted for spec in accounts):
+        return
+    _carried_receivable(db, plan)
 
 
 def _import_carried(db: Session, plan: dict) -> tuple[int, int]:
@@ -1923,7 +2061,8 @@ def _import_carried(db: Session, plan: dict) -> tuple[int, int]:
     if plan.get("onto_control"):
         receivable = db.get(Account, ar_id)
     else:
-        receivable = books_by_name(db)[plan["receivable"].lower()]
+        # where the chart import put it, found as the plan found it (#1448)
+        receivable = _carried_receivable(db, plan)
     post = not plan.get("onto_control")
     item = _carry_item(db, receivable.id)
     from app.services.jobs_service import resolve_customer_and_job
@@ -2806,9 +2945,12 @@ def _payables_plan(db: Session, bundle: dict) -> dict:
     if plan["errors"]:
         return plan
     for name in sorted(unknown):
+        head = f"{name} is on the A/P Aging Detail report but not on the Vendor list:"
+        tail = "created with the carried-over documents"
         plan["notes"].append(
-            f"{name} is on the A/P Aging Detail report but not on the Vendor "
-            "list: the vendor is created with the carried-over documents"
+            TwoTense(
+                f"{head} the vendor will be {tail}", f"{head} the vendor was {tail}"
+            )
         )
     # What an earlier import carried, so a second upload does not carry it
     # twice: known by its shape (no posting, every line on 2000; a bill
@@ -2908,19 +3050,18 @@ def _payables_plan(db: Session, bundle: dict) -> dict:
         )
         return plan
     if plan["duplicates"]:
-        plan["notes"].append(
-            f"{plan['duplicates']} of the A/P Aging Detail report's {len(items)} "
-            "rows are in the books already from an earlier import and will be "
-            "skipped, not carried over twice"
-        )
+        plan["notes"].append(_rows_here_already("A/P", plan["duplicates"], len(items)))
     if total == left:
-        plan["notes"].append(
+        head = (
             f"The A/P Aging Detail report's open bills, vendor credits and "
             f"unapplied bill payments come to {total:,.2f}, what the Journal "
-            f"leaves on {payable}: {payable} is {control_name} here, so they come "
+            f"leaves on {payable}: {payable} is {control_name} here, so they"
+        )
+        tail = (
             "across as its bills, vendor credits and bill payments with no "
             f"posting of their own, and A/P Aging equals {control_name}."
         )
+        plan["notes"].append(TwoTense(f"{head} come {tail}", f"{head} came {tail}"))
     elif total < left:
         plan["notes"].append(
             f"The A/P Aging Detail report's open balances come to {total:,.2f}, "
@@ -2930,13 +3071,21 @@ def _payables_plan(db: Session, bundle: dict) -> dict:
             "than the export, or a row not carried over)."
         )
     else:
-        plan["notes"].append(
+        head = (
             f"The A/P Aging Detail report's open balances come to {total:,.2f}, "
             f"{total - left:,.2f} more than the {left:,.2f} the Journal leaves on "
-            f"{payable}, which is {control_name} here: A/P Aging will show "
-            f"{total - left:,.2f} more than {control_name}, and Books Check will "
-            "show the difference. Check that the report was run on the same day "
+            f"{payable}, which is {control_name} here: A/P Aging"
+        )
+        more = f"{total - left:,.2f} more than {control_name}, and Books Check"
+        tail = (
+            "the difference. Check that the report was run on the same day "
             "as the export and for the same company."
+        )
+        plan["notes"].append(
+            TwoTense(
+                f"{head} will show {more} will show {tail}",
+                f"{head} shows {more} shows {tail}",
+            )
         )
     return plan
 
@@ -3439,9 +3588,12 @@ def _onto_controls(db: Session, accounts: list[dict], plan: dict | None) -> None
         control = landed.get(spec_path(spec).lower())
         if control is not None:
             _COA_PAYABLE.append((spec_path(spec), label_for(control, db)))
+            head = f"{spec_path(spec)} is {label_for(control, db)} here: its balance"
             _COA_NOTES.append(
-                f"{spec_path(spec)} is {label_for(control, db)} here: its balance "
-                "lands there, and no second payable account is made."
+                TwoTense(
+                    f"{head} lands there, and no second payable account is made.",
+                    f"{head} landed there, and no second payable account was made.",
+                )
             )
 
 
@@ -3460,14 +3612,42 @@ def _onto_unnumbered(db: Session, accounts: list[dict], numbered: bool = True) -
         if spec.get("onto") is not None:
             continue
         path = spec_path(spec)
-        # the books' spelling carries the number whether or not the
-        # account keeps it (a control number is left off before this)
-        numbered = _NUMBERED.match(path)
-        if path.lower() in in_books or numbered is None:
+        if path.lower() in in_books:
             continue
-        acct = in_books.get(numbered.group(2).strip().lower())
-        if acct is not None and acct.account_type == spec["type"]:
+        acct = _landed_account(db, path, numbered, spec["type"], in_books)
+        if acct is not None:
             spec["onto"] = acct.id
+
+
+def _landed_account(
+    db: Session,
+    path: str,
+    numbered: bool | None,
+    kind=None,
+    in_books: dict | None = None,
+):
+    """The books' account the chart import puts the export's account
+    ``path`` on, or None when it makes a new one: the account the books
+    hold under that path, else, for a company with numbers, the one they
+    hold under the same path with no number (_onto_unnumbered, #767), of
+    the same type when ``kind`` is given. A company without numbers keeps
+    "123 Main St" apart from the books' "Main St" (#1220). The carry-over's
+    plan and its import look the receivable up here, so both name the
+    account the history lands on (#1448)."""
+    if in_books is None:
+        in_books = books_by_name(db)
+    found = in_books.get(path.lower())
+    if found is not None or not numbered:
+        return found
+    # the books' spelling carries the number whether or not the account
+    # keeps it (a control number is left off before this)
+    spelled = _NUMBERED.match(path)
+    if spelled is None:
+        return None
+    acct = in_books.get(spelled.group(2).strip().lower())
+    if acct is not None and (kind is None or acct.account_type == kind):
+        return acct
+    return None
 
 
 def _used_numbers_note(db: Session, accounts: list[dict]) -> None:
@@ -3488,12 +3668,21 @@ def _used_numbers_note(db: Session, accounts: list[dict]) -> None:
             used.discard(code)  # named once
     if taken:
         one = len(taken) == 1
+
+        def numbers_taken(left: str, come: str) -> str:
+            return (
+                f"{'A number' if one else 'Numbers'} the books already use on "
+                f"another account {left} left off, so "
+                f"{'that account' if one else 'those accounts'} {come} across "
+                f"without one: {', '.join(taken)}. Renumber in Chart of Accounts "
+                f"if you like."
+            )
+
         _COA_NOTES.append(
-            f"{'A number' if one else 'Numbers'} the books already use on another "
-            f"account {'is' if one else 'are'} left off, so "
-            f"{'that account comes' if one else 'those accounts come'} across "
-            f"without one: {', '.join(taken)}. Renumber in Chart of Accounts if "
-            f"you like."
+            TwoTense(
+                numbers_taken("is" if one else "are", "comes" if one else "come"),
+                numbers_taken("was" if one else "were", "came"),
+            )
         )
 
 
@@ -3589,6 +3778,15 @@ def _prepare(bundle: dict) -> tuple[dict, list[str]]:
             "Online, export again, and dry-run with that Trial Balance."
         )
     return bundle, notes
+
+
+def _rows_here_already(report: str, here: int, rows: int) -> str:
+    head = f"{here} of the {report} Aging Detail report's {rows} rows"
+    source = "in the books already from an earlier import"
+    return TwoTense(
+        f"{head} are {source} and will be skipped, not carried over twice",
+        f"{head} were {source} and were skipped, not carried over twice",
+    )
 
 
 def _listed(names: list[str]) -> str:
@@ -3964,7 +4162,10 @@ def run_import(db: Session, bundle: dict) -> dict:
     if "coa" in prepared:
         # a balance the chart has no place for refuses before anything is
         # written, as a 422 with its names (#690, W-108)
-        parsers["coa"](prepared["coa"])
+        accounts, _ = parsers["coa"](prepared["coa"])
+        # the carried documents' receivable is found before the chart and
+        # the Journal are committed, not after (#1448)
+        _check_carried_receivable(db, plan, accounts)
         if _COA_UNPLACED:
             raise DataProblem(_missing_problem(list(_COA_UNPLACED)))
         if _COA_UNREAD:
@@ -3982,6 +4183,9 @@ def run_import(db: Session, bundle: dict) -> dict:
         + plan["notes"]
         + ap_plan["notes"]
     )
+    if result["ok"]:
+        # the notes were made for the dry run; by now it is done (#1707)
+        result["warnings"] = as_done(result["warnings"])
     result.update(_counts(db, bundle))
     if ap_plan["given"]:
         _payables_counts(ap_plan, result)
@@ -3989,19 +4193,25 @@ def run_import(db: Session, bundle: dict) -> dict:
     bills = credits = bill_payments = 0
     named = result.pop("named_control_lines", [])
     if result["ok"]:
-        _retire_deleted(db)
-        customers, vendors = _import_contacts(db, bundle)
-        employees = _import_employees(db, bundle)
-        # the carried bills are the payable by vendor, so the Journal's A/P
-        # entries are not named for their vendors as well (#713)
-        _name_control_lines(
-            db, named, {**plan, "ap_given": ap_plan["payable"] is not None}
-        )
-        if ap_plan["payable"] is not None and ap_plan["unname"]:
-            _unname_payable_entries(db, ap_plan["unname"])
-        invoices, payments = _import_carried(db, plan)
-        bills, credits, bill_payments = _import_carried_payables(db, ap_plan)
-        db.commit()
+        try:
+            _retire_deleted(db)
+            customers, vendors = _import_contacts(db, bundle)
+            employees = _import_employees(db, bundle)
+            # the carried bills are the payable by vendor, so the Journal's A/P
+            # entries are not named for their vendors as well (#713)
+            _name_control_lines(
+                db, named, {**plan, "ap_given": ap_plan["payable"] is not None}
+            )
+            if ap_plan["payable"] is not None and ap_plan["unname"]:
+                _unname_payable_entries(db, ap_plan["unname"])
+            invoices, payments = _import_carried(db, plan)
+            bills, credits, bill_payments = _import_carried_payables(db, ap_plan)
+            # the chart, the Journal and everything carried with them are one
+            # unit: a failure here rolls the whole import back (#1462)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
         # the payments it created get their cash-basis lines now (#483)
         from app.services.cash_basis import backfill_after_import
 

@@ -53,6 +53,7 @@ from decimal import Decimal
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.services import job_cost_billing
 from app.services.account_label import label_for
 from app.models.accounts import Account
 from app.models.bills import Bill, BillLine
@@ -213,7 +214,10 @@ class _Context:
     """What every line's verdict needs, loaded once."""
 
     def __init__(self, db: Session, lines: list[TransactionLine]):
+        from app.services.terminology import terms_from_db
+
         self.db = db
+        self.terms = terms_from_db(db)
         self.journal_sources = _journal_sources()
         self.control = _control_ids(db)
         txn_ids = sorted({ln.transaction_id for ln in lines})
@@ -244,10 +248,30 @@ class _Context:
         # The payee each line shows reads the same as the bank register's,
         # so the two never disagree (reusing payees_for; an IIF card charge
         # with no "CC Charge:" prefix keeps its payee instead of going blank).
-        from app.services.bank_register import payees_for
+        from app.services.bank_register import document_names, payees_for
 
         txns = list({ln.transaction.id: ln.transaction for ln in lines}.values())
         self.payee_names = payees_for(db, txns) if txns else {}
+        # a nonprofit's invoice rows by their own document (Invoice, Pledge,
+        # Donation Receipt), as the General Ledger names them; empty on any
+        # other company
+        self.doc_names = document_names(db, txns) if txns else {}
+
+    def label(self, source_type: str | None, txn: Transaction | None = None) -> str:
+        """source_label, with a job's own postings named in the company's
+        words ("Grant cost" on a nonprofit), and a nonprofit's invoice row
+        (its void and its edit too) by its own document, as the General
+        Ledger names it: "Pledge", "Pledge (void)". The other labels name
+        the document as it prints and stay."""
+        from app.services.bank_register import document_name
+
+        label = source_label(source_type)
+        if (source_type or "").startswith("job_"):
+            return self.terms.text(label)
+        name = document_name(txn, self.doc_names) if txn is not None else None
+        if name and label.startswith("Invoice"):
+            return name + label[len("Invoice") :]
+        return label
 
     def verdict(
         self, line: TransactionLine
@@ -278,10 +302,11 @@ class _Context:
                     None,
                 )
             return True, None, paired
-        label = source_label(source).lower()
+        label = self.label(source, txn).lower()
+        article = "an" if label and label[0] in "aeiou" else "a"
         return (
             False,
-            f"a {label}'s account comes from the document; edit the document",
+            f"{article} {label}'s account comes from the document; edit the document",
             None,
         )
 
@@ -328,7 +353,7 @@ def _line_out(ctx: _Context, line: TransactionLine, classes: dict, jobs: dict) -
         "transaction_id": txn.id,
         "date": txn.date.isoformat(),
         "source_type": txn.source_type,
-        "source_label": source_label(txn.source_type),
+        "source_label": ctx.label(txn.source_type, txn),
         "document": ctx.document(txn),
         "reference": txn.reference,
         "vendor_id": vendor_id,
@@ -495,19 +520,27 @@ def reclassify(
     clear_class: bool = False,
     job_id: int | None = None,
     clear_job: bool = False,
+    cost_code_id: int | None = None,
+    cost_type: str | None = None,
     dry_run: bool = True,
 ) -> dict:
     """Move the lines: ``account_id`` is the account they go to (None
     leaves the account), ``class_id`` the class (None leaves it,
     ``clear_class`` removes the line's own), ``job_id`` the job (None
-    leaves it, ``clear_job`` takes the line off its job). ``dry_run``
-    answers with the plan and changes nothing."""
+    leaves it, ``clear_job`` takes the line off its job). ``cost_code_id``
+    and ``cost_type`` (#1501) say where on its job a line's cost belongs:
+    either one given sets both on each line (a blank type is the code's
+    own), checked as a bill line's are; a line that is on no job after the
+    move is skipped and says so. ``dry_run`` answers with the plan and
+    changes nothing."""
+    moves_cost = cost_code_id is not None or cost_type is not None
     if (
         account_id is None
         and class_id is None
         and not clear_class
         and job_id is None
         and not clear_job
+        and not moves_cost
     ):
         raise HTTPException(
             status_code=400,
@@ -525,6 +558,19 @@ def reclassify(
     to_class = _target_class(db, class_id)
     to_job = _target_job(db, job_id)
     moves_job = to_job is not None or clear_job
+    to_cost = None
+    if moves_cost:
+        from types import SimpleNamespace
+
+        from app.services.job_costing import line_cost_type, refuse_unknown_line_costs
+
+        refuse_unknown_line_costs(
+            db, [SimpleNamespace(cost_code_id=cost_code_id, cost_type=cost_type)]
+        )
+        to_cost = {
+            "cost_code_id": cost_code_id,
+            "cost_type": line_cost_type(db, cost_code_id, cost_type),
+        }
     wanted = list(dict.fromkeys(int(i) for i in line_ids))
     lines = (
         db.query(TransactionLine).filter(TransactionLine.id.in_(wanted)).all()
@@ -533,6 +579,7 @@ def reclassify(
     )
     by_id = {ln.id: ln for ln in lines}
     ctx = _Context(db, lines)
+    t = ctx.terms
     classes = {c.id: c for c in db.query(TxnClass).all()}
     jobs = _jobs_for(db, lines)
 
@@ -562,7 +609,26 @@ def reclassify(
             same_job = True
         else:
             same_job = job_now == to_job.id
-        if same_account and same_class and same_job:
+        same_cost = to_cost is None or (
+            line.cost_code_id == to_cost["cost_code_id"]
+            and line.cost_type == to_cost["cost_type"]
+        )
+        if not same_cost:
+            job_after = (
+                None if clear_job else (to_job.id if to_job is not None else job_now)
+            )
+            if job_after is None:
+                skipped.append(
+                    {
+                        "line_id": line_id,
+                        "reason": (
+                            f"it is on no {t('job')}; a cost code or cost "
+                            f"type goes with a {t('job')}"
+                        ),
+                    }
+                )
+                continue
+        if same_account and same_class and same_job and same_cost:
             skipped.append({"line_id": line_id, "reason": "already there"})
             continue
         if not same_class and clear_class and txn.class_id is not None:
@@ -573,9 +639,24 @@ def reclassify(
                 {
                     "line_id": line_id,
                     "reason": (
-                        "the entry itself is on the class "
+                        f"the entry itself is on the {t('class')} "
                         f"{header.name if header else txn.class_id}; "
-                        "take the class off the entry"
+                        f"take the {t('class')} off the entry"
+                    ),
+                }
+            )
+            continue
+        if (
+            not same_cost
+            and same_job
+            and job_cost_billing.line_is_billed(db, line, txn)
+        ):
+            skipped.append(
+                {
+                    "line_id": line_id,
+                    "reason": (
+                        f"already billed to the {t('job')}'s "
+                        f"{t('customer')} on an invoice"
                     ),
                 }
             )
@@ -587,18 +668,23 @@ def reclassify(
                     {
                         "line_id": line_id,
                         "reason": (
-                            "the entry itself is on the job "
+                            f"the entry itself is on the {t('job')} "
                             f"{header.full_name if header else txn.job_id}; "
-                            "take the job off the entry"
+                            f"take the {t('job')} off the entry"
                         ),
                     }
                 )
                 continue
-            if line.billed_invoice_line_id is not None:
+            if job_cost_billing.line_is_billed(db, line, txn):
                 skipped.append(
                     {
                         "line_id": line_id,
-                        "reason": "already billed to the job's customer on an invoice",
+                        # "an invoice" stays: the line was billed on an
+                        # invoice, whatever the company calls its customers
+                        "reason": (
+                            f"already billed to the {t('job')}'s "
+                            f"{t('customer')} on an invoice"
+                        ),
                     }
                 )
                 continue
@@ -612,7 +698,7 @@ def reclassify(
                 "line_id": line.id,
                 "transaction_id": txn.id,
                 "date": txn.date.isoformat(),
-                "source_label": source_label(txn.source_type),
+                "source_label": ctx.label(txn.source_type, txn),
                 "document": ctx.document(txn),
                 "reference": txn.reference,
                 "description": line.description or txn.description or "",
@@ -629,6 +715,18 @@ def reclassify(
                     if clear_job
                     else (to_job if to_job is not None else jobs.get(job_now))
                 ),
+                "from_cost": {
+                    "cost_code_id": line.cost_code_id,
+                    "cost_type": line.cost_type,
+                },
+                "to_cost": (
+                    to_cost
+                    if not same_cost
+                    else {
+                        "cost_code_id": line.cost_code_id,
+                        "cost_type": line.cost_type,
+                    }
+                ),
                 "document_line_follows": bill_line is not None,
                 "_line": line,
                 "_bill_line": bill_line,
@@ -642,6 +740,7 @@ def reclassify(
         "clear_class": clear_class,
         "to_job": _job_out(to_job),
         "clear_job": clear_job,
+        "to_cost": to_cost,
         "count": len(moved),
         "moved": [{k: v for k, v in m.items() if not k.startswith("_")} for m in moved],
         "skipped": skipped,
@@ -694,6 +793,13 @@ def reclassify(
             line.job_id = new_job
             if bill_line is not None:
                 bill_line.job_id = new_job
+        # where on the job the cost belongs (#1501); the bill's line follows
+        if to_cost is not None:
+            line.cost_code_id = to_cost["cost_code_id"]
+            line.cost_type = to_cost["cost_type"]
+            if bill_line is not None:
+                bill_line.cost_code_id = to_cost["cost_code_id"]
+                bill_line.cost_type = to_cost["cost_type"]
     db.flush()
     apply_balance_deltas(db, balance_deltas)
 
@@ -714,13 +820,15 @@ def reclassify(
             "account": _account_out(to_account),
             "class": "cleared" if clear_class else _class_out(to_class),
             "job": "cleared" if clear_job else _job_out(to_job),
+            **({"cost": to_cost} if to_cost is not None else {}),
             "lines": [m["line_id"] for m in moved],
             "transactions": sorted({m["transaction_id"] for m in moved}),
             "count": len(moved),
         },
         changed_fields=(["account_id"] if to_account is not None else [])
         + (["class_id"] if (to_class is not None or clear_class) else [])
-        + (["job_id"] if moves_job else []),
+        + (["job_id"] if moves_job else [])
+        + (["cost_code_id", "cost_type"] if to_cost is not None else []),
         source="reclassify",
     )
     db.commit()

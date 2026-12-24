@@ -4,7 +4,9 @@ from typing import Optional
 from pydantic import BaseModel, field_validator, model_validator, field_serializer
 
 from app.schemas.common import (
+    AmountOut,
     StrictModel,
+    WholeCents,
     TaxRateFloat,
     TaxRateOut,
     clean_line_cost_type,
@@ -94,6 +96,8 @@ def _check_retainage_pct(v):
 
 class POCreate(StrictModel):
     vendor_id: int
+    # The vendor's contact this order is addressed to ("Attn:", #1231).
+    contact_id: Optional[int] = None
     date: dt_date
     expected_date: Optional[dt_date] = None
     ship_to: Optional[str] = None
@@ -127,6 +131,7 @@ class POCreate(StrictModel):
 
 class POUpdate(StrictModel):
     vendor_id: Optional[int] = None
+    contact_id: Optional[int] = None
     date: Optional[dt_date] = None
     expected_date: Optional[dt_date] = None
     ship_to: Optional[str] = None
@@ -158,8 +163,9 @@ class POConvertLineAccount(StrictModel):
     line_id: int  # a line of the purchase order being converted
     account_id: Optional[int] = None  # where that line posts on the bill
     # This period's amount for the line (#553 partial billing). None/absent =
-    # bill the line's full remaining (amount - billed_amount).
-    amount: Optional[Decimal] = None
+    # bill the line's full remaining (amount - billed_amount). In whole
+    # cents (#1442).
+    amount: Optional[WholeCents("This period's amount")] = None
 
 
 class POConvertToBill(StrictModel):
@@ -178,6 +184,8 @@ class POResponse(BaseModel):
     id: int
     po_number: str
     vendor_id: int
+    contact_id: Optional[int] = None
+    contact_name: Optional[str] = None
     job_id: Optional[int] = None
     vendor_name: Optional[str] = None
     status: str
@@ -190,10 +198,10 @@ class POResponse(BaseModel):
     retainage_pct: Optional[Decimal] = None
     retainage_released: Decimal = Decimal("0")
     scope_notes: Optional[str] = None
-    subtotal: Decimal = Decimal("0")
+    subtotal: AmountOut = Decimal("0")
     tax_rate: TaxRateOut = Decimal("0")
-    tax_amount: Decimal = Decimal("0")
-    total: Decimal = Decimal("0")
+    tax_amount: AmountOut = Decimal("0")
+    total: AmountOut = Decimal("0")
     notes: Optional[str] = None
     # The customer invoice this order fills (#986), and its number.
     invoice_id: Optional[int] = None

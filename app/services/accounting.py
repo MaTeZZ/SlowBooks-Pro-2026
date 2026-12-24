@@ -168,7 +168,7 @@ def void_line_memo(description: str | None) -> str:
 def reversing_lines(lines) -> list[dict]:
     """Mirror-image line dicts for a void: debit and credit swapped, the
     description prefixed VOID:, and every dimension (job, class, cost code,
-    cost type, function) carried over so the by-class, by-job and
+    cost type, equipment, function) carried over so the by-class, by-job and
     functional reports net to zero for the voided document instead of
     leaving the tag on one side. The basis comes over too (#483): a cash
     recognition line is undone by a cash line, an accrual one by an
@@ -183,6 +183,7 @@ def reversing_lines(lines) -> list[dict]:
             "class_id": ol.class_id,
             "cost_code_id": ol.cost_code_id,
             "cost_type": ol.cost_type,
+            "equipment_id": getattr(ol, "equipment_id", None),
             "function": ol.function,
             "basis": getattr(ol, "basis", None),
         }
@@ -476,6 +477,7 @@ def create_journal_entry(
             class_id=line_class_id,
             function=function,
             cost_code_id=line_data.get("cost_code_id"),
+            equipment_id=line_data.get("equipment_id"),
             customer_id=line_data.get("customer_id"),
             cost_type=line_data.get("cost_type")
             or _cost_type_of(db, line_data.get("cost_code_id")),
@@ -580,7 +582,11 @@ def get_opening_balance_equity_id(db: Session) -> int:
     )
     if existing:
         return existing.id
-    return ensure_account(db, "3900", "Opening Balance Equity", AccountType.EQUITY).id
+    # made without its number when the chart's 3900 is something else; then
+    # remembered by id, so a rename keeps it (#1432)
+    from app.services import system_accounts
+
+    return system_accounts.ensure(db, system_accounts.OPENING_BALANCE_EQUITY).id
 
 
 def ensure_account(
@@ -593,7 +599,12 @@ def ensure_account(
     """Find-or-create a system account by name, keeping the suggested
     number only if the chart hasn't used it (account_number is unique and
     an imported chart may already own 3300 or 6960). Flushes; the caller
-    commits. Pattern shared with the job-costing offset accounts.
+    commits.
+
+    Found by name, so a rename makes the next call create a second one: an
+    account the app posts to again and again is a role in
+    system_accounts.py instead, remembered by id (#1432). This is left for
+    a one-time lookup (the default fixed-asset type at company creation).
 
     ``detail_type`` pins the balance-sheet bucket for an account the number
     and name rule would guess wrong (a retainage or deposit liability is
@@ -629,19 +640,24 @@ NONPROFIT_ACCOUNTS = (
 
 def ensure_nonprofit_accounts(db: Session) -> dict[str, Account]:
     """Create every nonprofit account that is missing; returns them keyed by
-    their suggested number. Idempotent."""
+    their suggested number. Idempotent. Each is remembered by id, so a
+    renamed one stays the account posted to (#1432)."""
+    from app.services import system_accounts
+
     return {
-        number: ensure_account(db, number, name, atype)
-        for number, name, atype in NONPROFIT_ACCOUNTS
+        number: system_accounts.ensure(db, system_accounts.nonprofit(number))
+        for number, _name, _atype in NONPROFIT_ACCOUNTS
     }
 
 
 def find_nonprofit_account(db: Session, number: str) -> Account | None:
-    """The nonprofit account `number` suggests (3300, 3400, ...), found by
-    name as ensure_account finds it, or None while the chart has none. For
-    the reads: a read never adds one (#662)."""
-    name = next(n for num, n, _t in NONPROFIT_ACCOUNTS if num == number)
-    return db.query(Account).filter(Account.name == name).first()
+    """The nonprofit account `number` suggests (3300, 3400, ...), found as
+    ensure_nonprofit_accounts finds it (under any name it was renamed to,
+    #1432), or None while the chart has none. For the reads: a read never
+    adds one (#662)."""
+    from app.services import system_accounts
+
+    return system_accounts.find(db, system_accounts.nonprofit(number))
 
 
 def get_net_assets_without_restriction_id(db: Session) -> int:
@@ -709,22 +725,42 @@ CONSTRUCTION_ACCOUNTS = (
 )
 
 
+# The construction account a job's deposits post to (#555) and a pay
+# application's deposit applied is taken from: 2210 Customer Deposits.
+JOB_DEPOSITS_NUMBER = "2210"
+
+
+def construction_number_of(db: Session, acct) -> str | None:
+    """The suggested number of the construction account `acct` is to the
+    posting code, or None for any other account: whatever number and name it
+    carries now (#1432). A read: nothing is created."""
+    from app.services import system_accounts
+
+    role = system_accounts.role_of(db, acct)
+    prefix = system_accounts.construction("")
+    return role[len(prefix) :] if role and role.startswith(prefix) else None
+
+
 def ensure_construction_accounts(db: Session) -> dict[str, Account]:
     """Create every construction account that is missing; returns them keyed
-    by their suggested number. Idempotent."""
+    by their suggested number. Idempotent. Each is remembered by id, so a
+    renamed one stays the account posted to (#1432)."""
+    from app.services import system_accounts
+
     return {
-        number: ensure_account(db, number, name, atype, detail)
-        for number, name, atype, detail in CONSTRUCTION_ACCOUNTS
+        number: system_accounts.ensure(db, system_accounts.construction(number))
+        for number, _name, _atype, _detail in CONSTRUCTION_ACCOUNTS
     }
 
 
 def ensure_construction_account(db: Session, number: str) -> Account:
     """One construction account by its suggested number, created if missing,
     without creating the rest."""
-    for num, name, atype, detail in CONSTRUCTION_ACCOUNTS:
-        if num == number:
-            return ensure_account(db, num, name, atype, detail)
-    raise KeyError(number)
+    from app.services import system_accounts
+
+    if not any(num == number for num, *_rest in CONSTRUCTION_ACCOUNTS):
+        raise KeyError(number)
+    return system_accounts.ensure(db, system_accounts.construction(number))
 
 
 def get_contract_revenue_account_id(db: Session) -> int:

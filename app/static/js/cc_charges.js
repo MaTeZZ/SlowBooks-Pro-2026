@@ -14,25 +14,44 @@ const CCChargesPage = {
         if (charges.length === 0) {
             html += '<div class="empty-state"><p>No credit card charges recorded yet</p></div>';
         } else {
-            html += `<div class="table-container"><table>
-                <thead><tr><th scope="col">Date</th><th scope="col">Payee</th><th scope="col">Account</th><th scope="col">Card</th><th scope="col">Reference</th>
-                <th scope="col" class="amount">Amount</th><th scope="col"></th></tr></thead><tbody>`;
-            for (const c of charges) {
-                const voided = c.status === 'void';
-                html += `<tr style="${voided ? 'color:var(--gray-400); text-decoration:line-through;' : ''}">
+            html += listViewHtml({
+                id: 'cc-list',
+                columns: [
+                    { label: 'Date', key: 'date' },
+                    { label: 'Payee', key: 'description' },
+                    { label: 'Account', key: 'account_name' },
+                    { label: 'Card', key: 'card_account_name' },
+                    { label: 'Reference', key: 'reference' },
+                    { label: 'Amount', cls: 'amount', key: 'amount' },
+                    'Actions'],
+                sort: { id: 'cc-list' },
+                items: charges,
+                row: c => {
+                    const voided = c.status === 'void';
+                    return `<tr data-id="${Number(c.id)}" style="${voided ? 'color:var(--gray-400); text-decoration:line-through;' : ''}">
                     <td>${formatDate(c.date)}</td>
                     <td>${escapeHtml(c.description || '')}</td>
                     <td>${escapeHtml(c.account_name || '')}</td>
                     <td>${escapeHtml(c.card_account_name || '')}</td>
                     <td>${escapeHtml(c.reference || '')}</td>
                     <td class="amount">${formatCurrency(c.amount)}</td>
-                    <td style="text-decoration:none;"><button class="btn btn-sm btn-secondary" onclick="CCChargesPage.showFiles(${c.id})">Files</button>
-                        ${voided ? '' : `<button data-destructive class="btn btn-sm btn-secondary" onclick="CCChargesPage.voidCharge(${c.id})">Void</button>`}</td>
+                    <td class="actions"><span class="actions-set"><button class="btn btn-sm btn-secondary" onclick="CCChargesPage.view(${c.id})">View</button>
+                        <button class="btn btn-sm btn-secondary" onclick="CCChargesPage.showFiles(${c.id})">Files</button>
+                        ${rowAction('Void', `CCChargesPage.voidCharge(${c.id})`, { attrs: 'data-destructive', off: voided ? 'This charge is already void' : '' })}</span></td>
                 </tr>`;
-            }
-            html += '</tbody></table></div>';
+                },
+            });
         }
         return html;
+    },
+
+    // A charge opened (#1317): its journal entry, at the charge's own
+    // address (#/cc-charges/12), as a link to it opens it, so Back returns
+    // to the list.
+    async view(id) {
+        await JournalPage.view(id);
+        if (App.documentAddress) App.documentAddress(`#/cc-charges/${Number(id)}`);
+        return '';
     },
 
     // `keepIds`: the accounts a replaced charge already posts to, kept in the
@@ -56,7 +75,7 @@ const CCChargesPage = {
         PendingFiles.reset();  // files attached before the first save (#796)
 
         openModal('Enter Credit Card Charge', `
-            <form onsubmit="CCChargesPage.save(event)" onkeydown="CCChargesPage._keys(event)">
+            <form onsubmit="CCChargesPage.save(event)" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label>Date *</label>
                         <input name="date" type="date" required value="${todayISO()}"></div>
@@ -67,7 +86,7 @@ const CCChargesPage = {
                     <div class="form-group"><label>Card *</label>
                         <select name="card_account_id" required>${cardOpts}</select></div>
                     <div class="form-group"><label>Amount *</label>
-                        <input name="amount" class="money" type="number" step="0.01" required></div>
+                        <input name="amount" class="money" type="number" step="any" required></div>
                     <div class="form-group"><label>Reference</label>
                         <input name="reference"></div>
                     ${classGroup}${Nonprofit.functionFormGroupHtml()}${jobGroup}
@@ -79,7 +98,7 @@ const CCChargesPage = {
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
                     <button type="submit" class="btn btn-primary">Save Charge</button>
                     <button type="submit" class="btn btn-primary" data-write data-save-new
-                        title="Save this charge and start the next one on the same card (Ctrl+Enter)" aria-keyshortcuts="Control+Enter">Save &amp; New</button>
+                        title="Save this charge and start the next one on the same card">Save &amp; New</button>
                 </div>
             </form>`, { onClose: () => PendingFiles.discard() });
     },
@@ -93,18 +112,6 @@ const CCChargesPage = {
         if (last != null && list.some(a => String(a.id) === String(last))) return String(last);
         const usual = list.find(a => a.account_number === '2100');
         return usual ? String(usual.id) : (list.length ? String(list[0].id) : '');
-    },
-
-    // Ctrl+Enter is Save & New (#1011), as on Quick Entry; a sign-in that
-    // can't save has the button hidden (data-write) and the keys do nothing.
-    _keys(e) {
-        if (!(e.ctrlKey && e.key === 'Enter') || e.altKey || e.metaKey || e.shiftKey) return;
-        const form = e.currentTarget;
-        const more = form && form.querySelector ? form.querySelector('[data-save-new]') : null;
-        e.preventDefault();
-        e.stopPropagation();
-        if (!more || more.disabled || more.classList.contains('hidden')) return;
-        form.requestSubmit(more);
     },
 
     // Edit from a report line (#689): the form filled in with the charge
@@ -128,9 +135,9 @@ const CCChargesPage = {
         Replace.set(form, 'class_id', entry.class_id || '');
         Replace.set(form, 'job_id', entry.job_id || '');
         if (spent.function) Replace.set(form, 'function', spent.function);
-        Replace.mark(form, 'cc_charge', id);
         // an edit keeps its own card and is one charge: no Save & New (#1011)
         form.querySelector('[data-save-new]')?.remove();
+        Replace.mark(form, 'cc_charge', id);
     },
 
     async save(e) {
@@ -139,7 +146,7 @@ const CCChargesPage = {
         const replacing = typeof Replace !== 'undefined' && Replace.replacing(form);
         // Save & New (#1011): the same charge, then a blank form for the next
         const andNew = !replacing && !!(e.submitter && e.submitter.hasAttribute && e.submitter.hasAttribute('data-save-new'));
-        // one save at a time: Ctrl+Enter pressed twice posts one charge
+        // one save at a time: Save pressed twice posts one charge
         if (CCChargesPage._saving) return;
         CCChargesPage._saving = true;
         try {
@@ -174,6 +181,7 @@ const CCChargesPage = {
                 if (box && date) box.value = date;
             }
         } catch (err) {
+            AmountProblem.show(form, err, { amount: ['Amount must'] });
             toast(err.message, 'error');
         } finally {
             CCChargesPage._saving = false;

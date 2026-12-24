@@ -276,14 +276,16 @@ def test_the_customer_pages_invoice_and_payment_rows_carry_links():
 def test_the_line_class_and_function_cells_leave_their_names_to_the_grid_rule():
     utils = _src("utils.js")
     assert "for this line" not in utils
-    assert (
-        '<select class="${cls}-fund" data-no-search><option value="">Same as header</option>'
-        in utils
-    )
+    # the line's Class cell, drawn by the shared class pickers (#1648), is
+    # given no aria-label: the grid rule names it
+    cell = utils[utils.index("    classCellHtml(cls, fundSelected, empty") :]
+    cell = cell[: cell.index("\n    },")]
+    assert "cls: `${cls}-fund`, attrs: ' data-no-search'" in cell
+    assert "aria" not in cell
     # the Function picker shares its cell with Split (side by side, so the
     # mouse can reach Split); it still carries no name of its own
     assert (
-        '<select class="${cls}" style="flex:1 1 5em;min-width:5em;">'
+        '<span class="np-function"><select class="${cls}">'
         "${Nonprofit.optionsHtml(selected" in utils
     )
     # the rule that names them: the column heading and "line N", N being the
@@ -499,16 +501,21 @@ def test_focus_is_visible_on_every_control_by_keyboard_only():
     # the token: a deeper gold than the brand's in light (3.9:1 on white,
     # WCAG 1.4.11), the brand's own in dark
     assert "--focus-ring:     #a37a29;" in css
-    # the outline is dropped in four places only: a field's focus style (a
+    # the outline is dropped in five places only: a field's focus style (a
     # form's, and every field's at the end of the sheet: the exception
-    # above), the toolbar's search box's own, and what takes focus by
-    # script alone — the dialog itself and the skip link's target, a place
-    # rather than a control
-    assert css.count("outline: none") == 4
+    # above), the toolbar's search box's own, what takes focus by script
+    # alone — the dialog itself and the skip link's target, a place rather
+    # than a control — and a list row's (#1317), whose ring is drawn inside
+    # its cells instead, since a row's own outline is not drawn by every
+    # engine
+    assert css.count("outline: none") == 5
     assert ".form-group textarea:focus {\n    outline: none;" in css
     assert ":focus {\n    outline: none;\n    border-color: var(--input-focus);" in css
     assert ".tb-search:focus {\n    outline: none;" in css
     assert '[tabindex="-1"]:focus {\n    outline: none;\n}' in css
+    row = css[css.index("tbody tr[data-row-tab]:focus-visible {") :]
+    assert row.index("outline: none;") < row.index("}")
+    assert "tbody tr[data-row-tab]:focus-visible > td," in css
     dark = (ROOT / "app/static/css/dark.css").read_text(encoding="utf-8")
     assert "--focus-ring:     var(--qb-gold);" in dark
     docs = (ROOT / "docs/accessibility.md").read_text(encoding="utf-8")
@@ -760,7 +767,8 @@ def test_back_refocuses_the_charts_account_link_and_the_drill_downs_line():
         'data-row-key="account:${Number(a.id)}" onclick="ReportsPage._leaveFrom(this)"'
         in app
     )
-    nav = app[app.index("async navigate(hash) {") :]
+    # the move that draws the page (App.navigate runs the last one asked for)
+    nav = app[app.index("async _navigateTo(hash, seq) {") :]
     nav = nav[: nav.index("\n    },")]
     hook = "if (history.state && history.state.focus) ReportsPage._refocusRow($('#page-content'));"
     assert hook in nav
@@ -1068,8 +1076,10 @@ def test_banking_and_the_dashboards_bank_cards_are_links():
         ' data-row-key="bank:${a.account_id}"' in banking
     )
     assert (
-        'aria-label="${escapeHtml(a.name)}" aria-describedby="${id}-kind ${id}-value ${id}-feed"'
-        in banking
+        # the overview's row (#1322): its balance, when it was last
+        # reconciled and how many lines wait for review are its description
+        'aria-label="${escapeHtml(a.name)}" aria-describedby="${id}-kind ${id}-value'
+        ' ${id}-reconciled ${id}-review ${id}-feed"' in banking
     )
     dash = _src("dashboard.js")
     assert (

@@ -16,12 +16,14 @@ from app.services.fiscal_year import fiscal_year_start
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment
 from app.models.contacts import Customer
+from app.services.contacts import send_addresses
 from app.services.pdf_service import (
     generate_statement_pdf,
     generate_collection_letter_pdf,
 )
 from app.services.settings_service import get_all_settings as get_settings
 from app.services.request_utils import content_disposition
+from app.services.local_templates import LocalTemplateError
 from app.routes.reports._router import router
 from app.routes._roles import reads_mail_server_words
 from app.services.email_errors import (
@@ -1036,7 +1038,10 @@ def batch_email_statements(request: Request, db: Session = Depends(get_db)):
 
     for cid in customer_ids:
         customer = db.query(Customer).filter(Customer.id == cid).first()
-        if not customer or not customer.email:
+        # the customer's own email, or its first contact that receives
+        # statements; the other such contacts are copied (#1231)
+        to_email, copies = send_addresses(db, customer, "statement")
+        if not customer or not to_email:
             errors.append(
                 f"{customer.name if customer else cid}: no email address on file"
             )
@@ -1045,6 +1050,7 @@ def batch_email_statements(request: Request, db: Session = Depends(get_db)):
 
         ok = False
         ran = False
+        refused = None
         try:
             pdf_bytes = generate_statement_pdf(
                 customer,
@@ -1056,7 +1062,8 @@ def batch_email_statements(request: Request, db: Session = Depends(get_db)):
             ran = True
             ok = send_email(
                 db=db,
-                to_email=customer.email,
+                to_email=to_email,
+                cc=copies or None,
                 subject=f"Account Statement — {company_name or 'Our Company'}",
                 html_body=(
                     f"<p>Dear {html.escape(customer.name)},</p>"
@@ -1068,8 +1075,10 @@ def batch_email_statements(request: Request, db: Session = Depends(get_db)):
                 entity_type="statement",
                 entity_id=cid,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to send statement to customer %s", customer.id)
+            if isinstance(exc, LocalTemplateError):
+                refused = exc.user_text  # names the local template (#1235)
         if ok:
             sent += 1
             note = note_for_last_send(db, "statement", cid)
@@ -1077,6 +1086,9 @@ def batch_email_statements(request: Request, db: Session = Depends(get_db)):
                 notes.append(f"{customer.name}: {note}")
         else:
             failed += 1
+            if refused:
+                errors.append(f"{customer.name}: {refused}")
+                continue
             # the reply's sentence when the send ran and the server said
             # why (#811); the raw text stays in the email log
             errors.append(
@@ -1090,7 +1102,7 @@ def batch_email_statements(request: Request, db: Session = Depends(get_db)):
                 )
             )
 
-    return with_notes({"sent": sent, "failed": failed, "errors": errors}, notes)
+    return with_notes({"sent": sent, "failed": failed, "errors": errors}, notes, db)
 
 
 @router.post("/collection-letters")
@@ -1160,7 +1172,11 @@ def collection_letters(
             )
             generated += 1
 
-            if send_email_flag and not customer.email:
+            # a collection letter goes where reminders go: the customer's
+            # own email, or its first contact that receives reminders, the
+            # other such contacts copied (#1231)
+            to_email, copies = send_addresses(db, customer, "collection")
+            if send_email_flag and not to_email:
                 errors.append(f"{customer.name}: no email address on file")
             elif send_email_flag:
                 type_labels = {
@@ -1172,7 +1188,8 @@ def collection_letters(
                 # letter that went out counts as emailed.
                 if send_email(
                     db=db,
-                    to_email=customer.email,
+                    to_email=to_email,
+                    cc=copies or None,
                     subject=f"{type_labels.get(letter_type, 'Collection Notice')} — {settings.get('display_name') or settings.get('company_name', '')}",
                     html_body=f"<p>Dear {html.escape(customer.name)},</p><p>Please see the attached collection notice regarding your outstanding balance of ${total_due:,.2f}.</p>",
                     attachment_bytes=pdf_bytes,
@@ -1202,5 +1219,5 @@ def collection_letters(
             errors.append(f"{customer.name}: unable to generate collection letter")
 
     return with_notes(
-        {"generated": generated, "emailed": emailed, "errors": errors}, notes
+        {"generated": generated, "emailed": emailed, "errors": errors}, notes, db
     )

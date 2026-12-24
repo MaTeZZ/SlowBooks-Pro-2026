@@ -598,7 +598,7 @@ def post_operation(
     client: ApiClient,
     path: str,
     params: dict | None = None,
-    body=None,
+    body: dict | list | None = None,
     idempotency_key: str | None = None,
     asked_user: bool = False,
 ):
@@ -612,7 +612,7 @@ def post_operation(
             template = None  # _send says what is wrong
     if template in tools.MONEY_ROUTES:
         answer = _send(client, "post", path, params, body, idempotency_key)
-        return tools.money_went(client, template, answer)
+        return tools.money_went(client, template, answer, body)
     if template in tools.ASK_FIRST or template in tools.SALES_TAX_ROUTES:
         held = tools.paid_from_hold(client, template, body, "post_operation")
         if held is not None:
@@ -642,7 +642,7 @@ def update_operation(
     client: ApiClient,
     path: str,
     params: dict | None = None,
-    body=None,
+    body: dict | list | None = None,
     method: str | None = None,
 ):
     """PUT or PATCH one API operation: change a record."""

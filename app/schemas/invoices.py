@@ -13,6 +13,7 @@ from pydantic import (
 
 from app.models.invoices import InvoiceStatus
 from app.schemas.common import (
+    AmountOut,
     StrictModel,
     NewTaxRate,
     TaxRate,
@@ -52,11 +53,102 @@ class DiscountTaken(BaseModel):
     number: str
 
 
+class BilledCostIn(StrictModel):
+    """Bill job costs (#1206): one cost an invoice line bills to the job's
+    customer, or part of one."""
+
+    bill_line_id: Optional[int] = Field(
+        None,
+        description="The cost when it is a line of a bill: the id the "
+        "unbilled costs list gives. Exactly one of bill_line_id and "
+        "transaction_line_id is sent.",
+    )
+    transaction_line_id: Optional[int] = Field(
+        None,
+        description="The cost when it is a line of an expense: the id the "
+        "unbilled costs list gives.",
+    )
+    amount: Decimal = Field(
+        description="How much of the cost this line bills, at cost (before "
+        "any markup), in dollars and cents: more than 0, and no more than "
+        "the cost has left to bill. Less than the whole bills the cost in "
+        "part and leaves the rest to bill later.",
+    )
+    markup_pct: Decimal = Field(
+        Decimal("0"),
+        description="The markup the cost was billed at, a percent (10 is "
+        "10%), kept for the record. The line's own rate is what is "
+        "charged: nothing is added to it from this figure.",
+    )
+
+    @model_validator(mode="after")
+    def _one_cost(self):
+        if (self.bill_line_id is None) == (self.transaction_line_id is None):
+            raise ValueError(
+                "A billed cost names exactly one cost: send bill_line_id "
+                "or transaction_line_id, not both and not neither."
+            )
+        if not self.amount.is_finite() or self.amount <= 0:
+            raise ValueError(
+                "A billed cost's amount must be more than 0: it is how "
+                "much of the cost this line bills."
+            )
+        if self.amount != self.amount.quantize(Decimal("0.01")):
+            raise ValueError(
+                "A billed cost's amount is in dollars and cents: at most "
+                "two decimal places."
+            )
+        if self.amount >= Decimal("10000000000000"):
+            raise ValueError("A billed cost's amount is too large.")
+        if (
+            not self.markup_pct.is_finite()
+            or self.markup_pct < 0
+            or self.markup_pct > Decimal("999.9999")
+        ):
+            raise ValueError("markup_pct is a percent from 0 to 999.9999.")
+        return self
+
+
+class BilledCostOut(BaseModel):
+    bill_line_id: Optional[int] = None
+    transaction_line_id: Optional[int] = None
+    amount: Decimal
+    markup_pct: Decimal = Decimal("0")
+
+    model_config = {"from_attributes": True}
+
+
+BILLED_COSTS_DESCRIPTION = (
+    "Bill job costs (#1206): the job costs this line bills to the customer, "
+    "each a bill line or an expense line marked billable on one of this "
+    "customer's jobs (GET /api/jobs/{job_id}/unbilled-costs lists them). "
+    "The line is put on the cost's job. Saving records each cost as billed "
+    "for the amount given, so it is not offered again past what is left; "
+    "nothing is posted for it beyond the line itself. On an edit that sends "
+    "lines, send each line's billed_costs back as the invoice returned "
+    "them: a line sent without them lets its costs go, to be billed again."
+)
+
+
 class InvoiceLineCreate(StrictModel):
-    item_id: Optional[int] = None
+    item_id: Optional[int] = Field(
+        None,
+        description="The item sold. A discount is a line on an item whose "
+        "allows_negative_price is true (is_discount on the item's response, "
+        '"Discount or concession" on its form), with a negative rate.',
+    )
     description: Optional[str] = None
     quantity: Decimal = Decimal("1")
-    rate: Decimal = Decimal("0")
+    rate: Decimal = Field(
+        Decimal("0"),
+        description="The unit price. Negative only for a discount, on an "
+        "item whose allows_negative_price is true (send quantity 1 and "
+        "rate -10.00 for $10.00 off); refused on any other item or on a "
+        "line with no item. The discounts may not come to more than the "
+        "other lines, and with a tax rate a taxable discount may not be "
+        "more than the taxable lines. A refund or a return belongs on a "
+        "credit memo, not a negative line.",
+    )
     amount: Decimal = Decimal("0")
     class_name: Optional[str] = None
     job_id: Optional[int] = None
@@ -69,6 +161,9 @@ class InvoiceLineCreate(StrictModel):
     # None = default from the item (its taxable flag) and the customer
     is_taxable: Optional[bool] = None
     line_order: int = 0
+    billed_costs: Optional[list[BilledCostIn]] = Field(
+        None, description=BILLED_COSTS_DESCRIPTION
+    )
 
     _cost_type = field_validator("cost_type")(clean_line_cost_type)
 
@@ -92,18 +187,43 @@ class InvoiceLineResponse(BaseModel):
     rate: RateOut
     amount: Decimal
     class_name: Optional[str]
+    item_name: Optional[str] = Field(
+        None,
+        description="The line's item by name, whether or not the item is "
+        "active now (GET /invoices/{id} only; empty in lists).",
+    )
+    item_code: Optional[str] = Field(
+        None,
+        description="The line's item's short code, if it has one "
+        "(GET /invoices/{id} only).",
+    )
     job_id: Optional[int] = None
     class_id: Optional[int] = None
     cost_code_id: Optional[int] = None
     cost_type: Optional[str] = None
     is_taxable: bool = True
     line_order: int
+    billed_costs: list[BilledCostOut] = Field(
+        default_factory=list,
+        description="Bill job costs (#1206): the job costs this line bills, "
+        "to send back with the line on an edit.",
+    )
 
     model_config = {"from_attributes": True}
 
     @field_serializer("quantity")
     def _quantity(self, value):
         return quantity_text(value)
+
+
+NO_ONLINE_PAYMENT_DESCRIPTION = (
+    "No online payment (#1295): true keeps the invoice off online payment. "
+    "It has no pay token and no public pay link (the payment-link endpoints "
+    "answer 404 for it), and its emails and PDFs carry no Pay Online link. "
+    "A payment entered in the app or through POST /api/payments applies to "
+    "it by its invoice id as usual. False (the default) is an ordinary "
+    "invoice; turned off again, the invoice gets a new link."
+)
 
 
 class InvoiceCreate(StrictModel):
@@ -116,6 +236,8 @@ class InvoiceCreate(StrictModel):
     # is a 422, not an OverflowError at the query (#665).
     payment_term_id: Optional[int] = Field(None, ge=1, le=9223372036854775807)
     po_number: Optional[str] = None
+    # The customer's contact this invoice is addressed to ("Attn:", #1231).
+    contact_id: Optional[int] = None
     bill_address1: Optional[str] = None
     bill_address2: Optional[str] = None
     bill_city: Optional[str] = None
@@ -145,6 +267,7 @@ class InvoiceCreate(StrictModel):
     lines: list[InvoiceLineCreate] = []
     # Nonprofit: pledge face; goods/services the donor received (gala dinner)
     is_pledge: bool = False
+    no_online_payment: bool = Field(False, description=NO_ONLINE_PAYMENT_DESCRIPTION)
     fair_value_amount: Optional[Decimal] = None
     fair_value_description: Optional[str] = Field(None, max_length=200)
     # An invoice that adds up to $0.00 (no-charge warranty work) is saved
@@ -175,6 +298,9 @@ class InvoiceUpdate(StrictModel):
     # text is the entry's own name can finally be tied to it. 1..2**63-1.
     payment_term_id: Optional[int] = Field(None, ge=1, le=9223372036854775807)
     po_number: Optional[str] = None
+    # The customer's contact this invoice is addressed to ("Attn:", #1231);
+    # null clears it.
+    contact_id: Optional[int] = None
     # The addresses (2.31.1 gate, W-72): sent, they correct the invoice's
     # Bill To street or its Ship To, the Ship To's country with it (round
     # 3), and nothing else of the Bill To (the name and country stay the
@@ -203,12 +329,23 @@ class InvoiceUpdate(StrictModel):
     currency: Optional[str] = None
     exchange_rate: Optional[Decimal] = None
     is_pledge: Optional[bool] = None
+    no_online_payment: Optional[bool] = Field(
+        None, description=NO_ONLINE_PAYMENT_DESCRIPTION
+    )
     fair_value_amount: Optional[Decimal] = None
     fair_value_description: Optional[str] = Field(None, max_length=200)
     lines: Optional[list[InvoiceLineCreate]] = None
     # As on create: an edit that leaves the invoice at $0.00 needs this.
     allow_zero_total: bool = False
     allow_over_credit_limit: bool = False
+    release_billed_costs: bool = Field(
+        False,
+        description="Bill job costs (#1206): an edit that sends lines for "
+        "an invoice that bills job costs, with no line carrying "
+        "billed_costs, is refused (409, code billed_costs_missing) so the "
+        "costs are never let go by accident. True says that is meant: "
+        "every job cost comes off the invoice, free to bill again.",
+    )
 
     @field_validator("lines")
     @classmethod
@@ -247,6 +384,19 @@ class LinkedPurchaseOrder(BaseModel):
     total: Decimal = Decimal("0")
 
 
+class AppliedMoney(BaseModel):
+    """A payment, credit memo, write-off or early-payment discount applied
+    to an invoice (#1653): enough for the view to link to the document."""
+
+    kind: str
+    id: int
+    number: Optional[str] = None
+    customer_id: Optional[int] = None
+    customer_name: Optional[str] = None
+    date: Optional[dt_date] = None
+    amount: Decimal = Decimal("0")
+
+
 class InvoiceResponse(BaseModel):
     id: int
     invoice_number: str
@@ -256,6 +406,9 @@ class InvoiceResponse(BaseModel):
     due_date: Optional[dt_date]
     terms: Optional[str]
     po_number: Optional[str]
+    contact_id: Optional[int] = None
+    # the contact's name as saved with the pick, which the Attn line prints
+    contact_name: Optional[str] = None
     bill_address1: Optional[str]
     bill_address2: Optional[str]
     bill_city: Optional[str]
@@ -276,12 +429,12 @@ class InvoiceResponse(BaseModel):
     # customer's own ship country when the invoice was made or moved to
     # it, or what a request gave. What the printed Ship To block shows.
     ship_to_country: Optional[str] = None
-    subtotal: Decimal
+    subtotal: AmountOut
     tax_rate: TaxRateOut
-    tax_amount: Decimal
-    total: Decimal
-    amount_paid: Decimal
-    balance_due: Decimal
+    tax_amount: AmountOut
+    total: AmountOut
+    amount_paid: AmountOut
+    balance_due: AmountOut
     # Construction progress billing (#555): retainage held this period (to
     # Retainage Receivable, 1150), retainage billed back (released), and the
     # owner pay application this invoice came from. Zero/null otherwise.
@@ -300,6 +453,9 @@ class InvoiceResponse(BaseModel):
     # Filled by GET /invoices/{id} only: the purchase orders that fill this
     # invoice (#986), oldest first. Nothing posts on a link.
     linked_purchase_orders: list[LinkedPurchaseOrder] = []
+    # Filled by GET /invoices/{id} only: the payments and credit memos
+    # applied to this invoice (#1653), oldest first.
+    applied_money: list[AppliedMoney] = []
     # The newest send of this invoice that went out (#780), from the email
     # log: when, and to whom. Read-only and null until one has; a failed
     # send leaves them as they were. Filled by the list, the read, an edit,
@@ -341,6 +497,7 @@ class InvoiceResponse(BaseModel):
     recurring_invoice_id: Optional[int] = None
     currency: Optional[str] = None
     exchange_rate: Optional[Decimal] = None
+    no_online_payment: bool = Field(False, description=NO_ONLINE_PAYMENT_DESCRIPTION)
     payment_token: Optional[str] = None
     checkout_provider: Optional[str] = None
     lines: list[InvoiceLineResponse] = []

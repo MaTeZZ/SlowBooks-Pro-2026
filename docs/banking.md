@@ -11,12 +11,14 @@ lines; a card is paid with a transfer. (Issue #114, from discussion #112.)
 **Chart of Accounts → New Account (or Edit) → Type: Bank**, or **Type: Credit
 Card**. Checking (1000), Savings (1010) and Credit Card (2100) come flagged.
 Only flagged accounts appear in "Paid From", "Deposit To", "Pay From
-Account", the transfer form and the Banking page (the sidebar link reads
-**Bank Accounts**, under Banking). `GET /api/accounts?bank=1`.
+Account", the transfer form and the **Bank Accounts** page (its heading and
+the sidebar link both read Bank Accounts; the link sits in the sidebar's
+Banking section). `GET /api/accounts?bank=1`.
 
-A **bank feed** (Banking → + New Bank Account) is the account's statement
-identity: bank name, last four, and where SimpleFIN or a file import lands.
-It links to exactly one ledger account. An **opening balance** entered there
+An account's **bank details** (Bank Accounts → + New Bank Account) are the name
+on its statement, its bank and the last four digits, and they are where
+SimpleFIN or a file import lands. They belong to exactly one ledger account.
+The first **Import file** on an account with none asks for them, once. An **opening balance** entered there
 (the form calls it **Statement balance**, as of the **As of** date) posts
 against 3900 Opening Balance Equity (created on demand): for a bank,
 the cash in it; for a card, the amount owed. When the ledger already
@@ -26,6 +28,30 @@ balance adjustment") only after you confirm — the form shows what the books
 hold (`GET /api/banking/ledger-balance?account_id=&as_of=`); the API
 answers 409 `ledger_has_balance` until the request carries
 `post_difference: true`.
+
+The form's **Ledger account** list starts with the bank and credit-card
+accounts already in your chart that have no bank details yet. Choosing one
+adds the details to that account; **+ Create a new chart account…** makes a
+new one. The line under the list says which will happen, and the message after
+saving names the account.
+
+**The overview** (since 2.33.0). The Bank Accounts page lists every bank and
+credit-card account in a row of its own: the account with its bank details
+(the name typed for its statement, the bank and the last four digits), its
+**Balance** (the
+ledger's; a card's is the amount owed), when it was **Last reconciled** (the
+statement date of its last finished reconciliation, or Never) and how many
+statement lines wait **To review** (0 when none do). A row is a link to the
+account's register: click it, or Tab to it and press Enter or Space.
+`GET /api/banking/overview` returns the same rows.
+
+**Bank feeds.** Connecting a SimpleFIN or Mercury feed, choosing the account
+each of its accounts imports into and the rest of a feed's setup are in
+**Settings → Connections → Bank Feeds** (since 2.33.0; they were on the
+page itself before). The Bank Accounts page keeps what is done with a
+connected feed day to day (Sync Now, Fetch older history…, Sync Mercury) and
+a **Bank feed setup** link that opens that section. See
+[setup-bank-feeds.md](setup-bank-feeds.md) and [setup-mercury.md](setup-mercury.md).
 
 ## One sign rule
 
@@ -42,7 +68,7 @@ nothing is flipped on import.
 
 ## The register
 
-Banking → an account (its own address, `#/banking/<account id>`, so a
+Bank Accounts → an account (its own address, `#/banking/<account id>`, so a
 refresh stays on it). Every posting on the account — expenses, deposits,
 bill payments, customer payments, payroll, card charges, transfers, register
 entries, journal entries — with payee, reference (a bill payment's check
@@ -105,6 +131,22 @@ scanned check or deposit slip to a register entry as you would to a journal
 entry (`/api/attachments/bank_entry/{id}`). The files stay with the entry if
 it is voided.
 
+**Cost code and cost type** (#1501): while a job is chosen, the form shows
+**Cost Code** beside the Job box (once the company has cost codes) and, in
+construction mode, **Cost Type**, as a bill line has them; a split entry's
+lines have a pair each. They say where on the job the entry's cost belongs
+when its account alone does not: the job's Cost Detail reads the entry under
+the type and code chosen, ahead of the cost type whose default account it
+posted to, and an entry that names neither still reads by its account. A
+blank type is the cost code's own. They only go with a job: an entry on no
+job that names either is refused with a sentence saying to choose the job,
+a transfer takes neither, and taking the entry off its job takes them off.
+A code that is not on the chart or a type the company does not have is
+refused as on a bill. A void carries them. A line waiting in To review takes
+them on its row, beside its Job, and a bank rule that sets a job can set
+them too (see Bank feeds below), so a feed line need not be added and then
+edited.
+
 An entry a completed reconciliation holds says so when it opens: its
 amount and date stay as the statement has them (refused, as its void is;
 correct the difference with a new entry). Its payee, memo, check number,
@@ -165,6 +207,41 @@ already in it keeps it: the deposit still opens, prints and edits, and the
 payment's edit still offers its own account. A blank Deposit To still
 posts to Undeposited Funds.
 
+**Customer deposits and retainers** (#1237), in the same section, is for
+money a customer paid ahead and you hold in a liability account, such as
+Retainer Payable. It is empty, and changes nothing, until an administrator
+ticks an account; only active liability accounts that are no bank or credit
+card account, no control account (Accounts Payable, Sales Tax Payable and
+the like), no construction account the app posts to on its own (Retainage
+Payable, the two WIP liabilities and Use Tax Payable) and no payroll account
+(the 2300 to 2390 payroll liabilities, and any account Settings → Payroll and
+checks → Payroll Accounts posts to) can be ticked. Customer Deposits cannot be
+ticked either: a job's deposits post there and are applied on the pay
+application, so a payment from it here would apply the same money twice. A
+payroll account cannot be chosen for an account ticked here, and an account
+cannot be ticked here and chosen for payroll in the same save. A ticked account appears in Deposit To on Receive
+Payment only, below the bank accounts, in a group of its own, "Apply a
+customer deposit or retainer (no money moves)". A payment into it applies the money
+held to the customer's invoices: it debits the liability and credits A/R, no
+money moves, and it never waits in Undeposited Funds. Such a payment must be
+applied to invoices in full, and the form asks before applying more than the
+account holds; the API refuses both the same way on `POST /api/payments` and
+on an edit (`POST /api/payments/{id}/replace`), and `allow_overdraw` applies
+more than the account holds. Batch Payments, the importers and the bank feed
+are not checked, and a sales receipt deposited to a ticked account posts as
+it always has. An account ticked
+here and later changed so it no longer qualifies (made a bank or credit card
+account, made inactive, or taken as a construction account the app posts
+to on its own) is shown as
+"(unavailable)", is not offered in Deposit To and takes deposits as any such
+account does; it does not stop the rest of Settings saving, and unticking it
+takes it off the list.
+Editing any payment keeps its own Deposit To and Method, whether or not the
+account is ticked here or is a bank account at all. An edit that keeps a
+ticked account may not leave more unapplied than the payment had, and asks
+before taking more than the account holds once it takes more than the payment
+did, so a payment saved before the account was ticked can still be corrected.
+
 Above the register, **From**, **To** and **Class** narrow what it shows. A
 From date adds a *Balance brought forward* row, and the running balance
 counts the lines shown. The dates apply when you press Enter or leave the
@@ -194,7 +271,7 @@ or just the payee, and gets the same. Editing the payee to another vendor's
 name moves the link, and to a name no vendor has drops it; a transfer has no
 vendor. A linked entry counts toward that vendor's 1099-NEC, and the 1099
 Summary, beside its bill payments (QuickBooks counts a register check the
-same way), subject to the same vendor rules — a 1099 vendor of NEC type, the
+same way; a bill paid from a credit card account is left out of both, #1756), subject to the same vendor rules — a 1099 vendor of NEC type, the
 IRS reporting threshold ($600 for payments through 2025, $2,000 for
 payments from 2026 on), voided entries left out, and only an entry paid from a bank
 account (not a credit card) counts, by its expense and cost-of-goods lines; a refund linked to the vendor nets
@@ -214,15 +291,19 @@ selects it.
 
 `POST /api/banking/transactions {account_id, date, amount,
 category_account_id, payee?, description?, check_number?, class_id?,
-job_id?, splits?: [{category_account_id, amount, description?, class_id?,
-job_id?}]}` → the
+job_id?, cost_code_id?, cost_type?, splits?: [{category_account_id, amount,
+description?, class_id?, job_id?, cost_code_id?, cost_type?}]}` → the
 journal entry (the split lines add up to `amount`; none is zero; no bank or
-card account among them; a split line may name its own `class_id` and
-`job_id`). `GET /api/banking/entries/{id}` is a register entry in that
-shape (plus `class_id`, `class_name`, `job_id`, each split's own class and
-job, `reconciled_on` and `reconciled_note`); `PUT
+card account among them; a split line may name its own `class_id`, `job_id`,
+`cost_code_id` and `cost_type`, the entry's pair being the default for a
+line that names neither; a cost code or type needs a job, the line's or the
+entry's, #1501). `GET /api/banking/entries/{id}` is a register entry in that
+shape (plus `class_id`, `class_name`, `job_id`, a plain entry's
+`cost_code_id` and `cost_type`, each split's own class, job, cost code and
+cost type, `reconciled_on` and `reconciled_note`); `PUT
 /api/banking/entries/{id}` takes the same fields, any left out keeping what
-the entry has, and rewrites it (on a reconciled entry: 400 for a new amount
+the entry has (the cost code and cost type go together: either one sent sets
+both), and rewrites it (on a reconciled entry: 400 for a new amount
 or date, 409 with the statement date for a new category or split until
 `confirm_reconciled` is true; the answer's `uncleared` names the lines that
 lost their mark). `GET
@@ -237,6 +318,22 @@ as a bill payment's check, the reference as the check number and each
 split line on the stub. The register marks the rows that print
 (`printable`): money out of a bank account, not a card, not void. A bill
 payment's check prints from its bill.
+
+### Where bill payments come from
+
+Settings → Connections → Bill Payments holds the **default pay-from
+account** (#1423, #1457): the account Pay Bills opens on in Pay From
+Account, on the Bills page and from a vendor's page, and Enter Expense opens
+on in Paid From. It can still be changed for a run. Only an account Pay
+Bills itself offers can be the default: an active bank or credit card
+account from the chart. Left blank, Pay Bills opens on Select... and Enter
+Expense keeps its own starting account (the default deposit account, then
+the first active checking) as they always did, and so they do when the
+default has since been made inactive or deleted; Settings then names it
+*(unavailable)* until another is picked. A bill payment sent to the API
+without an account pays from the default and records that account, falling
+back to Checking when there is none or it is no longer usable; a payment
+already saved keeps its account.
 
 ### A bill payment's check memo
 
@@ -294,7 +391,7 @@ check** opens a sample check (Sample Payee, $1,234.56, today, "Alignment
 test") in a new tab; print it on plain paper and hold it against your stock
 to see how far to nudge. The test check uses the stock and nudges as they
 stand in the form, saved or not, so a change can be tried before saving it
-(`GET /api/checks/test-print?check_stock=&check_position=&check_nudge_x_in=&check_nudge_y_in=&check_field_layout=`,
+(`GET /api/checks/test-print?check_stock=&check_position=&check_nudge_x_in=&check_nudge_y_in=&check_field_layout=&check_amount_no_dollar_sign=&check_amount_asterisk_fill=`,
 each optional). This applies to every check print path — a bill
 payment, Pay Bills, the batch print of waiting checks, a register check
 and an expense paid from a bank account.
@@ -326,6 +423,34 @@ what differs from today — `x` and `y` (inches), `size` (points) and `bold`
 (true or false), such as `{"date": {"x": -0.2, "size": 12, "bold": true}}`;
 `""` is today's layout. A value out of bounds is refused with a sentence that
 names the field, and nothing is saved.
+
+**The amount in figures** has two boxes of its own. Some stock prints its
+own "$" beside the amount box; **Leave the dollar sign off the amount**
+(v2.32.0) prints the figures as "1,234.56" so the check does not show two.
+**Fill the amount with asterisks** prints two asterisks in front of the
+figures so nothing can be written ahead of them:
+`$**1,234.56`, or `**1,234.56` with the dollar sign left off. Both are
+off by default, so a check that prints right today prints the same after an
+upgrade, whichever stock is chosen; turn them on to suit your stock. The
+figures stay right-aligned, so the last figure ends where it always has and
+the asterisks take room to its left; with the check on top, a payee's name
+long enough to be cut before the amount is cut 0.2 in sooner to leave them
+that room. With the check at the bottom and no address line under the
+company's name, or one, the payee's line sits beside the amount box, and a
+name long enough to reach it is cut with "…" just short of the box,
+whatever the amount and either box; with both address lines the line is
+below the box and a long name prints whole. A check prints as it did
+before where the app cannot be sure the line is beside the box: a payee set
+larger than 12 pt or moved part of the way off the box in the layout, a
+payee set smaller than 7.5 pt with one address line (a long name that small
+can still touch the bottom of the box), or a company name or address line
+that might wrap or has letters the check's font does not have. Either box applies to the check
+at the bottom and on top, to plain, pre-printed and blank stock, to every
+print path and to the test check, saved or not. The amount in words, the
+stubs, the vouchers and the MICR line print as they always have. The API
+keeps them as
+`check_amount_no_dollar_sign` and `check_amount_asterisk_fill`, `"true"` or
+`"false"` on `PUT /api/settings`.
 
 **Check position** (v2.31.9) says where the check sits on the sheet.
 **Check at the bottom** (the default) prints two stubs and then the check,
@@ -453,7 +578,10 @@ payments, after them, the same way (#883): a cash line adds to the cash, and
 any other line goes on a check line, with its check number when it has one; a
 deposit of other lines alone prints the same way, and the slip's figures
 always add up to the deposit's total. A void deposit prints its date, its
-account and VOID in the total's box, and no figures.
+account and VOID in the total's box, and no figures. A deposit with a fee
+taken off (#1689) prints on PraxeumBooks's plain slip even with this stock
+chosen: the bank's slip has no place for a fee, so its figures would not add
+up to the total.
 
 A **left/right** and an **up/down nudge** (−0.5 to +0.5 inch, 0.01 steps; a
 positive nudge moves right and down) shift every figure together, for a
@@ -465,6 +593,29 @@ paper and hold it against a slip, or print it on a spare slip. **Reset deposit
 slip layout to defaults** puts every figure back. Save Settings saves the
 stock, the nudges and the layout, an administrator's change like the rest of
 the settings; anyone who prints deposits can print the test slip.
+
+**An office copy on the same sheet.** Some slips carry the office copy beside
+or below the bank's copy on the same sheet, with its own boxes. Tick **Print
+an office copy** (off by default) and every figure prints a second time, the
+whole set moved right by **Office copy left/right offset** and down by
+**Office copy up/down offset** (inches, −11 to 11, 0.01 steps; a negative
+offset moves it left or up). The defaults, 0 and 3.5, put the copy one
+generic slip's height below. The copy's figures are the same, at the same
+sizes and with the same figures left off; the nudges move both copies, and a
+deposit that runs onto more pages prints the office copy on each. Anything
+the offset pushes past the sheet's edge is cut there. Plain paper never
+prints an office copy.
+
+**The layout as a file.** **Save layout to a file** saves the layout, the
+office copy and the nudges as they stand in the form, saved or not, as
+`Deposit slip layout.json`, to keep, to set up another company with, or to
+put back after a reset; anyone who prints deposits can save one. **Load a
+layout file** (an administrator's) reads one back into the boxes, checked
+the way Save Settings checks them: a file larger than 16 KB, one that is not
+a layout file, one with a key the format does not have (or a key given
+twice), and one holding a value out of bounds are each refused with a
+sentence saying why, and nothing changes. A loaded layout takes effect when
+the settings are saved, so print a test slip first.
 
 **The format, for making your own.** Through the API the layout is the
 setting `deposit_slip_layout`: JSON keyed by figure (`date`, `account`,
@@ -482,6 +633,10 @@ holding only what differs from the defaults above — `x` and `y` (inches),
 }
 ```
 
+`office_copy` (#1010) holds `show` (`true` prints the office copy; off by
+default), `x` and `y` (the copy's offset in inches, −11 to 11, defaults 0
+and 3.5): `{"office_copy": {"show": true, "y": 4}}`.
+
 `""` (the default) is the defaults. `PUT /api/settings` with
 `deposit_slip_stock` (`plain` | `preprinted`), `deposit_slip_layout` (the
 object or its JSON text), `deposit_slip_nudge_x_in` and
@@ -492,10 +647,35 @@ sentence naming the figure, and nothing is saved. `GET
 `GET /api/deposits/{id}/pdf` and `/print-preview` print by the layout when
 the stock is pre-printed.
 
+The layout file is JSON with exactly these keys: `format` (always `"PraxeumBooks
+Pro deposit slip layout"`), `version` (`1`), `layout` (the setting's object:
+every figure written out, or only what differs from the defaults) and,
+optionally, `nudge_x_in` and `nudge_y_in` (left out, 0):
+
+```json
+{
+  "format": "PraxeumBooks deposit slip layout",
+  "version": 1,
+  "layout": {"date": {"x": 1.25}, "office_copy": {"show": true, "y": 4}},
+  "nudge_x_in": 0.05,
+  "nudge_y_in": 0
+}
+```
+
+`GET /api/settings/deposit-slip-layout-file?deposit_slip_layout=&deposit_slip_nudge_x_in=&deposit_slip_nudge_y_in=`
+(each optional, checked as saving would; left out, the saved setting) answers
+the file. `POST /api/settings/deposit-slip-layout-file` with the file as
+`file` (multipart) answers `deposit_slip_layout`, `deposit_slip_nudge_x_in`
+and `deposit_slip_nudge_y_in` as `PUT /api/settings` would store them, and
+stores nothing; a file it will not read is a 422 whose `detail` starts "This
+file was not loaded:" and says why. Loading is an administrator's, as the
+settings are.
+
 ## Transfers
 
-**Transfer** on the Banking page or a register: date, amount, from, to, and
-a class (v2.31.4), carried on both lines and shown in the Transfers list.
+**New Transfer** on the Bank Accounts page or a register: date, amount, from,
+to, and a class (v2.31.4), carried on both lines and shown in the list that
+**Transfer History…** on the Bank Accounts page opens.
 DR to / CR from. Paying a card is a transfer from the bank to the card.
 `POST /api/transfers` (`class_id`), `GET /api/transfers`,
 `POST /api/transfers/{id}/void`. A register entry whose category is a bank
@@ -526,10 +706,75 @@ uncategorised and is categorised in the review queue.
 
 1. **Duplicates are skipped** (bank transaction id / FITID, or a
    content-derived id for CSV).
-2. **Bank rules suggest a category** for lines whose payee matches a rule,
+2. **Bank rules suggest a category** for lines whose payee (or description) matches a rule,
    and a rule can carry a vendor, a class and a job (v2.31.4), which the
-   line comes in with unless the row names its own.
-   Rules never post.
+   line comes in with unless the row names its own. A rule that sets a job
+   can also set a **Cost Code** and, in construction mode, a **Cost Type**
+   (#1501; the boxes show beside its Job once the company has cost codes,
+   while a job is chosen), which a line comes in with when it goes on the
+   rule's job: a job picked on the row instead takes none of them, and a
+   cost code or type picked on the row wins over the rule's. A rule's cost
+   code or type with no job, a code not on the chart or a type the company
+   does not have is refused when the rule is saved (422); taking the rule
+   off its job takes them off too, and a cost code a rule names cannot be
+   deleted (mark it inactive, or change the rule).
+   Rules never post. A rule can also ask for an amount: the form's
+   **Amount from** and **Amount to** (`amount_min`, `amount_max`), each
+   included, either left blank for no limit that way and the same figure in
+   both for that amount exactly, and **Direction** (`amount_direction`:
+   Money out `out`, Money in `in`, or blank for either). The amount is
+   compared without its sign, to the cent, and the rule matches only when
+   its pattern and its amount both do; a line with no amount matches no
+   rule that asks for one. A negative figure, one finer than a cent, a
+   direction other than in or out, and an Amount from above the Amount to
+   are refused with a sentence (422) when the rule is saved. Give a rule
+   with an amount a priority at or above the same merchant's rule without
+   one. A rule can also read the line's **description**, the text the bank
+   prints beside the payee (a meter number, a service address): under
+   **Look for**, the **Description** box offers **AND description** (both
+   must match) or **OR description** (either may), with a description
+   pattern and its own match type, where **any** is the payee alone (`description_join` `none`, `and` or
+   `or`; `description_pattern`; `description_rule_type` `contains`,
+   `starts_with` or `exact`). With the description joined the payee
+   pattern may be left blank, and the description pattern needs text;
+   an amount still has to match whichever patterns do. A city that bills
+   several meters under one payee is told apart this way. The Bank Rules
+   list shows each rule's patterns under **Look For**, and **Rule…** names
+   a new rule by the line's whole description. The vendor form's
+   bank-feed rule is the vendor's rule without an amount or a description
+   pattern; a rule with either for the same vendor is left as it is.
+
+   **A rule run never replaces a category you picked** (#1578). Each line
+   remembers whether its category came from a rule. A run of the rules
+   (**Apply Rules Now** on Banking > Bank Rules, the run after a rule is
+   saved from **Rule…**, and the one after every import and sync) fills a
+   line that has no category, and keeps a category a rule set in step with
+   the rules as they are now; a category picked in the line's list stays as
+   picked. To let the rules decide a line you picked, clear its category
+   and run them. **Deleting or changing a rule takes back the categories it
+   set** on lines still waiting in To Review. Deleted, its lines lose the
+   category it set, and another rule that matches them fills them again.
+   Edited, the lines it no longer matches lose the category and the ones it
+   now matches that have no category get it. Turned off (Active: No), it
+   matches nothing, as if deleted. Lines already added to the books keep
+   their category. **Apply Rules Now** says on how many lines the category
+   changed. Over the API a line's `category_rule_id` names the rule that
+   set its category (null for one picked by hand), and `DELETE
+   /api/bank-rules/{id}` answers with `lines_changed`.
+
+   **Where a run reaches** (#1577). A rule names no account: one rule for
+   a vendor files that vendor's lines in every bank and card account. A
+   run, though, follows where you are. **Apply rules** on an account's To
+   Review runs the rules on that account's lines only, and saving a rule
+   from **Rule…** on a statement line runs them on that line's account
+   only. **Apply Rules Now** on Banking > Bank Rules runs them on every
+   bank and card account and says how many lines changed in each ("Categories
+   changed on 7 lines: 4 in Checking, 3 in Visa."), or that no categories
+   changed. An import or sync runs them on the account it imports into.
+   Over the API, `POST /api/bank-rules/apply?bank_account_id=` runs on one
+   bank or card account (left out, on all of them) and answers with
+   `matched`, `total_unmatched` and `accounts` (`[{bank_account_id, name,
+   changed}]`).
 3. **Auto-match**: the line looks for the one ledger line on the account with
    its amount on its side within ±5 days; a check number narrows to entries
    carrying it as reference. Exactly one nearest candidate → linked and the
@@ -538,12 +783,22 @@ uncategorised and is categorised in the review queue.
    row takes a **Class** (once the company has a class of its own), a
    **Job** (once it has a job) and a **Name**: a vendor for money out, a
    customer for money in (v2.31.4); left blank, the line posts as before,
-   and a bank rule's class and job fill in where the row names none.
+   and a bank rule's class and job fill in where the row names none. While
+   the row's Job holds a job, a **Cost Code** (once the company has cost
+   codes) and, in construction mode, a **Cost Type** show under it (#1501),
+   kept on the line like its other picks (`PATCH
+   /api/banking/transactions/{id} {cost_code_id, cost_type}`, checked as an
+   entry's are against the row's job, else its rule's; the row's job taken
+   off with no rule's job behind it takes them off) and posted with it. A
+   kept cost code deleted since, or kept with no job left, is passed over
+   when the line is added, as a kept job that is gone is.
    - **Add** — posts it as a register entry with the category (a bank or card
      category → a transfer; a positive card line with the paying bank as
      category is a card payment), the class, job and name, and links it
      (`POST …/transactions/{id}/add {category_account_id, class_id, job_id,
-     vendor_id | payee, customer_id}`; a class or job must exist).
+     vendor_id | payee, customer_id, cost_code_id?, cost_type?}`; a class or
+     job must exist; a cost code or cost type, #1501, needs the job the entry
+     ends up on, the one named, picked or given by the rule).
    - **Match** — pick from the ledger lines within 30 days with that amount.
    - **Exclude** — drop it (Restore brings it back).
    - **Add all categorised** — adds every line that carries a category and
@@ -552,15 +807,45 @@ uncategorised and is categorised in the review queue.
      (`PATCH /api/banking/transactions/{id} {category_account_id}`), so
      Add all posts it and a reload keeps it; the rows' class, job and name
      picks go with the call (`POST …/feed/add-all {lines: [{id, class_id,
-     job_id, vendor_id, customer_id, payee}]}`).
+     job_id, vendor_id, customer_id, payee, cost_code_id, cost_type}]}`); a
+     line whose cost code or type cannot post (no job) is reported, not
+     added.
    - **Find matches** — re-runs auto-match for the feed.
+   - **Apply rules** — runs the bank rules on this account's lines
+     waiting in To Review: a line with no category is filled, a category a
+     rule set follows the rules, and a category you picked stays. Not
+     offered to a read-only or accountant sign-in.
    - **Rule…** — makes a bank rule from the line, for the next one like it.
+     The rule form opens with the line's payee as the pattern and its
+     category, class, job and name filled in. When the line's Name is a
+     vendor, the Vendor box picks that vendor; when it is a name that is no
+     vendor's yet, the Vendor box opens on **+ New Vendor** with the name
+     filled in, so creating the rule adds the vendor too (v2.32.0). The
+     vendor is added first; a name close to an active vendor's uses that
+     vendor instead, as a bill's quick add does. If the vendor cannot be
+     added, the rule is not saved and the message says why; if the rule is
+     refused after the vendor was added, the message says so and the form
+     keeps the new vendor picked. The line stays in To review with the
+     vendor as its Name, and the lines the rule matches show it. **+ New
+     Vendor** is in the Vendor box on Banking > Bank Rules too, and is not
+     offered to a read-only or accountant sign-in. A name typed in the
+     Vendor box that matches no vendor does not add one on its own: choose
+     **+ New Vendor** for that.
+   - **Match** → **Receive payment…** — posts a customer payment for a money-in
+     line and applies it to their open invoices (#1056). When a card processor
+     kept a fee out of the deposit (#1689), enter it as **Processing fee taken
+     out**: the payment is the line plus the fee, so a $97 line with a $3 fee
+     pays a $100 invoice in full, and the fee goes to **Merchant Account
+     Fees**, or the expense account you choose. For several payments that
+     arrived as one net deposit, use Make Deposits and its **Less a fee**,
+     then match the line to the deposit.
    - **Payout…** — on a Stripe, PayPal or Square payout, when payments post
      to a clearing account: posts the payout against it, fee and all
      ([setup-stripe.md](setup-stripe.md), "How it posts").
 
 `GET /api/banking/transactions?bank_account_id=&status=unmatched`;
-`/transactions/{id}/candidates`, `match {line_id}`, `unmatch`, `add
+`/transactions/{id}/candidates`, `match {line_id}`, `receive-payment
+{customer_id, allocations, class_id?, memo?, fee_amount?, fee_account_id?}`, `unmatch`, `add
 {category_account_id?…}`, `exclude`, `restore`;
 `/accounts/{feed}/feed/add-all`, `/feed/auto-match`.
 
@@ -569,7 +854,7 @@ the queue.
 
 ## Reconciliation
 
-Banking → an account → **Reconcile**: statement date and ending balance (for
+Bank Accounts → an account → **Reconcile**: statement date and ending balance (for
 a card, the amount owed). The session lists the ledger lines on the account
 up to that date that no completed reconciliation holds; matched statement
 lines arrive ticked; **Mark all**, **Clear all** and **Mark through that
@@ -610,8 +895,8 @@ screen (register → **Reconciliations…**) and as a PDF: `GET /{id}/report`,
 ## Upgrading from 2.9 and earlier
 
 - The old register kept its own balance. It is **not posted for you**; the
-  Banking page shows it once per feed with **Post as opening balance** (as of
-  a date you pick, against 3900) or **Dismiss** (if the ledger already
+  Bank Accounts page shows it once per feed with **Post as opening balance**
+  (as of a date you pick, against 3900) or **Dismiss** (if the ledger already
   carries it through Opening Balances or journal entries).
 - A feed that was never linked to a ledger account gets a bank account
   created and linked (named after the feed, next free 10x0 number).

@@ -32,6 +32,7 @@ from app.services.csv_import import (
     _header_key,
     _match_headers,
     _read_rows,
+    layout_problem,
 )
 
 logger = logging.getLogger(__name__)
@@ -164,10 +165,17 @@ class _Lookups:
         self.item_codes = {item_code_key(i.code): i for i in items if i.code}
         self.item_names = {item_name_key(i.name): i for i in items}
         self._code_key, self._name_key = item_code_key, item_name_key
-        self.classes = {
-            _key(c.name): c
-            for c in db.query(TxnClass).filter(TxnClass.is_archived.is_(False))
-        }
+        # A file's class is one in use: an archived class is refused, as the
+        # forms do not offer it. With Classes turned off (#1648) every class
+        # but Uncategorized is archived and no screen can bring one back, so
+        # a file's class is then any class on the list: the row keeps the
+        # class the file gives it, as rows entered before the switch do.
+        from app.services.features import area_on
+
+        classes = db.query(TxnClass)
+        if area_on(db, "classes"):
+            classes = classes.filter(TxnClass.is_archived.is_(False))
+        self.classes = {_key(c.name): c for c in classes}
         self.jobs: dict[tuple[int, str], list] = {}
         for j in db.query(Job).filter(Job.is_active.is_(True)):
             self.jobs.setdefault((j.customer_id, _key(j.name)), []).append(j)
@@ -312,6 +320,12 @@ def import_invoices(db: Session, csv_text: str, dry_run: bool = True) -> dict:
         "errors": [],
     }
     reader = UnguardedDictReader(io.StringIO(csv_text))
+    # another import's layout, or QuickBooks Online's Account List, is
+    # named as such (#1500), as on the list imports beside this one
+    problem = layout_problem(db, reader.fieldnames, "invoices")
+    if problem:
+        report["errors"].append(problem)
+        return report
     headers = _match_headers(reader.fieldnames, {c: () for c in COLUMN_NAMES})
     missing = [c for c in REQUIRED if c not in headers]
     if missing:
@@ -331,7 +345,8 @@ def import_invoices(db: Session, csv_text: str, dry_run: bool = True) -> dict:
     from app.services.terminology import terms_from_db
 
     look = _Lookups(db)
-    customers_list = terms_from_db(db)("Customers")
+    t = terms_from_db(db)
+    customers_list = t("Customers")
     in_books = {n for (n,) in db.query(Invoice.invoice_number)}
     problems: list[str] = []
     unknown: dict[str, None] = {}
@@ -443,11 +458,14 @@ def import_invoices(db: Session, csv_text: str, dry_run: bool = True) -> dict:
         if line["job_name"]:
             jobs = look.jobs.get((customer.id, _key(line["job_name"])), [])
             if len(jobs) != 1:
+                # "job" first is the column's name; the books' own list
+                # is named in the company's words ("grants" on a nonprofit)
                 problems.append(
                     f'Row {n}: job "{line["job_name"][:80]}" is not one of '
-                    f"{customer.full_name}'s jobs."
+                    f"{customer.full_name}'s {t('jobs')}."
                     if not jobs
-                    else f'Row {n}: {customer.full_name} has more than one job named "{line["job_name"][:80]}".'
+                    else f"Row {n}: {customer.full_name} has more than one "
+                    f'{t("job")} named "{line["job_name"][:80]}".'
                 )
                 inv["refused"] = True
                 continue

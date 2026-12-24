@@ -84,6 +84,14 @@ UNAPPLIED_EXPENSE = (
 )
 
 
+def basis_words(basis: str | None) -> str:
+    """What a report's PDF period or CSV preamble adds to name the basis it
+    ran on: " (cash basis)" or " (accrual basis)" (#1630; only the cash
+    basis was named before), and nothing for a report that has no basis.
+    The screen says the same words (reports.js `_basisName`)."""
+    return f" ({basis} basis)" if basis in REPORT_BASES else ""
+
+
 def default_basis_for(source_type: str | None) -> str:
     """The basis a line takes when it names none: accrual for the documents
     in ACCRUAL_SOURCE_TYPES, both for everything else."""
@@ -289,15 +297,17 @@ def unapplied_cash_payments(db: Session, start_date, end_date) -> list[tuple]:
 
 
 def unapplied_income_id(db: Session) -> int:
-    from app.services.accounting import ensure_account
+    """4950, made on first need and remembered by id (#1432)."""
+    from app.services import system_accounts
 
-    return ensure_account(db, *UNAPPLIED_INCOME).id
+    return system_accounts.ensure(db, system_accounts.UNAPPLIED_INCOME_ROLE).id
 
 
 def unapplied_expense_id(db: Session) -> int:
-    from app.services.accounting import ensure_account
+    """6990, made on first need and remembered by id (#1432)."""
+    from app.services import system_accounts
 
-    return ensure_account(db, *UNAPPLIED_EXPENSE).id
+    return system_accounts.ensure(db, system_accounts.UNAPPLIED_EXPENSE_ROLE).id
 
 
 # ---------------------------------------------------------------------------
@@ -766,7 +776,10 @@ def _retainage_group(db: Session, document, invoice: bool) -> list:
         return []
     return (
         db.query(Bill)
-        .filter(Bill.po_id == document.po_id, Bill.status != BillStatus.VOID)
+        .filter(
+            Bill.po_id == document.po_id,
+            Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)),
+        )
         .order_by(Bill.id)
         .all()
     )
@@ -1300,7 +1313,7 @@ def recompute_bill_cash_lines(db: Session, bill: Bill) -> int:
                 Bill.po_id == bill.po_id,
                 Bill.id > bill.id,
                 Bill.retainage_released > 0,
-                Bill.status != BillStatus.VOID,
+                Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)),
             )
             .order_by(Bill.id)
         ):
@@ -1746,21 +1759,26 @@ def _retainage_documents(db: Session, invoice: bool) -> list:
     """The invoices (or bills) that hold or release retainage and have a
     payment applied, oldest first; void ones left out. Queried directly, so
     a large book with no retainage costs one query."""
-    model, alloc, link, void = (
-        (Invoice, PaymentAllocation, PaymentAllocation.invoice_id, InvoiceStatus.VOID)
+    model, alloc, link, inactive = (
+        (
+            Invoice,
+            PaymentAllocation,
+            PaymentAllocation.invoice_id,
+            (InvoiceStatus.VOID,),
+        )
         if invoice
         else (
             Bill,
             BillPaymentAllocation,
             BillPaymentAllocation.bill_id,
-            BillStatus.VOID,
+            (BillStatus.VOID, BillStatus.DRAFT),
         )
     )
     paid = select(link).where(link.isnot(None))
     return (
         db.query(model)
         .filter(
-            model.status != void,
+            model.status.notin_(inactive),
             (model.retainage_held != 0) | (model.retainage_released > 0),
             model.id.in_(paid),
         )

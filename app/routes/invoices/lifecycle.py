@@ -4,7 +4,7 @@ from decimal import Decimal
 from fastapi import Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.schemas.common import StrictModel
+from app.schemas.common import StrictModel, WholeCents
 from typing import Optional
 from sqlalchemy.exc import IntegrityError
 from app.schemas.credit_memos import CreditMemoResponse
@@ -20,6 +20,7 @@ from app.services.accounting import (
     _q,
     reversing_lines,
 )
+from app.services.attention import printed_name
 from app.services.jobs_service import own_job
 from app.services.numbering import next_invoice_number
 from app.services.payment_terms import DocumentTerms, due_for
@@ -34,10 +35,11 @@ from app.routes.invoices.helpers import (
     confirm_credit_limit,
     confirm_zero_total,
     opening_status,
+    refuse_negative_sale,
 )
-from app.services.donor_documents import document_label
+from app.services.donor_documents import document_label, invoice_name
 from app.services.sub_customers import invoice_addresses
-from app.services.terminology import document_reference, terms_from_db
+from app.services.terminology import document_reference, said, terms_from_db
 
 
 @router.post("/{invoice_id}/void", response_model=InvoiceResponse)
@@ -69,7 +71,10 @@ def void_invoice_unchecked(invoice_id: int, db: Session, commit: bool = True):
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
     if invoice.status == InvoiceStatus.VOID:
-        raise HTTPException(status_code=400, detail="Invoice already voided")
+        raise HTTPException(
+            status_code=400,
+            detail=said("{} already voided", invoice_name(invoice, terms_from_db(db))),
+        )
     # Voiding an invoice with payments applied would reverse the full A/R
     # while the payment's cash-receipt JE + allocations stay on the books —
     # double-counting cash and reversing A/R twice. Require the payment(s)
@@ -77,18 +82,27 @@ def void_invoice_unchecked(invoice_id: int, db: Session, commit: bool = True):
     if (invoice.amount_paid or Decimal("0")) > 0:
         raise HTTPException(
             status_code=400,
-            detail=(
-                # no article before the noun: a company that calls it a
-                # pledge read "an pledge"
-                "This invoice has payments applied and cannot be voided. "
-                "Void the payment(s) first, then void the invoice."
+            # no article before the noun: a company that calls it a pledge
+            # read "an pledge"; the document by its own name, which the
+            # boundary's vocabulary swap leaves (a program-fee invoice is
+            # no pledge)
+            detail=said(
+                "This {doc} has payments applied and cannot be voided. "
+                "Void the payment(s) first, then void the {doc}.",
+                doc=invoice_name(invoice, terms_from_db(db)).lower(),
             ),
         )
     check_closing_date(
         db,
         invoice.date,
-        document=(
-            f"{document_label(invoice, terms_from_db(db))} {invoice.invoice_number}"
+        # the document's own name, filled in as data so the error body's
+        # vocabulary swap leaves it: a nonprofit's program-fee invoice is
+        # "Invoice 1004", not "Pledge 1004" (a business's sales receipt
+        # still reads "Sales Receipt 1021")
+        document=said(
+            "{} {}",
+            document_label(invoice, terms_from_db(db)),
+            invoice.invoice_number,
         ),
     )
 
@@ -190,6 +204,16 @@ def void_invoice_unchecked(invoice_id: int, db: Session, commit: bool = True):
     from app.services.field_tickets import release_invoice
 
     release_invoice(db, invoice)
+    # Job costs billed on this invoice are free to bill again (#1206).
+    from app.services import job_cost_billing
+
+    job_cost_billing.release_invoice(db, invoice)
+
+    # A billing schedule milestone billed on this invoice is ready to
+    # invoice again (#1090).
+    from app.services.billing_schedules import release_invoice as release_milestone
+
+    release_milestone(db, invoice)
 
     # ---- Phase 11: reverse inventory movements ----
     # Pass the ORIGINAL (invoice, id) so reverse_sale looks up the sale's
@@ -366,7 +390,9 @@ def apply_late_fees(db: Session = Depends(get_db)):
 
 class WriteOffRequest(StrictModel):
     date: dt_date
-    amount: Optional[Decimal] = None  # default: the whole open balance
+    amount: Optional[WholeCents("A write-off")] = (
+        None  # default: the whole open balance
+    )
     memo: Optional[str] = None
 
 
@@ -535,7 +561,10 @@ def write_off_invoice(
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
     if inv.status == InvoiceStatus.VOID:
-        raise HTTPException(status_code=400, detail="Invoice is void")
+        raise HTTPException(
+            status_code=400,
+            detail=said("{} is void", invoice_name(inv, terms_from_db(db))),
+        )
     balance = Decimal(str(inv.balance_due or 0))
     if balance <= 0:
         raise HTTPException(
@@ -589,6 +618,10 @@ def _small_balances(db: Session, under: Decimal, as_of: dt_date) -> list:
                     max((as_of - inv.due_date).days, 0) if inv.due_date else 0
                 ),
                 "balance_due": str(_q(bal)),
+                # which document it is, so a nonprofit's list names a pledge
+                # a Pledge and a program-fee invoice an Invoice
+                "is_pledge": bool(inv.is_pledge),
+                "is_sales_receipt": bool(inv.is_sales_receipt),
             }
         )
     rows.sort(key=lambda r: ((r["customer_name"] or "").lower(), r["date"], r["id"]))
@@ -695,6 +728,10 @@ def duplicate_invoice(
     copied = taxed_copy_lines(original.lines, original.customer, exempt)
     subtotal, tax_amount, total = compute_line_totals(copied, original.tax_rate)
     noun = document_label(original, words).lower()
+    # an invoice stored before this check, or brought by an import, can
+    # already be past its lines; refused in a sentence, not a 500 at the
+    # posting
+    refuse_negative_sale(copied, original.tax_rate, total, noun)
     confirm_zero_total(
         total,
         bool(data and data.allow_zero_total),
@@ -729,6 +766,9 @@ def duplicate_invoice(
         terms=original.terms,
         payment_term_id=original.payment_term_id,
         po_number=original.po_number,
+        # the original's Attn contact, with the name saved with it (#1231)
+        contact_id=original.contact_id,
+        contact_name=original.contact_name,
         subtotal=subtotal,
         tax_rate=original.tax_rate,
         tax_amount=tax_amount,
@@ -737,6 +777,8 @@ def duplicate_invoice(
         currency=original.currency,
         exchange_rate=original.exchange_rate,
         is_pledge=original.is_pledge,
+        # a copy of an invoice kept off online payment is kept off too (#1295)
+        no_online_payment=original.no_online_payment,
         fair_value_amount=original.fair_value_amount,
         fair_value_description=original.fair_value_description,
         notes=original.notes,
@@ -797,6 +839,7 @@ def duplicate_invoice(
     DocumentTerms(db, "invoice").fill(resp, new_invoice)
     if new_invoice.customer:
         resp.customer_name = invoice_customer_name(new_invoice)
+    resp.contact_name = printed_name(new_invoice)
     resp.jobs_left_off = left_off
     # the copy is a new sale: its answer says what a new invoice's says
     # about a missing or expired exemption certificate

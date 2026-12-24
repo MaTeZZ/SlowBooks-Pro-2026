@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pay Invoice #{{ inv.invoice_number }} — {{ company.get('display_name') or company.get('company_name', '') }}</title>
+    <meta name="robots" content="noindex, nofollow">
+    <title>Pay {{ doc_label or 'Invoice' }} #{{ inv.invoice_number }} — {{ company.get('display_name') or company.get('company_name', '') }}</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -112,7 +113,7 @@
     <div class="pay-card">
         <div class="pay-header">
             <h1>{{ company.get('display_name') or company.get('company_name', 'Invoice') }}</h1>
-            <div class="inv-number">Invoice #{{ inv.invoice_number }}</div>
+            <div class="inv-number">{{ doc_label or 'Invoice' }} #{{ inv.invoice_number }}</div>
         </div>
         <div class="pay-body">
             {% if payment_status == 'success' %}
@@ -131,7 +132,7 @@
             </div>
             {% elif inv.status.value == 'paid' %}
             <div class="status-box status-paid">
-                This invoice has been paid in full.
+                This {{ (doc_label or 'Invoice') | lower }} has been paid in full.
             </div>
             {% endif %}
 
@@ -196,7 +197,7 @@
             {% endfor %}
             {% endif %}
         </div>
-        <div class="pay-footer">Powered by PraxeumBooks</div>
+        <div class="pay-footer">Powered by {{ product_name }}</div>
     </div>
 
     <script>

@@ -25,6 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.database import Base
+from app.models.column_types import DocumentTaxRate
 
 
 class EstimateStatus(str, enum.Enum):
@@ -46,6 +47,17 @@ class Estimate(Base):
         Integer, ForeignKey("customers.id"), nullable=False, index=True
     )
     status = Column(Enum(EstimateStatus), default=EstimateStatus.PENDING)
+    # The customer contact this estimate is addressed to ("Attn:", #1231).
+    contact_id = Column(
+        Integer,
+        ForeignKey("contacts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # The contact's name as it was when it was picked (#1231): an issued
+    # document prints the name it was issued with after the contact is
+    # renamed, or its row goes and contact_id is cleared.
+    contact_name = Column(String(200), nullable=True)
 
     date = Column(Date, nullable=False)
     expiration_date = Column(Date, nullable=True)
@@ -57,7 +69,9 @@ class Estimate(Base):
     bill_zip = Column(String(20), nullable=True)
 
     subtotal = Column(Numeric(15, 2), default=0)
-    tax_rate = Column(Numeric(7, 6), default=0)  # a fraction: 8.875% is 0.08875
+    tax_rate = Column(
+        DocumentTaxRate, nullable=False, default=0, server_default="0"
+    )  # a fraction: 8.875% is 0.08875
     tax_amount = Column(Numeric(15, 2), default=0)
     total = Column(Numeric(15, 2), default=0)
 
@@ -118,6 +132,7 @@ class Estimate(Base):
     )
 
     customer = relationship("Customer", backref="estimates")
+    contact = relationship("Contact", foreign_keys=[contact_id], lazy="selectin")
     lines = relationship(
         "EstimateLine",
         back_populates="estimate",

@@ -9,8 +9,11 @@ debits it. Display follows natural balance, so a card register shows the
 amount owed as a positive number.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal
+from typing import Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -220,6 +223,17 @@ def post_transfer(
     )
 
 
+# The cost code and cost type a bank entry's line carries (#1501).
+COST_KEYS = ("cost_code_id", "cost_type")
+NO_COSTS = {"cost_code_id": None, "cost_type": None}
+
+TRANSFER_TAKES_NO_COSTS = (
+    "A transfer between two of your accounts is not a job cost, so it takes "
+    "no cost code or cost type. Clear them, or choose a category that is "
+    "not a bank or card account."
+)
+
+
 def bank_entry_lines(
     account: Account,
     amount: Decimal,
@@ -228,6 +242,7 @@ def bank_entry_lines(
     memo: str | None = None,
     splits: list | None = None,
     customer_id: int | None = None,
+    costs: dict | None = None,
 ) -> tuple[str, list[dict]]:
     """A register entry's description and journal lines, for posting one
     and for rewriting one in place (#388). amount < 0: DR category / CR
@@ -245,7 +260,11 @@ def bank_entry_lines(
     decides that first. `customer_id` (#606) is the name on the category line
     of a plain entry; a split line carries its own in its dict. Every line
     says its customer (None for the bank side), so an edit never carries a
-    name onto the wrong line."""
+    name onto the wrong line. `costs` ({"cost_code_id", "cost_type"},
+    #1501) go on a plain entry's category line, checked by the caller
+    (job_line_costs); a split line's ride in its dict. Every line says its
+    cost code and cost type (None for the bank side), as it does its
+    customer."""
     amount = _q(amount)
     if amount == 0:
         raise HTTPException(status_code=400, detail="Amount must not be zero")
@@ -280,6 +299,8 @@ def bank_entry_lines(
                 if value is not None:
                     line[key] = value
             line["customer_id"] = (dims[0] if dims else {}).get("customer_id")
+            for key in COST_KEYS:
+                line[key] = (dims[0] if dims else {}).get(key)
             lines.append(line)
         lines.append(
             {
@@ -288,9 +309,11 @@ def bank_entry_lines(
                 "credit": -amount if amount < 0 else Decimal("0"),
                 "description": line_desc,
                 "customer_id": None,
+                **NO_COSTS,
             }
         )
         return description, lines
+    category_costs = {key: (costs or {}).get(key) for key in COST_KEYS}
     if amount < 0:
         lines = [
             {
@@ -299,6 +322,7 @@ def bank_entry_lines(
                 "credit": Decimal("0"),
                 "description": line_desc,
                 "customer_id": customer_id,
+                **category_costs,
             },
             {
                 "account_id": account.id,
@@ -306,6 +330,7 @@ def bank_entry_lines(
                 "credit": -amount,
                 "description": line_desc,
                 "customer_id": None,
+                **NO_COSTS,
             },
         ]
     else:
@@ -316,6 +341,7 @@ def bank_entry_lines(
                 "credit": Decimal("0"),
                 "description": line_desc,
                 "customer_id": None,
+                **NO_COSTS,
             },
             {
                 "account_id": category.id,
@@ -323,6 +349,7 @@ def bank_entry_lines(
                 "credit": amount,
                 "description": line_desc,
                 "customer_id": customer_id,
+                **category_costs,
             },
         ]
     return description, lines
@@ -342,9 +369,11 @@ def post_bank_entry(
     source_id: int | None = None,
     splits: list | None = None,
     customer_id: int | None = None,
+    costs: dict | None = None,
 ) -> Transaction:
     """A register entry (the lines: `bank_entry_lines`). A category that is
-    itself a bank/card account is a transfer."""
+    itself a bank/card account is a transfer, which takes no cost code or
+    cost type (#1501)."""
     amount = _q(amount)
     if amount == 0:
         raise HTTPException(status_code=400, detail="Amount must not be zero")
@@ -353,6 +382,8 @@ def post_bank_entry(
             status_code=400, detail="Category must differ from the account itself"
         )
     if not splits and category.bank_kind:
+        if any((costs or {}).get(key) is not None for key in COST_KEYS):
+            raise HTTPException(status_code=422, detail=TRANSFER_TAKES_NO_COSTS)
         # a transfer keeps the class and job the entry was given (#676): the
         # register's + Entry and the review row both offer them
         dims = {"class_id": class_id, "job_id": job_id}
@@ -364,7 +395,7 @@ def post_bank_entry(
             db, txn_date, category, account, amount, memo, reference, **dims
         )
     description, lines = bank_entry_lines(
-        account, amount, category, payee, memo, splits, customer_id
+        account, amount, category, payee, memo, splits, customer_id, costs
     )
     return create_journal_entry(
         db,
@@ -443,6 +474,7 @@ def replace_bank_entry(
     job_id: int | None = None,
     splits: list | None = None,
     customer_id: int | None = None,
+    costs: dict | None = None,
 ) -> list[dict]:
     """Rewrite a register entry in place (#388): the Transaction keeps its
     id (so its links, attachments, statement matches and audit trail stay
@@ -471,7 +503,7 @@ def replace_bank_entry(
     from app.services.classes_service import default_function_of
 
     description, lines = bank_entry_lines(
-        account, amount, category, payee, memo, splits, customer_id
+        account, amount, category, payee, memo, splits, customer_id, costs
     )
     old_lines = all_lines(db, txn.id)
     pairs = _pair_lines(old_lines, lines)
@@ -506,6 +538,9 @@ def replace_bank_entry(
                 o.function = default_function_of(db, n["class_id"], fn_cache)
             o.job_id = n["job_id"]
             o.customer_id = n["customer_id"]  # a label: no money moves
+            # where on the job the cost belongs (#1501): a label too
+            o.cost_code_id = n["cost_code_id"]
+            o.cost_type = n["cost_type"]
         db.flush()
         return []
 
@@ -575,6 +610,7 @@ def replace_bank_entry(
         bt.transaction_id = None
         bt.match_status = "unmatched"
         bt.category_account_id = None
+        bt.category_rule_id = None
     db.flush()
     db.refresh(txn)
     kept = {v["id"] for v in keep.values()}
@@ -740,6 +776,7 @@ def replace_journal_lines(
         bt.transaction_id = None
         bt.match_status = "unmatched"
         bt.category_account_id = None
+        bt.category_rule_id = None
     db.flush()
     db.refresh(txn)
     kept = {v["id"] for v in keep.values()}
@@ -758,17 +795,77 @@ def assert_not_reconciled(txn: Transaction) -> None:
         )
 
 
+# The statement links a void gives up while its entry is being replaced
+# (#1709): (statement line, match status, account, debit, credit, cleared).
+_given_up: ContextVar[Optional[list]] = ContextVar("_given_up", default=None)
+
+
+@contextmanager
+def noting_released_links():
+    """While open, `release_statement_links` also notes what it released, in
+    the list yielded, for `relink_statement_lines` to hand on."""
+    noted: list = []
+    token = _given_up.set(noted)
+    try:
+        yield noted
+    finally:
+        _given_up.reset(token)
+
+
+def relink_statement_lines(db: Session, noted: list, txn_id: int) -> None:
+    """The statement lines a replaced entry was matched to go to the entry
+    posted in its place (#1709), each to the line with the same account and
+    amount, as an entry rewritten in place keeps them (#388). One with no
+    such line stays in review, and not ready to post: the replacement
+    stands, so posting it again would count the money twice."""
+    from app.models.transactions import TransactionLine
+
+    free = (
+        db.query(TransactionLine)
+        .filter(TransactionLine.transaction_id == txn_id)
+        .order_by(TransactionLine.id)
+        .all()
+        if noted
+        else []
+    )
+    for bt, status, account_id, debit, credit, cleared in noted:
+        want = {"account_id": account_id, "debit": debit, "credit": credit}
+        line = next((ln for ln in free if _same_money(ln, want)), None)
+        if line is None:
+            bt.category_account_id = None
+            bt.category_rule_id = None
+            continue
+        free.remove(line)
+        bt.transaction_id = txn_id
+        bt.transaction_line_id = line.id
+        bt.match_status = status
+        line.cleared = cleared
+
+
 def release_statement_links(db: Session, txn: Transaction) -> int:
     """A voided posting gives its statement lines back to the review queue
     and un-clears its bank lines."""
-    line_ids = [ln.id for ln in txn.lines]
+    by_id = {ln.id: ln for ln in txn.lines}
+    noted = _given_up.get()
     n = 0
-    if line_ids:
+    if by_id:
         for bt in (
             db.query(BankTransaction)
-            .filter(BankTransaction.transaction_line_id.in_(line_ids))
+            .filter(BankTransaction.transaction_line_id.in_(by_id))
             .all()
         ):
+            if noted is not None:
+                ln = by_id[bt.transaction_line_id]
+                noted.append(
+                    (
+                        bt,
+                        bt.match_status,
+                        ln.account_id,
+                        ln.debit or 0,
+                        ln.credit or 0,
+                        bool(ln.cleared),
+                    )
+                )
             bt.transaction_id = None
             bt.transaction_line_id = None
             bt.match_status = "unmatched"

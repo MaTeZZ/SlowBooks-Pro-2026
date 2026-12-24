@@ -330,7 +330,9 @@ def clean_payload(db: Session, data: dict) -> tuple[dict, list[str]]:
     if not isinstance(year, int):
         errors.append("year is required.")
     if not isinstance(as_of, date):
-        errors.append("as_of (the day before the first PraxeumBooks pay run) is required.")
+        errors.append(
+            "as_of (the day before the first PraxeumBooks pay run) is required."
+        )
         as_of = None
     elif isinstance(year, int) and as_of.year != year:
         errors.append(f"as_of {as_of.isoformat()} is not in {year}.")

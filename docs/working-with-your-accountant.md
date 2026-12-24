@@ -40,11 +40,14 @@ Entries** lists them for a period, as PDF or CSV, and the Profit & Loss and
 Trial Balance can be run *without* them, for a before-and-after view.
 
 Set a **Closing Date** (Settings → Company → Closing Date, with its own password) once
-they have signed off a period, the way QuickBooks' closing date works: a
-change dated into the closed period then takes the password, and each use
-is written to the audit log. Reports → **Closing Date Exceptions** lists who
-used the password, when, and every row changed, before and after, as PDF or
-CSV.
+they have signed off a period: a change dated into the closed period then
+takes the password, and each use is written to the audit log. With no
+password, the closed period refuses the change by default; **Without a
+password → Warn, then let it be saved** asks the person instead and saves
+the change when they confirm (an API token or AI assistant can never
+confirm). Reports → **Closing Date Exceptions** lists who used the password
+or confirmed the warning, which of the two it was, when, and every row
+changed, before and after, as PDF or CSV.
 
 **An accountant's own software or agent** gets an **API token** rather than
 a sign-in: an administrator makes one under **Settings → Users and security → API Tokens** with
@@ -52,8 +55,9 @@ the Accountant or Read-only role. A token is never an administrator (one
 made as an administrator before 2.29.0 is refused since 2.31.2 and flagged in
 the list; revoke it and make a new one). It wears the same limits as the
 role, every change it makes is attributed to `token:<label>` in the audit
-log, and on a server with several companies its requests name the company
-with `X-PraxeumBooks-Company`. An agent such as Claude works the books through
+log, and it works in the company it was made in only: on a server with
+several companies its requests name the company with `X-PraxeumBooks-Company`,
+set to the value Settings, API Tokens shows, or they are refused. An agent such as Claude works the books through
 [PraxeumBooks Switchboard](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/GUIDE.md) (`sbplive`, [download](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/releases)),
 whose `sbplive setup` takes the token. Details in [server-edition.md](server-edition.md),
 "API tokens". An accountant's sign-in or token reads your estimates without
@@ -74,7 +78,10 @@ cloud server behind HTTPS ([cloud-hosting.md](cloud-hosting.md)).
 If they would rather not sign in, send:
 
 - Reports → **Financial Statements Pack**: the Profit & Loss, Balance Sheet
-  and Trial Balance in one PDF;
+  and Trial Balance in one PDF (its **Pack choices** add the Statement of Cash
+  Flows, a cover page, basis wording, a page legend and an accountant's
+  compilation report, saved for the company, for an accountant who prepares
+  or compiles statements for you);
 - Reports → **General Ledger** → Save CSV: every line, by account;
 - Reports → **A/R Aging** and **A/P Aging** → Save CSV: who owes, and who
   is owed, by age, as of the date you pick (an invoice or bill paid since still

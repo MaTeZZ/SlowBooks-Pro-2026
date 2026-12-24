@@ -83,7 +83,11 @@ def csv_export_classes(request: Request, db: Session = Depends(get_db)):
 
 @router.get("/export/jobs")
 def csv_export_jobs(request: Request, db: Session = Depends(get_db)):
-    return _csv_response(csv_export.export_jobs(db), "jobs.csv", request)
+    from app.services.terminology import terms_from_db
+
+    # "grants.csv" on a nonprofit, as its Export Grants button reads
+    filename = f"{terms_from_db(db).slug('Jobs')}.csv"
+    return _csv_response(csv_export.export_jobs(db), filename, request)
 
 
 @router.get("/export/bills")
@@ -124,6 +128,17 @@ def csv_export_invoices(
 ):
     csv_data = export_invoices(db, date_from, date_to)
     return _csv_response(csv_data, "invoices.csv", request)
+
+
+@router.get("/export/employees")
+def csv_export_employees(request: Request, db: Session = Depends(get_db)):
+    """The Employees list as CSV (2.33.1), with each employee number. An
+    administrator's, or a token allowed to run payroll: the list is HR's."""
+    from app.routes._roles import may_run_payroll
+
+    if not may_run_payroll(request):
+        raise HTTPException(status_code=403, detail="Admin role required")
+    return _csv_response(csv_export.export_employees(db), "employees.csv", request)
 
 
 @router.get("/export/accounts")
@@ -243,12 +258,17 @@ async def csv_import_qb_report(
     add_employees: bool | None = Form(None),
     outflow_positive: bool = Form(False),
     answers: UploadFile | str | None = Form(None),
+    dry_run: bool = Query(False),
     db: Session = Depends(get_db),
 ):
     """Import a QuickBooks Desktop report CSV — the documented fallback
     for Desktop, which can't export transactions to IIF. Auto-detects the
     report by its columns: Transaction Detail filtered to Sales Receipt,
     Deposit Detail, or Check Detail.
+
+    `dry_run=true` runs the import and rolls it back (#1707): the answer
+    has the same fields, counting what would come in, and nothing is
+    written. The page sends it first. Left out, the report is imported.
 
     A Transaction Detail by Account file with problems posts nothing and
     answers with them and the file's sha256 (#663); ``answers``, a JSON
@@ -269,7 +289,7 @@ async def csv_import_qb_report(
         file_sha256,
         read_answers,
     )
-    from app.services.qb_report_import import import_qb_report
+    from app.services.qb_report_import import import_qb_report, planned_words
     from app.services.safe_errors import DataProblem
 
     may_add = may_run_payroll(request)
@@ -311,11 +331,12 @@ async def csv_import_qb_report(
     # ``outflow_positive`` (#328): a categorized bank sheet whose amounts
     # read money out as positive
     try:
-        return _fitted(
+        result = _fitted(
             db,
             lambda: import_qb_report(
                 db,
                 content,
+                dry_run=dry_run,
                 adjusting_only=adjusting_only,
                 posted_by=db.info.get("acting_username"),
                 outflow_positive=outflow_positive,
@@ -325,6 +346,7 @@ async def csv_import_qb_report(
                 may_add_employees=may_add,
             ),
         )
+        return planned_words(result) if dry_run else result
     except DataProblem as e:
         # an answer the chart's rules refuse (an account made with a type
         # its parent does not take, #663): nothing is kept

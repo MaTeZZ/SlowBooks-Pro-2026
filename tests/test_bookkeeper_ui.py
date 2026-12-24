@@ -54,8 +54,8 @@ UPLOAD = "a file"  # the logo picker sends the image itself, not JSON
 
 # Settings: what a bookkeeper keeps, and the answer it gets.
 SETTINGS_KEPT = {
-    "Email Templates › Seed Default Templates": [
-        ("POST", "/api/email-templates/seed-defaults", None, 200)
+    "Email Templates › Send Test": [
+        ("POST", "/api/email-templates/{template}/send-test", None, 200)
     ],
     "Email Templates › Edit": [("GET", "/api/email-templates/{template}", None, 200)],
     "Edit Email Template › Preview": [
@@ -136,6 +136,10 @@ SETTINGS_KEPT = {
     "Check Printing › Print a test slip": [
         ("GET", "/api/deposits/test-slip", None, 200)
     ],
+    # and the layout as a file to keep (#1010): a read, like the test slip
+    "Check Printing › Save layout to a file": [
+        ("GET", "/api/settings/deposit-slip-layout-file", None, 200)
+    ],
     "Equipment › Add Equipment": [
         ("POST", "/api/equipment", {"name": "Mini excavator", "hourly_rate": 95}, 201)
     ],
@@ -144,6 +148,12 @@ SETTINGS_KEPT = {
     ],
     "Equipment › Deactivate": [
         ("PUT", "/api/equipment/{equipment}", {"is_active": False}, 200)
+    ],
+    # the fixed asset a unit is on the books as (#1568): the picker reads
+    # the fixed assets, Save sends the unit its asset
+    "Equipment › Fixed asset": [
+        ("GET", "/api/fixed-assets?include_disposed=false", None, 200),
+        ("PUT", "/api/equipment/{equipment}", {"fixed_asset_id": None}, 200),
     ],
     # The post-transaction sound (#476) is a per-user preference, not a
     # company setting, so a bookkeeper keeps it and sets their own.
@@ -233,6 +243,14 @@ SETTINGS_TAKEN = {
     ),
     "Company Logo › #logo-upload": ("POST", "/api/uploads/logo", UPLOAD),
     "Company Logo › Remove logo": ("DELETE", "/api/uploads/logo", None),
+    "App icon › Upload your icon": ("POST", "/api/uploads/app-icons", UPLOAD),
+    # loading a deposit slip layout file (#1010) fills the administrator's
+    # settings form, so the server reads one for an administrator only
+    "Check Printing › #deposit-slip-layout-load": (
+        "POST",
+        "/api/settings/deposit-slip-layout-file",
+        UPLOAD,
+    ),
     # a bank account's details for blank check stock (#739) sit under
     # /api/settings: an administrator's, like the rest of check printing's setup
     "Check Printing › Save bank account details": (
@@ -259,9 +277,20 @@ SETTINGS_TAKEN = {
         "/api/backups/restore",
         {"filename": "harbor-light_2026-09-25_2210.db"},
     ),
+    # Restore from a file (#1312) sends the file to the upload route
+    "Backup / Restore › Restore from a file…": (
+        "POST",
+        "/api/backups/restore/upload?filename=harbor-light_2026-09-25_2210.db",
+        None,
+    ),
     "Backup / Restore › Download": (
         "GET",
         "/api/backups/download/harbor-light_2026-09-25_2210.db",
+        None,
+    ),
+    "Backup / Restore › Delete": (
+        "DELETE",
+        "/api/backups/harbor-light_2026-09-25_2210.db",
         None,
     ),
     "AI Insights › Save AI settings": (
@@ -337,8 +366,18 @@ SETTINGS_TAKEN_FROM_A_SIGN_IN = {
         "/api/users/invite",
         {"username": "pat", "display_name": "Pat CPA"},
     ),
+    # the backup at close (#1538): an administrator's own sign-in turns it on
+    # and says how many to keep; no API token may, whatever it was allowed
+    "Backup / Restore › Save automatic backups": (
+        "PUT",
+        "/api/backups/at-close",
+        {"enabled": True, "keep": 5},
+    ),
 }
 SETTINGS_TAKEN_PARTS = {
+    "Backup / Restore › #backup-at-close-keep": (
+        "Backup / Restore › Save automatic backups"
+    ),
     "Check Printing › #check-bank-account": "Check Printing › Save bank account details",
     "Check Printing › #check-bank-name": "Check Printing › Save bank account details",
     "Check Printing › #check-bank-city": "Check Printing › Save bank account details",
@@ -386,6 +425,13 @@ SETTINGS_TAKEN_PARTS = {
     "Check Printing › #deposit-slip-lines-spacing": (
         "Check Printing › Reset deposit slip layout to defaults"
     ),
+    # the office copy (#1010), part of the same layout
+    **{
+        f"Check Printing › #deposit-slip-office-{attr}": (
+            "Check Printing › Reset deposit slip layout to defaults"
+        )
+        for attr in ("show", "x", "y")
+    },
     "AI Insights › #ai-settings-provider": "AI Insights › Save AI settings",
     "AI Insights › #ai-settings-model-select": "AI Insights › Save AI settings",
     "AI Insights › #ai-settings-key": "AI Insights › Save AI settings",
@@ -403,6 +449,9 @@ SETTINGS_TAKEN_PARTS = {
     # (NEW-221); payroll and imports stay locked until the role is
     # bookkeeper (#755), so only backups is offered as the form opens
     "API Tokens — agents & integrations › #token-new-backups": (
+        "API Tokens — agents & integrations › Create Token"
+    ),
+    "API Tokens — agents & integrations › #token-new-tax-forms": (
         "API Tokens — agents & integrations › Create Token"
     ),
 }
@@ -625,9 +674,13 @@ def _send(c, method, path, body, made):
 
 
 @pytest.fixture
-def made(client, db_session, seed_accounts, seed_customer):
+def made(client, db_session, seed_accounts, seed_customer, monkeypatch):
     """What the controls act on, made by the administrator."""
     from app.models.invoices import Invoice, InvoiceStatus
+
+    # Sending a template test goes through SMTP; the sweep is about who may
+    # call the route, not reaching a real mail server.
+    monkeypatch.setattr("app.services.email_service.send_email", lambda *a, **k: True)
 
     invoice = Invoice(
         invoice_number="1001",

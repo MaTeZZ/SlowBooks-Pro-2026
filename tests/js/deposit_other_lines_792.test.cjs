@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
+const classPickSource = require('./class_pick_source.cjs');
 
 const JS = path.join(__dirname, '../../app/static/js');
 
@@ -57,6 +58,8 @@ function load({ routes = {}, construction = false } = {}) {
         },
     };
     vm.createContext(context);
+    // the class pickers the page draws through (#1648)
+    vm.runInContext(classPickSource(), context);
     // the tortoise helper the forms' teaching text sits behind (#977)
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../app/static/js/hint.js'), 'utf8'), context);
     vm.runInContext(fs.readFileSync(path.join(JS, 'deposits.js'), 'utf8') + '\nthis.DepositsPage = DepositsPage;', context);
@@ -104,7 +107,7 @@ test('Make Deposits offers the other lines and Add line even with no payment wai
     const { page } = load();
     const html = await page.render();
     assert.match(html, /No payments waiting to be deposited/);
-    assert.match(html, /<div id="dep-other" data-write>/);
+    assert.match(html, /<div id="dep-other" data-write data-amount-form>/);
     assert.match(html, />Other deposits</);
     assert.match(html, /data-write onclick="DepositsPage.addOtherLine\('dep-other-rows'\)"[^>]*>Add line</);
     assert.match(html, /DepositsPage.makeDeposit\(\)">Make Deposit</);

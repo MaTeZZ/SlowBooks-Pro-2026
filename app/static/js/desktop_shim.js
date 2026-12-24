@@ -112,6 +112,19 @@
         }
     }
 
+    // The absolute address of a web page that is not this app's own (another
+    // site, or the portal); '' for anything else.
+    function externalWebUrl(url) {
+        try {
+            const u = new URL(url, window.location.href);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+            if (u.origin === window.location.origin && !isPortalUrl(u.href)) return '';
+            return u.href;
+        } catch (e) {
+            return '';
+        }
+    }
+
     function filenameFromDisposition(disposition, fallback) {
         if (!disposition) return fallback;
         const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
@@ -139,27 +152,42 @@
         setTimeout(function () { URL.revokeObjectURL(objectUrl); }, 30000);
     }
 
+    // The notice after a save, with Show in folder: where the file is, or the
+    // launcher's note when Documents refused it, and that the folder is
+    // synced to the cloud when the launcher found that it is (#1708). One
+    // with more to read than the path stays longer.
+    function sayWhereSaved(result) {
+        const synced = result.synced_by
+            ? ' This folder is synced to the cloud by ' + result.synced_by + '.' : '';
+        const message = (result.note || ('Saved to ' + result.path + (synced ? '.' : ''))) + synced;
+        if (typeof toastAction === 'function') {
+            toastAction(message, 'Show in folder', function () {
+                window.pywebview.api.reveal_path(result.path);
+            }, result.note || synced ? 20000 : 10000);
+        } else if (typeof toast === 'function') {
+            toast(message);
+        }
+    }
+
     // Save a file this page already holds through the native bridge: it goes
     // to Documents/PraxeumBooks/Reports, and a toast says where, with Show
     // in folder. Resolves false when there is no bridge (a browser), so the
     // caller downloads the file itself. Pages that fetch a file themselves
     // (the IIF export) use it as window.PraxeumBooksDesktop.saveFile.
-    async function saveFile(blob, name, folder) {
+    // With saveAs the system's Save dialog asks where instead (a report's
+    // Save As, #1693); dismissed, nothing is written and nothing is said.
+    async function saveFile(blob, name, folder, saveAs) {
         const api = window.pywebview && window.pywebview.api;
         if (!api || !api.save_document_file) return false;
         const buffer = await blob.arrayBuffer();
-        const result = folder
-            ? await api.save_document_file(name, arrayBufferToBase64(buffer), folder)
-            : await api.save_document_file(name, arrayBufferToBase64(buffer));
+        const result = saveAs
+            ? await api.save_document_file(name, arrayBufferToBase64(buffer), '', true)
+            : folder
+                ? await api.save_document_file(name, arrayBufferToBase64(buffer), folder)
+                : await api.save_document_file(name, arrayBufferToBase64(buffer));
+        if (result && result.cancelled) return true;
         if (result && result.success && result.path) {
-            const message = result.note || ('Saved to ' + result.path);
-            if (typeof toastAction === 'function') {
-                toastAction(message, 'Show in folder', function () {
-                    api.reveal_path(result.path);
-                }, result.note ? 20000 : 10000);
-            } else if (typeof toast === 'function') {
-                toast(message);
-            }
+            sayWhereSaved(result);
         } else if (typeof toast === 'function') {
             toast('Could not save the file: ' + ((result && result.error) || 'unknown error'), 'error');
         }
@@ -234,6 +262,8 @@
 
     window.PraxeumBooksDesktop = {
         saveFile: saveFile,
+        // a report's PDF or CSV, saved where the person picks (#1693)
+        saveAs: function (url) { return openSameOriginUrl(url, true); },
         // the print sheet a URL names, as POST /api/print-tokens takes it,
         // or null (#823)
         printSheet: printSheet,
@@ -353,7 +383,7 @@
         return false;
     }
 
-    async function openSameOriginUrl(url) {
+    async function openSameOriginUrl(url, saveAs) {
         if (await printDocumentPdf(url)) return;
         if (await openPrintAddress(url)) return;
         let response;
@@ -395,7 +425,7 @@
             // Prefer the bridge: it writes to Documents/PraxeumBooks/Reports
             // and says where, exactly like Save PDF. A blob <a download> is
             // the fallback for a shell without the bridge.
-            if (!(await saveFile(blob, name, attachmentFolder(url)))) saveBlob(blob, name);
+            if (!(await saveFile(blob, name, attachmentFolder(url), saveAs))) saveBlob(blob, name);
             return;
         }
 
@@ -405,22 +435,17 @@
             const title = filenameFromDisposition(disposition, fallbackName);
             if (window.pywebview && window.pywebview.api && window.pywebview.api.open_document_pdf) {
                 const folder = attachmentFolder(url);
-                const result = folder
-                    ? await window.pywebview.api.open_document_pdf(title, base64, folder)
-                    : await window.pywebview.api.open_document_pdf(title, base64);
+                const result = saveAs
+                    ? await window.pywebview.api.open_document_pdf(title, base64, '', true)
+                    : folder
+                        ? await window.pywebview.api.open_document_pdf(title, base64, folder)
+                        : await window.pywebview.api.open_document_pdf(title, base64);
                 if (result && result.success && result.path) {
                     // The viewer window has no address bar; tell the user where
                     // the file actually is and offer to open that folder. A
                     // `note` means Documents refused the write and the file
                     // went to the app's data folder instead: say so, at length.
-                    const message = result.note || ('Saved to ' + result.path);
-                    if (typeof toastAction === 'function') {
-                        toastAction(message, 'Show in folder', function () {
-                            window.pywebview.api.reveal_path(result.path);
-                        }, result.note ? 20000 : 10000);
-                    } else if (typeof toast === 'function') {
-                        toast(message);
-                    }
+                    sayWhereSaved(result);
                 } else if (result && result.error && typeof toast === 'function') {
                     toast('Could not save the PDF: ' + result.error, 'error');
                 }
@@ -473,6 +498,17 @@
     window.open = function (url, target, features) {
         if (url && inDesktopShell() && isSameOrigin(url) && !isPortalUrl(url)) {
             openSameOriginUrl(url);
+            return null;
+        }
+        // Another site's page (Google's sign-in, a state's permit lookup)
+        // and the employee portal belong in the system browser. WebView2
+        // hands a script's new window there; WKWebView drops it unless it
+        // came from a clicked link (2.33.0 gate NEW-296), so the launcher
+        // bridge opens it wherever the bridge is there.
+        const outside = url && inDesktopShell() ? externalWebUrl(url) : '';
+        if (outside && window.pywebview && window.pywebview.api
+                && window.pywebview.api.open_external) {
+            window.pywebview.api.open_external(outside);
             return null;
         }
         return realOpen(url, target, features);

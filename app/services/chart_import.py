@@ -59,6 +59,7 @@ from app.services.account_tree import (
 from app.services.csv_export import strip_formula_guard
 from app.services.account_label import account_label, label_for
 from app.services.settings_service import use_account_numbers
+from app.services.terminology import Sentence, said, terms_from_db
 
 # --- vocabulary -------------------------------------------------------------
 
@@ -212,6 +213,24 @@ _HEADER_ALIASES = {
     "memo": "description",
     "active": "active",
     "balance": "balance",
+    "system": "system",
+}
+
+# The columns the chart import reads, as a sentence names them when a file
+# is in another program's layout (#1500).
+_CHART_COLUMNS = "Number, Name, Type, Detail type, Parent, Description, Active"
+_QBO_ACCOUNT_LIST_COLUMNS = {
+    "number": {"account number", "account #", "acct number"},
+    "name": {"account name"},
+    "type": {"account type", "type"},
+    "detail": {"detail type"},
+    "description": {"description"},
+}
+_QBO_ACCOUNT_LIST_MARKERS = {
+    "currency",
+    "quickbooks balance",
+    "bank balance",
+    "total balance",
 }
 
 
@@ -352,7 +371,78 @@ def _add_missing_parents(rows: list[Row], errors: list[str]) -> list[Row]:
 
 def _looks_like_csv_header(first_line: str) -> bool:
     cells = [c.strip().strip('"').lower() for c in first_line.split(",")]
-    return len(cells) >= 2 and any(c in _HEADER_ALIASES for c in cells)
+    if len(cells) < 2:
+        return False
+    if any(c in _HEADER_ALIASES for c in cells):
+        return True
+    # A comma-separated first line with no colon path is a foreign CSV
+    # header too, not an hledger account path (#1500).
+    return not any(":" in c for c in cells)
+
+
+def _is_qbo_account_list(headings: list[str]) -> bool:
+    """Whether the headings are QuickBooks Online's Account List (the
+    report export from Reports → Account List, or the app's account list
+    CSV). Its columns are close enough to ours to read as a chart until the
+    extra columns and detail-type words trip it (#1500). A company with
+    account numbers off exports it with no number column."""
+    keys = {
+        " ".join(h.strip().strip('"').lower().split()) for h in headings if h.strip()
+    }
+    if not keys & _QBO_ACCOUNT_LIST_MARKERS:
+        return False
+    has_name = bool(keys & _QBO_ACCOUNT_LIST_COLUMNS["name"])
+    has_type = bool(
+        keys & _QBO_ACCOUNT_LIST_COLUMNS["type"]
+        or keys & _QBO_ACCOUNT_LIST_COLUMNS["detail"]
+    )
+    return has_name and has_type
+
+
+def _unrecognized_layout(
+    headings: list[str],
+    entity: str = "chart",
+    expects: str = f"{_CHART_COLUMNS} (or hledger's account list)",
+    others: list[str] | None = None,
+) -> Sentence:
+    """The sentence that refuses a file in another layout, for the chart
+    import and, with their own entity and columns, the list imports beside
+    it on CSV Import/Export (csv_import.layout_problem). The file's headings
+    are kept as written; the rest is ours, for the company's words."""
+    if others is None:
+        from app.services.csv_import import other_imports
+
+        others = other_imports(headings, "accounts")
+    headed = ", ".join(f'"{h}"' for h in headings if h) or "none"
+    sentence = said(
+        "The file's headings ({}) are not the "
+        + entity
+        + " import's layout: it expects "
+        + expects
+        + ".",
+        headed,
+    )
+    if _is_qbo_account_list(headings):
+        sentence += (
+            " A QuickBooks Online Account List is imported from Migrate Data "
+            "→ QuickBooks Online export."
+        )
+    elif others:
+        sentence += (
+            " Choose " + " or ".join(others) + " as the Entity Type to import it."
+        )
+    return sentence
+
+
+def _qbo_account_list_row(text: str) -> list[str] | None:
+    """The QuickBooks Online Account List header row, when an early row of
+    the file is one (the report CSV has a company and report title above its
+    headings)."""
+    reader = csv.reader(io.StringIO(text))
+    for _, row in zip(range(10), reader):
+        if _is_qbo_account_list(row):
+            return row
+    return None
 
 
 def parse_chart(text: str) -> tuple[list[Row], list[str], str]:
@@ -384,11 +474,22 @@ def parse_chart(text: str) -> tuple[list[Row], list[str], str]:
 def _parse_csv(text: str, errors: list[str]) -> tuple[list[Row], list[str], str]:
     reader = csv.reader(io.StringIO(text))
     header = next(reader, None) or []
-    cols = [_HEADER_ALIASES.get(h.strip().strip('"').lower(), None) for h in header]
+    headings = [h.strip().strip('"') for h in header]
+    cols = [_HEADER_ALIASES.get(h.lower(), None) for h in headings]
     if "name" not in cols:
-        errors.append(
-            "Header row has no account name column (Name, Account, or Account Name)"
-        )
+        qbo = _qbo_account_list_row(text)
+        if qbo is not None:
+            errors.append(_unrecognized_layout(qbo))
+        else:
+            errors.append(
+                "Header row has no account name column (Name, Account, or Account "
+                f"Name). The chart import expects {_CHART_COLUMNS}."
+            )
+        return [], errors, "csv"
+    if any(h and c is None for h, c in zip(headings, cols)):
+        # A file in another program's layout: refuse it whole, never read the
+        # columns it happens to share with ours (#1500).
+        errors.append(_unrecognized_layout(headings))
         return [], errors, "csv"
     idx = {c: i for i, c in enumerate(cols) if c}
     hledger_balance = set(idx) <= {"name", "balance"} and "balance" in idx
@@ -445,7 +546,8 @@ def _parse_csv(text: str, errors: list[str]) -> tuple[list[Row], list[str], str]
             if base is not None and base.value != acct_type:
                 errors.append(
                     f"Row {n}: '{name}' is typed {acct_type} and its detail type "
-                    f"'{cell('detail_type')}' is a {base.value} type"
+                    f"'{cell('detail_type')}' is "
+                    f"{'an' if base.value[:1] in 'aeiou' else 'a'} {base.value} type"
                 )
                 continue
         elif cell("type"):
@@ -618,6 +720,9 @@ def _settle_colon_rows(
 
 def plan_chart_import(db: Session, text: str, replace: bool = False) -> Plan:
     rows, errors, fmt = parse_chart(text)
+    # a refusal of the file's layout is in the company's words (#1500)
+    terms = terms_from_db(db)
+    errors = [terms.worded(e) if isinstance(e, Sentence) else e for e in errors]
     plan = Plan(format=fmt, errors=list(errors), replace=replace)
     if not rows and not errors:
         plan.errors.append("No accounts found in the file")
@@ -634,6 +739,10 @@ def plan_chart_import(db: Session, text: str, replace: bool = False) -> Plan:
     # a company that does not use account numbers brings a numberless row
     # in unnumbered instead of handing it the next free number (#567)
     numbered = use_account_numbers(db)
+    # a nonprofit may restore 2010 under the name it makes it (Accrued Grant
+    # Costs), and that name is its control account; on a business or
+    # construction company it is neither
+    nonprofit = terms_from_db(db).is_nonprofit
     matched: set[int] = set()
     # what each row resolves to, for parent links: key = path (hledger) or
     # number or name (csv) -> ("existing", id) | ("new", row index)
@@ -717,9 +826,7 @@ def plan_chart_import(db: Session, text: str, replace: bool = False) -> Plan:
             if target.name != r.name:
                 changes.append(f"rename '{target.name}' → '{r.name}'")
             if r.type and r.type != target.account_type.value:
-                if control_accounts.is_control(
-                    target.account_number, target.account_type, target.name
-                ):
+                if control_accounts.is_control_account(target, nonprofit):
                     entry["note"] = (
                         f"type stays {target.account_type.value}: control account "
                         f"(the software posts to it)"
@@ -764,7 +871,9 @@ def plan_chart_import(db: Session, text: str, replace: bool = False) -> Plan:
             # inventory adjustments). The same guard POST /api/accounts
             # applies; a row that IS the control account (its registry name
             # and type) is allowed through, restoring an empty slot.
-            reserved = control_accounts.restore_conflict(r.number, r.name, r.type)
+            reserved = control_accounts.restore_conflict(
+                r.number, r.name, r.type, also_name_ok=nonprofit
+            )
             if reserved:
                 entry["action"] = "error"
                 entry["note"] = reserved
@@ -846,7 +955,7 @@ def plan_chart_import(db: Session, text: str, replace: bool = False) -> Plan:
         for a in existing:
             if a.id in matched or not a.is_active:
                 continue
-            if control_accounts.is_control(a.account_number, a.account_type, a.name):
+            if control_accounts.is_control_account(a, nonprofit):
                 plan.rows.append(
                     {
                         "row": None,
@@ -1414,6 +1523,8 @@ def _apply_order(plan: Plan) -> list[int]:
 def apply_chart_import(db: Session, plan: Plan) -> None:
     created: dict[int, Account] = {}  # row index -> account
     declared: dict[int, Account] = {}  # rows whose file named a detail type
+    nonprofit = control_accounts.also_name_ok(db)
+    seeded = control_accounts.seeded_numbers()
     for i, entry in enumerate(plan.rows):
         if entry["action"] != "create":
             continue
@@ -1428,6 +1539,14 @@ def apply_chart_import(db: Session, plan: Plan) -> None:
             is_active=r.active is not False,
             is_system=False,
         )
+        # A row restoring a seeded control account (its registry name and
+        # type, as the plan let through) comes back is_system=True, as the
+        # Chart of Accounts window restores it: the software's own account,
+        # which a later rename leaves the control account (#1369).
+        if a.account_number in seeded and control_accounts.is_control_account(
+            a, nonprofit
+        ):
+            a.is_system = True
         db.add(a)
         created[i] = a
     db.flush()  # ids for the parent links

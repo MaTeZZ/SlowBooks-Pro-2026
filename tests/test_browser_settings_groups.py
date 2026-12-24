@@ -30,6 +30,7 @@ from tests.test_theme_contrast import (  # noqa: E402,F401  (the fixtures)
     company_fixture,
     settle,
 )
+from tests.splash import NO_SPLASH  # noqa: E402
 
 ALL_GROUPS = [
     "company",
@@ -125,9 +126,12 @@ def test_the_list_is_the_groups_this_sign_in_can_see(
         if desktop:
             _desktop(page, handled)
         if "security" in listed:
-            page.wait_for_function(
-                "() => !document.getElementById('settings-tab-security').hidden"
-            )
+            # the tab is there once the page is drawn, and listed once the
+            # section's loader has shown it
+            page.wait_for_function("""() => {
+                const tab = document.getElementById('settings-tab-security');
+                return !!tab && !tab.hidden;
+            }""")
         got = _state(page)
         # every section carries one of the known groups
         assert got["known"] == ALL_GROUPS
@@ -137,8 +141,13 @@ def test_the_list_is_the_groups_this_sign_in_can_see(
         assert got["selected"] == "company"
         assert got["headings"] == [
             "Company Information",
+            # the company's optional areas (#1320)
+            "Features",
             "Company Logo",
+            "App icon",
             "Closing Date",
+            # report basis and PDF paper size (#1630)
+            "Reports",
         ]
         assert got["panel"] == "settings-tab-company"
         if role != "admin":
@@ -328,8 +337,13 @@ def test_find_a_setting_finds_a_field_in_a_group_not_showing(browser, company, b
         got = _state(page)
         assert got["selected"] == "company" and got["headings"] == [
             "Company Information",
+            # the company's optional areas (#1320)
+            "Features",
             "Company Logo",
+            "App icon",
             "Closing Date",
+            # report basis and PDF paper size (#1630)
+            "Reports",
         ]
         assert got["status"] == ""
         # Escape clears it too; Enter opens the first match's group
@@ -410,9 +424,7 @@ def test_the_open_group_is_remembered_on_this_computer(browser, company, books):
         page.click("#settings-tab-lists")
         page.reload()
         page.wait_for_function("window.App && document.readyState === 'complete'")
-        page.evaluate(
-            "() => { const s = document.getElementById('splash'); if (s) s.classList.add('hidden'); }"
-        )
+        page.evaluate(NO_SPLASH)
         settle(page, handled)
         page.wait_for_selector("#settings-tab-lists[aria-selected='true']")
         assert _state(page)["headings"][0] == "Classes"
@@ -503,7 +515,7 @@ def test_the_form_is_a_box_and_save_is_still_its_own_button(browser, company, bo
     accessibility client on the Mac found the panel empty after a switch of
     group. The form is an ordinary box now, with the Save bar after it in
     the panel; the button is the form's submit by its form attribute, so
-    Enter in a field saves as before."""
+    Ctrl+Enter in a field saves through it (#1316; Enter did before)."""
     page, handled = _open_at(browser, company, "#/settings")
     try:
         page.click("#settings-tab-email")
@@ -526,12 +538,15 @@ def test_the_form_is_a_box_and_save_is_still_its_own_button(browser, company, bo
         assert got["height"] > 0 and got["fields"] > 0, got
         assert got["barInForm"] is False and got["barLast"] is True, got
         assert got["owner"] == "settings-form", got
-        # Enter in a field of the form still saves through the one button
+        # Ctrl+Enter in a field of the form saves through the one button;
+        # plain Enter saves nothing (#1316)
         page.click("#settings-tab-company")
         box = page.locator("#settings-form [name=company_phone]")
         box.fill("555-0199")
         assert page.inner_text("#settings-dirty-note") == "Unsaved changes"
         box.press("Enter")
+        assert page.inner_text("#settings-dirty-note") == "Unsaved changes"
+        box.press("Control+Enter")
         page.wait_for_function(
             "() => !document.getElementById('settings-dirty-note').textContent"
         )
@@ -564,6 +579,7 @@ def _token_with_every_box(company):
             "allow_backups": True,
             "allow_payroll": True,
             "allow_imports": True,
+            "allow_tax_forms": True,
         },
     )
     assert r.status_code == 201, r.text
@@ -579,7 +595,12 @@ def test_a_ticked_token_box_is_no_unsaved_change(browser, company, books):
             '[aria-label="nightly-backup can make backups"]', state="attached"
         )
         settle(page, handled)
-        for name in ("can make backups", "can run payroll", "can import"):
+        for name in (
+            "can make backups",
+            "can run payroll",
+            "can import",
+            "can read tax forms",
+        ):
             assert page.is_checked(f'[aria-label="nightly-backup {name}"]'), name
         assert page.evaluate(TOKEN_DIRTY) == TOKEN_CLEAN
         # leaving asks nothing
@@ -600,6 +621,7 @@ def test_a_ticked_token_box_is_no_unsaved_change(browser, company, books):
         page.select_option("#token-new-role", "bookkeeper")
         page.check("#token-new-payroll")
         page.check("#token-new-imports")
+        page.check("#token-new-tax-forms")
         page.dispatch_event("#token-new-imports", "input")
         assert page.evaluate(TOKEN_DIRTY) == TOKEN_CLEAN
         # Save Settings, with an edit, sends no token key
@@ -624,11 +646,8 @@ def test_a_ticked_token_box_is_no_unsaved_change(browser, company, books):
         assert [k for k in body if k.startswith("token")] == []
         # the token itself is as it was
         (row,) = [t for t in company.get("/api/tokens").json() if t["id"] == tid]
-        assert (row["allow_backups"], row["allow_payroll"], row["allow_imports"]) == (
-            True,
-            True,
-            True,
-        )
+        grants = ("backups", "payroll", "imports", "tax_forms")
+        assert [row[f"allow_{g}"] for g in grants] == [True] * 4
         page.evaluate("() => App.navigate('#/')")
         settle(page, handled)
         assert asked == []

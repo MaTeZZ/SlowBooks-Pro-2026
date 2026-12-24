@@ -129,7 +129,10 @@ MOVED = {
     ),
     15: ("business", "On, the chart has a Number column, accounts list by number"),
     16: ("business", "Reports' This/Last Fiscal Year presets, the dashboard's profit"),
-    17: ("business", "PNG, JPG, GIF, WebP, or SVG · max 5 MB · 200×80 px recommended."),
+    17: (
+        "business",
+        "PNG, JPG, WebP, a still GIF or SVG · up to 5 MB · 200×80 px recommended.",
+    ),
     19: ("business", "Applies to PDF, Print, and emailed invoice attachments."),
     20: ("business", "Print the logo without the company name heading on invoices"),
     21: ("business", "Prevent modifications to transactions before this date."),
@@ -478,6 +481,7 @@ FIELDS = {
     "new-lines-taxable": "new-lines-taxable-help",
     "inventory-refuse-oversell": "inventory-refuse-oversell-help",
     "pdf_paper_size": "pdf-paper-size-help",
+    "report_basis": "report-basis-help",
     "ask-password-on-start": "ask-password-on-start-help",
     "closing-date": "closing-date-help",
     "closing_date_password": "closing-date-password-help",
@@ -488,11 +492,14 @@ FIELDS = {
     "smtp_password": "smtp-password-help",
     "smtp_always_cc": "smtp-always-cc-help",
     "smtp_always_bcc": "smtp-always-bcc-help",
+    "email-safe-mode-enabled": "email-safe-mode-help",
+    "email-safe-mode-redirect-to": "email-safe-mode-redirect-help",
     "ach_company_account": "ach-company-account-help",
     "payroll_net_pay_account_id": "settings-payroll-hint-payroll_net_pay_account_id",
     "settings-wa-pfml-employer-share": "settings-wa-pfml-employer-share-help",
     "settings-or-paid-leave-employer-share": "settings-or-paid-leave-employer-share-help",
     "settings-default-deposit-account": "settings-default-deposit-account-help",
+    "settings-default-pay-from-account": "settings-default-pay-from-account-help",
     "stripe_secret_key": "stripe-secret-key-help",
     "stripe_webhook_secret": "stripe-webhook-secret-help",
     "paypal_client_secret": "paypal-client-secret-help",
@@ -514,6 +521,7 @@ FIELDS = {
     "settings-check-position": "settings-check-position-help",
     "settings-check-memo": "settings-check-memo-help",
     "settings-check-amount-no-dollar-sign": "settings-check-amount-no-dollar-sign-help",
+    "settings-check-amount-asterisk-fill": "settings-check-amount-asterisk-fill-help",
     "settings-check-blank-stock": "settings-check-blank-stock-help",
     "settings-check-micr-amount": "settings-check-micr-amount-help",
     "settings-check-bank-details": "settings-check-bank-details-help",
@@ -563,6 +571,7 @@ def test_the_ids_tests_and_fields_already_used_are_the_entries_ids():
         "settings-deposit-slip-fields-help",
         "settings-default-deposit-account-help",
         "settings-deposit-accounts-help",
+        "settings-default-pay-from-account-help",
         "pref-text-size-hint",
         "ai-settings-hint",
         "fr-hint",
@@ -580,7 +589,9 @@ def test_one_tortoise_per_section_and_none_per_row():
         assert count <= sections.count(group), group
     # the densest tab: four sections, four tortoises
     assert p.list_buttons["payroll"] == 4
-    assert p.list_buttons["company"] == 3
+    # Company Information, Features (#1320), Company Logo, App icon, Closing
+    # Date, Reports (#1630)
+    assert p.list_buttons["company"] == 6
     # every heading's tortoise sits beside it, in the heading's row
     rows = re.findall(
         r'<div class="settings-h-row">\s*<h3[^>]*>[^<]*</h3>(.{0,80})',

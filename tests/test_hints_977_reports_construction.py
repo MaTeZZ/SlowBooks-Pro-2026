@@ -30,7 +30,7 @@ MOVED = [
         "reports.js",
         "Click an amount for the transactions behind it; the Total column is the"
         " ${escapeHtml(T('Profit & Loss'))} for the whole period.",
-        "`${T('Profit & Loss')} by ${by === 'month' ? 'Month' : 'Quarter'}`",
+        "`${T('Profit & Loss')} by ${byName}`",
     ),
     (
         322,
@@ -253,7 +253,7 @@ MOVED = [
         "Pick equipment to charge its hourly rate; pick an employee for internal"
         " labor (enter the hours and loaded rate). Leave the accounts blank to use"
         " the cost code's / cost type's defaults. The bill not in yet? Pick"
-        " ${Terms.text('2010 Accrued Job Costs')} as the offset, never Accounts"
+        " ${escapeHtml(JobCostsPage._accruedWords())} as the offset, never Accounts"
         " Payable.",
         "'Cost lines'",
     ),
@@ -277,7 +277,7 @@ FACTS = [
     (
         "reports.js",
         "a column per ${noun}${params.exclude_adjusting ? ', adjusting entries left"
-        " out' : ''}${data.basis === 'cash' ? ', cash basis' : ''}${data.hide_zero ?"
+        " out' : ''}${ReportsPage._basisWords(data, ', ')}${data.hide_zero ?"
         " ', zero balances hidden' : ''}.",
     ),
     (
@@ -297,13 +297,13 @@ FACTS = [
     ),
     (
         "reports.js",
-        "${escapeHtml(data.start_date)} — ${escapeHtml(data.end_date)}${data.basis"
-        " === 'cash' ? ', cash basis' : ''}.",
+        "${escapeHtml(data.start_date)} — ${escapeHtml(data.end_date)}"
+        "${ReportsPage._basisWords(data, ', ')}.",
     ),
     (
         "reports.js",
-        "Actuals for ${escapeHtml(range.start)} — ${escapeHtml(range.end)}; budgets"
-        " and committed cost are job-to-date.",
+        "Actuals for ${escapeHtml(range.start)} — ${escapeHtml(range.end)};"
+        " ${Terms.text('budgets and committed cost are job-to-date.')}",
     ),
     ("reports.js", "As of ${escapeHtml(data.as_of)} · cost-to-cost"),
     ("reports.js", "As of ${escapeHtml(data.as_of)}. "),
@@ -327,8 +327,8 @@ FACTS = [
     # all facts (its dates, and what is job-to-date): stays whole (#347)
     (
         "reports.js",
-        "Cost is for ${escapeHtml(range.start)} — ${escapeHtml(range.end)}; bills,"
-        " paid, retainage and open A/P are job-to-date.",
+        "Cost is for ${escapeHtml(range.start)} — ${escapeHtml(range.end)};"
+        " ${Terms.text('bills, paid, retainage and open A/P are job-to-date.')}",
     ),
     ("jobs.js", "${Terms.text('Job-to-date figures from posted lines.')}"),
     # the back-dated change order's warning stays under its field
@@ -338,8 +338,11 @@ FACTS = [
 
 # tortoises each file ends up with, all from the lines above
 # reports.js 25 since round 22 (W-194, W-195, W-198): Sales by Item's
-# unapplied row, Income by Customer's header line and its Not income column
-TORTOISES = {"reports.js": 25, "jobs.js": 8, "job_costs.js": 3}
+# unapplied row, Income by Customer's header line and its Not income column;
+# 26 with Unbilled Job Costs' note on what counts as billed (#1206)
+# 27 and 10: the Pending Change Order Log and the job's pending line and
+# Sent to field (#1570); 28: Equipment Earnings and Cost (#1568)
+TORTOISES = {"reports.js": 28, "jobs.js": 10, "job_costs.js": 5}
 
 
 def _src(name):

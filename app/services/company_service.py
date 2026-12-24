@@ -43,6 +43,10 @@ _VALID_DB_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,62}")
 # NO path separators, NO ".." — validated before any path is constructed.
 _COMPANY_FILENAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\.db")
 
+INVALID_FILE_NAME = (
+    "Invalid file name. Use only letters, numbers, underscores, and hyphens."
+)
+
 # The sample company (#684): Henry Brown's Auto Body Shop, IRS Publication
 # 583. The picker names the file a sample; the books carry the business's
 # own name. A server (Postgres) install marks the row by its description.
@@ -194,6 +198,27 @@ def _current_company_file() -> str | None:
     return os.path.basename(raw)
 
 
+def by_name(rows: list[dict]) -> list[dict]:
+    """A company list as people read it (#1384): by name, A to Z, case
+    ignored, rows of the same name kept in the order they came. Every list
+    of companies shown (the company picker, the Companies page, the sign-in
+    screen and the topbar switch) comes through here. It orders only what is
+    shown: the manifest keeps its own order, and which company opens at
+    start is last_opened's, never the list's."""
+    return sorted(rows, key=lambda r: (r.get("name") or "").casefold())
+
+
+def first_listed_file() -> str | None:
+    """The company file the manifest names first, in the order the
+    companies were added: the one a start with no last_opened opens, as
+    before the shown lists were put in name order (#1384)."""
+    for entry in _read_manifest()["companies"]:
+        safe = safe_company_filename(entry.get("file") or "")
+        if safe:
+            return safe
+    return None
+
+
 def manifest_list_companies() -> list[dict]:
     current = _current_company_file()
     companies = []
@@ -213,7 +238,7 @@ def manifest_list_companies() -> list[dict]:
         if note:
             entry["note"] = note
         companies.append(entry)
-    return companies
+    return by_name(companies)
 
 
 def _file_missing(filename: str) -> bool:
@@ -397,6 +422,7 @@ def _init_company_db(url: str, company_name: str | None = None) -> None:
     from app.models.accounts import Account, AccountType
     from app.models.settings import Settings
     from app.seed.chart_of_accounts import CHART_OF_ACCOUNTS
+    from app.services import close_backup
 
     engine = create_engine(url)
     try:
@@ -412,6 +438,7 @@ def _init_company_db(url: str, company_name: str | None = None) -> None:
                 session.add(Settings(key="company_name", value=name))
                 session.commit()
             if session.query(Account).count() == 0:
+                close_backup.start_on(session)  # a backup at each close (#1708)
                 for entry in CHART_OF_ACCOUNTS:
                     session.add(
                         Account(
@@ -435,10 +462,35 @@ def _init_company_db(url: str, company_name: str | None = None) -> None:
         engine.dispose()
 
 
+def _set_company_type(url: str, company_type: str | None) -> None:
+    """Give the new company at ``url`` the type chosen for it, as Settings
+    would (#1705). The default type is what a new company already is."""
+    from app.services import company_type as types
+
+    if not company_type or company_type == types.DEFAULT_COMPANY_TYPE:
+        return
+    engine = create_engine(url)
+    try:
+        with Session(engine) as session:
+            types.give(session, company_type)
+            session.commit()
+    finally:
+        engine.dispose()
+
+
 def manifest_create_company(
-    name: str, *, books_name: str | None = None, sample: bool = False
+    name: str,
+    *,
+    books_name: str | None = None,
+    sample: bool = False,
+    file_name: str | None = None,
+    company_type: str | None = None,
 ) -> dict:
     """Create a new company file: migrate it, seed it, register it.
+
+    ``file_name`` is the file's name as typed under File name, without
+    ".db"; left out, it is made from the company's name. ``company_type`` is
+    the Company Type chosen for it (business when left out).
 
     ``books_name`` is the name written into the books when it differs from
     the picker's (the sample company, #684); ``sample`` marks the manifest
@@ -447,7 +499,19 @@ def manifest_create_company(
     if not name:
         return {"success": False, "error": "Company name is required"}
 
-    filename = company_filename_for(name)
+    from app.services.company_type import refusal
+
+    refused = refusal(company_type)
+    if refused:
+        return {"success": False, "error": refused}
+
+    file_name = (file_name or "").strip()
+    if file_name:
+        filename = safe_company_filename(file_name.lower() + ".db")
+        if filename is None:
+            return {"success": False, "error": INVALID_FILE_NAME}
+    else:
+        filename = company_filename_for(name)
     if filename is None:
         return {
             "success": False,
@@ -466,15 +530,45 @@ def manifest_create_company(
     if any(c.get("file") == filename for c in manifest["companies"]) or (
         db_path.exists()
     ):
+        # what to do about it is said too (the 2.33.3 gate, skytech P1-2): a
+        # name left blank made the file's name, so the company's name is
+        # what to change, or a file name of its own
+        how = (
+            "Choose another file name."
+            if file_name
+            else "Give this company a different name, or a file name of its own."
+        )
         return {
             "success": False,
-            "error": said("A company file named '{}' already exists", filename),
+            "error": said("A company file named '{}' already exists. " + how, filename),
+        }
+    # A file name of its own (or a company renamed since) must not make two
+    # companies of one name: the name is how a person, and a program, tells
+    # which books it reached.
+    same_name = next(
+        (
+            c.get("file") or ""
+            for c in manifest["companies"]
+            if (c.get("name") or "").strip().lower() == name.lower()
+        ),
+        None,
+    )
+    if same_name is not None:
+        return {
+            "success": False,
+            "error": said(
+                "Another company file ({}) is already named '{}'. Choose "
+                "a name that tells the two apart.",
+                same_name,
+                name,
+            ),
         }
 
     companies_dir().mkdir(parents=True, exist_ok=True)
     url = "sqlite:///" + db_path.as_posix()
     try:
         _init_company_db(url, company_name=books_name or name)
+        _set_company_type(url, company_type)
     except Exception:
         logger.exception("Failed to create company database %s", filename)
         db_path.unlink(missing_ok=True)
@@ -529,7 +623,7 @@ def list_companies(db: Session) -> list[dict]:
     current_db = _current_database_name()
     rows = []
     found_current = False
-    for c in db.query(Company).filter(Company.is_active).order_by(Company.name).all():
+    for c in db.query(Company).filter(Company.is_active).all():
         is_current = bool(current_db) and c.database_name == current_db
         found_current = found_current or is_current
         rows.append(
@@ -548,8 +642,7 @@ def list_companies(db: Session) -> list[dict]:
     if current_db and not found_current:
         from app.services.settings_service import get_setting_raw
 
-        rows.insert(
-            0,
+        rows.append(
             {
                 "id": None,
                 "name": get_setting_raw(db, "company_name") or current_db,
@@ -560,7 +653,7 @@ def list_companies(db: Session) -> list[dict]:
                 "sample": False,
             },
         )
-    return rows
+    return by_name(rows)
 
 
 def _current_database_name() -> str | None:
@@ -579,19 +672,33 @@ def create_company(
     *,
     books_name: str | None = None,
     sample: bool = False,
+    company_type: str | None = None,
 ) -> dict:
-    """Create a new company database (Postgres DB or SQLite file per mode)."""
+    """Create a new company database (Postgres DB or SQLite file per mode).
+    ``database_name`` is what the form calls File name."""
     if _is_sqlite():
-        return manifest_create_company(name, books_name=books_name, sample=sample)
+        return manifest_create_company(
+            name,
+            books_name=books_name,
+            sample=sample,
+            file_name=database_name,
+            company_type=company_type,
+        )
+
+    from app.services.company_type import refusal
+
+    refused = refusal(company_type)
+    if refused:
+        return {"success": False, "error": refused}
 
     if not database_name:
-        return {"success": False, "error": "Database name is required"}
+        return {"success": False, "error": "File name is required"}
 
     # Validate database_name to prevent SQL injection
     if not _VALID_DB_NAME.fullmatch(database_name):
         return {
             "success": False,
-            "error": "Invalid database name. Use only letters, numbers, underscores, and hyphens.",
+            "error": INVALID_FILE_NAME,
         }
 
     from app.models.companies import Company
@@ -601,7 +708,7 @@ def create_company(
     if existing:
         return {
             "success": False,
-            "error": said("Database '{}' already exists", database_name),
+            "error": said("The file name '{}' is already in use", database_name),
         }
 
     # Create the database
@@ -626,6 +733,7 @@ def create_company(
         # and no alembic version stamp, so future upgrades would not apply
         # cleanly.
         _init_company_db(base_url + database_name, company_name=books_name or name)
+        _set_company_type(base_url + database_name, company_type)
 
         # Register in master DB
         company = Company(

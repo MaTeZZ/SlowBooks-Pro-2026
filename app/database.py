@@ -167,7 +167,11 @@ _event.listen(Session, "do_orm_execute", _lock_rows_on_sqlite)
 
 _served_company: ContextVar[str | None] = ContextVar("served_company", default=None)
 _company_engines: dict = {}
-_company_engines_lock = threading.Lock()
+# Reentrant: company_engine opens a company under it, and the open reads the
+# company list, which gives up the engines of companies taken off it
+# (drop_company_engines, under the same lock) on the same thread. A plain
+# Lock waited on itself there for ever.
+_company_engines_lock = threading.RLock()
 
 
 def served_company() -> str | None:
@@ -214,6 +218,16 @@ def company_engine(filename: str | None):
         return found
 
 
+def company_engine_is_open(filename: str | None) -> bool:
+    """Whether a session in this company would bind to an engine already
+    open (the started company's always is). Asking never opens a file: the
+    sign-in screen's logo (app/routes/auth.py) is never a reason to open,
+    unlock or upgrade a company file."""
+    if filename is None or filename == started_company_file():
+        return True
+    return filename in _company_engines
+
+
 def current_engine():
     """The engine of the company this request works in."""
     return company_engine(_served_company.get())
@@ -237,21 +251,29 @@ def current_url() -> str:
 def forget_company_engines() -> None:
     """Close and drop every other company's engine; the next request to one
     opens it again (tests start each case clean)."""
+    from app.services import app_icon
+
     with _company_engines_lock:
         for found in _company_engines.values():
             found.dispose()
         _company_engines.clear()
+    app_icon.forget_company(None)
 
 
 def drop_company_engines(filenames) -> None:
     """Close and drop the engines of companies no longer on the served list:
     a request naming one again is refused by the list, or opens it afresh if
     it comes back."""
+    from app.services import app_icon
+
+    names = list(filenames)
     with _company_engines_lock:
-        for name in list(filenames):
+        for name in names:
             found = _company_engines.pop(name, None)
             if found is not None:
                 found.dispose()
+    for name in names:
+        app_icon.forget_company(str(name))
 
 
 class CompanySession(Session):
@@ -279,6 +301,16 @@ def get_db(request: HTTPConnection = None):
     frozen Windows runtime; the contextvar remains as a fallback for
     sessions created outside the request cycle)."""
     db = SessionLocal()
+    try:
+        if request is not None:
+            # every audit row this request writes is one save's, however
+            # many times it commits: a record's Activity shows it as one
+            # entry (2.33.1)
+            from app.services.audit import begin_request_save
+
+            begin_request_save(db)
+    except Exception:
+        pass  # attribution must never break a request
     try:
         if request is not None:
             # an import's writes say which import made them (#894)

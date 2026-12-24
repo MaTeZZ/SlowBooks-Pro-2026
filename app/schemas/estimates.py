@@ -12,6 +12,7 @@ from pydantic import (
 
 from app.models.estimates import EstimateStatus
 from app.schemas.common import (
+    AmountOut,
     StrictModel,
     NewTaxRate,
     TaxRate,
@@ -207,6 +208,8 @@ class EstimateLineResponse(BaseModel):
 
 class EstimateCreate(StrictModel):
     customer_id: int
+    # The customer's contact this estimate is addressed to ("Attn:", #1231).
+    contact_id: Optional[int] = None
     date: dt_date
     expiration_date: Optional[dt_date] = None
     tax_rate: NewTaxRate = None
@@ -252,6 +255,9 @@ class EstimateCreate(StrictModel):
 
 class EstimateUpdate(StrictModel):
     customer_id: Optional[int] = None
+    # The customer's contact this estimate is addressed to ("Attn:", #1231);
+    # null clears it.
+    contact_id: Optional[int] = None
     date: Optional[dt_date] = None
     expiration_date: Optional[dt_date] = None
     status: Optional[EstimateStatus] = None
@@ -373,10 +379,10 @@ class EstimateResponse(BaseModel):
     status: EstimateStatus
     date: dt_date
     expiration_date: Optional[dt_date]
-    subtotal: Decimal
+    subtotal: AmountOut
     tax_rate: TaxRateOut
-    tax_amount: Decimal
-    total: Decimal
+    tax_amount: AmountOut
+    total: AmountOut
     gc_pct: Decimal = Decimal("0")
     insurance_pct: Decimal = Decimal("0")
     fee_pct: Decimal = Decimal("0")
@@ -391,6 +397,9 @@ class EstimateResponse(BaseModel):
     voided_by: Optional[str] = None
     void_reason: Optional[str] = None
     notes: Optional[str]
+    # the contact picked ("Attn:", #1231) and its name as saved with it
+    contact_id: Optional[int] = None
+    contact_name: Optional[str] = None
     class_id: Optional[int] = None
     job_id: Optional[int] = None
     job_name: Optional[str] = None

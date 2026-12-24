@@ -40,7 +40,7 @@ function page({ jobs = JOBS, entries = [], entry = null, accountant = false, row
             put: put || (async (url, body) => { calls.put.push({ url, body }); return {}; }),
             post: async (url, body) => { calls.post.push({ url, body }); return {}; },
         },
-        App: { isAccountant: () => accountant, navigate: () => {} },
+        App: { _accountTree: () => ({ path: a => a.name }), _accountTreeOrder: accts => accts.map(a => ({ a, depth: 0 })), isAccountant: () => accountant, navigate: () => {} },
         location: { hash: '#/journal' },
         T: word => word,
         Terms: { text: word => word },
@@ -72,6 +72,9 @@ function page({ jobs = JOBS, entries = [], entry = null, accountant = false, row
         document: { querySelector: () => null },
     };
     vm.createContext(context);
+    // the row's buttons are drawn by utils.js's rowAction (#1647)
+    const utilsSrc = fs.readFileSync(path.join(__dirname, '../../app/static/js/utils.js'), 'utf8');
+    vm.runInContext(utilsSrc.slice(utilsSrc.indexOf('let _rowActionSeq = 0;'), utilsSrc.indexOf('// An unavailable row action (rowAction) does nothing')), context);
     // the files a new document holds before its first save (#881): not this test's
     context.PendingFiles = { reset() {}, stripHtml: () => '', ids: () => [], saved() {}, render() {}, discard() {} };
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../app/static/js/journal.js'), 'utf8') + '\nthis.JournalPage = JournalPage;', context);
@@ -111,7 +114,7 @@ test("each line sends its job as job_id; blank is null (the header's); no column
 test("an entry's line opens on its job, an inactive one kept", () => {
     const f = page();
     const make = () => ({
-        'je-account': {}, 'je-desc': {}, 'je-debit': {}, 'je-credit': {},
+        'je-account': fakeSelect('', ['', '1']), 'je-desc': {}, 'je-debit': {}, 'je-credit': {},
         'je-job': fakeSelect('', ['', '5', '6']),
     });
     const a = make();
@@ -157,7 +160,12 @@ for (const [name, over, accountant] of [
         const f = page({ entry: entry(over), entries: [entry(over)], accountant });
         await f.JournalPage.view(7);
         assert.doesNotMatch(f.calls.modal[0].html, /JournalPage\.editEntry/);
-        assert.doesNotMatch(await f.JournalPage.render(), /JournalPage\.editEntry/);
+        // the list: no live Edit; a row's state grays it in its place, saying
+        // why (#1647), and the accountant's sign-in has none at all
+        const listed = await f.JournalPage.render();
+        assert.doesNotMatch(listed, /onclick="JournalPage\.editEntry\(7\)">Edit</);
+        if (accountant) assert.doesNotMatch(listed, /JournalPage\.editEntry/);
+        else assert.match(listed, /onclick="JournalPage\.editEntry\(7\)" aria-disabled="true" data-unavailable title="[^"]+" aria-describedby="[^"]+">Edit</);
     });
 }
 
@@ -166,7 +174,8 @@ test('the list offers Edit on an editable entry only', async () => {
     const html = await f.JournalPage.render();
     const [first, second] = html.split('<tr>').slice(2);
     assert.match(first, /onclick="JournalPage\.editEntry\(7\)">Edit</);
-    assert.doesNotMatch(second, /JournalPage\.editEntry/);
+    assert.doesNotMatch(second, /onclick="JournalPage\.editEntry\(8\)">Edit</);
+    assert.match(second, /aria-disabled="true" data-unavailable title="Only a hand-entered entry is edited here[^"]*" aria-describedby="[^"]+">Edit</);
 });
 
 test('Edit opens the entry in the journal form and Save sends a PUT', async () => {

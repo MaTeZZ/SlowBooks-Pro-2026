@@ -9,9 +9,11 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from app.services.terminology import said
+from app.services.donor_documents import an_invoice
+from app.services.terminology import said, terms_from_db
 from app.database import get_db
 from app.routes._helpers import clamp_pagination
+from app.models.accounts import Account
 from app.models.payments import Payment, PaymentAllocation
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.contacts import Customer
@@ -42,11 +44,21 @@ from app.services.payments.clearing import (
     existing_clearing_account,
     is_fee_line,
 )
-from app.services import cash_basis, request_keys
+from app.services import cash_basis, processing_fees, request_keys
 from app.services.audit import _actor
 from app.schemas.common import BIGINT_MAX
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
+
+
+def _invoice_name(db: Session, invoice) -> str:
+    """The invoice a refusal names, by its own document: a nonprofit's
+    pledge is a Pledge, its program-fee invoice an Invoice (filled in with
+    said(), so the boundary's vocabulary swap leaves it)."""
+    from app.services.donor_documents import invoice_name
+    from app.services.terminology import terms_from_db
+
+    return invoice_name(invoice, terms_from_db(db))
 
 
 @contextmanager
@@ -180,6 +192,14 @@ def get_payment(payment_id: int, db: Session = Depends(get_db)):
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
     resp = _response(payment)
+    # what a card processor kept out of it (#1689), a void payment's too
+    fee = processing_fees.payment_fee(payment)
+    if fee is not None:
+        acct = db.get(Account, fee.account_id)
+        resp.processing_fee = fee.amount
+        resp.processing_fee_account_id = fee.account_id
+        resp.processing_fee_account_name = acct.name if acct else None
+        resp.net_received = _q(payment.amount) - fee.amount
     if not payment.is_voided and payment.transaction_id:
         from app.services.undeposited_funds import deposit_holding
 
@@ -276,6 +296,19 @@ def create_payment(
     alloc_total = sum(a.amount for a in data.allocations)
     if alloc_total > data.amount:
         raise HTTPException(status_code=400, detail="Allocations exceed payment amount")
+    # Deposit To a customer deposit or retainer account (#1237): applied in
+    # full, and no more than the account holds unless the request says so;
+    # any other account as before
+    from app.services.customer_deposit_accounts import refuse_misuse
+
+    refuse_misuse(
+        db,
+        data.deposit_to_account_id,
+        data.amount,
+        alloc_total,
+        to_home(data.amount, pay_rate),
+        data.allow_overdraw,
+    )
 
     # Validate every allocation owner before creating or applying the payment.
     allocated_invoices = []
@@ -303,7 +336,11 @@ def create_payment(
             if not pays_for(db, data.customer_id, invoice):
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Invoice {invoice.invoice_number} does not belong to payment customer",
+                    detail=said(
+                        "{} {} does not belong to payment customer",
+                        _invoice_name(db, invoice),
+                        invoice.invoice_number,
+                    ),
                 )
             allocated_invoices.append(invoice)
 
@@ -337,20 +374,26 @@ def create_payment(
             if alloc_data.amount > invoice.balance_due:
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"${_q(alloc_data.amount):,.2f} is more than the "
-                        f"${invoice.balance_due:,.2f} still due on invoice "
-                        f"{invoice.invoice_number}."
+                    detail=said(
+                        "${:,.2f} is more than the ${:,.2f} still due on {} {}.",
+                        _q(alloc_data.amount),
+                        invoice.balance_due,
+                        _invoice_name(db, invoice).lower(),
+                        invoice.invoice_number,
                     ),
                 )
             discount = _q(alloc_data.discount)
             if discount > 0 and alloc_data.amount + discount > invoice.balance_due:
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"${_q(alloc_data.amount):,.2f} paid and a ${discount:,.2f} "
-                        f"discount is more than the ${invoice.balance_due:,.2f} still "
-                        f"due on invoice {invoice.invoice_number}."
+                    detail=said(
+                        "${:,.2f} paid and a ${:,.2f} discount is more than the"
+                        " ${:,.2f} still due on {} {}.",
+                        _q(alloc_data.amount),
+                        discount,
+                        invoice.balance_due,
+                        _invoice_name(db, invoice).lower(),
+                        invoice.invoice_number,
                     ),
                 )
             # the discount the invoice's own terms offer, or the override
@@ -371,10 +414,13 @@ def create_payment(
             if inv_currency != pay_currency:
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"Payment currency {pay_currency} does not match invoice "
-                        f"{invoice.invoice_number} currency {inv_currency}; pay each "
-                        f"currency with a separate payment"
+                    detail=said(
+                        "Payment currency {} does not match {} {} currency {};"
+                        " pay each currency with a separate payment",
+                        pay_currency,
+                        _invoice_name(db, invoice).lower(),
+                        invoice.invoice_number,
+                        inv_currency,
                     ),
                 )
             ar_home_credits.append(
@@ -394,7 +440,11 @@ def create_payment(
             if invoice.balance_due < 0:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Allocation drives invoice {invoice.invoice_number} balance negative",
+                    detail=said(
+                        "Allocation drives {} {} balance negative",
+                        _invoice_name(db, invoice).lower(),
+                        invoice.invoice_number,
+                    ),
                 )
             invoice.status = (
                 InvoiceStatus.PAID
@@ -457,6 +507,15 @@ def create_payment(
         ]
         # Realized FX: cash settled at a different rate than the invoice
         # was booked at. Credit = gain, debit = loss (expense account).
+        # A card processor kept a fee (#1689): the money received is net of
+        # it, and the fee is an expense of the same entry. A/R is credited
+        # for the whole payment either way.
+        fee = processing_fees.current_fee()
+        if fee is not None:
+            processing_fees.refuse_unusable(db, fee, cash_home, deposit_id)
+            journal_lines = processing_fees.with_fee(
+                journal_lines, fee, customer.name, payment.class_id
+            )
         residual = cash_home - ar_home
         if residual != 0:
             fx_id = fx_gain_loss_account_id(db)
@@ -575,25 +634,37 @@ def apply_payment(payment_id: int, data: PaymentApply, db: Session = Depends(get
             if invoice.status == InvoiceStatus.VOID:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Invoice {invoice.invoice_number} is void.",
+                    detail=said(
+                        "{} {} is void.",
+                        _invoice_name(db, invoice),
+                        invoice.invoice_number,
+                    ),
                 )
             amount = _q(alloc_data.amount)
             if amount > invoice.balance_due:
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"${amount:,.2f} is more than the ${invoice.balance_due:,.2f} "
-                        f"still due on invoice {invoice.invoice_number}."
+                    detail=said(
+                        "${:,.2f} is more than the ${:,.2f} still due on {} {}.",
+                        amount,
+                        invoice.balance_due,
+                        _invoice_name(db, invoice).lower(),
+                        invoice.invoice_number,
                     ),
                 )
             inv_currency = document_currency(invoice, db)
             if inv_currency != pay_currency:
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"Payment currency {pay_currency} does not match invoice "
-                        f"{invoice.invoice_number} currency {inv_currency}; apply "
-                        "it to an invoice in the same currency"
+                    detail=said(
+                        "Payment currency {} does not match {} {} currency {};"
+                        " apply it to {} in the same currency",
+                        pay_currency,
+                        _invoice_name(db, invoice).lower(),
+                        invoice.invoice_number,
+                        inv_currency,
+                        # "a pledge" on a nonprofit, never "an pledge"
+                        an_invoice(terms_from_db(db)),
                     ),
                 )
             fx_home += to_home(
@@ -1062,11 +1133,18 @@ def replace_payment(
     """Change a received payment (#689): void it (its discounts with it, its
     invoices given back their balances) and post `data` in its place, the
     two linked, under the void's refusals: a closed period, money already
-    deposited, a deposit a payment application applied."""
+    deposited, a deposit a payment application applied. A processing fee
+    the payment came in net of (#1689) stays on the new one."""
+    from app.services.customer_deposit_accounts import keeping_payment
     from app.services.replace_transaction import replace
     from app.services.undeposited_funds import keeping_deposit_account
 
-    # the edit keeps its own Deposit To even if deactivated since (#741)
+    # the edit keeps its own Deposit To even if deactivated since (#741),
+    # and one keeping a customer deposit or retainer account is weighed
+    # against the payment it replaces (#1237)
     original = db.get(Payment, payment_id)
-    with keeping_deposit_account(original.deposit_to_account_id if original else None):
+    fee = processing_fees.payment_fee(original) if original else None
+    with processing_fees.taking_fee(fee), keeping_deposit_account(
+        original.deposit_to_account_id if original else None
+    ), keeping_payment(original):
         return replace(db, "payment", payment_id, data)

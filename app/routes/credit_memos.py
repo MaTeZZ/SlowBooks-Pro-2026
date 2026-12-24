@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse, Response
+from sqlalchemy import Numeric, select, type_coerce
 from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.exc import IntegrityError
 
@@ -27,7 +28,9 @@ from app.schemas.credit_memos import (
     CreditMemoCreate,
     CreditMemoResponse,
     CreditApplicationCreate,
+    CreditApplicationResponse,
 )
+from app.services import attention
 from app.services.accounting import (
     create_journal_entry,
     get_ar_account_id,
@@ -93,6 +96,20 @@ def get_credit_memo(cm_id: int, db: Session = Depends(get_db)):
     resp = CreditMemoResponse.model_validate(cm)
     if cm.customer:
         resp.customer_name = cm.customer.name
+    resp.applied_invoices = [
+        CreditApplicationResponse(
+            invoice_id=app_row.invoice_id,
+            invoice_number=invoice.invoice_number,
+            amount=app_row.amount,
+        )
+        for app_row, invoice in (
+            db.query(CreditApplication, Invoice)
+            .join(Invoice, Invoice.id == CreditApplication.invoice_id)
+            .filter(CreditApplication.credit_memo_id == cm.id)
+            .order_by(CreditApplication.id)
+            .all()
+        )
+    ]
     return resp
 
 
@@ -124,10 +141,10 @@ def credit_memo_pdf(cm_id: int, db: Session = Depends(get_db)):
 @router.get("/{cm_id}/print-preview")
 def credit_memo_print_preview(cm_id: int, db: Session = Depends(get_db)):
     """The same page as the PDF, opened with the browser's print dialog."""
-    from app.services.pdf_service import _render
+    from app.services.pdf_service import render_credit_memo_html
 
     cm = _memo_or_404(db, cm_id)
-    html_str = _render("credit_memo_pdf.html", get_settings(db), cm=cm)
+    html_str = render_credit_memo_html(cm, get_settings(db))
     html_str = print_html(html_str)
     return HTMLResponse(content=html_str)
 
@@ -139,6 +156,9 @@ def create_credit_memo(data: CreditMemoCreate, db: Session = Depends(get_db)):
     customer = db.query(Customer).filter(Customer.id == data.customer_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
+    # the Attn contact (#1231): one of the customer's active contacts, saved
+    # with its name
+    contact = attention.for_new(db, customer, data.contact_id)
     # The job, on the header or a line, is this customer's (NEW-36).
     refuse_other_customers_jobs(db, customer.id, data.job_id, data.lines, "credit memo")
     # a line's cost code and type are on the chart (#1055)
@@ -161,7 +181,15 @@ def create_credit_memo(data: CreditMemoCreate, db: Session = Depends(get_db)):
         # it (#638): a credit is routed the way a payment is.
         refuse_unless_pays_for(db, data.customer_id, original, "credit memo")
         if tax_rate is None:
-            tax_rate = original.tax_rate
+            # The invoice's rate as stored: the model reads an empty rate as
+            # 0 (#1366), but an empty one falls through to the Default Tax
+            # Rate below, as it always has, so the credit still gives back
+            # tax the invoice charged.
+            tax_rate = db.execute(
+                select(type_coerce(Invoice.tax_rate, Numeric(7, 6))).where(
+                    Invoice.id == original.id
+                )
+            ).scalar()
         exempt = bool(original.tax_exempt)
     if tax_rate is None:
         # no invoice named and no rate sent: the company's Default Tax Rate,
@@ -193,6 +221,8 @@ def create_credit_memo(data: CreditMemoCreate, db: Session = Depends(get_db)):
             total=total,
             balance_remaining=total,
             notes=data.notes,
+            contact_id=contact["contact_id"],
+            contact_name=contact["contact_name"],
             class_id=data.class_id,
             job_id=data.job_id,
             status=CreditMemoStatus.ISSUED,
@@ -336,6 +366,23 @@ def apply_credit(
     )
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
+    # A voided invoice owes nothing, so the balance check below refused it
+    # as "Amount exceeds invoice balance"; say what it is, as vendor
+    # credits do for a voided bill.
+    from app.services.donor_documents import an_invoice, invoice_name
+    from app.services.terminology import said, terms_from_db
+
+    # the document by its own name: a nonprofit's pledge is a Pledge
+    doc = invoice_name(invoice, terms_from_db(db))
+    if invoice.status == InvoiceStatus.VOID:
+        raise HTTPException(
+            status_code=400,
+            detail=said(
+                "{} {} is voided, so no credit can be applied to it.",
+                doc,
+                invoice.invoice_number,
+            ),
+        )
     # A credit belongs to one customer: it pays down that customer's invoices
     # only (the payment-side rule, #189), and those of a sub-customer billed
     # with it (#638), as a payment does.
@@ -352,11 +399,16 @@ def apply_credit(
     if document_currency(invoice, db) != home:
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"Invoice {invoice.invoice_number} is in "
-                f"{document_currency(invoice, db)}, and credit memo "
-                f"{cm.memo_number} is in {home}. A credit pays an invoice in "
-                "its own currency only."
+            detail=said(
+                "{} {} is in {}, and credit memo {} is in {}. A credit pays {}"
+                " in its own currency only.",
+                doc,
+                invoice.invoice_number,
+                document_currency(invoice, db),
+                cm.memo_number,
+                home,
+                # "a pledge" on a nonprofit, never "an pledge"
+                an_invoice(terms_from_db(db)),
             ),
         )
     if Decimal(str(data.amount)) <= 0:
@@ -366,7 +418,11 @@ def apply_credit(
     if Decimal(str(data.amount)) > cm.balance_remaining:
         raise HTTPException(status_code=400, detail="Amount exceeds credit balance")
     if Decimal(str(data.amount)) > invoice.balance_due:
-        raise HTTPException(status_code=400, detail="Amount exceeds invoice balance")
+        # the invoice by its own name (said keeps it through the boundary's
+        # vocabulary swap): a nonprofit's program-fee invoice is no pledge
+        raise HTTPException(
+            status_code=400, detail=said("Amount exceeds {} balance", doc.lower())
+        )
 
     db.add(
         CreditApplication(
@@ -387,7 +443,9 @@ def apply_credit(
     invoice.amount_paid += amount
     invoice.balance_due -= amount
     if invoice.balance_due < 0:
-        raise HTTPException(status_code=400, detail="Amount exceeds invoice balance")
+        raise HTTPException(
+            status_code=400, detail=said("Amount exceeds {} balance", doc.lower())
+        )
     invoice.status = (
         InvoiceStatus.PAID if invoice.balance_due == 0 else InvoiceStatus.PARTIAL
     )

@@ -20,6 +20,8 @@ from app.models.transactions import Transaction, TransactionLine
 from app.services.accounting import _q
 from app.services.bank_posting import post_bank_entry
 from app.services.bank_register import (
+    document_name,
+    document_names,
     payees_for,
     references_for,
     source_link,
@@ -87,6 +89,7 @@ def candidate_lines(
     payees = payees_for(db, [txn for _, txn in rows])
     refs = references_for(db, list({txn.id: txn for _, txn in rows}.values()))
     rows.sort(key=lambda r: (abs((r[1].date - on_date).days), r[1].id, r[0].id))
+    names = document_names(db, (txn for _, txn in rows))
     return [
         {
             "line_id": tl.id,
@@ -98,6 +101,7 @@ def candidate_lines(
             "reference": refs.get(txn.id, ""),
             "source_type": txn.source_type,
             "source_kind": txn.source_kind,
+            "doc_label": document_name(txn, names),
             "source_link": source_link(txn),
             "amount": float(amount),
             "cleared": bool(tl.cleared),
@@ -113,11 +117,24 @@ def _link(bt: BankTransaction, line: TransactionLine, status: str) -> None:
     line.cleared = True
 
 
+def _check_key(value) -> str:
+    """A check number as either side writes it: "001052" and "1052" are one
+    number. "" for none, and for a reference that is not a number (a
+    confirmation code, an invoice number), which says nothing about which
+    check it is."""
+    text = str(value or "").strip()
+    return text.lstrip("0") if text.isdigit() else ""
+
+
 def auto_match(db: Session, bank_account: BankAccount, rows) -> int:
     """Link each unmatched statement line to the one nearest ledger line
     with its amount within ±AUTO_WINDOW_DAYS. A check number narrows to
-    lines carrying it as reference. Two candidates at the same distance is
-    ambiguity, and ambiguity stays unmatched — no guessing."""
+    lines carrying it as reference, and rules out a line carrying another
+    check's number: the statement says check 1052 cleared, so check 1051
+    of the same amount is not it, and was being cleared in its place
+    (#1797). A line with no number of its own still matches on the amount
+    and the date. Two candidates at the same distance is ambiguity, and
+    ambiguity stays unmatched — no guessing."""
     if not bank_account.account_id:
         return 0
     consumed: set[int] = set()
@@ -129,9 +146,17 @@ def auto_match(db: Session, bank_account: BankAccount, rows) -> int:
             db, bank_account.account_id, bt.amount, bt.date, AUTO_WINDOW_DAYS, consumed
         )
         if bt.check_number:
-            by_ref = [c for c in cands if c["reference"] == bt.check_number]
+            number = _check_key(bt.check_number)
+            by_ref = [
+                c
+                for c in cands
+                if c["reference"] == bt.check_number
+                or (number and _check_key(c["reference"]) == number)
+            ]
             if by_ref:
                 cands = by_ref
+            elif number:
+                cands = [c for c in cands if not _check_key(c["reference"])]
         if not cands:
             continue
         nearest = [c for c in cands if c["days_off"] == cands[0]["days_off"]]
@@ -232,7 +257,7 @@ def _entry_vendor(
         if not vendor:
             raise HTTPException(status_code=404, detail="Vendor not found")
         return vendor
-    rule = rule_for(db, bt.payee) if rule_vendor else None
+    rule = rule_for(db, bt.payee, bt.amount, bt.description) if rule_vendor else None
     if rule is not None and rule.vendor_id:
         vendor = db.query(Vendor).filter(Vendor.id == rule.vendor_id).first()
         if vendor is not None:
@@ -251,6 +276,8 @@ def add(
     vendor_id: int | None = None,
     splits: list | None = None,
     customer_id: int | None = None,
+    cost_code_id: int | None = None,
+    cost_type: str | None = None,
 ) -> BankTransaction:
     """Post the statement line as a register entry and link it. The entry
     names the vendor asked for, or the one whose name is the payee (#491);
@@ -260,7 +287,12 @@ def add(
     With `splits` ([(account, amount, memo[, dims]), …] adding up to the
     statement amount, #584) the other side is several accounts — a provider
     payout clears its clearing account and books the fee. Splits replace the
-    single category; the two are mutually exclusive."""
+    single category; the two are mutually exclusive.
+
+    `cost_code_id` / `cost_type` (#1501): where on the job the cost belongs,
+    checked against the job the entry ends up on (the one named, picked on
+    the row or given by the rule), as a bill line's are; a split's lines
+    carry their own."""
     acct = _feed_account(db, bt)
     if bt.transaction_line_id or bt.match_status == "added":
         raise HTTPException(
@@ -296,7 +328,7 @@ def add(
     if not splits:
         from app.services.bank_rules_engine import rule_customer, rule_for, rule_memo
 
-        rule = rule_for(db, bt.payee)
+        rule = rule_for(db, bt.payee, bt.amount, bt.description)
         rule_cust = rule_customer(db, rule, bt.amount)
         rule_text = rule_memo(rule)
         if customer_id is None and rule_cust is not None:
@@ -323,9 +355,17 @@ def add(
         # the caller named none; a split's lines carry their own
         from app.services.bank_rules_engine import rule_dimensions
 
-        rule_class, rule_job = rule_dimensions(db, bt.payee)
+        rule_class, rule_job = rule_dimensions(db, bt.payee, bt.amount, bt.description)
         class_id = class_id if class_id is not None else rule_class
         job_id = job_id if job_id is not None else rule_job
+    costs = None
+    if not splits:
+        from app.services.job_costing import job_line_costs
+
+        # the cost code and cost type sent, else the row's kept picks, else
+        # the rule's when the line goes on the rule's job (#1501)
+        cost_code_id, cost_type = _entry_costs(db, bt, job_id, cost_code_id, cost_type)
+        costs = job_line_costs(db, cost_code_id, cost_type, job_id)
     txn = post_bank_entry(
         db,
         acct,
@@ -340,6 +380,7 @@ def add(
         source_id=bt.id,
         splits=splits,
         customer_id=None if splits else customer_id,
+        costs=costs,
     )
     if vendor is not None and txn.source_type == "bank_entry":
         # a transfer between two bank or card accounts has no vendor
@@ -354,8 +395,11 @@ def add(
         .first()
     )
     _link(bt, line, "added")
-    if category_account_id:
+    if category_account_id and category_account_id != bt.category_account_id:
+        # a category named for the line is a pick of its own, not the
+        # rule's (#1578)
         bt.category_account_id = category_account_id
+        bt.category_rule_id = None
     # the entry has them now; the line is out of To review (#904)
     clear_picks(bt)
     return bt
@@ -384,7 +428,11 @@ PICKS = {
     "customer_id": "pick_customer_id",
     "payee": "pick_payee",
     "memo": "pick_memo",
+    # where on the job the cost belongs (#1501)
+    "cost_code_id": "pick_cost_code_id",
+    "cost_type": "pick_cost_type",
 }
+COST_PICKS = ("cost_code_id", "cost_type")
 
 
 def clear_picks(bt: BankTransaction) -> None:
@@ -399,7 +447,10 @@ def set_picks(db: Session, bt: BankTransaction, picks: dict) -> BankTransaction:
     another line's Add, Exclude, Match or Rule…, which draw the list again,
     and a reload keep them. Each key given is saved (None clears it); a key
     left out is left as it was. Each is checked as Add checks it: a live
-    class and job, a vendor or an active customer that exists."""
+    class and job, a vendor or an active customer that exists. A cost code
+    and cost type (#1501) are checked as an entry's are (job_line_costs)
+    against the job the line goes on: the one picked, else its rule's; a
+    job cleared with no job left takes the kept ones off too."""
     from app.services.dimensions import require_dimensions
 
     if bt.transaction_line_id or bt.match_status == "added":
@@ -421,11 +472,68 @@ def set_picks(db: Session, bt: BankTransaction, picks: dict) -> BankTransaction:
                 status_code=422,
                 detail=f"{customer.name} is inactive; pick another name",
             )
+    _check_cost_picks(db, bt, picks)
     for key, value in picks.items():
         if key in ("payee", "memo"):
             value = (value or "").strip() or None
         setattr(bt, PICKS[key], value)
     return bt
+
+
+def _check_cost_picks(db: Session, bt: BankTransaction, picks: dict) -> None:
+    """The row's cost code and cost type (#1501) as the line will keep them,
+    checked through job_line_costs against the job it goes on: the job
+    picked (now or before), else the one its rule gives. A job taken off
+    the row with no rule's job behind it takes them off too, as taking an
+    entry off its job does. Changes `picks` in place for that."""
+    sent = any(key in picks for key in COST_PICKS)
+    job_sent = "job_id" in picks
+    if not sent and not job_sent:
+        return
+    code = picks["cost_code_id"] if "cost_code_id" in picks else bt.pick_cost_code_id
+    kind = picks["cost_type"] if "cost_type" in picks else bt.pick_cost_type
+    if code is None and kind is None:
+        return
+    job_id = picks["job_id"] if job_sent else bt.pick_job_id
+    if job_id is None:
+        from app.services.bank_rules_engine import rule_dimensions
+
+        job_id = rule_dimensions(db, bt.payee, bt.amount, bt.description)[1]
+    if not sent:
+        # the job changed alone: the kept pair stays while there is a job
+        if job_id is None:
+            picks["cost_code_id"] = picks["cost_type"] = None
+        return
+    from app.services.job_costing import job_line_costs
+
+    job_line_costs(db, code, kind, job_id)
+
+
+def _entry_costs(db, bt, job_id, cost_code_id, cost_type):
+    """The cost code and cost type a line added from the feed posts with
+    (#1501): the ones sent (either one sets both), else the row's kept
+    picks, else the rule's when the line goes on the rule's job
+    (rule_costs): the row's pick wins, as it does for the job. A kept pick
+    on a line with no job, or whose code or type is gone since, is passed
+    over, as a kept job that is gone is (_with_picks)."""
+    if cost_code_id is not None or cost_type is not None:
+        return cost_code_id, cost_type
+    if job_id is None:
+        return None, None
+    if bt.pick_cost_code_id is not None or bt.pick_cost_type is not None:
+        from app.models.cost_codes import CostCode
+        from app.services.job_costing import read_cost_type_map
+
+        code, kind = bt.pick_cost_code_id, bt.pick_cost_type
+        if code is not None and db.get(CostCode, code) is None:
+            code = None
+        if kind is not None and kind not in read_cost_type_map(db):
+            kind = None
+        if code is not None or kind is not None:
+            return code, kind
+    from app.services.bank_rules_engine import rule_costs, rule_for
+
+    return rule_costs(db, rule_for(db, bt.payee, bt.amount, bt.description), job_id)
 
 
 def _with_picks(db, bt, class_id, job_id, vendor_id, customer_id, payee):
@@ -541,8 +649,11 @@ def set_category(
             status_code=400,
             detail="This statement line is already in the books; its category can't change here",
         )
+    # a category picked or cleared by hand names no rule (#1578): no rule
+    # run replaces it, and deleting or changing a rule leaves it be
     if category_account_id is None:
         bt.category_account_id = None
+        bt.category_rule_id = None
         return bt
     category = db.query(Account).filter(Account.id == category_account_id).first()
     if not category:
@@ -554,6 +665,7 @@ def set_category(
             detail="Pick a category other than the account the statement is for",
         )
     bt.category_account_id = category.id
+    bt.category_rule_id = None
     return bt
 
 
@@ -584,8 +696,8 @@ def add_all(
     """Add every unmatched line that already carries a category (from a
     rule or the user). Lines that cannot post are reported, not fatal.
     `picks` ({line id: {"class_id", "job_id", "vendor_id", "customer_id",
-    "payee", "memo"}}, #671) is what each review row chose besides its
-    category. With `only` (Add selected, #1053) just those lines are
+    "payee", "memo", "cost_code_id", "cost_type"}}, #671, #1501) is what
+    each review row chose besides its category. With `only` (Add selected, #1053) just those lines are
     added; one of them with no category, or no longer waiting, is reported
     with the reason instead of being passed over in silence."""
     picks = picks or {}

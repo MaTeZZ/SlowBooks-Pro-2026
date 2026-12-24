@@ -21,14 +21,17 @@ from app.routes.invoices.helpers import (
     confirm_credit_limit,
     confirm_zero_total,
     opening_status,
+    refuse_negative_sale,
     resolve_line_taxable,
 )
 from app.routes._helpers import (
     clamp_pagination,
+    empty_tax_rate_is_zero,
     refuse_unknown_filters,
     reject_null_updates,
 )
 from app.routes.invoice_messages import default_message_body
+from app.services import attention
 from app.services.audit import audited_bulk_delete
 from app.services import pending_attachments
 from app.services.payment_terms import DocumentTerms, term_id_for
@@ -44,7 +47,7 @@ from app.services.estimating import (
     markup_parts,
 )
 from app.services.sub_customers import invoice_addresses
-from app.services.terminology import AsWritten, terms_from_db
+from app.services.terminology import AsWritten, said, terms_from_db
 from app.services.tax_exemption import (
     note_certificate,
     refresh_certificate_copy,
@@ -124,10 +127,15 @@ def _void_blocker(db: Session, estimate: Estimate) -> Optional[str]:
         or estimate.converted_invoice_id is not None
     ):
         inv = estimate.converted_invoice
-        became = f"{t('Invoice')} {inv.invoice_number}" if inv else f"an {t('invoice')}"
+        # the invoice by its own document: a nonprofit's converted
+        # estimate is a program-fee Invoice, not a Pledge
+        from app.services.donor_documents import an_invoice, invoice_name
+
+        doc = invoice_name(inv, t) if inv else None
+        became = f"{doc} {inv.invoice_number}" if inv else an_invoice(t)
         return (
             f"Estimate {number} became {became}, so it can't be voided; void "
-            f"the {t('invoice')} if the sale was made in error."
+            f"the {doc.lower() if doc else t('invoice')} if the sale was made in error."
         )
     job = db.query(Job).filter(Job.contract_estimate_id == estimate.id).first()
     if job is None:
@@ -371,7 +379,10 @@ def _accept_estimate(db: Session, estimate: Estimate, job_id: Optional[int]):
     if job_id is None:
         raise HTTPException(
             status_code=409,
-            detail={"code": "no_job", "message": "Accepting needs a job to budget."},
+            detail={
+                "code": "no_job",
+                "message": terms_from_db(db).text("Accepting needs a job to budget."),
+            },
         )
     job = db.get(Job, job_id)
     if not job:
@@ -395,7 +406,9 @@ def _accept_estimate(db: Session, estimate: Estimate, job_id: Optional[int]):
             status_code=409,
             detail={
                 "code": "budget_locked",
-                "message": "This job's budget is already locked to another estimate.",
+                "message": terms_from_db(db).text(
+                    "This job's budget is already locked to another estimate."
+                ),
             },
         )
 
@@ -492,6 +505,9 @@ def create_estimate(data: EstimateCreate, db: Session = Depends(get_db)):
     customer = db.query(Customer).filter(Customer.id == data.customer_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
+    # the Attn contact (#1231): one of the customer's active contacts, saved
+    # with its name
+    contact = attention.for_new(db, customer, data.contact_id)
     # The job, on the header or a line, is this customer's (NEW-36).
     refuse_other_customers_jobs(db, customer.id, data.job_id, data.lines, "estimate")
 
@@ -555,6 +571,8 @@ def create_estimate(data: EstimateCreate, db: Session = Depends(get_db)):
             tax_amount=tax_amount,
             total=total,
             notes=data.notes,
+            contact_id=contact["contact_id"],
+            contact_name=contact["contact_name"],
             class_id=data.class_id,
             job_id=data.job_id,
             tax_exempt=exempt,
@@ -653,7 +671,8 @@ def update_estimate(
 
     priced_warnings: list[str] = []
     changes = reject_null_updates(
-        Estimate, data.model_dump(exclude_unset=True, exclude={"lines"})
+        Estimate,
+        empty_tax_rate_is_zero(data.model_dump(exclude_unset=True, exclude={"lines"})),
     )
     # Accepting through a PUT takes the one accept code path, after the other
     # changes (a new job on the same request) land (#551).
@@ -686,6 +705,13 @@ def update_estimate(
             raise HTTPException(status_code=404, detail="Customer not found")
         # a different customer, so their address
         changes.update(_customer_bill_to(customer))
+    # The Attn contact (#1231): one of the customer's active contacts; the
+    # one already picked keeps the name saved with it, and a move to another
+    # customer clears it. It prints and posts nothing, so a settled estimate
+    # may change it too.
+    owner = db.get(Customer, changes.get("customer_id") or estimate.customer_id)
+    if owner is not None:
+        attention.check_edit(db, estimate, owner, changes)
     # What the edit changes — the customer, the header's job, a line's job —
     # must leave the estimate on its customer's jobs (NEW-36); what it
     # leaves alone is not judged.
@@ -772,7 +798,7 @@ def update_estimate(
             )
             db.add(line)
 
-        tax_rate = data.tax_rate if data.tax_rate is not None else estimate.tax_rate
+        tax_rate = changes.get("tax_rate", estimate.tax_rate)
         subtotal, tax_amount, total = estimate_document_totals(
             data.lines,
             tax_rate,
@@ -1009,9 +1035,11 @@ def email_estimate(
     if not est:
         raise HTTPException(status_code=404, detail="Estimate not found")
     _refuse_void(est, "emailed")
-    recipient = (data.recipient or "").strip() or (
-        (est.customer.email or "").strip() if est.customer else ""
-    )
+    # the typed address, else the customer's own, else its first contact
+    # that receives invoices and estimates (#1231)
+    from app.services.contacts import copies_for, send_to
+
+    recipient = (data.recipient or "").strip() or send_to(db, est.customer, "estimate")
     if not recipient:
         raise HTTPException(
             status_code=400,
@@ -1020,7 +1048,9 @@ def email_estimate(
                 "customer or type one here."
             ),
         )
-    rejected = bad_addresses(data.cc) + bad_addresses(data.bcc)
+    # the copies the request names, or the contacts that receive estimates
+    cc = copies_for(db, est.customer, "estimate", data, recipient)
+    rejected = bad_addresses(cc) + bad_addresses(data.bcc)
     if rejected:
         raise HTTPException(
             status_code=400,
@@ -1028,7 +1058,7 @@ def email_estimate(
             detail=AsWritten("Not an email address: " + ", ".join(rejected[:5]) + "."),
         )
     try:
-        copy_lists(_get_smtp_settings(db), data.cc, data.bcc)
+        copy_lists(_get_smtp_settings(db), cc, data.bcc)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -1046,7 +1076,7 @@ def email_estimate(
         attachment_name=f"Estimate_{est.estimate_number}.pdf",
         entity_type="estimate",
         entity_id=est.id,
-        cc=data.cc,
+        cc=cc,
         bcc=data.bcc,
     )
     # send_email() returns False (and logs why) when SMTP is not set up or the
@@ -1103,7 +1133,14 @@ def convert_to_invoice(
     check_closing_date(
         db,
         today,
-        document=f"The invoice from estimate {estimate.estimate_number}",
+        # the conversion makes an invoice (a nonprofit's program-fee
+        # Invoice, never a pledge): filled in as data, so the error body's
+        # vocabulary swap leaves it
+        document=said(
+            "The {} from estimate {}",
+            "invoice",
+            estimate.estimate_number,
+        ),
     )
 
     # A new invoice gets the customer's CURRENT tax treatment, computed —
@@ -1139,6 +1176,16 @@ def convert_to_invoice(
         ml.rate = ml.amount
     subtotal, tax_amount, total = compute_line_totals(
         list(copied) + markup_lines, estimate.tax_rate
+    )
+    # an accepted deduct alternate is a negative line: past the scope, or a
+    # taxable one past the taxed lines, it is said in a sentence (it was a
+    # 500 at the invoice's posting)
+    refuse_negative_sale(
+        list(copied) + markup_lines,
+        estimate.tax_rate,
+        total,
+        "estimate",
+        deducts=True,
     )
     confirm_zero_total(
         total,
@@ -1210,6 +1257,9 @@ def convert_to_invoice(
         or default_message_body(db)
         or settings.get("invoice_notes")
         or None,
+        # the estimate's Attn contact, as it was picked (#1231)
+        contact_id=estimate.contact_id,
+        contact_name=estimate.contact_name,
         **address,
     )
     db.add(invoice)

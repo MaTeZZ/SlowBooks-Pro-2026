@@ -35,6 +35,7 @@ from app.models.job_costing import JobCost
 from app.models.transactions import Transaction
 from app.services import control_accounts
 from app.services.accounting import _q
+from app.services.terminology import AsWritten, terms_from_db
 
 logger = logging.getLogger(__name__)
 
@@ -49,23 +50,102 @@ AUDIT_SOURCE = "accrual_reversal"
 
 def account_id(db: Session) -> Optional[int]:
     """2010 Accrued Job Costs' id, or None when the chart has none (it is
-    made on the first accrual, `ensure_account`)."""
-    acct_id = control_accounts.find(db, control_accounts.ACCRUED_JOB_COSTS)
-    if acct_id is None:
+    made on the first accrual, `ensure_account`).
+
+    Found by number, type and the software's own mark, never by its name
+    alone (#1369): the account the seed or the first accrual made stays the
+    accrual account under any name the person gives it, on any company type.
+    A 2010 restored by hand or by a chart import before that mark was set on
+    a restore is still the accrual account once it carries an accrual, so a
+    company whose open accruals stopped after a rename in an older version
+    comes right without its account being renamed back."""
+    from app.models.accounts import Account
+
+    acct = (
+        db.query(Account)
+        .filter(Account.account_number == control_accounts.ACCRUED_JOB_COSTS)
+        .first()
+    )
+    if acct is None:
         return None
+    if control_accounts.is_control_account(acct, control_accounts.also_name_ok(db)):
+        return acct.id
+    if control_accounts.is_control(
+        acct.account_number, acct.account_type, is_system=True
+    ) and _carries_accruals(db, acct.id):
+        return acct.id
+    return None
+
+
+def _carries_accruals(db: Session, acct_id: int) -> bool:
+    """True when an accrual (an entry given a Reverses on date, or one
+    already reversed) credits this account: only the accrual account is ever
+    credited by one, so the account is that, whatever it is called now."""
+    from app.models.job_costing import JobCostLine
+
+    return (
+        db.query(JobCost.id)
+        .join(JobCostLine, JobCostLine.job_cost_id == JobCost.id)
+        .filter(
+            JobCostLine.credit_account_id == acct_id,
+            (JobCost.reverses_on.isnot(None))
+            | (JobCost.reversal_transaction_id.isnot(None)),
+        )
+        .first()
+        is not None
+    )
+
+
+def _mark_as_the_softwares(db: Session, acct_id: int) -> None:
+    """The accrual account found by the accruals it carries (a 2010 restored
+    without the software's mark, then renamed) gets the mark at the start-up
+    pass, so the Chart of Accounts protects it as the control account it
+    is. Only the mark: the person's name for it stays."""
     from app.models.accounts import Account
 
     acct = db.get(Account, acct_id)
-    if acct is None or not control_accounts.is_control(
-        acct.account_number, acct.account_type, acct.name
-    ):
-        return None
-    return acct_id
+    if acct is not None and not acct.is_system:
+        acct.is_system = True
+        db.commit()
+        logger.info("account %s marked as the accrual account (2010)", acct_id)
 
 
 def ensure_account(db: Session) -> int:
-    """2010 Accrued Job Costs' id, created in a chart that lacks it."""
-    return control_accounts.ensure(db, control_accounts.ACCRUED_JOB_COSTS)
+    """2010 Accrued Job Costs' id, created in a chart that lacks it: a
+    nonprofit's is made as Accrued Grant Costs, the name its job cost form
+    offers. A 2010 already in the chart keeps its name (the user's data)."""
+    found = account_id(db)
+    if found is not None:
+        return found
+    number = control_accounts.ACCRUED_JOB_COSTS
+    name = (
+        control_accounts.ON_DEMAND_ALSO[number]
+        if terms_from_db(db).is_nonprofit
+        else None
+    )
+    return control_accounts.ensure(db, number, name)
+
+
+def account_words(db: Session) -> AsWritten:
+    """ "2010 Accrued Job Costs" as a sentence names the account to this
+    company: the accrual account as the chart names it now, on any company
+    type (#1454: a renamed one read its default name; #1369 keeps it the
+    accrual account under any name), with its number when the company uses
+    numbers. With none in the chart yet, the name the first accrual will
+    make: "2010 Accrued Grant Costs" on a nonprofit, "2010 Accrued Job
+    Costs" on every other company. Written as it is, so the vocabulary pass
+    at the boundary leaves the chart's name alone."""
+    acct_id = account_id(db)
+    if acct_id is not None:
+        from app.models.accounts import Account
+        from app.services.account_label import label_for
+
+        acct = db.get(Account, acct_id)
+        if acct is not None and acct.name:
+            return AsWritten(label_for(acct, db))
+    words = f"{control_accounts.ACCRUED_JOB_COSTS} Accrued Job Costs"
+    t = terms_from_db(db)
+    return AsWritten(t.text(words) if t.is_nonprofit else words)
 
 
 def first_of_next_month(d: date) -> date:
@@ -126,14 +206,16 @@ def settle_reverses_on(
         jc.reverses_on = first_of_next_month(jc.date)
 
 
-def _reversal_lines(jc: JobCost, acct_id: int) -> list[dict]:
+def _reversal_lines(
+    jc: JobCost, acct_id: int, job_cost: str = "Job cost"
+) -> list[dict]:
     lines = []
     for ln in jc.lines:
         amt = _q(Decimal(str(ln.amount or 0)))
         if amt == ZERO or ln.credit_account_id != acct_id:
             continue
         desc = (
-            ln.description or (ln.cost_code.label if ln.cost_code else "") or "Job cost"
+            ln.description or (ln.cost_code.label if ln.cost_code else "") or job_cost
         )
         lines.append(
             {
@@ -165,14 +247,16 @@ def post_reversal(db: Session, jc: JobCost, acct_id: int) -> Optional[Transactio
     from app.services.accounting import create_journal_entry
     from app.services.audit import log_event
 
-    lines = _reversal_lines(jc, acct_id)
+    # in the company's own words: "Grant cost" for a nonprofit
+    words = terms_from_db(db)
+    lines = _reversal_lines(jc, acct_id, words.text("Job cost"))
     if not lines:
         return None
     label = jc.job.full_name if jc.job else "allocation"
     txn = create_journal_entry(
         db,
         jc.reverses_on,
-        f"Reversal of accrued job cost {jc.number} - {label}",
+        f"{words.text('Reversal of accrued job cost')} {jc.number} - {label}",
         lines,
         source_type=REVERSAL_SOURCE,
         source_id=jc.id,
@@ -229,6 +313,7 @@ def reverse_due_accruals(db: Session, today: Optional[date] = None) -> dict:
     acct_id = account_id(db)
     if acct_id is None:
         return out
+    _mark_as_the_softwares(db, acct_id)
     for jc in due_accruals(db, today):
         number = jc.number
         try:

@@ -6,8 +6,13 @@ date in force and the transaction's date), and from 2.24.0 every row that
 request changes after it carries the audit source "closing_date_override"
 (audit._after_flush). This report reads the two together: one event per
 override, with the rows it touched (which record, what action, each field
-before and after), for the period in which the changes were made. The
-report QuickBooks accountants check at every review, by the same name.
+before and after), for the period in which the changes were made.
+
+A company with no closing-date password may warn instead of refusing
+(#1277): a change saved by confirming that warning is recorded the same
+way under its own source, "closing_date_warned", and each event says how
+the closed period was opened ("how": "password" or "warning"). Rows from
+before that carry the override source and read as a password.
 
 An override recorded before 2.24.0 shows its dates and who made it; the
 rows it changed carried the ordinary source then, so they are not listed.
@@ -21,9 +26,13 @@ import json
 from sqlalchemy.orm import Session
 
 from app.models.audit import AuditLog
-from app.services.closing_date import get_closing_date
+from app.services.closing_date import OVERRIDE_SOURCE, WARNED_SOURCE, get_closing_date
 
-OVERRIDE_SOURCE = "closing_date_override"
+_SOURCES = (OVERRIDE_SOURCE, WARNED_SOURCE)
+# How an event opened the closed period, as the report words it
+HOW_WORDS = {"password": "password", "warning": "confirmed at the warning"}
+# The same, as the PDF's event heading says it.
+_HOW_HEADING = {"password": "with the password", "warning": "confirmed at the warning"}
 
 # What a table's rows are called on the report
 _RECORD_WORDS = {
@@ -236,10 +245,16 @@ def _change(row: AuditLog, names: dict | None = None, tz_offset: int = 0) -> dic
 
 
 def closing_date_exceptions(
-    db: Session, start_date: date, end_date: date, tz_offset: int = 0
+    db: Session,
+    start_date: date,
+    end_date: date,
+    tz_offset: int = 0,
+    hr_rows: bool = True,
 ) -> dict:
     """The overrides made in the period (by the day they were made, on the
-    person's clock), each with the rows it changed."""
+    person's clock), each with the rows it changed. `hr_rows` is whether a
+    changed row of an HR or payroll table is listed: an administrator's
+    report lists it, another role's does not."""
     start_utc, end_utc = utc_bounds(start_date, end_date, tz_offset)
     overrides = (
         db.query(AuditLog)
@@ -264,28 +279,30 @@ def closing_date_exceptions(
                 "who": ov.username or "",
                 "closing_date": values.get("closing_date") or "",
                 "transaction_date": values.get("transaction_date") or "",
+                "how": "warning" if ov.source == WARNED_SOURCE else "password",
                 "changes": [],
             }
         )
     if overrides:
-        changed = (
-            db.query(AuditLog)
-            .filter(
-                AuditLog.source == OVERRIDE_SOURCE,
-                AuditLog.table_name != "closing_date",
-                AuditLog.id > overrides[0].id,
-            )
-            .order_by(AuditLog.id)
-            .all()
+        changed_q = db.query(AuditLog).filter(
+            AuditLog.source.in_(_SOURCES),
+            AuditLog.table_name != "closing_date",
+            AuditLog.id > overrides[0].id,
         )
+        if not hr_rows:
+            from app.services.audit_redaction import without_hr_rows
+
+            changed_q = without_hr_rows(changed_q, AuditLog.table_name)
+        changed = changed_q.order_by(AuditLog.id).all()
         # A change belongs to the latest override before it by the same
-        # sign-in: an override's request writes its own row first, and
-        # another person's request writes under their own name.
-        by_user: dict[str, list[dict]] = {}
+        # sign-in and of the same kind: an override's request writes its own
+        # row first, and another person's request writes under their own name.
+        by_user: dict[tuple[str, str], list[dict]] = {}
         for ev in events:
-            by_user.setdefault(ev["who"], []).append(ev)
+            by_user.setdefault((ev["who"], ev["how"]), []).append(ev)
         for row in changed:
-            mine = by_user.get(row.username or "")
+            how = "warning" if row.source == WARNED_SOURCE else "password"
+            mine = by_user.get((row.username or "", how))
             if not mine:
                 continue
             owner = None
@@ -338,6 +355,7 @@ def exceptions_csv(data: dict, company: str) -> str:
             "Who",
             "Closing date",
             "Transaction date",
+            "How",
             "Record",
             "Action",
             "Field",
@@ -351,6 +369,7 @@ def exceptions_csv(data: dict, company: str) -> str:
             ev["who"],
             ev["closing_date"],
             ev["transaction_date"],
+            HOW_WORDS.get(ev.get("how") or "password", ""),
         ]
         if not ev["changes"]:
             w.writerow(head + ["", "override used", "", "", ""])
@@ -384,14 +403,19 @@ def exceptions_section(data: dict) -> dict:
     for ev in data["events"]:
         head = (
             f"{ev.get('when_local') or ev['when'][:16].replace('T', ' ')}  {ev['who']}  "
-            f"closing date {ev['closing_date']}, a {ev['transaction_date']} change"
+            f"closing date {ev['closing_date']}, a {ev['transaction_date']} change, "
+            f"{_HOW_HEADING.get(ev.get('how') or 'password', '')}"
         )
         rows.append({"cells": [head, "", "", ""], "style": "subtotal"})
         if not ev["changes"]:
             rows.append(
                 {
                     "cells": [
-                        "    (the override was used; the rows it changed were not marked before 2.24.0)",
+                        (
+                            "    (no changed rows were recorded for this save)"
+                            if ev.get("how") == "warning"
+                            else "    (the override was used; the rows it changed were not marked before 2.24.0)"
+                        ),
                         "",
                         "",
                         "",

@@ -138,8 +138,8 @@ schtasks /End /TN PraxeumBooksServer
 schtasks /Run /TN PraxeumBooksServer
 ```
 
-A setting for the server (`SLOWBOOKS_UPDATE_CHECK=0`,
-`COMPANY_FILE_ENCRYPTION_SECRET`) goes in `C:\ProgramData\PraxeumBooks\.env`,
+A setting for the server (`COMPANY_FILE_ENCRYPTION_SECRET`,
+`SLOWBOOKS_DB_POOL_SIZE`) goes in `C:\ProgramData\PraxeumBooks\.env`,
 then stop and start the task; a per-user environment variable never reaches
 the SYSTEM task.
 
@@ -194,7 +194,7 @@ one more reason Server Edition is for trusted networks.
 A program (an AI agent, the receipt service, an import tool, a script) signs
 in with an API token instead of a password. An administrator makes one under
 **Settings → Users and security → API Tokens**: a label, a role and, if the program needs it,
-**Can make backups**, **Can run payroll** or **Can import**. The secret (`sbp_…`) is shown once and kept only as a
+**Can make backups**, **Can read tax forms**, **Can run payroll** or **Can import**. The secret (`sbp_…`) is shown once and kept only as a
 SHA-256 hash, with its first ten characters as a hint in the list. The
 program sends it on every request as `Authorization: Bearer sbp_…`; no
 session cookie and no CSRF token are involved. Every change it makes is in
@@ -226,7 +226,7 @@ Connections → AI assistants, and this server links itself to the PraxeumBooks 
 port is opened, and there is no account, email or password: linking keeps a
 random credential, with the token, in one file in the data folder readable
 by the server's user only. The panel shows the address to add as a
-connector in Claude or Grok, `https://relay.sbplive.com/mcp`, and a
+connector in Claude, Grok or Muse, `https://relay.sbplive.com/mcp`, and a
 one-time sign-in code (ten minutes, once) to type on the relay's sign-in
 page. Disconnect closes the connection, unlinks and revokes every company's token. A
 non-administrator sees the state and nothing to press; no API token can
@@ -276,7 +276,7 @@ What a token can do:
   (reads everything but payroll, HR and employee records; posts journal
   entries) or **read-only** (reports and lookups), exactly as for a person
   with that role. HR and payroll stay closed to all three unless the token
-  is let run payroll (below). An accountant or read-only token reads an
+  is let read the tax forms or run payroll (below). An accountant or read-only token reads an
   estimate (`GET /api/estimates`, `GET /api/estimates/<id>`) without its cost
   side: the fields `unit_cost`, `markup_pct`, `cost` (under
   `totals.by_package`), `markup_base`, `budget_cost`, `cost_total`, `profit`
@@ -289,6 +289,16 @@ What a token can do:
   so tick it only for a program you would hand the company file to. Only an
   administrator can tick or clear it, and the token list shows which tokens
   have it.
+- With **Can read tax forms** ticked, on a token of any role (#1755): read
+  `/api/tax-forms` (the 941, 940, W-2 and W-3, state unemployment, tax liability,
+  1099-NEC and 1096 figures, and their PDFs) and the local tax report with its
+  CSV (`GET /api/payroll/local-tax/report`, `/report/csv`), and nothing else:
+  not pay runs, pay stubs, employee records, Form history or the rest of local
+  tax, and never a write. It is for a program that fills in tax forms. A W-2
+  shows an employee's name, address, pay for the year and the last four of the
+  Social Security number, and a 1099 shows a vendor's address and tax ID, so
+  tick it only for a program you would hand those to. A full Social Security
+  number is refused to every token.
 - With **Can run payroll** ticked, on a bookkeeper token only (#755): every
   method on pay runs, tax forms and their audit history, benefits and
   deductions; employees listed and read with their pay fields, added and
@@ -337,15 +347,42 @@ sentence that says to revoke it and make a bookkeeper, accountant or
 read-only token for the program; Settings, API Tokens flags it in the list
 until it is revoked. No new administrator token can be made.
 
+## Email through Google or Microsoft
+
+Email sign-in with Google or Microsoft works the same on Server Edition as on
+the desktop: the wizard runs in any browser that reaches the server, because
+nothing has to listen on the server — Google's sign-in has you copy the
+address of a page that cannot be reached and paste it, and Microsoft's shows a
+code to enter at microsoft.com/devicelogin. Each company on the server has its
+own sign-in. The weekly refresh only touches companies already open; it never
+opens or unlocks a company file, and SLOWBOOKS_EMAIL_KEEPALIVE=0 turns it off.
+See [Sign in with Google](setup-email-google.md) and
+[Sign in with Microsoft](setup-email-microsoft.md).
+
 ## Backups
 
 **Settings → Backups → Backup / Restore → Create Backup** writes the open company's
 file to `C:\ProgramData\PraxeumBooks\data\backups` (or `%LOCALAPPDATA%\PraxeumBooks\data\backups`
 for the quick trial); Download saves a copy where you choose. A program with
 a **Can make backups** token takes them over the API. Backups are made on
-demand only. Copy them off the machine together with
+demand, and, when an administrator turns it on, once each time the server
+stops, for every company it opened: **Automatic backup when the company
+closes**, which keeps the last 5 (or 1 to 30) and never removes one made by
+hand ([backups.md](backups.md)). Copy them off the machine together with
 `C:\ProgramData\PraxeumBooks\.env`, which holds the keys the restored company
 needs, and with the recovery key of any encrypted company.
+
+Put a company back with **Settings → Backups → Backup / Restore → Restore**
+rather than by copying a file over it: a restore there signs everyone out of
+that company, so people sign in again against the users the backup holds. A
+file copied back by hand keeps the sign-ins made before. A backup from
+somewhere else (another computer, a download) goes in with **Restore from a
+file…** in the same place: an administrator's browser sends the file, up to
+1 GB, it is checked and added to the company's list of backups, and the
+restore then runs as for any listed backup. Behind a reverse proxy, the
+proxy's upload limit has to allow the file too (`client_max_body_size` in
+[tls-proxy-setup.md](tls-proxy-setup.md) is 50M). A backup encrypted under
+another key is checked when the restore asks for its recovery key.
 
 ## Several companies on one server
 
@@ -375,7 +412,20 @@ and two people can work in two companies at the same time.
   up. Nobody else on the network can set up a company nobody has set up yet.
 - **API tokens** belong to the company they were made in. A token's request
   names that company with an `X-PraxeumBooks-Company: <file>.db` header; without
-  it, the request goes to the company the server was started for. A header
+  it, the request goes to the company the server was started for. Settings,
+  API Tokens says a token works in that company only and, while the server
+  lists more than one company, shows the exact header to send for the
+  company in use (the desktop app and a one-company server show the
+  sentence alone, since they do not honor the header). A token is looked up only in the
+  company its request is answered from, so a token sent without the header,
+  or with another company's file, is refused with a 401: "Not authenticated.
+  An API token works only in the company it was made in, and this server
+  keeps more than one company: name the company with the
+  X-PraxeumBooks-Company header, set to its company file as Settings, API
+  Tokens shows it. Nothing was done." A mistyped token gets the same answer,
+  word for word, so the answer never says whether a token belongs to some
+  other company, or which companies there are. A server with one company
+  still answers "Not authenticated". A header
   the server cannot honor (given twice, blank, not a company file's name, or
   a company it does not serve now) is refused with "This server does not
   serve that company for this request. Nothing was done.", never answered
@@ -421,6 +471,34 @@ whoever reaches it, and the session cookie travels unencrypted.
 - **A cloud server** running the Docker image behind a real certificate is
   the right answer when the books should live off-site: [cloud-hosting.md](cloud-hosting.md).
 
+**Installing it as an app on a phone.** A phone or a computer can install
+PraxeumBooks as an app (its own window and the turtle for an icon: Chrome and
+Edge offer Install app, Safari offers Share → Add to Home Screen; Settings →
+Preferences → Install app has the button or the steps), but only
+for an address that starts with `https://` or is `localhost`. Plain
+`http://` at the server's name on the office network is not offered it, and
+works as before. For a phone, give the server an HTTPS address first (a TLS
+proxy, [tls-proxy-setup.md](tls-proxy-setup.md), or a VPN's own HTTPS name
+for the host). The installed app does not keep a copy of the books to work
+offline: its service worker stores only the "can't be reached" page and its
+icon, and shows that page when the server is off or the phone is offline.
+The browser's own cache works as it does for any website, so what it has
+fetched can stay in it as it would in a browser tab; treat a shared phone or
+computer the same way.
+
+With **Settings → Company → App icon** (an administrator's) the installed app's
+icon can be the turtle (the default), a dark turtle, a turtle silhouette, the
+turtle in a Santa hat, the company logo or one of up to 10 images uploaded there, drawn on a white, black
+or dark square. On a server with several companies the icon follows the company
+the page is signed in to. A phone or a computer keeps one installed app per
+server address, so it shows one icon for that address, and an app installed
+before the change may need removing and installing again to show the new one.
+Installing as an app needs https:// (or the computer's own address).
+The icons are fetched by the browser, often without the sign-in cookie. With
+one company that is enough. With several, the page asks for the manifest with
+the cookie, so it names the company signed in to; an icon fetched without it
+is the started company's, or the turtle, never another company's picture.
+
 ## Honest limits (current release)
 
 - **Plain HTTP** — run this on a network you trust (an office LAN behind
@@ -435,10 +513,8 @@ whoever reaches it, and the session cookie travels unencrypted.
   the other settings, then stop and start the task. It never goes below 40.
 - The update badge appears in-app as usual: opening the app asks
   dl.slowbookspro.com for the latest version, which tells that host the
-  install's IP address and version. Set `SLOWBOOKS_UPDATE_CHECK=0` in
-  `C:\ProgramData\PraxeumBooks\.env` (the quick trial's is
-  `%LOCALAPPDATA%\PraxeumBooks\.env`) and stop and start the task to turn it
-  off.
+  install's IP address and version. The check is always on; no setting
+  turns it off.
 - `--bind <IP>` serves one interface only; `--bind 127.0.0.1` serves the host
   alone and turns Server Edition mode off (the sidebar no longer says so and
   the sign-in screen lists no companies). Keep the LAN bind and let the

@@ -58,6 +58,8 @@ const ctx = {
   formatDate: (s) => s,
   formatCurrency: (n) => '$' + (Number(n) || 0).toFixed(2),
   toast: (msg, kind) => { toasts.push([msg, kind || 'ok']); },
+  // the shared refusal at a row (#1442): this probe reads the toasts
+  AmountProblem: { show: () => false, say() {}, clear() {}, rows: () => false, label: () => '' },
   closeModal: () => { modal = null; },
   openModal: (title, html) => {
     modal = { title, html };
@@ -92,6 +94,8 @@ const ctx = {
   TxnWarn: { ok: async () => true }, ClassWarn: { ok: async () => true }, classIdFromForm: () => null,
 };
 ctx.window = ctx;
+// utils.js's invoiceDocName: a business names every invoice by its word
+ctx.invoiceDocName = () => 'Invoice';
 vm.createContext(ctx);
 vm.runInContext(
   fs.readFileSync('app/static/js/invoices.js', 'utf8') + '\n'

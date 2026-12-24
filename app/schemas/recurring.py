@@ -12,6 +12,7 @@ from pydantic import (
 from app.services.recurring_service import FREQUENCIES
 
 from app.schemas.common import (
+    CountOut,
     StrictModel,
     NewTaxRateFloat,
     TaxRateFloat,
@@ -42,6 +43,14 @@ Frequency = Annotated[
     Literal["daily", "weekly", "semimonthly", "monthly", "quarterly", "yearly"],
     BeforeValidator(_known_frequency),
 ]
+
+
+RECURRING_NO_ONLINE_PAYMENT = (
+    "No online payment (#1295): true keeps every invoice this schedule "
+    "makes off online payment (no pay token, no pay link), as the invoice's "
+    "own no_online_payment does. An invoice made before a change keeps "
+    "what it was made with."
+)
 
 
 class RecurringLineCreate(StrictModel):
@@ -87,6 +96,7 @@ class RecurringCreate(StrictModel):
     notes: Optional[str] = None
     class_id: Optional[int] = None
     job_id: Optional[int] = None
+    no_online_payment: bool = Field(False, description=RECURRING_NO_ONLINE_PAYMENT)
     lines: list[RecurringLineCreate] = []
 
     @field_validator("lines")
@@ -108,6 +118,9 @@ class RecurringUpdate(StrictModel):
     notes: Optional[str] = None
     class_id: Optional[int] = None
     job_id: Optional[int] = None
+    no_online_payment: Optional[bool] = Field(
+        None, description=RECURRING_NO_ONLINE_PAYMENT
+    )
     lines: Optional[list[RecurringLineCreate]] = None
 
 
@@ -131,7 +144,8 @@ class RecurringResponse(BaseModel):
     notes: Optional[str] = None
     class_id: Optional[int] = None
     job_id: Optional[int] = None
-    invoices_created: int = 0
+    invoices_created: CountOut = 0
+    no_online_payment: bool = Field(False, description=RECURRING_NO_ONLINE_PAYMENT)
     lines: list[RecurringLineResponse] = []
     model_config = {"from_attributes": True}
 

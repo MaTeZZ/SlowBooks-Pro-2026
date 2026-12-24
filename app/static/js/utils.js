@@ -50,20 +50,34 @@ function formatDate(dateStr) {
     return _SHORT_DATE.format(d);  // what toLocaleDateString gave, made once
 }
 
+// One invoice-kind document named on the screen (a toast, a label): a
+// nonprofit's by its printed face (Pledge, Invoice, Donation Receipt), since
+// a nonprofit invoices program fees too; any other company's by its word for
+// an invoice, as before.
+function invoiceDocName(inv) {
+    if (!Terms.isNonprofit()) return T('Invoice');
+    if (inv && inv.is_sales_receipt) return 'Donation Receipt'; // literal face
+    return inv && inv.is_pledge ? 'Pledge' : 'Invoice'; // literal face
+}
+
 // A posting's kind in the app's words rather than its source_type key: a
 // drill-down line says "Bill payment #3", "Card charge #2223", "Journal
 // entry #2224" (NEW-40). A void, an edit or an applied payment says so
 // after the document's word; a key nobody listed is spelled out. `kind` is
 // an import's own word for the row (source_kind): QuickBooks Desktop's
-// "Check" reads "Check (imported)" (#663).
-function sourceWord(type, kind) {
+// "Check" reads "Check (imported)" (#663). `doc` is an invoice row's own
+// document name (the server's doc_label): on a nonprofit a program-fee
+// invoice reads "Invoice" and its void "Invoice void", where the company's
+// word would say Pledge.
+function sourceWord(type, kind, doc) {
     const words = {
         invoice: () => T('Invoice'), bill: 'Bill', payment: 'Payment', bill_payment: 'Bill payment',
         vendor_credit: 'Vendor credit', credit_memo: 'Credit memo', sales_receipt: 'Sales receipt',
         journal: 'Journal entry', manual_journal: 'Journal entry', manual: 'Journal entry',
         expense: 'Expense', deposit: 'Deposit', cc_charge: 'Card charge', transfer: 'Transfer',
         bank_entry: 'Bank entry', opening_balance: 'Opening balance', item_opening: 'Opening inventory', check: 'Check',
-        job_cost: () => `${T('Job')} cost`, payroll: 'Pay run', pto: 'Time off accrual',
+        job_cost: () => `${T('Job')} cost`, job_cost_reversal: () => `${T('Job')} cost reversal`,
+        job_deposit: () => `${T('Job')} deposit`, payroll: 'Pay run', pto: 'Time off accrual',
         in_kind_gift: 'In-kind gift', restriction_release: 'Release from restriction',
         functional_allocation: 'Functional allocation', late_fee: 'Late fee',
         adjustment: 'Inventory adjustment', inventory_adjustment: 'Inventory adjustment', sales_tax_payment: 'Sales tax payment',
@@ -73,12 +87,18 @@ function sourceWord(type, kind) {
         qbo_export_import: 'QuickBooks Online export', xero_import: 'Xero import', myob_import: 'MYOB import',
         sage_import: 'Sage 50 import', wave_import: 'Wave import', zoho_import: 'Zoho Books import',
         gnucash_import: 'GnuCash import', qb_ledger_import: 'QuickBooks Desktop import',
+        // read as they always have (each key spelled out), listed so every
+        // kind the server posts has its word here
+        wip_adjustment: 'Wip adjustment', wip_reversal: 'Wip reversal', accountants_copy: 'Accountants copy',
+        qbo_carry_bill: 'Qbo carry bill', qbo_carry_vendor_credit: 'Qbo carry vendor credit',
+        qbo_carry_bill_payment: 'Qbo carry bill payment',
     };
     if (kind) return `${kind} (imported)`;
     const t = String(type || 'journal');
     for (const [end, word] of [['_void', 'void'], ['_edit', 'edit'], ['_apply', 'applied']]) {
-        if (t.endsWith(end) && t.length > end.length) return `${sourceWord(t.slice(0, -end.length))} ${word}`;
+        if (t.endsWith(end) && t.length > end.length) return `${sourceWord(t.slice(0, -end.length), null, doc)} ${word}`;
     }
+    if (t === 'invoice' && doc && Terms.isNonprofit()) return doc;
     const w = words[t];
     if (w) return typeof w === 'function' ? w() : w;
     const plain = t.replace(/_/g, ' ');
@@ -530,7 +550,7 @@ function toastAction(message, actionLabel, onClick, ms = 8000, dismissLabel = nu
     el.style.gap = '10px';
     const text = document.createElement('span');
     text.textContent = message;
-    text.style.wordBreak = 'break-all';
+    text.style.overflowWrap = 'anywhere';  // a long path breaks, the words around it do not
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-sm btn-secondary';
@@ -578,6 +598,94 @@ function toastAction(message, actionLabel, onClick, ms = 8000, dismissLabel = nu
 // whatever opened it. (Audit finding 3: role/aria-modal live on #modal in
 // index.html; this is the behaviour half.)
 let _modalOpener = null;
+
+// Each close of a dialog counts (closeModal). A step that waited on the
+// server asks whether the dialog it came from was closed meanwhile before
+// it opens a dialog again: one closed while a save was still finishing
+// stays closed (the Bills list's waivers and holds, 2.33.1).
+let _modalCloses = 0;
+function modalCloseCount() { return _modalCloses; }
+
+// The control the open dialog hands focus back to when it closes, and a
+// stand-in for it: a page drawn again under the dialog replaces its
+// controls, the opener with them (BillsPage.listBehind).
+function modalOpener() { return _modalOpener; }
+function setModalOpener(el) { _modalOpener = el || null; }
+
+// The control a dialog opens from (NEW-320). The focused control, as a
+// rule; but WebKit (Safari, the Mac app) does not focus a button that is
+// clicked, so a dialog opened with the mouse found the page's body
+// focused, and closing it left the keyboard on the page. The control last
+// pressed (a pointer press or a click on a button, a link or another
+// control, caught at the document before its own handler) stands in for
+// it then: while the body (or a box holding the pressed control, not a
+// control itself) has focus, the press is the latest input (no key since)
+// and is under _PRESSED_FRESH_MS old, and the control is still in the
+// document. One press opens one dialog. Where the browser focused the
+// pressed control (Chromium), it is the focused control: nothing changes.
+let _pressed = null;  // { el, at }
+const _PRESSED_FRESH_MS = 10000;
+const _PRESSED_CONTROL = 'button, a[href], input, select, textarea, summary, [role="button"], [role="menuitem"]';
+const _PRESSED_SEL = `${_PRESSED_CONTROL}, [tabindex]:not([tabindex="-1"])`;
+function _notePressed(e) {
+    const el = e && e.target && e.target.closest ? e.target.closest(_PRESSED_SEL) : null;
+    _pressed = el ? { el, at: Date.now() } : null;
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('pointerdown', _notePressed, true);
+    // a click with no press before it: a screen reader's (VoiceOver's
+    // VO-Space clicks without focusing either); one a script makes does
+    // not replace a person's press
+    document.addEventListener('click', (e) => { if (e.isTrusted || !_pressed) _notePressed(e); }, true);
+    // a key pressed since: the keyboard's focus is the answer again
+    document.addEventListener('keydown', (e) => {
+        if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) _pressed = null;
+    }, true);
+}
+function dialogOpener() {
+    const active = document.activeElement;
+    const p = _pressed;
+    _pressed = null;
+    if (!p || Date.now() - p.at >= _PRESSED_FRESH_MS || !document.contains(p.el) || p.el === active) return active;
+    const bare = !active || active === document.body || active === document.documentElement;
+    // a box that took focus around the control (a scrolling list), not a
+    // control of its own
+    const box = !bare && active.contains(p.el) && !active.matches(_PRESSED_CONTROL);
+    return bare || box ? p.el : active;
+}
+
+// The browser's own question (confirm) keeps the keyboard on the control
+// that asked it (NEW-324). It gives focus back to whatever had it, and in
+// WebKit a clicked button never had it: "Void this bill?" asked with the
+// mouse and answered Cancel left the keyboard on the page. Every such
+// question in the app goes through here: the control it opened from
+// (dialogOpener, as for the app's own dialogs) takes the keyboard once the
+// question is answered, when nothing else has it and the control is still
+// on the page. Where the browser focused the clicked button (Chromium),
+// nothing changes.
+function _confirmKeepsOpener(ask, later) {
+    return function (message) {
+        const opener = dialogOpener();
+        const answer = ask(message);
+        const back = () => {
+            const active = document.activeElement;
+            const bare = !active || active === document.body || active === document.documentElement;
+            if (!bare || !opener || opener === document.body || opener === document.documentElement) return;
+            if (!document.contains(opener) || typeof opener.focus !== 'function') return;
+            try { opener.focus({ preventScroll: true }); } catch (_) { /* gone meanwhile */ }
+        };
+        back();
+        // the Mac app's window takes the keyboard back from its own panel
+        // a moment after the answer
+        if (later) later(back);
+        return answer;
+    };
+}
+if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm._keepsOpener) {
+    const kept = _confirmKeepsOpener(window.confirm.bind(window), (fn) => setTimeout(fn, 0));
+    kept._keepsOpener = true;
+    window.confirm = kept;
+}
 
 // What Tab can land on, before the browser's own rules thin it out.
 const _TAB_SEL = 'a[href], area[href], button, input, select, textarea, summary, iframe, [tabindex], [contenteditable]:not([contenteditable="false"])';
@@ -693,9 +801,10 @@ function _tabTo(el) {
 // Two QuickBooks Desktop preferences, per user (the preference data_entry,
 // set under Settings → My Preferences), both off by default so nothing
 // changes for anyone who leaves them alone:
-//   enter_moves   Enter in a form field moves to the next field; Enter on
-//                 the last field (or on Save) saves. A type-ahead box and
-//                 a text area keep their own Enter.
+//   enter_moves   Enter in a form field moves to the next field; on the
+//                 last field of a form that saves a record it moves to the
+//                 Save button (#1316), and Enter there presses it. A
+//                 type-ahead box and a text area keep their own Enter.
 //   auto_decimal  a money field (class "money") typed without a decimal
 //                 point takes the last two digits as cents: 12345 is
 //                 $123.45, 5 is $0.05.
@@ -790,6 +899,224 @@ document.addEventListener('submit', (e) => {
     e.target.querySelectorAll('input.money').forEach(placeDecimal);
 }, true);
 
+// ---- An amount refused in PraxeumBooks's own words (#1442) ---------------
+// An amount box is the app's amount box (class "money", type "number") with
+// no browser limits of its own: no min, step "any". A minus, a zero where an
+// amount is wanted or a figure finer than a cent is sent, and the server's
+// sentence is the one shown; the browser's own bubble stopped the save
+// before, and in the desktop app's window it never showed, so Save did
+// nothing visible. A form opts in with data-amount-form, and its save hands
+// a refusal to AmountProblem.show(form, err) beside its toast:
+//   - the sentence goes under the box it is about, said to a screen reader
+//     (role="alert", the box described by it); the box is marked invalid and
+//     has the keyboard; typing in it takes the sentence away
+//   - the box is the field a 422 entry's loc names, found in the form by
+//     data-field or name; a sentence about a line of a table, or about no
+//     one field, goes on the form's own line above its buttons
+//   - a route's own sentence (a 400, or a 422 in words) is put at a box by
+//     how it starts: AmountProblem.show(form, err, { amount: ['Transfer
+//     amount'] }); a 400 about no box stays a toast only
+// A required amount left blank, or one the browser cannot read as a number,
+// is said the same way, in the words the server uses for those ("Amount is
+// required.", "Amount must be a number."), in place of the browser's bubble.
+// The Bank Rule form (#1428) has its own fixed line under its two boxes.
+const AmountProblem = {
+    _seq: 0,
+    // The field a 422 entry is about: the last name in its loc, or null for
+    // an entry about a line (its loc has the line's number) or the whole body.
+    field(loc) {
+        const parts = (Array.isArray(loc) ? loc : []).filter(p => p !== 'body');
+        if (!parts.length || parts.some(p => typeof p !== 'string')) return null;
+        return parts[parts.length - 1];
+    },
+    // The form's field of that name (data-field first, then name).
+    box(form, field) {
+        if (!form || !field || typeof form.querySelector !== 'function') return null;
+        const key = String(field).replace(/["\\\]]/g, '');
+        const el = form.querySelector(`[data-field="${key}"]`) || form.querySelector(`[name="${key}"]`);
+        return el && el.type !== 'hidden' ? el : null;
+    },
+    // The field a route's own sentence is about, by how it starts: `about`
+    // is { field: ['Transfer amount', ...] }.
+    aboutField(detail, about) {
+        if (typeof detail !== 'string' || !about) return null;
+        for (const [field, leads] of Object.entries(about)) {
+            if ((leads || []).some(lead => detail.startsWith(lead))) return field;
+        }
+        return null;
+    },
+    // A refused save: the box it is about (or null) and the sentence, or null
+    // when it is not shown on the form. A 422 always is: at the field its loc
+    // names, or on the form's own line. A route's own sentence (a 400 or a
+    // 422 with words, not a list) goes at the field `about` names for it; a
+    // 400 about no amount is left to the toast, as a 409's dialog or a 403's
+    // password is left to its own way of being shown.
+    read(form, err, about) {
+        if (!err || (err.status !== 422 && err.status !== 400)) return null;
+        const detail = err.detail;
+        if (Array.isArray(detail)) {
+            if (err.status !== 422) return null;
+            const boxOf = d => AmountProblem.box(form, AmountProblem.field(d && d.loc));
+            const first = detail.map(boxOf).find(Boolean) || null;
+            if (!first) return { box: null, message: err.message };
+            const said = detail.filter(d => boxOf(d) === first).map(d => d && (d.message || d.msg)).filter(Boolean);
+            return { box: first, message: said.join(' ') || err.message };
+        }
+        const field = AmountProblem.aboutField(detail, about);
+        const box = field ? AmountProblem.box(form, field) : null;
+        if (!box && err.status !== 422) return null;
+        return { box, message: err.message };
+    },
+    // Shows a refused save on its form; true when it was a 422 and is shown.
+    show(form, err, about) {
+        const problem = AmountProblem.read(form, err, about);
+        if (!problem || !problem.message) return false;
+        AmountProblem.say(form, problem.box, problem.message);
+        return true;
+    },
+    // The sentence on the form, at `box` when there is one.
+    say(form, box, message) {
+        if (!form) return;
+        AmountProblem.clear(form);
+        const line = document.createElement('div');
+        line.id = `amount-problem-${++AmountProblem._seq}`;
+        line.className = 'amount-problem';
+        line.setAttribute('role', 'alert');
+        line.style.cssText = 'color:var(--danger); font-size:12px; margin-top:4px;';
+        line.textContent = message;
+        const group = box && box.closest ? box.closest('.form-group') : null;
+        if (group && form.contains(group)) {
+            group.appendChild(line);
+        } else {
+            // its own line above the buttons. Where the buttons sit in a
+            // footer row beside the totals (a flex row: the journal entry
+            // form, Quick Entry, Edit Deposit), the line goes above that row:
+            // inside it, it took a place in the row and squeezed Save Journal
+            // Entry onto three lines (#1455)
+            const actions = form.querySelector('.form-actions');
+            const row = actions ? actions.parentNode : null;
+            const inRow = row && row !== form && row.style && /flex/.test(row.style.display || '');
+            const before = inRow ? row : actions;
+            if (before && before.parentNode) before.parentNode.insertBefore(line, before);
+            else form.appendChild(line);
+        }
+        const kept = box ? box.getAttribute('aria-describedby') : null;
+        if (box) {
+            box.setAttribute('aria-describedby', kept ? `${kept} ${line.id}` : line.id);
+            box.setAttribute('aria-invalid', 'true');
+        }
+        form._amountProblem = { box, line, kept };
+        if (box && typeof box.focus === 'function') box.focus();
+    },
+    clear(form) {
+        const p = form && form._amountProblem;
+        if (!p) return;
+        form._amountProblem = null;
+        if (p.line && p.line.parentNode) p.line.parentNode.removeChild(p.line);
+        if (p.box) {
+            if (p.kept) p.box.setAttribute('aria-describedby', p.kept);
+            else p.box.removeAttribute('aria-describedby');
+            p.box.removeAttribute('aria-invalid');
+        }
+    },
+    // What the box is called, for "<name> is required.": its label's own
+    // words (not its hint's), or what the calculator tape calls it.
+    label(el) {
+        const clean = s => String(s || '').replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim();
+        const words = (node) => {
+            let s = '';
+            for (const n of node.childNodes || []) {
+                if (n.nodeType === 3) s += n.textContent;
+                else if (n.nodeType === 1 && !(n.classList && n.classList.contains('hint-wrap'))
+                    && n.getAttribute('aria-hidden') !== 'true' && n.tagName !== 'BUTTON') s += words(n);
+            }
+            return s;
+        };
+        const aria = clean(el.getAttribute('aria-label'));
+        if (aria) return aria;
+        const label = el.labels && el.labels[0];
+        const named = label ? clean(words(label)) : '';
+        return named || QuickMath.boxName(el);
+    },
+    // The amount boxes in the rows of a table (a bill's lines, a payment's
+    // Apply column, a deposit's other lines): their form adds them up in
+    // cents before it sends them, so a figure finer than a cent would be
+    // rounded there and never reach the server's refusal. The save hands its
+    // row boxes here first, before its own sums: the first one finer than a
+    // cent, or with a minus where the rows take none, is said at that box in
+    // the server's words ("Apply to 1001 is in whole cents; 10.005 isn't.")
+    // and as a toast. True when one was refused (the save stops there).
+    rows(form, boxes, { negative = false } = {}) {
+        for (const box of boxes || []) {
+            const message = AmountProblem.rowProblem(box, negative);
+            if (!message) continue;
+            AmountProblem.say(form, box, message);
+            toast(message, 'error');
+            return true;
+        }
+        return false;
+    },
+    // What is wrong with one row's figure, or null.
+    rowProblem(box, negative) {
+        if (!box || box.disabled || box.readOnly) return null;
+        const raw = String(box.value == null ? '' : box.value).trim();
+        if (raw === '') {
+            return box.validity && box.validity.badInput ? `${AmountProblem.label(box)} must be a number.` : null;
+        }
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return `${AmountProblem.label(box)} must be a number.`;
+        if (AmountProblem.finerThanCents(raw, n)) {
+            return `${AmountProblem.label(box)} is in whole cents; ${AmountProblem.plain(raw, n)} isn't.`;
+        }
+        if (!negative && n < 0) return `${AmountProblem.label(box)} can't be negative.`;
+        return null;
+    },
+    // Whether a figure has a digit other than 0 past the cents, judged on
+    // the digits typed (as the server judges them), not on a float.
+    finerThanCents(raw, n) {
+        const m = /^[+-]?\d*(?:\.(\d*))?$/.exec(raw);
+        if (m) return /[1-9]/.test((m[1] || '').slice(2));
+        const c = n * 100;
+        return Math.abs(c - Math.round(c)) > 1e-9 * Math.max(1, Math.abs(c));
+    },
+    // The figure as the server's sentence writes it: no trailing zeros.
+    plain(raw, n) {
+        if (!/^[+-]?\d*(?:\.\d*)?$/.test(raw)) return String(n);
+        const s = raw.replace(/^\+/, '');
+        return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
+    },
+    // The browser's own check, said in the app's words: only for an amount
+    // box that is the first field the browser would stop on.
+    invalid(e) {
+        const el = e.target;
+        const form = el && el.form;
+        if (!form || !form.hasAttribute || !form.hasAttribute('data-amount-form')) return;
+        if (AmountProblem._said === form) { e.preventDefault(); return; }
+        const first = [...form.elements].find(f => f.willValidate && f.validity && !f.validity.valid);
+        if (first !== el || el.tagName !== 'INPUT' || el.type !== 'number'
+            || !(el.classList && el.classList.contains('money'))) return;
+        const v = el.validity;
+        const name = AmountProblem.label(el);
+        const message = v.badInput ? `${name} must be a number.` : v.valueMissing ? `${name} is required.` : '';
+        if (!message) return;
+        e.preventDefault();
+        // the other fields the browser stops on wait for the next Save
+        AmountProblem._said = form;
+        setTimeout(() => { AmountProblem._said = null; }, 0);
+        AmountProblem.say(form, el, message);
+        toast(message, 'error');
+    },
+};
+// invalid does not bubble: caught on the way down
+document.addEventListener('invalid', (e) => { AmountProblem.invalid(e); }, true);
+document.addEventListener('input', (e) => {
+    // a form, or a dialog of rows saved by a button (data-amount-form)
+    const form = e.target && (e.target.form || (e.target.closest && e.target.closest('form, [data-amount-form]')));
+    const p = form && form._amountProblem;
+    if (p && (!p.box || p.box === e.target)) AmountProblem.clear(form);
+}, true);
+document.addEventListener('submit', (e) => { AmountProblem.clear(e.target); }, true);
+
 // The fields Enter moves between: what Tab reaches, less the buttons and
 // links (Enter on one of those does what it says).
 function _enterFields(root) {
@@ -814,9 +1141,10 @@ function _ownsEnter(el) {
 }
 
 // Enter moves to the next field when the preference is on. Returns true
-// when the key was taken (moved); false leaves Enter to do what it did
-// before: save from the last field, or the control's own. `root` holds the
-// fields in order (a form, the register's quick row).
+// when the key was taken (moved); false leaves Enter to the caller: in a
+// form that saves a record the last field goes on to Save (SaveKeys,
+// below), in the register's quick row the last amount posts. `root` holds the fields in order (a form, the
+// register's quick row).
 function enterMovesOn(e, root) {
     if (!DataEntryPrefs.enter_moves || e.key !== 'Enter') return false;
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return false;
@@ -825,27 +1153,227 @@ function enterMovesOn(e, root) {
     if (_ownsEnter(el) || !root || !root.contains(el)) return false;
     const fields = _enterFields(root);
     const i = fields.indexOf(el);
-    if (i < 0 || i === fields.length - 1) return false;  // the last one saves
+    if (i < 0 || i === fields.length - 1) return false;  // the last one stays
     e.preventDefault();
     _tabTo(fields[i + 1]);
     return true;
 }
 
-// The one handler for every form (a dialog's, Settings, Quick Entry). The
-// last field saves: a form with a Save button is sent, as Enter sent it
-// before; a select, whose Enter never sent a form, sends it too.
-document.addEventListener('keydown', (e) => {
-    if (!DataEntryPrefs.enter_moves || e.key !== 'Enter' || e.defaultPrevented) return;
-    const el = e.target;
-    const form = el && el.form;
-    if (!form || el.closest('#reg-quick-entry')) return;
-    if (enterMovesOn(e, form)) return;
-    if (el.tagName === 'SELECT' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
-        && form.querySelector('button[type="submit"], input[type="submit"], button:not([type])')) {
-        e.preventDefault();
-        form.requestSubmit();
-    }
-});
+// The save keys (#1316), one rule for every form (a dialog's, Settings, a
+// page's own): Ctrl+Enter (⌘Return on a Mac) saves through the form's main
+// button, from any of its fields, a notes box included; on Record Payment
+// and the card charge too, whose Save & New has no key of its own. Plain
+// Enter never saves a record: in a form with lines it belongs to the line,
+// in a notes box it breaks the line, and a save there would post a
+// half-finished document. It moves on when the Enter preference is on, and
+// from the last field on to the main button, and otherwise stays where it
+// is. Enter on a button still presses that button. Which
+// forms save a record is read off the form itself (SaveKeys.savesRecord):
+// a main button that reads "Save <Thing>". Every other form (Pay Bills, a
+// statement's Generate PDF, Begin Reconciliation, a passphrase) keeps plain
+// Enter as the browser has it. The Quick Entry screens and the register's
+// quick row keep their own keys, and sign-in is not a save.
+const SaveKeys = {
+    EXEMPT: '#qe-form, #bqe-form, #auth-form',
+    // A form whose main button reads "Save …" but which asks one thing
+    // rather than saving a record (Set your password, a bank connection's
+    // new token or webhook secret) says so with this mark, and plain Enter
+    // answers it
+    PROMPT: 'data-enter-submits',
+    // Whether this is a Mac, as the app tells (App.isMac, navigator.platform)
+    mac() {
+        return typeof App !== 'undefined' && !!App && typeof App.isMac === 'function' && !!App.isMac();
+    },
+    // The save keys' modifier: Ctrl, or on a Mac ⌘ or Ctrl (one of them,
+    // not both); never with Alt or Shift
+    _mod(e) {
+        if (!e || e.altKey || e.shiftKey || e.isComposing) return false;
+        return SaveKeys.mac() ? (e.metaKey !== e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+    },
+    // Ctrl+Enter, or ⌘Return on a Mac (where Ctrl+Return saves too)
+    isSaveKey(e) {
+        return !!e && e.key === 'Enter' && SaveKeys._mod(e);
+    },
+    // Ctrl+S, or ⌘S on a Mac (Ctrl+S there too): the open dialog's form
+    // is sent (app.js)
+    isSaveS(e) {
+        return !!e && (e.key === 's' || e.key === 'S') && SaveKeys._mod(e);
+    },
+    // The key as a person reads it, and as aria-keyshortcuts spells it
+    shown() {
+        return SaveKeys.mac() ? { text: '⌘Return', aria: 'Meta+Enter' } : { text: 'Ctrl+Enter', aria: 'Control+Enter' };
+    },
+    // The form a key in `el` belongs to, or null where these keys are not
+    // the rule (Quick Entry, the register's quick row, sign-in)
+    formOf(el) {
+        const form = el && (el.form || (el.closest && el.closest('form')));
+        if (!form || !form.matches || form.matches(SaveKeys.EXEMPT)) return null;
+        if (el.closest && el.closest('#reg-quick-entry')) return null;
+        return form;
+    },
+    // The form's main button: its first submit that is not Save & New. A
+    // button outside the form names it with form="…" (Settings).
+    mainButton(form) {
+        const own = [...form.querySelectorAll('button[type="submit"], input[type="submit"], button:not([type])')];
+        const out = form.id ? [...document.querySelectorAll(`button[type="submit"][form="${form.id}"]`)] : [];
+        return own.concat(out).find(b => !b.hasAttribute('data-save-new')) || null;
+    },
+    // Whether the form saves a record, the one thing that decides what
+    // plain Enter does in it: its main button reads "Save <Thing>" (Save
+    // Customer, Save Transfer), or it is an edit opened from a report line,
+    // whose Save reads Void and Replace (Replace.mark). A form whose main
+    // button says something else (Pay Selected Bills, Generate PDF, Begin
+    // Reconciliation, Make this change) does not, and neither does a form
+    // with no button to send it, or one marked a prompt (PROMPT).
+    savesRecord(form) {
+        if (!form || (form.hasAttribute && form.hasAttribute(SaveKeys.PROMPT))) return false;
+        if (form.dataset && form.dataset.replaceOf) return true;
+        const button = SaveKeys.mainButton(form);
+        return !!button && /^Save\b/.test(String(button.textContent || '').trim());
+    },
+    // Sends the form through its main button; a button that is disabled or
+    // hidden (a read-only sign-in, a save under way) sends nothing.
+    save(form) {
+        const button = SaveKeys.mainButton(form);
+        if (!button || button.disabled || (button.closest && button.closest('.hidden, [hidden]'))) return false;
+        form.requestSubmit(button);
+        return true;
+    },
+    // Ctrl+Enter that took a picker's highlighted name (combobox.js): the
+    // form is sent once the name's own change work is done, as if the key
+    // had come a moment later. That work runs after a tick (an invoice's
+    // totals and tax) or over the network (its terms' due date, a payment's
+    // open invoices), and a save sent at once carried the old values with
+    // the new name.
+    async saveWhenSettled(form) {
+        if (!form || !form.dataset || form.dataset.savePending) return;
+        form.dataset.savePending = '1';
+        try {
+            for (;;) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+                if (typeof API === 'undefined' || typeof API.busy !== 'function' || !API.busy()) break;
+                await API.idle();
+            }
+        } finally {
+            delete form.dataset.savePending;
+        }
+        if (!form.isConnected) return;
+        SaveKeys.save(form);
+    },
+    // A form that keeps its own keys (Quick Entry, sign-in) still walks its
+    // fields when the Enter preference is on, as it did before these keys:
+    // Enter moves on, and from the last field, a select, it sends the form
+    // (a select's Enter never sends one by itself).
+    ownKeys(e) {
+        if (!DataEntryPrefs.enter_moves) return;
+        const el = e.target;
+        const form = el && el.form;
+        if (!form || !form.matches || !form.matches(SaveKeys.EXEMPT)) return;
+        if (enterMovesOn(e, form)) return;
+        if (el.tagName === 'SELECT' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+            && form.querySelector('button[type="submit"], input[type="submit"], button:not([type])')) {
+            e.preventDefault();
+            form.requestSubmit();
+        }
+    },
+    handle(e) {
+        if (e.key !== 'Enter' || e.defaultPrevented || e.isComposing) return;
+        const el = e.target;
+        const form = SaveKeys.formOf(el);
+        if (!form) { SaveKeys.ownKeys(e); return; }
+        if (SaveKeys.isSaveKey(e)) {
+            e.preventDefault();
+            // a key held down is one save, not one for every repeat, and
+            // none while a picker's save waits (saveWhenSettled)
+            if (!e.repeat && !(form.dataset && form.dataset.savePending)) SaveKeys.save(form);
+            return;
+        }
+        if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (_ownsEnter(el)) return;  // a notes box's new line, a button's press, an open list's pick
+        if (enterMovesOn(e, form)) return;
+        // the last field of a form that saves a record, with the Enter
+        // preference on, goes on to its main button; Enter there presses
+        // it, as on any button
+        if (DataEntryPrefs.enter_moves && SaveKeys.savesRecord(form)) {
+            e.preventDefault();
+            SaveKeys.toSave(form, el);
+            return;
+        }
+        // a form that saves no record (Pay Bills, Generate PDF, a
+        // passphrase) is sent by Enter, as the browser does it; from its
+        // last field, a select, with the Enter preference on, it is sent
+        // here (a select's Enter never sends a form by itself)
+        if (!SaveKeys.savesRecord(form)) {
+            if (DataEntryPrefs.enter_moves && el.tagName === 'SELECT') {
+                e.preventDefault();
+                SaveKeys.save(form);
+            }
+            return;
+        }
+        e.preventDefault();  // plain Enter never saves a record
+    },
+    // Enter in the last field of a form that saves a record, with the
+    // Enter preference on: focus goes to the main button, when it can be
+    // pressed. Any other field stays where it is.
+    toSave(form, el) {
+        const fields = _enterFields(form);
+        if (!fields.length || fields[fields.length - 1] !== el) return false;
+        const button = SaveKeys.mainButton(form);
+        if (!button || button.disabled || (button.closest && button.closest('.hidden, [hidden]'))) return false;
+        _tabTo(button);
+        return document.activeElement === button;
+    },
+    // The main button of each form under `root` (or of `root`, a form) says
+    // its key: openModal, and Replace.mark after it changes the button's
+    // words. A title a page wrote is left alone.
+    label(root) {
+        if (!root || !root.querySelectorAll) return;
+        const key = SaveKeys.shown();
+        const forms = root.matches && root.matches('form') ? [root] : root.querySelectorAll('form');
+        for (const form of forms) {
+            if (form.matches(SaveKeys.EXEMPT)) continue;
+            const button = SaveKeys.mainButton(form);
+            if (!button) continue;
+            const ours = button.dataset && button.dataset.saveKey === '1';
+            if (button.hasAttribute('aria-keyshortcuts') && !ours) continue;
+            button.setAttribute('aria-keyshortcuts', key.aria);
+            if (!button.title || ours) {
+                button.title = `${button.textContent.trim()} (${key.text})`;
+                if (button.dataset) button.dataset.saveKey = '1';
+            }
+        }
+    },
+};
+if (typeof document !== 'undefined') document.addEventListener('keydown', SaveKeys.handle);
+
+// Save & New (#1316; Receive Payment's #1006 and the card charge's #1011
+// were the first): a second submit beside the main one on the forms people
+// enter in runs. It saves as the main button does, then opens a fresh form
+// of the same kind. A form opened to change a record has no Save & New.
+const SaveAndNew = {
+    // The button, after the form's main one so the main one stays the
+    // form's first submit. `thing` is the record's word, lower case.
+    html(thing) {
+        return `<button type="submit" class="btn btn-primary" data-write data-save-new
+                        title="Save this ${escapeHtml(thing)} and start the next one">Save &amp; New</button>`;
+    },
+    // Whether this submit came from Save & New
+    asked(e) {
+        return !!(e && e.submitter && e.submitter.hasAttribute && e.submitter.hasAttribute('data-save-new'));
+    },
+    // After the save: the page under is redrawn as App.refresh redraws it,
+    // then `open` puts the fresh form over it. A document under the form (a
+    // customer's page the invoice was started from) is left as it is: its
+    // route would open it again over the new form.
+    async next(open) {
+        const { route, param } = App.matchRoute(App.parseHash(location.hash || '#/').path);
+        if (!App._dialogUnder && !(route && route.document && param !== null)) {
+            closeModal({ keepAddress: true });
+            await App.navigate(location.hash);
+        }
+        await open();
+    },
+};
 
 // The date keys (#566), QuickBooks-style, in every <input type="date">:
 // + and - step the date a day, T is today, M and H the first and last day
@@ -1180,12 +1708,75 @@ const QuickMath = {
 };
 document.addEventListener('keydown', QuickMath.handle, true);
 
+// Test mode for outgoing email (#1556): while Settings → Email (SMTP) has
+// "Send all email to a test address" on, every email goes to that address
+// instead of the recipient. Every place that sends says so before the send
+// (a dialog's form or block marked data-sends-email gets the notice from
+// openModal; a confirm() adds confirmText), and the answer to a send says
+// where it went (the server's `note`, or a batch's `test_mode_note`). Read
+// from the shell's copy of the settings, which a Save and a change made
+// elsewhere both refresh.
+const EmailTestMode = {
+    // null while it is off; the test address ('' when none is set) while on
+    address(settings) {
+        const s = settings || (typeof App !== 'undefined' && App.settings) || {};
+        if (String(s.email_safe_mode_enabled || '').trim().toLowerCase() !== 'true') return null;
+        return String(s.email_safe_mode_redirect_to || '').trim();
+    },
+    // the sentence, or '' while it is off
+    text(settings) {
+        const address = EmailTestMode.address(settings);
+        if (address === null) return '';
+        return address
+            ? `Test mode is on: every email goes to ${address}, not to the recipient.`
+            : 'Test mode is on with no test address: no email will be sent.';
+    },
+    noticeHtml(settings) {
+        const text = EmailTestMode.text(settings);
+        return text ? `<div class="email-test-mode-notice" role="note">${escapeHtml(text)}</div>` : '';
+    },
+    // a confirm() question with the sentence under it while test mode is on
+    confirmText(question, settings) {
+        const text = EmailTestMode.text(settings);
+        return text ? `${question}\n\n${text}` : question;
+    },
+    // a batch's headline with where the emails went, when the run says
+    withResult(headline, res) {
+        const note = res && res.test_mode_note;
+        return note ? `${headline} ${note}` : headline;
+    },
+    // the notice at the top of each marked form or block in `root` (just
+    // drawn by openModal, so none is there yet)
+    mark(root) {
+        const html = EmailTestMode.noticeHtml();
+        if (!html || !root || typeof root.querySelectorAll !== 'function') return;
+        for (const el of root.querySelectorAll('[data-sends-email]')) {
+            if (el && typeof el.insertAdjacentHTML === 'function') el.insertAdjacentHTML('afterbegin', html);
+        }
+    },
+};
+window.EmailTestMode = EmailTestMode;
+
 // opts.wide: a form whose rows are wider than a dialog — the line-item
 // tables with ten or eleven columns (job cost entry). The default 700px
 // dialog clipped the last columns of that table with no scrollbar (#174).
 let _modalOnClose = null;
+let _modalOpenerPressed = false;
 function openModal(title, html, opts) {
-    _modalOpener = document.activeElement;
+    // A dialog drawn over an open one (a bill's Lien waivers, its hold
+    // form, the bill again after a save) keeps the first one's opener:
+    // the control focus is on now belongs to the dialog being replaced,
+    // so Close had nothing left to go back to and focus fell to the page.
+    const active = document.activeElement;
+    const replacing = !$('#modal-overlay').classList.contains('hidden')
+        && (!active || active === document.body || $('#modal-overlay').contains(active));
+    // the focused control, or the one just pressed where WebKit focused
+    // none (dialogOpener, NEW-320)
+    const opener = dialogOpener();
+    if (!replacing) {
+        _modalOpener = opener;
+        _modalOpenerPressed = opener !== active;
+    }
     // opts.onClose runs once, however the dialog closes: a button, ×, Escape
     // or a page change. A dialog that asks a question treats every way out
     // but its yes as no (the first-run reminder preview, W-131).
@@ -1197,6 +1788,10 @@ function openModal(title, html, opts) {
     // in (app.js App.lockForms).
     if (window.App && typeof window.App.lockForms === 'function') window.App.lockForms($('#modal-body'));
     if (window.App && typeof window.App.hideWriteControls === 'function') window.App.hideWriteControls($('#modal-body'));
+    // each form's main button says the key that saves it (#1316)
+    SaveKeys.label($('#modal-body'));
+    // a form that sends email says where it will go while test mode is on
+    EmailTestMode.mark($('#modal-body'));
     // A long form names where its lines are (data-skip-to, with the link's
     // words in data-skip-text) and gets a skip link as its first child
     // (#266) — placed here, so the page scripts call nothing new and the
@@ -1209,6 +1804,11 @@ function openModal(title, html, opts) {
     $('#modal-overlay').classList.remove('hidden');
     const modal = $('#modal');
     modal.classList.toggle('modal--wide', !!(opts && opts.wide));
+    // opts.fill: as large as the window allows (a report asked to fill it,
+    // #1785); the overlay gives up its margin at the top for it
+    const fill = !!(opts && opts.fill);
+    modal.classList.toggle('modal--fill', fill);
+    $('#modal-overlay').classList.toggle('modal-overlay--fill', fill);
     // No address of its own until the router gives it one (a document, a
     // page, a report view: App.dialogAddressed); over a plain form the
     // toolbar's Back is inert, and sits under the overlay (App.syncBack).
@@ -1264,13 +1864,24 @@ function closeModal(opts) {
     const wasOpen = !overlay.classList.contains('hidden');
     overlay.classList.add('hidden');
     $('#modal').classList.remove('modal--wide');
+    $('#modal').classList.remove('modal--fill');
+    overlay.classList.remove('modal-overlay--fill');
     delete $('#modal').dataset.address;
     if (window.App && typeof window.App.syncBack === 'function') window.App.syncBack();
+    if (wasOpen) _modalCloses++;
     const opener = _modalOpener;
+    const pressed = _modalOpenerPressed;
     _modalOpener = null;
+    _modalOpenerPressed = false;
     const onClose = _modalOnClose;
     _modalOnClose = null;
-    if (opener && document.contains(opener)) focusFor(opener, _byKeyboard());
+    // a pressed control that was never focused (WebKit) takes focus where
+    // it stands: the page is not scrolled to it
+    if (opener && document.contains(opener)) {
+        if (pressed) {
+            try { opener.focus(_byKeyboard() ? { preventScroll: true, focusVisible: true } : { preventScroll: true }); } catch (e) { /* gone */ }
+        } else focusFor(opener, _byKeyboard());
+    }
     if (wasOpen && !(opts && opts.keepAddress) && window.App && typeof App.dialogClosed === 'function') App.dialogClosed();
     if (wasOpen && onClose) onClose(!!(opts && opts.chosen === true));
 }
@@ -1384,28 +1995,64 @@ function closeSearchDropdown() {
 }
 
 /**
- * Shared scaffolding for the document list pages (invoices, bills,
- * estimates, purchase orders, credit memos). Each page previously built
- * the same page-header / status-filter toolbar / empty-state / table
- * skeleton by hand; only the title, buttons, columns, and row markup
- * actually differ, so those stay page-owned.
+ * Record lists: one way for every list of records in the app (#1647).
  *
+ * A list of records (invoices, bills, customers, the audit log...) is drawn
+ * by listViewHtml(): its table in a box that scrolls inside the page with
+ * the column headings held at its top, and under it the one pager every
+ * list shares: Rows per page (50, 100, 200, 500, All), "Records 1–100 of
+ * 432", and First / Previous / Next / Last. renderListPage() adds the
+ * page's heading row (the title, the status filter beside it, the page's
+ * buttons) for the document lists.
+ *
+ * The list's rows all live in the page's memory and only the page in view
+ * is in the document, so the status filter, the column sort (#650) and the
+ * count always mean the whole list. A paged endpoint is read by
+ * listSource(): the first rows at once, so the list opens as quickly with
+ * 50,000 invoices as with 50, and the rest a thousand at a time in the
+ * background (the pager says "so far" until they are in; issue #191 is why
+ * no list stops at the newest 500 any more). Sorting or filtering goes back
+ * to the first page; coming back to a list keeps its page, sort and filter;
+ * the rows-per-page choice is kept per computer, one for every list, like
+ * the text size.
+ *
+ * renderListPage({ title, headerHtml, filter, empty, columns, items, row, sort, source })
  *   title:      page heading text
- *   headerHtml: raw HTML rendered next to the heading (action buttons)
- *   filter:     optional {id, rowSelector, options: [[value, label], ...]}
- *               status dropdown; filtering is client-side via filterRows()
+ *   headerHtml: raw HTML at the right of the heading row (the page's buttons)
+ *   filter:     optional {id, options: [[value, label], ...], key, label}
+ *               a select in the heading row, beside the title; it keeps
+ *               the rows whose item[key] (default 'status') is the value
  *   empty:      raw HTML rendered inside .empty-state when items is empty
  *   columns:    array of header labels; use {label, cls} for styled columns.
  *               Add `key` to make a column sortable: the value at
  *               item[key] is compared numerically when both sides parse
- *               as numbers, otherwise as case-insensitive strings.
- *   items:      the fetched rows
+ *               as numbers, otherwise as case-insensitive strings. A
+ *               column labelled 'Actions' (or cls 'actions') is only as
+ *               wide as its buttons. `title`: the heading's tooltip.
+ *   items:      the fetched rows (listSource(path).rows for a paged endpoint)
  *   row:        item => '<tr ...>...</tr>' (page keeps escaping/actions)
- *   sort:       optional {id, column, direction} enabling click-to-sort
- *               on columns that carry a `key`. `column`/`direction` set
- *               the initial order ('asc'|'desc', default 'asc').
+ *   sort:       {id, column, direction}: the list's id (every list has one)
+ *               and its first order ('asc'|'desc', default 'asc'); columns
+ *               with a `key` sort on click
+ *   source:     what listSource() returned, so the rest is read in the
+ *               background
  */
 const _listSortState = {};
+
+// Rows per page: 0 is All. Kept per computer (Store), one choice for every
+// list, as the text size is.
+const LIST_ROWS_CHOICES = [50, 100, 200, 500, 0];
+const LIST_ROWS_KEY = 'slowbooks.list.rows';
+const LIST_ROWS_DEFAULT = 100;
+// A paged endpoint is read this many rows at a time after its first page.
+const LIST_CHUNK = 1000;
+
+function listRowsPerPage() {
+    const kept = typeof Store !== 'undefined' ? Store.get(LIST_ROWS_KEY) : null;
+    if (kept === 'all') return 0;
+    const n = Number(kept);
+    return kept && LIST_ROWS_CHOICES.includes(n) && n > 0 ? n : LIST_ROWS_DEFAULT;
+}
 
 // A value sorts as a number only when it is one: a number, or text that is
 // wholly a number ("1001", "-12.50"). parseFloat read "2026-05-15" as 2026,
@@ -1424,18 +2071,54 @@ function _listSortCompare(a, b, key) {
     return String(av ?? '').toLowerCase().localeCompare(String(bv ?? '').toLowerCase());
 }
 
-function _listTableHtml(state) {
-    const { columns, items, row, sort } = state;
-    let rows = items;
+// The whole list in the order and under the filter chosen, and the page of
+// it in view: page maths in one place, for every list.
+function _listPageOf(state) {
+    let rows = state.items || [];
+    const f = state.filter;
+    if (f && state.filterValue) {
+        const key = f.key || 'status';
+        rows = rows.filter(r => String(r?.[key] ?? '') === state.filterValue);
+    }
+    if (typeof state.match === 'function') rows = rows.filter(state.match);
+    const sort = state.sort;
     if (sort && sort.column) {
         const sign = sort.direction === 'desc' ? -1 : 1;
-        rows = items.slice().sort((a, b) => sign * _listSortCompare(a, b, sort.column));
+        rows = rows.slice().sort((a, b) => sign * _listSortCompare(a, b, sort.column));
     }
-    const ths = columns.map(c => {
-        const col = typeof c === 'string' ? { label: c } : c;
+    const per = state.perPage === undefined ? listRowsPerPage() : state.perPage;
+    const total = rows.length;
+    const pages = per ? Math.max(1, Math.ceil(total / per)) : 1;
+    const page = Math.min(Math.max(0, Number(state.page) || 0), pages - 1);
+    const start = per ? page * per : 0;
+    const end = per ? Math.min(total, start + per) : total;
+    return { rows, total, per, pages, page, start, end, shown: rows.slice(start, end) };
+}
+
+function _listColumn(c) {
+    const col = typeof c === 'string' ? { label: c } : { ...c };
+    // the buttons' column is only as wide as its buttons (#1647)
+    if (col.label === 'Actions' && !col.cls) col.cls = 'actions';
+    return col;
+}
+
+function _listTableHtml(state) {
+    const { columns, row, sort } = state;
+    const view = _listPageOf(state);
+    // While rows are still being read the page asked for is kept, even past
+    // the rows in so far: a list left on its third page comes back on it as
+    // the rest arrives (NEW-317). Once all are in, a page the list no longer
+    // has settles on its last.
+    if (!state.loading) state.page = view.page;
+    const rows = state.printing ? view.rows : view.shown;
+    if (!state.printing) state._shownIds = view.shown.map(r => r && r.id).join(',');
+    const cols = columns.map(_listColumn);
+    const ths = cols.map(col => {
         const cls = [col.cls || ''];
         if (!(sort && col.key)) {
-            return `<th scope="col" class="${cls.filter(Boolean).join(' ')}">${col.label}</th>`;
+            const label = col.hidden ? `<span class="visually-hidden">${col.label}</span>` : col.label;
+            const c = cls.filter(Boolean).join(' ');
+            return `<th scope="col"${c ? ` class="${c}"` : ''}${col.title ? ` title="${col.title}"` : ''}>${label}</th>`;
         }
         // A sortable heading is a button, so the keyboard reaches it (Tab,
         // then Enter or Space), and the header cell says how the column is
@@ -1447,11 +2130,647 @@ function _listTableHtml(state) {
             ariaSort = sort.direction === 'asc' ? 'ascending' : 'descending';
             arrow = ` <span class="sort-arrow" aria-hidden="true">${sort.direction === 'asc' ? '▲' : '▼'}</span>`;
         }
-        return `<th scope="col" class="${cls.filter(Boolean).join(' ')}" aria-sort="${ariaSort}">`
+        return `<th scope="col" class="${cls.filter(Boolean).join(' ')}" aria-sort="${ariaSort}"${col.title ? ` title="${col.title}"` : ''}>`
             + `<button type="button" class="th-sort" onclick="sortListRows('${sort.id}', '${col.key}')">${col.label}${arrow}</button></th>`;
     }).join('');
-    return `<table>
-        <thead><tr>${ths}</tr></thead><tbody>${rows.map(row).join('')}</tbody></table>`;
+    // the filter left nothing: say so in the list's own box
+    const none = !rows.length && (state.items || []).length
+        ? `<tr class="list-none"><td colspan="${cols.length}">${state.noneText || 'No records match.'}</td></tr>` : '';
+    return `<table${state.tableId ? ` id="${state.tableId}"` : ''}${state.tableClass ? ` class="${state.tableClass}"` : ''}${state.labelledBy ? ` aria-labelledby="${state.labelledBy}"` : ''}>
+        <thead><tr>${ths}</tr></thead><tbody${state.tbodyId ? ` id="${state.tbodyId}"` : ''}>${rows.map(row).join('')}${none}</tbody>${state.foot ? state.foot(view) : ''}</table>`;
+}
+
+// A list of a few rows is as tall as its rows; a longer one keeps room for
+// some rows however little the window leaves it (#1647)
+function _listTall(state) {
+    return _listPageOf(state).shown.length > 4;
+}
+
+function _listCountText(state, view) {
+    const n = v => Number(v).toLocaleString('en-US');
+    const more = state.loading && state.likelyMore;
+    if (!view.total) return (state.items || []).length ? 'No records match' : 'No records';
+    const of = `of ${n(view.total)}${more ? ' so far, more loading' : ''}`;
+    return `Records ${n(view.start + 1)}–${n(view.end)} ${of}`;
+}
+
+// The pager under a list: Rows per page, the count, First / Previous /
+// Next / Last. Page buttons only when there is more than one page; Rows
+// per page only when the whole list is longer than the smallest page.
+function _listPagerHtml(state) {
+    const id = state.id;
+    const view = _listPageOf(state);
+    const per = view.per;
+    const said = state.name ? `, ${state.name}` : '';
+    const rowsChoice = (state.items || []).length > LIST_ROWS_CHOICES[0] || state.loading
+        ? `<span class="list-pager__rows"><label for="${id}-rows">Rows per page</label>
+            <select id="${id}-rows" data-no-search data-pager="rows"${said ? ` aria-label="Rows per page${said}"` : ''} onchange="ListView.setRows('${id}', this.value)">${LIST_ROWS_CHOICES.map(c =>
+                `<option value="${c || 'all'}"${c === per ? ' selected' : ''}>${c || 'All'}</option>`).join('')}</select></span>` : '';
+    const btn = (which, label, name, off) =>
+        `<button type="button" class="btn btn-sm btn-secondary" data-pager="${which}" aria-label="${name}${said}"${off ? ' disabled' : ''} onclick="ListView.go('${id}', '${which}')">${label}</button>`;
+    const turns = view.pages > 1
+        ? `<span class="list-pager__turn">${btn('first', 'First', 'First page', view.page === 0)}${btn('prev', 'Previous', 'Previous page', view.page === 0)}`
+            + `${btn('next', 'Next', 'Next page', view.page >= view.pages - 1)}${btn('last', 'Last', 'Last page', view.page >= view.pages - 1)}</span>`
+        : '';
+    return `${rowsChoice}<span class="list-pager__count" id="${id}-count" role="status" aria-live="polite">${_listCountText(state, view)}</span>${turns}`;
+}
+
+// A record list: its box, its table, its pager. `state` as renderListPage
+// takes it, with `id` (or sort.id), and optionally `match` (item => bool,
+// the page's own filters: a search box, a Show choice), `name` (said after
+// each pager control where a page has several lists), `noneText`,
+// `tableClass`, `labelledBy` (the id of the heading that names the table),
+// `foot` (view => '<tfoot>…</tfoot>'), `source` (listSource), `drawn`
+// (state => …, called each time the rows are drawn again after the first).
+function listViewHtml(opts) {
+    const id = opts.id || (opts.sort && opts.sort.id);
+    const kept = _listSortState[id];
+    const sort = opts.sort ? { ...opts.sort, id } : null;
+    // Coming back to the list (after an edit, or from another page) keeps
+    // the order last chosen on it (#650), and its page and filter (#1647).
+    if (sort) {
+        const keptSort = kept?.sort;
+        if (keptSort && keptSort.column) {
+            sort.column = keptSort.column;
+            sort.direction = keptSort.direction;
+        }
+        sort.direction = sort.direction || 'asc';
+    }
+    const source = opts.source || null;
+    // the same list read under other filters (the audit log's) is another
+    // list: it opens on its first page
+    const samePath = !(kept && kept.source && source && kept.source.path !== source.path);
+    const state = {
+        ...opts, id, sort,
+        items: opts.items || [],
+        page: kept && samePath ? kept.page : 0,
+        filterValue: opts.filter ? (kept ? kept.filterValue : '') || '' : '',
+        loading: !!source,
+        likelyMore: !!source && !source.ended && (opts.items || []).length >= source.asked,
+        seq: typeof App !== 'undefined' ? App._navSeq : 0,
+    };
+    _listSortState[id] = state;
+    if (source) setTimeout(() => ListView._more(state), 0);
+    return `<div class="list-view${_listTall(state) ? ' list-view--tall' : ''}" data-list-view id="${id}-view">
+        <div class="table-container list-scroll" id="${id}-table">${_listTableHtml(state)}</div>
+        <div class="list-pager" id="${id}-pager" role="group" aria-label="${state.name ? `Pages of ${state.name}` : 'Pages of the list'}">${_listPagerHtml(state)}</div>
+    </div>`;
+}
+
+// The status filter of a document list, in its heading row (#1647).
+function _listFilterHtml(filter, value) {
+    const opts = filter.options
+        .map(([v, label]) => `<option value="${v}"${v === value ? ' selected' : ''}>${label}</option>`)
+        .join('');
+    return `<select id="${filter.id}" aria-label="${filter.label || 'Status'}" data-no-search onchange="ListView.setFilter('${filter.listId}', this.value)">
+                <option value="">${filter.all || 'All Statuses'}</option>${opts}</select>`;
+}
+
+function renderListPage({ title, headerHtml = '', filter = null, empty, columns, items, row, sort = null, source = null, id = null }) {
+    const listId = id || (sort && sort.id);
+    if (filter) filter = { ...filter, listId };
+    const kept = _listSortState[listId];
+    const filterHtml = filter && items.length
+        ? `<div class="page-header__filters">${_listFilterHtml(filter, kept ? kept.filterValue || '' : '')}</div>` : '';
+    const html = `
+        <div class="page-header${filterHtml ? ' page-header--filters' : ''}">
+            <h2>${title}</h2>
+            ${filterHtml}
+            ${headerHtml}
+        </div>`;
+    if (items.length === 0) {
+        delete _listSortState[listId];
+        return html + `<div class="empty-state">${empty}</div>`;
+    }
+    return html + listViewHtml({ id: listId, columns, items, row, sort, filter, source });
+}
+
+// The first rows of a paged list endpoint (newest first), for the list to
+// open with at once; listViewHtml reads the rest in the background.
+// `chunk`: the most the endpoint sends at once (the audit log's 500);
+// `skipParam`: what it calls the rows to pass over (the audit log's offset).
+async function listSource(path, { chunk = LIST_CHUNK, skipParam = 'skip' } = {}) {
+    const per = listRowsPerPage();
+    const asked = Math.min(chunk, per ? Math.max(per, 200) : chunk);
+    const sep = path.includes('?') ? '&' : '?';
+    const rows = await API.get(path + sep + 'limit=' + asked);
+    let ended = !rows || rows.length < asked;
+    // Coming back to a list left past the rows read first (its third page
+    // of 100, say): read on until that page is there, so the list opens on
+    // it rather than on its second and moving after (NEW-317). The page
+    // waits meanwhile with its usual "Loading" status.
+    const kept = Object.values(_listSortState)
+        .find(s => s && s.source && s.source.path === path && s.page > 0);
+    if (kept && rows && !ended) {
+        const covers = () => _listPageOf({ ...kept, items: rows, match: null }).pages > kept.page;
+        const seen = new Set(rows.map(r => r && r.id));
+        let skip = rows.length;
+        while (!covers()) {
+            let part;
+            try {
+                part = await API.get(path + sep + skipParam + '=' + skip + '&limit=' + chunk);
+            } catch (err) {
+                break;  // the background read tries again; the page moves then
+            }
+            const fresh = (part || []).filter(r => !(r && r.id !== undefined && seen.has(r.id)));
+            fresh.forEach(r => { seen.add(r && r.id); rows.push(r); });
+            skip += (part || []).length;
+            if (!fresh.length || part.length < chunk) { ended = true; break; }
+        }
+    }
+    return { path, asked, rows, chunk, skipParam, ended };
+}
+
+const ListView = {
+    // The whole list as it shows: filtered and in its order, every page.
+    rows(id) {
+        const state = _listSortState[id];
+        return state ? _listPageOf(state).rows : [];
+    },
+
+    // The page in view: its rows (`shown`) and where it stands in the list.
+    // null for a list not drawn.
+    pageOf(id) {
+        const state = _listSortState[id];
+        return state ? _listPageOf(state) : null;
+    },
+
+    // A page that put the page's rows in the document itself (To review
+    // keeps the rows it has and adds or drops the ones that changed, so
+    // what is typed on a row stays) says so: the pager and the count are
+    // drawn to match.
+    shown(id) {
+        const state = _listSortState[id];
+        if (!state) return;
+        const view = _listPageOf(state);
+        state.page = view.page;
+        state._shownIds = view.shown.map(r => r && r.id).join(',');
+        document.getElementById(`${id}-view`)?.classList.toggle('list-view--tall', _listTall(state));
+        ListView._redrawPager(state);
+    },
+
+    // The same, once every row has been read (Print all waits for it).
+    async whole(id) {
+        const state = _listSortState[id];
+        if (!state) return [];
+        // asked before the background read began: begin it now
+        if (state.loading) await ListView._more(state);
+        return ListView.rows(id);
+    },
+
+    // The rest of a paged endpoint, a thousand at a time, until a page
+    // comes back empty; stops once the list was drawn again or the page
+    // left. Rows already held (one added meanwhile moves the pages) are
+    // not taken twice.
+    _more(state) {
+        if (state.done) return state.done;  // already reading (or read)
+        let finish;
+        state.done = new Promise(resolve => { finish = resolve; });
+        const run = async () => {
+            const sep = state.source.path.includes('?') ? '&' : '?';
+            const seen = new Set(state.items.map(r => r && r.id));
+            let skip = state.items.length;
+            for (let n = 0; n < 1000; n++) {
+                let page;
+                try {
+                    const url = state.source.path + sep + (state.source.skipParam || 'skip') + '=' + skip + '&limit=' + (state.source.chunk || LIST_CHUNK);
+                    page = await API.get(url);
+                } catch (err) {
+                    break;  // the rows read so far stay; the count says "so far"
+                }
+                if (_listSortState[state.id] !== state) return;
+                if (typeof App !== 'undefined' && App._navSeq !== state.seq) return;
+                if (!page || !page.length) break;
+                const fresh = page.filter(r => !(r && r.id !== undefined && seen.has(r.id)));
+                if (!fresh.length) break;  // an endpoint that ignores skip
+                fresh.forEach(r => seen.add(r && r.id));
+                state.items = state.items.concat(fresh);
+                skip += page.length;
+                state.likelyMore = true;
+                ListView._update(state);
+            }
+            state.loading = false;
+            ListView._update(state);
+        };
+        run().finally(() => finish());
+        return state.done;
+    },
+
+    // New rows came in: the count and the page buttons always; the table
+    // only when the rows in view changed (a sort or a filter spans the rows
+    // read so far).
+    _update(state) {
+        const wrap = document.getElementById(`${state.id}-table`);
+        if (!wrap) return;
+        const ids = _listPageOf(state).shown.map(r => r && r.id).join(',');
+        if (ids !== state._shownIds) ListView.redraw(state.id);
+        else ListView._redrawPager(state);
+    },
+
+    _redrawPager(state) {
+        const pager = document.getElementById(`${state.id}-pager`);
+        if (!pager) return;
+        const had = document.activeElement;
+        const which = had && pager.contains(had) ? had.getAttribute('data-pager') : null;
+        pager.innerHTML = _listPagerHtml(state);
+        if (which) ListView._focusPager(state.id, which);
+    },
+
+    // The keyboard stays on the control it pressed; a page button the turn
+    // made unavailable (Next on the last page) passes it to the one beside
+    // it the other way, as the drill-down's Previous / Next do.
+    _focusPager(id, which) {
+        const pager = document.getElementById(`${id}-pager`);
+        if (!pager) return;
+        const order = { first: ['first', 'next', 'last'], prev: ['prev', 'next', 'last'], next: ['next', 'prev', 'first'], last: ['last', 'prev', 'first'], rows: ['rows'] }[which] || [which];
+        for (const w of order) {
+            const el = pager.querySelector(`[data-pager="${w}"]`);
+            if (el && !el.disabled) { el.focus(); return; }
+        }
+        const count = document.getElementById(`${id}-count`);
+        if (count) { count.setAttribute('tabindex', '-1'); count.focus(); }
+    },
+
+    // The list drawn again from what it holds: the table and the pager.
+    redraw(id, { focus = null, top = false } = {}) {
+        const state = _listSortState[id];
+        const wrap = document.getElementById(`${id}-table`);
+        if (!state || !wrap) return;
+        const had = document.activeElement;
+        const inRows = had && wrap.contains(had) && had.closest('tbody');
+        let keep = null;
+        if (inRows) {
+            const tr = had.closest('tr');
+            const ctl = [...tr.querySelectorAll('button, a, input, select')];
+            keep = { id: tr.dataset.id, index: ctl.indexOf(had) };
+        }
+        wrap.innerHTML = _listTableHtml(state);
+        document.getElementById(`${id}-view`)?.classList.toggle('list-view--tall', _listTall(state));
+        if (top) wrap.scrollTop = 0;
+        ListView._redrawPager(state);
+        if (focus) ListView._focusPager(id, focus);
+        else if (keep && keep.id !== undefined) {
+            const tr = wrap.querySelector(`tbody tr[data-id="${CSS.escape(String(keep.id))}"]`);
+            const ctl = tr ? [...tr.querySelectorAll('button, a, input, select')][keep.index] : null;
+            if (ctl) ctl.focus();
+        }
+        ListView._drawn(state);
+    },
+
+    // A list whose rows need more than their HTML once they are in the
+    // document (a picker filled from another read) says so with `drawn`:
+    // called after each time the rows are drawn again.
+    _drawn(state) {
+        if (typeof state.drawn !== 'function') return;
+        try { state.drawn(state); } catch (err) { /* the rows stay as drawn */ }
+    },
+
+    go(id, which) {
+        const state = _listSortState[id];
+        if (!state) return;
+        const view = _listPageOf(state);
+        const to = { first: 0, prev: view.page - 1, next: view.page + 1, last: view.pages - 1 }[which];
+        state.page = Math.min(Math.max(0, to), view.pages - 1);
+        ListView.redraw(id, { focus: which, top: true });
+    },
+
+    setRows(id, value) {
+        const state = _listSortState[id];
+        const n = value === 'all' ? 0 : Number(value);
+        if (!LIST_ROWS_CHOICES.includes(n)) return;
+        Store.set(LIST_ROWS_KEY, n ? String(n) : 'all');
+        if (!state) return;
+        // the first record in view stays in view
+        const first = _listPageOf(state).start;
+        delete state.perPage;
+        state.page = n ? Math.floor(first / n) : 0;
+        ListView.redraw(id, { focus: 'rows', top: true });
+    },
+
+    // The status filter (renderListPage): the whole list, from its first page.
+    setFilter(id, value) {
+        const state = _listSortState[id];
+        if (!state) return;
+        state.filterValue = value || '';
+        state.page = 0;
+        ListView.redraw(id, { top: true });
+    },
+
+    // The page's own filters changed (state.match reads them): from the
+    // first page.
+    refresh(id) {
+        const state = _listSortState[id];
+        if (!state) return;
+        state.page = 0;
+        ListView.redraw(id, { top: true });
+    },
+
+    // Printing a list prints every row of it, as filtered and sorted, not
+    // the page in view; the page comes back after (App.printClasses).
+    printing(on) {
+        Object.values(_listSortState).forEach(state => {
+            if (!document.getElementById(`${state.id}-table`)) return;
+            if (!!state.printing === !!on) return;
+            state.printing = !!on;
+            const wrap = document.getElementById(`${state.id}-table`);
+            wrap.innerHTML = _listTableHtml(state);
+            ListView._drawn(state);
+        });
+    },
+};
+if (typeof window !== 'undefined') window.ListView = ListView;
+
+function sortListRows(sortId, key) {
+    const state = _listSortState[sortId];
+    if (!state) return;
+    if (state.sort.column === key) {
+        state.sort.direction = state.sort.direction === 'asc' ? 'desc' : 'asc';
+    } else {
+        state.sort.column = key;
+        // Date-like columns feel more natural newest-first on first
+        // click; everything else (text, money) defaults to ascending.
+        state.sort.direction = /(^|_)date$/.test(key) ? 'desc' : 'asc';
+    }
+    // the whole list in the new order, from its first page
+    state.page = 0;
+    const wrap = document.getElementById(`${sortId}-table`);
+    if (!wrap) return;
+    ListView.redraw(sortId, { top: true });
+    // the keyboard stays on the heading it pressed
+    wrap.querySelector(`th.sort-active .th-sort`)?.focus();
+}
+
+/**
+ * A record list's action button, in its place on every row (#1647).
+ *
+ * A button a row cannot use because of the row itself (a paid invoice's
+ * Write Off, a void bill's Edit) is still drawn where it always sits, so
+ * every row's buttons line up and a missing action is never mistaken for
+ * one that is merely not possible: grayed, aria-disabled (as the import
+ * review's boxes that cannot be ticked, IIFPage), the reason as its tooltip
+ * and its accessible description, and nothing happens on a click, Enter or
+ * Space. It stays a Tab stop, so the keyboard and a screen reader reach it
+ * and hear why. A button a sign-in may not use (read-only, an accountant's,
+ * not the administrator's) or a feature switched off leaves out stays out,
+ * as before: the page leaves it out, and the read-only rules hide a live
+ * one as they always have (App.hideWriteControls); an unavailable one is
+ * never drawn for a locked sign-in at all, so it gains no grayed writes.
+ *
+ * rowAction(label, onclick, { cls, attrs, off, read })
+ *   label:   the button's words (markup: the caller escapes what a user typed)
+ *   onclick: the call the live button makes (kept on the unavailable one,
+ *            so the read-only rules that read it still apply)
+ *   cls:     'btn-secondary' (default), 'btn-primary' or 'btn-danger'
+ *   attrs:   its other attributes as written ('data-write title="…"')
+ *   off:     '' when the row can use it; otherwise why not, in plain words
+ *            (plain text, through T()/Terms.text where it names a document
+ *            or a party)
+ *   read:    the action only reads (History): a locked sign-in sees it
+ *            unavailable too
+ */
+let _rowActionSeq = 0;
+function rowAction(label, onclick, { cls = 'btn-secondary', attrs = '', off = '', read = false } = {}) {
+    attrs = attrs ? ` ${attrs.trim()}` : '';
+    if (!off) return `<button class="btn btn-sm ${cls}"${attrs} onclick="${onclick}">${label}</button>`;
+    if (typeof App !== 'undefined') {
+        if (!read && typeof App.isLocked === 'function' && App.isLocked()) return '';
+        if (/\sdata-admin\b/.test(attrs) && typeof App.isAdmin === 'function' && !App.isAdmin()) return '';
+    }
+    const id = `row-action-why-${++_rowActionSeq}`;
+    const why = escapeHtml(off);
+    // the reason is the tooltip, not a title the live button carries
+    attrs = attrs.replace(/\stitle="[^"]*"/, '');
+    return `<button class="btn btn-sm ${cls} btn-unavailable"${attrs} onclick="${onclick}" aria-disabled="true" data-unavailable`
+        + ` title="${why}" aria-describedby="${id}">${label}</button><span hidden id="${id}">${why}</span>`;
+}
+
+// An unavailable row action (rowAction) does nothing: its click, and the
+// click Enter or Space makes, stops here, before the button's own call or
+// the row's.
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('click', (e) => {
+        const el = e.target && e.target.closest ? e.target.closest('[data-unavailable]') : null;
+        if (!el) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }, true);
+}
+
+/**
+ * A row's less-used actions under one More button (#1647), so a row with
+ * many buttons stays on one line: the WAI-ARIA menu button, the same on
+ * every list that uses it.
+ *
+ * rowMore(items) draws the button and its menu, last on the row; each
+ * item is rowMenuItem(label, onclick, { cls, attrs, off, read }), the
+ * action rowAction draws on the row, with the same arguments and the same
+ * rules. A live item carries its call and its attributes (data-write,
+ * data-destructive, data-admin), so the read-only, bookkeeper, accountant
+ * and administrator passes hide it as they hide a row's button
+ * (App.hideWriteControls, App.adminPass); one the row cannot use is
+ * listed in its place, grayed and aria-disabled, its reason written under
+ * its words and as its description, and choosing it does nothing (the
+ * capture listener above); one a locked sign-in may not use is never drawn
+ * (as rowAction leaves it out). A menu with nothing drawn draws no button,
+ * and one whose items the passes hid all is hidden with its button
+ * (RowMore.prune, from App.rolePass). `label` names the button where it is
+ * not a row's More (a report's Save As). cls 'btn-danger' or data-destructive
+ * marks the destructive item (Void), drawn in the danger color.
+ *
+ * Enter, Space or Down on the button open the menu at its first item (Up
+ * at its last), Up and Down move round it, Home and End go to its ends,
+ * Escape closes it back to the button, Tab closes it and moves on, and a
+ * click elsewhere closes it; one is open at a time. It opens fixed to the
+ * window beside its button, under it or else over it, kept inside the
+ * window, so a list's scrolling box never clips it; a scroll that moves
+ * the button, or the window's resize, closes it.
+ */
+let _rowMoreSeq = 0;
+function rowMenuItem(label, onclick, { cls = '', attrs = '', off = '', read = false } = {}) {
+    attrs = attrs ? ` ${attrs.trim()}` : '';
+    const item = `type="button" role="menuitem" tabindex="-1" class="row-more-item${cls === 'btn-danger' ? ' row-more-item--danger' : ''}"`;
+    if (!off) return `<button ${item}${attrs} onclick="${onclick}">${label}</button>`;
+    if (typeof App !== 'undefined') {
+        if (!read && typeof App.isLocked === 'function' && App.isLocked()) return '';
+        if (/\sdata-admin\b/.test(attrs) && typeof App.isAdmin === 'function' && !App.isAdmin()) return '';
+    }
+    const id = `row-more-why-${++_rowMoreSeq}`;
+    const why = escapeHtml(off);
+    attrs = attrs.replace(/\stitle="[^"]*"/, '');
+    // named by its words, described by its reason (written under them)
+    return `<button ${item}${attrs} onclick="${onclick}" aria-disabled="true" data-unavailable`
+        + ` title="${why}" aria-labelledby="${id}-label" aria-describedby="${id}">`
+        + `<span id="${id}-label">${label}</span><span class="row-more-why" id="${id}">${why}</span></button>`;
+}
+function rowMore(items, label = 'More') {
+    const drawn = (items || []).filter(Boolean);
+    if (!drawn.length) return '';
+    const n = ++_rowMoreSeq;
+    return `<span class="row-more" data-row-more><button type="button" class="btn btn-sm btn-secondary row-more-btn"`
+        + ` id="row-more-btn-${n}" aria-haspopup="menu" aria-expanded="false" aria-controls="row-more-${n}">${label}</button>`
+        + `<span class="row-more-menu" role="menu" id="row-more-${n}" aria-labelledby="row-more-btn-${n}" hidden>${drawn.join('')}</span></span>`;
+}
+const RowMore = {
+    _open: null,  // { btn, menu, at: the button's place when it opened }
+
+    // the items a sign-in is offered: not hidden by the role passes
+    items(menu) {
+        return [...menu.querySelectorAll('[role="menuitem"]')]
+            .filter(el => !el.hidden && !el.classList.contains('hidden'));
+    },
+
+    // A More whose items the role passes hid all is hidden itself.
+    prune(root) {
+        if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('[data-row-more]').forEach(w => {
+            const menu = w.querySelector('[role="menu"]');
+            w.classList.toggle('hidden', !menu || !RowMore.items(menu).length);
+        });
+    },
+
+    open(btn, last) {
+        const menu = document.getElementById(btn.getAttribute('aria-controls'));
+        RowMore.close(false);
+        const items = menu ? RowMore.items(menu) : [];
+        if (!items.length) return;
+        menu.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        RowMore._open = { btn, menu, at: null };
+        RowMore.place(btn, menu);
+        items[last ? items.length - 1 : 0].focus({ preventScroll: true });
+    },
+
+    close(refocus) {
+        const o = RowMore._open;
+        if (!o) return;
+        RowMore._open = null;
+        o.menu.hidden = true;
+        o.btn.setAttribute('aria-expanded', 'false');
+        if (refocus && o.btn.isConnected) o.btn.focus();
+    },
+
+    // Fixed to the window: under the button, its right edge at the
+    // button's, or over it where the window has no room below; inside the
+    // window. Measured where the menu lies at the window's corners, so the
+    // page's text size (html zoom) is counted however the engine reports it.
+    place(btn, menu) {
+        const s = menu.style;
+        Object.assign(s, { left: '0px', top: '0px', right: 'auto', bottom: 'auto' });
+        const o = menu.getBoundingClientRect();
+        Object.assign(s, { left: 'auto', top: 'auto', right: '0px', bottom: '0px' });
+        const e = menu.getBoundingClientRect();
+        const k = o.width ? menu.offsetWidth / o.width : 1;
+        const b = btn.getBoundingClientRect();
+        const w = o.width, h = o.height, gap = 2 / k;
+        const x = Math.max(o.left + gap, Math.min(b.right - w, e.right - w - gap));
+        let y = b.bottom + gap;
+        if (y + h > e.bottom - gap) y = b.top - gap - h >= o.top + gap ? b.top - gap - h : Math.max(o.top + gap, e.bottom - gap - h);
+        Object.assign(s, { left: `${(x - o.left) * k}px`, top: `${(y - o.top) * k}px`, right: 'auto', bottom: 'auto' });
+        RowMore._open.at = `${b.left},${b.top}`;
+    },
+
+    // what is open, still on the page (a list drawn again drops it)
+    current() {
+        const o = RowMore._open;
+        if (o && !o.menu.isConnected) RowMore._open = null;
+        return RowMore._open;
+    },
+
+    onKeydown(e) {
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
+        const t = e.target;
+        const o = RowMore.current();
+        if (t && t.classList && t.classList.contains('row-more-btn')) {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                RowMore.open(t, e.key === 'ArrowUp');
+            } else if (e.key === 'Escape' && o && o.btn === t) {
+                e.preventDefault();
+                e.stopPropagation();
+                RowMore.close(true);
+            }
+            return;
+        }
+        if (!o || !o.menu.contains(t)) return;
+        if (e.key === 'Tab') {
+            // on from the button, as if the menu were not there
+            RowMore.close(true);
+            return;
+        }
+        const items = RowMore.items(o.menu);
+        const at = items.indexOf(t);
+        const to = {
+            ArrowDown: () => items[(at + 1) % items.length],
+            ArrowUp: () => items[(at - 1 + items.length) % items.length],
+            Home: () => items[0],
+            End: () => items[items.length - 1],
+        }[e.key];
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            RowMore.close(true);
+        } else if (to) {
+            e.preventDefault();
+            e.stopPropagation();
+            to().focus({ preventScroll: true });
+        }
+    },
+
+    onClick(e) {
+        const t = e.target && e.target.closest ? e.target : null;
+        if (!t) return;
+        const btn = t.closest('.row-more-btn');
+        if (btn) {
+            const o = RowMore.current();
+            if (o && o.btn === btn) RowMore.close(true);
+            else RowMore.open(btn, false);
+            return;
+        }
+        // an item chosen (an unavailable one never gets here): its call has
+        // run; the menu closes, the focus back on More unless the call took
+        // it (a dialog)
+        const o = RowMore.current();
+        if (o && t.closest('.row-more-item') && o.menu.contains(t)) {
+            const back = !document.activeElement || document.activeElement === document.body || o.menu.contains(document.activeElement);
+            RowMore.close(back);
+        }
+    },
+
+    onPointerDown(e) {
+        const o = RowMore.current();
+        if (!o) return;
+        const t = e.target;
+        if (o.menu.contains(t)) {
+            // the menu's own edge is not the row under it
+            if (!(t.closest && t.closest('.row-more-item'))) e.preventDefault();
+            return;
+        }
+        if (!o.btn.contains(t)) RowMore.close(false);
+    },
+
+    onFocusIn(e) {
+        const o = RowMore.current();
+        if (o && !o.menu.contains(e.target) && e.target !== o.btn) RowMore.close(false);
+    },
+
+    onScroll(e) {
+        const o = RowMore.current();
+        if (!o || (e.target && e.target.nodeType === 1 && o.menu.contains(e.target))) return;
+        const b = o.btn.getBoundingClientRect();
+        if (`${b.left},${b.top}` !== o.at) RowMore.close(false);
+    },
+};
+if (typeof window !== 'undefined') window.RowMore = RowMore;
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', RowMore.onKeydown, true);
+    document.addEventListener('click', RowMore.onClick);
+    document.addEventListener('mousedown', RowMore.onPointerDown, true);
+    document.addEventListener('focusin', RowMore.onFocusIn);
+    document.addEventListener('scroll', RowMore.onScroll, true);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', () => RowMore.close(false));
+    }
 }
 
 // Every row a list endpoint has, a page at a time. For lists that must be
@@ -1470,81 +2789,6 @@ async function fetchAllPages(path, pageSize = 1000) {
         skip += page.length;
     }
     return all;
-}
-
-// A list page's rows: the newest `cap`, with a note offering Show all, or
-// every row once the page's Show all was clicked (page._showAll).
-async function listRows(page, path, showAllCall, noun, cap = 500) {
-    const all = !!page._showAll;
-    page._showAll = false;
-    const sep = path.includes('?') ? '&' : '?';
-    const raw = all ? await fetchAllPages(path) : await API.get(path + sep + 'limit=' + (cap + 1));
-    return { rows: all ? raw : raw.slice(0, cap), note: all ? '' : listCapNote(raw, cap, showAllCall, noun) };
-}
-
-// A list page shows the newest `cap` rows and says so, with a way to see
-// them all; `rows` came back from a request for cap + 1.
-function listCapNote(rows, cap, showAllCall, noun) {
-    if (rows.length <= cap) return '';
-    return `<p class="list-cap-note" style="margin:0 0 8px; font-size:12px; color:var(--text-muted);">
-        Showing the newest ${cap} ${noun}. <button type="button" class="btn btn-sm btn-secondary" onclick="${showAllCall}">Show all</button></p>`;
-}
-
-function renderListPage({ title, headerHtml = '', filter = null, empty, columns, items, row, sort = null }) {
-    let html = `
-        <div class="page-header">
-            <h2>${title}</h2>
-            ${headerHtml}
-        </div>`;
-    if (filter) {
-        const opts = filter.options
-            .map(([value, label]) => `<option value="${value}">${label}</option>`)
-            .join('');
-        html += `
-            <div class="toolbar">
-                <select id="${filter.id}" aria-label="Status" onchange="filterRows('${filter.id}', '${filter.rowSelector}')">
-                    <option value="">All Statuses</option>
-                    ${opts}
-                </select>
-            </div>`;
-    }
-    if (items.length === 0) {
-        return html + `<div class="empty-state">${empty}</div>`;
-    }
-    if (sort) {
-        // Coming back to the list (after an edit, or from another page)
-        // keeps the order last chosen on it (#650).
-        const kept = _listSortState[sort.id]?.sort;
-        if (kept && kept.column) {
-            sort.column = kept.column;
-            sort.direction = kept.direction;
-        }
-        sort.direction = sort.direction || 'asc';
-        const state = { columns, items, row, sort, filter };
-        _listSortState[sort.id] = state;
-        return html + `<div class="table-container" id="${sort.id}-table">${_listTableHtml(state)}</div>`;
-    }
-    const state = { columns, items, row, sort: null };
-    return html + `<div class="table-container">${_listTableHtml(state)}</div>`;
-}
-
-function sortListRows(sortId, key) {
-    const state = _listSortState[sortId];
-    if (!state) return;
-    if (state.sort.column === key) {
-        state.sort.direction = state.sort.direction === 'asc' ? 'desc' : 'asc';
-    } else {
-        state.sort.column = key;
-        // Date-like columns feel more natural newest-first on first
-        // click; everything else (text, money) defaults to ascending.
-        state.sort.direction = /(^|_)date$/.test(key) ? 'desc' : 'asc';
-    }
-    const wrap = document.getElementById(`${sortId}-table`);
-    if (!wrap) return;
-    wrap.innerHTML = _listTableHtml(state);
-    if (state.filter) filterRows(state.filter.id, state.filter.rowSelector);
-    // the keyboard stays on the heading it pressed
-    wrap.querySelector(`th.sort-active .th-sort`)?.focus();
 }
 
 function filterRows(selectId, rowSelector) {
@@ -1647,12 +2891,144 @@ async function classFormGroupHtml(selectedId) {
     try { classes = await API.get('/classes'); } catch (e) { return ''; }
     if (!classes.length) return '';
     const blank = !selectedId && ClassWarn.enabled();
-    const opts = (blank ? `<option value="" selected>— choose a ${T('class').toLowerCase()} —</option>` : '') + classes.map(c =>
-        `<option value="${c.id}" ${selectedId ? (c.id === selectedId ? 'selected' : '') : (c.is_system_default && !blank ? 'selected' : '')}>${escapeHtml(c.name)}</option>`
-    ).join('');
-    return `<div class="form-group"><label>${T('Class')}</label>
-        <select name="class_id">${opts}</select></div>`;
+    return ClassPick.group({
+        name: 'class_id', list: classes, selected: selectedId || null, pickDefault: !blank,
+        lead: blank ? ClassPick.chooseOption() : '',
+    });
 }
+
+// ---------------------------------------------------------------------------
+// Class pickers, class columns and class filters (#1648, discussion #1647).
+// Every class <select>, class column and class filter in the window is
+// drawn here, so what a class picker offers and when a class shows at all
+// are said in one place; tests/test_class_pickers_shared.py fails a page
+// that draws its own. The kinds:
+//   group() / picker()     a form's labeled Class field / the bare select
+//   lineHead() / lineCell() a grid's Class column, a picker on each line
+//   filter()               a report's or a list's class filter
+//   head() / text() / column() / said()  a read-only class: a column's
+//                          heading, a cell, a listViewHtml column, a line
+//                          of a record's view
+// with options() for their <option>s and keep() to choose, after the
+// draw, a class a picker does not list (one archived since).
+//
+// Classes turned off under Settings → Company → Features (#1648; a
+// nonprofit keeps them on, its funds are its classes): a form's field and
+// a line's picker become a hidden field holding the record's own class
+// (`kept`), so an edit never strips it and a new record sends none, as a
+// blank picker does; a grid's Class column stays as a hidden cell, so the
+// columns after it keep their headings; filters, read-only columns and
+// view lines are not drawn.
+//
+// A picker's parts: `id`, `name`, `cls` (its class attribute), `aria` (its
+// aria-label) and `attrs` (the rest, as written: ' data-no-search
+// onchange="…"'); its options are `options` (drawn already) or `list` with
+// the options() choices below. `kept` is the record's own class, what the
+// field holds for the record (the selected one unless given).
+// ---------------------------------------------------------------------------
+const ClassPick = {
+    // Does the window show classes? (featureOn: utils.js, below)
+    shown() { return typeof featureOn !== 'function' || featureOn('classes'); },
+
+    // "— choose a class —", chosen: the first option where Settings asks
+    // for a class to be picked every time (#243)
+    chooseOption() { return `<option value="" selected>— choose a ${T('class').toLowerCase()} —</option>`; },
+
+    // The <option>s of the class list `list`, in its order (the server's:
+    // the system default first, then by name).
+    //   lead         options before the classes ('<option value="">All</option>')
+    //   selected     the id chosen (null or '': none)
+    //   archived     which archived classes are listed: 'all' (the default:
+    //                every one in `list`), 'own' (the selected one only),
+    //                'none'
+    //   mark         " (archived)" after an archived class's name
+    //   pickDefault  with none selected, the system default is
+    options(list, o = {}) {
+        const sel = o.selected === undefined || o.selected === null ? '' : String(o.selected);
+        const archived = o.archived || 'all';
+        const rows = (list || []).filter(c => !c.is_archived || archived === 'all'
+            || (archived === 'own' && sel !== '' && String(c.id) === sel));
+        return (o.lead || '') + rows.map(c => {
+            const on = sel !== '' ? String(c.id) === sel : !!(o.pickDefault && c.is_system_default);
+            return `<option value="${c.id}"${on ? ' selected' : ''}>${escapeHtml(c.name)}${o.mark && c.is_archived ? ' (archived)' : ''}</option>`;
+        }).join('');
+    },
+
+    _attrs(o) {
+        return (o.id ? ` id="${escapeHtml(o.id)}"` : '') + (o.name ? ` name="${escapeHtml(o.name)}"` : '')
+            + (o.cls ? ` class="${escapeHtml(o.cls)}"` : '');
+    },
+    _options(o) { return o.options !== undefined ? o.options : ClassPick.options(o.list, o); },
+    _kept(o) {
+        const v = o.kept !== undefined ? o.kept : o.selected;
+        return v === undefined || v === null ? '' : String(v);
+    },
+    _select(o) {
+        if (!ClassPick.shown()) {
+            return `<input type="hidden"${ClassPick._attrs(o)} value="${escapeHtml(ClassPick._kept(o))}">`;
+        }
+        return `<select${ClassPick._attrs(o)}${o.aria ? ` aria-label="${escapeHtml(o.aria)}"` : ''}${o.attrs || ''}>${ClassPick._options(o)}</select>`;
+    },
+
+    // The bare picker, for a place that labels it itself (a review row,
+    // the register's entry row, a bulk bar).
+    picker(o = {}) { return ClassPick._select(o); },
+
+    // A form's Class field: `label` (T('Class') unless given) over the
+    // picker, tied to it by `for` when it has an id; `labelAttrs` and
+    // `groupAttrs` are written into the label's and the group's tags. With
+    // `bare`, the label and the picker side by side, no group (a toolbar).
+    group(o = {}) {
+        if (!ClassPick.shown()) return ClassPick._select(o);
+        const label = o.label !== undefined ? o.label : T('Class');
+        const pair = `<label${o.id ? ` for="${escapeHtml(o.id)}"` : ''}${o.labelAttrs || ''}>${label}</label>
+            ${ClassPick._select(o)}`;
+        return o.bare ? pair : `<div class="form-group"${o.groupAttrs || ''}>${pair}</div>`;
+    },
+
+    // A grid's Class column: the heading, and the picker in a line's cell.
+    lineHead(attrs = '') {
+        return ClassPick.shown() ? `<th scope="col"${attrs}>${T('Class')}</th>` : '<th scope="col" hidden></th>';
+    },
+    lineCell(o = {}) { return `<td${o.tdAttrs || ''}${ClassPick.shown() ? '' : ' hidden'}>${ClassPick._select(o)}</td>`; },
+
+    // A report's or a list's filter: its label and picker, side by side,
+    // or in a form-group with `group: true`.
+    filter(o = {}) {
+        if (!ClassPick.shown()) return '';
+        const label = o.label !== undefined ? o.label : T('Class');
+        const pair = `<label for="${escapeHtml(o.id)}"${o.labelAttrs || ''}>${label}</label>
+            ${ClassPick._select(o)}`;
+        return o.group ? `<div class="form-group"${o.groupAttrs || ''}>${pair}</div>` : pair;
+    },
+
+    // A read-only Class column: its heading, a cell (`empty` where the
+    // row has none) and a listViewHtml column (sorted by `key`, if given).
+    head(attrs = '') { return ClassPick.shown() ? `<th scope="col"${attrs}>${T('Class')}</th>` : ''; },
+    text(name, o = {}) {
+        return ClassPick.shown() ? `<td${o.attrs || ''}>${name ? escapeHtml(name) : (o.empty || '')}</td>` : '';
+    },
+    column(key) { return ClassPick.shown() ? [key ? { label: T('Class'), key } : T('Class')] : []; },
+    // a record's view: "Class: Retail", a line of its details (none
+    // without a class)
+    said(name) { return name && ClassPick.shown() ? `<strong>${T('Class')}:</strong> ${escapeHtml(name)}<br>` : ''; },
+
+    // Choose `id` in a drawn picker, adding it as a choice named `text`
+    // when the picker does not list it (a class archived since); no
+    // `text`, nothing is added.
+    keep(el, id, text) {
+        if (!el) return;
+        const want = id === undefined || id === null ? '' : String(id);
+        if (el.tagName === 'SELECT' && text && ![...el.options].some(o => o.value === want)) {
+            const opt = document.createElement('option');
+            opt.value = want;
+            opt.textContent = text;
+            el.appendChild(opt);
+        }
+        el.value = want;
+    },
+};
+// ---- end of the class pickers ----------------------------------------------
 
 // Settings → Classes → "Warn when a transaction is saved without a class"
 // (#243, QuickBooks' "Prompt to assign classes"). Every document form asks
@@ -1662,8 +3038,10 @@ async function classFormGroupHtml(selectedId) {
 // Uncategorized, which is what the by-class reports always promised. The
 // setting arrives with the company settings the shell loads (App.settings).
 const ClassWarn = {
+    // never while Classes is turned off (#1648): there is no field to fill
     enabled() {
-        return typeof App !== 'undefined' && !!App.settings && App.settings.class_warn_blank === 'true';
+        return typeof App !== 'undefined' && !!App.settings && App.settings.class_warn_blank === 'true'
+            && ClassPick.shown();
     },
     message() {
         return Terms.text('No class is chosen, so this will be reported under Uncategorized on the P&L by Class. Save it anyway?');
@@ -1738,11 +3116,91 @@ const DepositAccounts = {
         const shown = usable.filter(a => chosen.has(String(a.id)) || String(a.id) === keep);
         return chosen.size && usable.some(a => chosen.has(String(a.id))) ? shown : usable;
     },
+    // Customer deposits and retainers (#1237): the liability accounts
+    // Settings → Deposits lists for Record Payment's Deposit To, in the
+    // chart's order. Only active liability accounts canHoldCustomerDeposits
+    // takes (the server refuses the rest on save, and treats one ticked
+    // before it stopped qualifying as not ticked), plus
+    // `keepId` when it is one of them, so an edit keeps it even if
+    // deactivated since. [] when none is listed: the form as before.
+    customerDepositIds(s) {
+        let ids = [];
+        try { ids = JSON.parse(DepositAccounts._settings(s).customer_deposit_account_ids || '[]'); } catch (err) { ids = []; }
+        return Array.isArray(ids) ? ids.map(String).filter(v => /^\d+$/.test(v)) : [];
+    },
+    customerDeposits(accounts, s, keepId = null) {
+        const chosen = new Set(DepositAccounts.customerDepositIds(s));
+        if (!chosen.size) return [];
+        return DepositAccounts.active(accounts, keepId)
+            .filter(a => chosen.has(String(a.id)) && DepositAccounts.canHoldCustomerDeposits(a, s, accounts));
+    },
+    // The payroll liabilities (#1237): the seeded 23xx accounts a pay run,
+    // a benefits posting or a PTO accrual finds by number, and every account
+    // a payroll_*_account_id setting names, as id strings. Never a customer
+    // deposit account (the server refuses them on save, and ignores one
+    // ticked before it became one).
+    PAYROLL_NUMBERS: ['2300', '2310', '2320', '2330', '2340', '2350', '2360', '2370', '2380', '2390'],
+    payrollIds(accounts, s) {
+        const out = new Set((accounts || [])
+            .filter(a => DepositAccounts.PAYROLL_NUMBERS.includes(String(a.account_number || '')))
+            .map(a => String(a.id)));
+        const set = DepositAccounts._settings(s);
+        for (const key of Object.keys(set)) {
+            if (!/^payroll_.+_account_id$/.test(key)) continue;
+            const v = String(set[key] || '').trim();
+            if (/^\d+$/.test(v)) out.add(v);
+        }
+        return out;
+    },
+    // The construction liabilities the app posts to on its own, by the name
+    // the posting code finds them by (accounting.CONSTRUCTION_ACCOUNTS):
+    // retainage held from subs, the WIP entry's two, use tax, and Customer
+    // Deposits, whose job deposits the pay application applies (a Record
+    // Payment from it would apply that money twice). Never a customer
+    // deposit account (tests/test_retainer_account_guards.py pins the list).
+    // These are the accounts' names as stored, matched and never shown, so
+    // a nonprofit's chart is matched by the same names.
+    CONSTRUCTION_POSTED_NAMES: [
+        'Retainage Payable',
+        'Billings in Excess of Costs and Estimated Earnings',
+        'Provision for Loss on Uncompleted Contracts',
+        'Customer Deposits', // literal face: an account name matched, not shown
+        'Use Tax Payable',
+    ],
+    // a liability that is no bank or credit card account, no control
+    // account, no construction account the app posts to and no payroll
+    // account (#1237): the rule the server's save applies, less being
+    // active, which the caller decides
+    canHoldCustomerDeposits(a, s, accounts) {
+        return !!a && a.account_type === 'liability' && !a.bank_kind && !a.is_control
+            && !DepositAccounts.CONSTRUCTION_POSTED_NAMES.includes(a.name)
+            && !DepositAccounts.payrollIds(accounts, s).has(String(a.id));
+    },
     // `banks` with the default first, the rest in their own order
     defaultFirst(banks, s) {
         const d = DepositAccounts.startId(banks, s);
         if (!d) return banks;
         return banks.filter(a => String(a.id) === d).concat(banks.filter(a => String(a.id) !== d));
+    },
+};
+
+// Pay Bills' Pay From Account (#1423), from Settings → Connections → Bill
+// Payments: default_pay_from_account_id is the account Pay Bills opens on
+// ("" = none: Select..., as before). Pure functions of the settings and the
+// accounts the form already offers; a page loaded alone (the node probes)
+// may not have this object, so pages ask with typeof.
+const PayFromAccounts = {
+    // the default's id as a string, '' for none
+    defaultId(s) {
+        const set = s || (typeof App !== 'undefined' && App.settings) || {};
+        const v = String(set.default_pay_from_account_id || '').trim();
+        return /^\d+$/.test(v) ? v : '';
+    },
+    // the default, when it is one of `accounts` and still active; ''
+    // otherwise (one deactivated or deleted since opens as with none)
+    startId(accounts, s) {
+        const d = PayFromAccounts.defaultId(s);
+        return d && (accounts || []).some(a => String(a.id) === d && a.is_active !== false) ? d : '';
     },
 };
 
@@ -1826,15 +3284,20 @@ const ZeroTotal = {
     noun(kind) {
         return String(typeof T === 'function' ? T(kind) : kind).toLowerCase();
     },
-    question(kind) { return `This ${ZeroTotal.noun(kind)} adds up to $0.00. Save it anyway?`; },
+    // `asSaid`: the kind is already the document's word (a nonprofit's
+    // invoice form names it by its pledge box), so it is not reworded
+    question(kind, asSaid = false) {
+        const noun = asSaid ? String(kind).toLowerCase() : ZeroTotal.noun(kind);
+        return `This ${noun} adds up to $0.00. Save it anyway?`;
+    },
     isZero(total) { return Math.round((Number(total) || 0) * 100) === 0; },
     // Before a save: null for No, else the flags to send with it: {} when
     // there is something to save, {allow_zero_total: true} when the person
     // said yes, which the invoice's and credit memo's server check takes as
     // its answer, so it is asked once.
-    ask(kind, total) {
+    ask(kind, total, asSaid = false) {
         if (!ZeroTotal.isZero(total)) return {};
-        return confirm(ZeroTotal.question(kind)) ? { allow_zero_total: true } : null;
+        return confirm(ZeroTotal.question(kind, asSaid)) ? { allow_zero_total: true } : null;
     },
 };
 window.ZeroTotal = ZeroTotal;
@@ -1877,7 +3340,7 @@ function askChoice({ title, message, yes, no }) {
         buttons.append(noBtn, yesBtn);
         box.append(h, p, buttons);
         overlay.appendChild(box);
-        const opener = document.activeElement;
+        const opener = dialogOpener();
         const finish = (value) => {
             document.removeEventListener('keydown', onKey, true);
             overlay.remove();
@@ -1952,6 +3415,7 @@ const TaxExempt = {
     enforce(customers, customerId, tbody, form) {
         const c = (customers || []).find(x => x.id == customerId);
         const custExempt = !!c && c.is_taxable === false;
+        const docForm = form || (tbody && tbody.closest ? tbody.closest('form') : null);
         const sw = form ? form.querySelector('[name="tax_exempt"]') : null;
         if (sw) {
             if (custExempt) {
@@ -1967,10 +3431,22 @@ const TaxExempt = {
             }
         }
         const exempt = custExempt || (!!sw && sw.checked);
+        // the rate is grayed while exempt: no sales tax is worked out from it
+        const rate = docForm && docForm.querySelector ? docForm.querySelector('[name="tax_rate"]') : null;
+        if (rate) {
+            if (exempt) {
+                rate.disabled = true;
+                rate.title = custExempt
+                    ? `${c.name} is non-taxable: no sales tax is charged`
+                    : 'Marked sales tax exempt: no sales tax is charged';
+            } else {
+                rate.disabled = false;
+                rate.title = '';
+            }
+        }
         // the paper behind the exemption: the customer's when the customer
         // is exempt; the job's when a taxable customer's document is exempt
         // by its switch (or, on a form with no switch, by the job it carries)
-        const docForm = form || (tbody && tbody.closest ? tbody.closest('form') : null);
         const byJob = !custExempt && !!c && (sw ? sw.checked : !!(docForm && docForm.dataset && docForm.dataset.exemptJob));
         TaxExempt.certificate(docForm, custExempt || byJob ? c : null);
         if (!tbody) return exempt;
@@ -2141,31 +3617,40 @@ const Nonprofit = {
         } catch (e) { Nonprofit._funds = Nonprofit._funds || []; Nonprofit._rules = Nonprofit._rules || []; }
     },
     lineClassShown() {
-        return Nonprofit.enabled() || (Nonprofit._funds || []).some(f => !f.is_system_default && !f.is_archived);
+        return ClassPick.shown()
+            && (Nonprofit.enabled() || (Nonprofit._funds || []).some(f => !f.is_system_default && !f.is_archived));
     },
-    classHeadHtml() { return Nonprofit.lineClassShown() ? `<th scope="col">${T('Class')}</th>` : ''; },
-    classCellHtml(cls, fundSelected) {
-        if (!Nonprofit.lineClassShown()) return '';
-        const funds = (Nonprofit._funds || [])
-            .filter(f => !f.is_archived || f.id === fundSelected)
-            .map(f => `<option value="${f.id}" ${fundSelected === f.id ? 'selected' : ''}>${escapeHtml(f.name)}${f.is_archived ? ' (archived)' : ''}</option>`).join('');
-        return `<td><select class="${cls}-fund" data-no-search><option value="">Same as header</option>${funds}</select></td>`;
+    // the line's Class cell is drawn: shown, or hidden holding the line's
+    // class while Classes is turned off (#1648)
+    _lineClassDrawn() { return Nonprofit.lineClassShown() || !ClassPick.shown(); },
+    classHeadHtml() { return Nonprofit._lineClassDrawn() ? ClassPick.lineHead() : ''; },
+    classCellHtml(cls, fundSelected, empty = 'Same as header') {
+        if (!Nonprofit._lineClassDrawn()) return '';
+        return ClassPick.lineCell({
+            cls: `${cls}-fund`, attrs: ' data-no-search', list: Nonprofit._funds || [],
+            lead: `<option value="">${empty}</option>`, archived: 'own', mark: true,
+            // a line's own class, strictly: a string id chose none here
+            selected: typeof fundSelected === 'number' ? fundSelected : null,
+            kept: fundSelected,
+        });
     },
     // The same cell where the form has no header class to fall back on
     // (Quick Entry, #1051): the empty choice is "No class".
     classCellNoHeaderHtml(cls, fundSelected) {
-        return Nonprofit.classCellHtml(cls, fundSelected)
-            .replace('<option value="">Same as header</option>', '<option value="">No class</option>');
+        return Nonprofit.classCellHtml(cls, fundSelected, 'No class');
     },
     headHtml() { return Nonprofit.classHeadHtml() + (Nonprofit.enabled() ? `<th scope="col">Function</th>` : ''); },
     // The Function picker and Split share the cell side by side, the picker
     // taking what room Split leaves: a picker as wide as the cell (the line
     // tables' rule for a field) pushed Split out over the next column's
-    // control, where the mouse could not reach it.
+    // control, where the mouse could not reach it. The picker's least width
+    // is set in the stylesheet (.np-function), not left to the browser's
+    // measure of its words, which a Mac's fonts made wider than the room
+    // the column gave it, over Split (#1451).
     cellHtml(cls, selected, fundSelected) {
-        const split = Nonprofit.enabled() && (Nonprofit._rules || []).length ? `<button type="button" class="btn btn-sm btn-secondary np-split" style="flex:none;" title="Split this line by an allocation rule" onclick="Nonprofit.splitRow(this)">Split</button>` : '';
+        const split = Nonprofit.enabled() && (Nonprofit._rules || []).length ? `<button type="button" class="btn btn-sm btn-secondary np-split" title="Split this line by an allocation rule" onclick="Nonprofit.splitRow(this)">Split</button>` : '';
         return Nonprofit.classCellHtml(cls, fundSelected) + (Nonprofit.enabled()
-            ? `<td><span class="np-function" style="display:flex;align-items:center;gap:4px;"><select class="${cls}" style="flex:1 1 5em;min-width:5em;">${Nonprofit.optionsHtml(selected, '—')}</select>${split}</span></td>`
+            ? `<td><span class="np-function"><select class="${cls}">${Nonprofit.optionsHtml(selected, '—')}</select>${split}</span></td>`
             : '');
     },
     fromRow(row, cls) { return row.querySelector(`.${cls}`)?.value || null; },
@@ -2241,15 +3726,16 @@ const PaymentClass = {
     groupHtml(id) {
         if (!PaymentClass.shown()) return '';
         const blank = ClassWarn.enabled();
-        const opts = (blank ? `<option value="" selected>— choose a ${T('class').toLowerCase()} —</option>` : '')
-            + PaymentClass._classes.filter(c => !c.is_archived)
-                .map(c => `<option value="${c.id}"${!blank && c.is_system_default ? ' selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
-        return `<div class="form-group"><label for="${id}">${T('Class')}</label>
-            <select id="${id}" name="class_id" data-write data-no-search onchange="this.dataset.edited = '1'">${opts}</select></div>`;
+        return ClassPick.group({
+            id, name: 'class_id', attrs: ` data-write data-no-search onchange="this.dataset.edited = '1'"`,
+            list: PaymentClass._classes, archived: 'none', pickDefault: !blank,
+            lead: blank ? ClassPick.chooseOption() : '',
+        });
     },
     // `classIds`: the class of each document applied (null for none)
     follow(select, classIds) {
-        if (!select || select.dataset.edited) return;
+        // a hidden field (Classes turned off, #1648) is left as it is
+        if (!select || select.tagName !== 'SELECT' || select.dataset.edited) return;
         const ids = [...new Set((classIds || []).map(v => (v ? String(v) : '')))];
         const has = v => [...select.options].some(o => o.value === v);
         let want = ids.length === 1 && ids[0] && has(ids[0]) ? ids[0] : null;
@@ -2258,6 +3744,15 @@ const PaymentClass = {
             want = ClassWarn.enabled() || !def || !has(String(def.id)) ? '' : String(def.id);
         }
         if (has(want)) select.value = want;
+    },
+    // An edit opens on the class the payment was saved with, and keeps it:
+    // the box follows the documents applied only on a new payment.
+    keep(select, classId) {
+        if (!select || select.tagName !== 'SELECT') return;
+        const own = classId ? String(classId) : '';
+        if (![...select.options].some(o => o.value === own)) return;
+        select.value = own;
+        select.dataset.edited = '1';
     },
 };
 
@@ -2279,7 +3774,7 @@ async function jobFormGroupHtml(selectedId, customerSelectId) {
     ).join('');
     const bind = customerSelectId ? `data-customer-select="${customerSelectId}"` : '';
     return `<div class="form-group"><label>${T('Job')}</label>
-        <select name="job_id" ${bind}><option value="">— No job —</option>${opts}</select></div>`;
+        <select name="job_id" ${bind}><option value="">${Terms.text('— No job —')}</option>${opts}</select></div>`;
 }
 
 const JobPicker = {
@@ -2515,6 +4010,23 @@ function jobIdFromForm(form) {
     return v ? parseInt(v) : null;
 }
 
+// Is one of the company's optional areas shown (#1320, App.FEATURES)? Yes
+// when the shell is not loaded (a page probe), so nothing hides by mistake.
+function featureOn(key) {
+    return typeof App === 'undefined' || !App || typeof App.featureOn !== 'function' || App.featureOn(key);
+}
+
+// The No online payment box (#1295) of an invoice and of a recurring
+// schedule. Online Payments turned off (#1648): no box shows, and the form
+// still sends the document's own choice in a hidden box, so an edit never
+// changes it.
+function noOnlinePaymentGroupHtml(checked, title) {
+    if (!featureOn('online_payments')) {
+        return `<input type="checkbox" name="no_online_payment" aria-label="No online payment" hidden ${checked ? 'checked' : ''}>`;
+    }
+    return `<div class="form-group"><label>Online payment</label><label style="font-weight:normal;"><input type="checkbox" name="no_online_payment" title="${escapeHtml(title)}" ${checked ? 'checked' : ''}> No online payment (no pay link)</label></div>`;
+}
+
 // ---------------------------------------------------------------------------
 // Multi-currency: currency + exchange-rate inputs for document forms.
 // Selecting a foreign currency prefills the rate from /api/fx/rate
@@ -2523,6 +4035,13 @@ function jobIdFromForm(form) {
 const CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'AUD', 'JPY', 'CHF', 'MXN', 'INR', 'CNY'];
 
 function currencyFormGroupsHtml(selected, rate) {
+    // Foreign currencies turned off (#1320): no fields, and the form still
+    // sends what the document has, so an edit never changes its currency
+    // or its rate (a new one is in the home currency, as the fields start).
+    if (!featureOn('foreign_currency')) {
+        return `<input type="hidden" name="currency" value="${escapeHtml(selected ? String(selected).toUpperCase() : '')}">
+            <input type="hidden" name="exchange_rate" value="${escapeHtml(rate ? String(rate) : '')}">`;
+    }
     const sel = (selected || 'USD').toUpperCase();
     const opts = CURRENCIES.map(c => `<option ${c === sel ? 'selected' : ''}>${c}</option>`).join('');
     return `<div class="form-group"><label>Currency</label>
@@ -3001,6 +4520,7 @@ const Replace = {
         form.dataset.replaceKind = kind;
         const submit = form.querySelector('button[type="submit"]');
         if (submit) submit.textContent = 'Void and Replace';
+        SaveKeys.label(form);  // the button's tooltip follows its new words
         const note = `<p class="replace-note" role="note" style="margin:0 0 8px; font-size:11px; color:var(--gray-500);">Saving voids ${escapeHtml(word)} #${Number(id)} and posts this one in its place; the two are linked. A reconciled line or a closed period stops it, as a void does.</p>`;
         form.insertAdjacentHTML('afterbegin', note);
         const title = document.getElementById('modal-title');
@@ -3209,3 +4729,71 @@ function activityPanelHtml(type, id) { return ActivityPanel.html(type, id); }
 
 window.ActivityPanel = ActivityPanel;
 window.activityPanelHtml = activityPanelHtml;
+
+
+/**
+ * A record's Attachments box for a view dialog (a customer payment's, a bill
+ * payment's): the files kept on it, each to open or delete, and Attach
+ * File. RecordAttachments.html(type, id) goes in the dialog; load() fills
+ * it once the dialog is open. Its writes carry data-write: app.js's
+ * read-only pass names page methods (InvoicesPage.deleteAttachment), not
+ * RecordAttachments', and it hides the list's X when the list fills in.
+ */
+const RecordAttachments = {
+    html(type, id) {
+        return `<div class="record-attachments" data-type="${escapeHtml(type)}" data-id="${Number(id)}" style="margin-top:12px; border-top:1px solid var(--gray-300); padding-top:8px;">
+            <div style="font-weight:700; font-size:12px; margin-bottom:4px;">Attachments</div>
+            <div class="record-attachments-list" style="margin-bottom:8px; font-size:11px;">Loading...</div>
+            <div style="display:flex; gap:6px; align-items:center;" data-write>
+                <input type="file" id="${escapeHtml(type)}-attach-file" aria-label="File to attach" style="font-size:11px;">
+                <button type="button" class="btn btn-sm btn-secondary" onclick="RecordAttachments.upload(this)">Attach</button>
+            </div>
+        </div>`;
+    },
+
+    load(root) {
+        (root || document).querySelectorAll('.record-attachments').forEach(box => RecordAttachments._list(box));
+    },
+
+    async _list(box) {
+        const el = box.querySelector('.record-attachments-list');
+        try {
+            const files = await API.get(`/attachments/${box.dataset.type}/${box.dataset.id}`);
+            el.innerHTML = files.length === 0
+                ? '<span style="color:var(--text-muted);">No attachments</span>'
+                : files.map(a => `<div style="display:flex; flex-wrap:wrap; align-items:center; gap:0 8px; padding:2px 0;">
+                    ${a.missing ? `<span>${escapeHtml(a.filename)}</span>` : `<a href="/api/attachments/download/${a.id}" target="_blank">${escapeHtml(a.filename)}</a>`}
+                    ${a.file_size == null ? '' : `<span style="color:var(--gray-400);">(${formatFileSize(a.file_size)})</span>`}
+                    <button data-destructive data-write type="button" aria-label="Delete attachment" class="btn btn-sm btn-danger" data-attachment="${a.id}" onclick="RecordAttachments.remove(this)" style="padding:0 4px; font-size:10px;">X</button>
+                </div>`).join('');
+        } catch (e) { el.textContent = ''; }
+    },
+
+    async upload(button) {
+        const box = button.closest('.record-attachments');
+        const input = box.querySelector('input[type="file"]');
+        if (!input || !input.files[0]) { toast('Select a file first', 'error'); return; }
+        const fd = new FormData();
+        fd.append('file', input.files[0]);
+        try {
+            let resp;
+            try { resp = await fetch(`/api/attachments/${box.dataset.type}/${box.dataset.id}`, { method: 'POST', body: fd }); }
+            catch (err) { throw new Error("PraxeumBooks isn't responding (network error)."); }
+            if (!resp.ok) throw new Error(await API.responseError(resp, 'Upload failed'));
+            toast('Attachment uploaded');
+            input.value = '';
+            RecordAttachments._list(box);
+        } catch (err) { toast(err.message, 'error'); }
+    },
+
+    async remove(button) {
+        if (!confirm('Delete this attachment?')) return;
+        const box = button.closest('.record-attachments');
+        try {
+            await API.del(`/attachments/${button.dataset.attachment}`);
+            toast('Attachment deleted');
+            RecordAttachments._list(box);
+        } catch (err) { toast(err.message, 'error'); }
+    },
+};
+window.RecordAttachments = RecordAttachments;

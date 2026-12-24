@@ -57,25 +57,60 @@ Details, known gaps and how to report a barrier:
 
 ## What's New
 
-**v2.31 — Split expenses, lines that move, and stock that comes back.** An
-expense splits across several accounts, each line with its own job, cost
-code, class and billable mark, and the check stub lists every line (#599);
-every line form moves a line up or down, drags it, and inserts one in the
-middle (#604); Enter Bill shows the vendor's balance, last bills and
-payments and notes beside the form (#601); a register entry takes
-attachments (#600). A credit memo's lines take their own class and job
-(#640), a return puts the cost back with the quantity, at the original
-sale's cost when the memo names the invoice (#641), an item of your own can
-carry a negative price as a discount (#639), and a sale past what is on hand
-says so, or is refused by a setting (#642). The statements hide zero
-balances on request (#625), each piece of a pay run posts to an account you
-choose, with net pay able to wait in 2300 Payroll Liabilities (#620), the
-job reports read a timestamp on the local day (#644), Cc and Bcc addresses
-are read the way a mail program reads them (#611), the Windows installer
-replaces the program file on a same-version reinstall (#643), and About
-credits the artists from the community art repo (#635).
+**v2.33.0 — contacts on customers and vendors, billing schedules, bill job
+costs, a fiscal calendar of periods, a Bank Accounts overview, and lists and
+forms that work from the keyboard.** It carries everything in 2.32.1 through
+2.32.4, and a company file it has opened does not open in 2.32 again, so make
+a backup before you update. A customer or vendor holds any
+number of contacts, and a customer's contacts are copied on the invoices,
+statements or reminders they receive (#1231). A job's Billing schedule tab
+invoices a customer's purchase order in milestones, one invoice a milestone,
+with a Ready to Invoice dashboard card (#1090); on a nonprofit the tab holds
+the grant agreement, with its award number, date and amount, and the
+milestone's invoice prints the award number as Award #. Billable bill and
+expense lines go on the customer's invoice in full or in part, with a
+markup, and the Unbilled Job Costs report lists what is waiting (#1206).
+Bank Accounts lists every account with its balance, last reconciliation and
+lines to review, and bank feed setup is in Settings → Connections → Bank
+Feeds (#1322), where **What syncs…** chooses which SimpleFIN accounts a
+company brings in and the first day a sync imports. Bank rules can match on
+an amount as well as a payee. The sidebar has six sections where it had
+eight (#1319); a double-click or Enter opens a row, and a list's rows can be
+selected from the keyboard (#1317); and every form's main button reads Save
+and what it saves, with Save & New on the forms entered in runs, Ctrl+Enter
+(⌘Return on a Mac) saving any form and plain Enter no longer saving a record
+(#1316). Settings → Company → Features turns off the areas a company does not
+use (#1320). The dashboard has a Weekly Revenue card, and PraxeumBooks
+reached in a browser over HTTPS installs as an app. A job's Budget tab
+lists the cost codes the job uses, with Add a code (#1413). Federal
+withholding for 2027 pay dates follows Publication 15-T (2027), in the
+17 states that have their 2027 tables so far. A document line goes in above
+or below any line, with Alt+Enter and Alt+Shift+Enter (#1411); Pay Bills
+opens on a default pay-from account (#1423); an amount box shows PraxeumBooks
+Pro's own sentence when a figure is refused (#1442); and renaming an account
+the app posts to on its own no longer splits it in two (#1432). The
+Financial Statements Pack takes an accountant's choices: the Statement of
+Cash Flows, a cover page, a legend on each page and a preparation legend or
+compilation report (#1446). A company can keep a fiscal calendar of periods,
+13 four-week periods or 4-4-5, 4-5-4 and 5-4-4, with the Profit & Loss, report
+dates, last year's comparison, the dashboard, Analytics and budgets by period
+(#1504). A bank entry, a line in the bank feed's To review and a bank rule
+carry a cost code and cost type for a job, and Job Cost Detail puts a cost on
+a cost type's default account under that type (#1501). A bill's due date can
+be set on the form, and stays when set by hand (#1496). Settings chooses the
+installed app's icon and has an Install app button (#1495, #1498,
+contributed by joshidell). Settings → Closing Date can warn instead
+of refusing a change in a closed period, and only a signed-in person can
+confirm it (#1277). A printed invoice shows its discount on a row of its own
+(#1009). An invoice paid by check or some other way can be kept off online
+payment with **No online payment (no pay link)** (#1295). Pre-printed
+deposit slips can print an office copy, and the slip's layout saves to a
+file and loads back (#1010). Profit & Loss has a column per week (#1341),
+companies are listed by name (#1384), Connect to AI assistant works with
+Muse, Meta's assistant, alongside Claude and Grok, and on the desktop Switch
+company waits for an AI assistant's request in progress to finish (#1401).
 
-Patch releases and everything before 2.31 are in [CHANGELOG.md](CHANGELOG.md).
+Patch releases and everything before 2.33 are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Wait — it does *that*?
 
@@ -90,9 +125,15 @@ against any of eight providers (Anthropic Claude and xAI Grok first, then
 Groq, Cloudflare Workers AI, OpenAI, Google Gemini, a Cloudflare Worker you
 host yourself, or any OpenAI-compatible endpoint you name) — keys encrypted at rest with versioned, rotatable ciphertext.
 And the whole app is agent-operable: every install serves a
-self-documenting local REST API (835 operations) — built for Claude
+self-documenting local REST API (1060 operations) — built for Claude
 Code and Grok first, and any agentic CLI works; the
 [AI setup guide](https://www.slowbookspro.com/ai/) has the paste-prompt.
+Settings → Connections → **Connect to AI assistant** connects Claude or
+Grok to the books through the free PraxeumBooks relay with one button: no
+second program, no account, email or password, and a one-time sign-in code
+so only someone at the books can approve it; one connection reaches every
+company you add to it, and what the assistant reads passes through the
+relay to the assistant's provider.
 What stays on your machine is the company file and the API. A cloud-backed
 CLI's model does not: what the agent reads from your books goes to its
 provider under that provider's terms, and only a model you run locally, and
@@ -122,12 +163,14 @@ Full catalog in **[docs/features.md](docs/features.md)**. Highlights:
   credits, AP aging
 - **Double-entry core** — auto + manual journals, closing-date
   enforcement, automatic audit log, 50-account contractor chart
-- **Banking** — the register is the ledger (entries post, feeds are a review queue, reconciliation over ledger lines), transfers, deposits, check printing,
+- **Banking** — the register is the ledger (entries post, feeds are a review queue, reconciliation over ledger lines), transfers, deposits (onto the bank's pre-printed slips too), check printing,
   OFX/QFX/QBO + Bank of America/Chase/PayPal CSV import with dedup, SimpleFIN and Mercury bank feeds,
   shared auto-categorization rules
 - **Reports & tax** — P&L (plain & by Class), Balance Sheet, Trial
-  Balance, agings, GL, Cash Flow, Sales Tax with pay-to-government flow,
-  Schedule C, printable PDF pack
+  Balance, agings, GL, Cash Flow, Sales Tax with pay-to-government flow
+  and exempt sales by reason (exemption certificates on the job),
+  Schedule C and the entity returns on tax lines you can edit, printable
+  PDF pack
 - **Payroll & HR** — full US module with W-2/W-3/940/941, deductions,
   garnishments, PTO, onboarding, and a token-accessed employee portal
   ([docs/payroll-hr-module.md](docs/payroll-hr-module.md))
@@ -154,7 +197,7 @@ Full catalog in **[docs/features.md](docs/features.md)**. Highlights:
   receipts, and QuickBooks Online from its own Export data zip with no
   Intuit developer app ([docs/migrate-from-quickbooks.md](docs/migrate-from-quickbooks.md)),
   Migrate Data for Xero / MYOB / Sage 50 / Wave / Zoho Books / GnuCash,
-  Opening Balances wizard
+  invoices from a CSV in PraxeumBooks' own template, Opening Balances wizard
 - **Fixed assets** — register, depreciation runs, disposal with
   gain/loss, reconciliation report
 - **Nonprofit mode** — your own words on every screen and document; funds
@@ -191,6 +234,8 @@ and double-click. Fully self-contained (64-bit Windows 10/11); a portable
 — it needs the Microsoft Edge WebView2 runtime, 101 or later, which Windows 11
 has and the installer sets up or updates; without it, or with an older one,
 the app says so and offers to open in your browser instead.
+Unblock the .zip before extracting it (right-click → Properties → tick
+**Unblock** → OK), and extract each version into its own folder.
 Each company is one SQLite file under `%LOCALAPPDATA%\PraxeumBooks` —
 upgrades and even uninstalls never touch your books.
 
@@ -241,6 +286,7 @@ Production checklist: **[docs/release-checklist.md](docs/release-checklist.md)**
 | [docs/development.md](docs/development.md) | Tech stack, project structure, contributor flow |
 | [docs/data-model.md](docs/data-model.md) | Database schema |
 | [docs/operations.md](docs/operations.md) | Backups, restore, key rotation, monitoring |
+| [docs/local-templates.md](docs/local-templates.md) | Your own invoice, statement and other printed layouts: the local templates folder and what each template receives |
 | [docs/payroll-hr-module.md](docs/payroll-hr-module.md) | Payroll / HR module reference |
 | [docs/release-checklist.md](docs/release-checklist.md) | Production deployment checklist |
 | [docs/tls-proxy-setup.md](docs/tls-proxy-setup.md) | Real certs in front of PraxeumBooks (Caddy, nginx, Traefik) |
@@ -260,6 +306,7 @@ Production checklist: **[docs/release-checklist.md](docs/release-checklist.md)**
 | [docs/setup-mercury.md](docs/setup-mercury.md) | Mercury read-only bank feed and signed balance webhooks |
 | [Stripe](docs/setup-stripe.md) · [PayPal](docs/setup-paypal.md) · [Square](docs/setup-square.md) | Payment integrations |
 | [docs/migrate-from-myob.md](docs/migrate-from-myob.md) | MYOB migration walkthrough |
+| [docs/community-tools.md](docs/community-tools.md) | Tools written and published by people who use PraxeumBooks: the list, and how to get one listed |
 | [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) | Policy, contributing, history |
 
 ---
@@ -276,7 +323,8 @@ The Windows and Apple Silicon desktop builds freeze the same codebase
 with PyInstaller + pywebview. Both sign in CI on every release tag:
 Windows via Azure Trusted Signing, macOS with the project's Apple
 Developer ID — signed, notarized, and stapled on the runner (signing
-credentials live only in repo secrets, never in the repo).
+credentials live only in the `release` environment's secrets, never in
+the repo).
 
 Full layout in [docs/development.md](docs/development.md).
 
@@ -311,3 +359,10 @@ come in under the Contributor Terms in [CONTRIBUTING.md](CONTRIBUTING.md).
 Maintainers by platform are in [CONTRIBUTING.md](CONTRIBUTING.md). Everyone
 who has contributed is credited in the [CHANGELOG](CHANGELOG.md) entry that
 shipped their work and in the git history.
+
+Building something? `main` is the stable 2.33 line and takes bug and
+security fixes only; new work goes to the
+[`release-candidate`](https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/tree/release-candidate)
+branch, where the next version is built.
+[CONTRIBUTING.md](CONTRIBUTING.md#two-lines-stable-and-release-candidate)
+says which branch a pull request belongs on.

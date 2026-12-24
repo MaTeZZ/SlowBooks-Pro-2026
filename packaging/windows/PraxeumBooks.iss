@@ -10,9 +10,24 @@
   #define AppVersion "0.0.0"
 #endif
 
+; The product's name: what Setup's pages, its messages and Windows' list of
+; installed apps show. It does not change with an edition. PRODUCT_NAME in
+; app/__init__.py is the definition; tests/test_edition_year.py keeps this
+; line equal to it.
+#define ProductName "PraxeumBooks"
+
+; What is on disk keeps the name every copy since the first was installed
+; under: the install folder and the Start-menu group. They are paths, not
+; the product's name. An upgrade reuses the folder and group of the copy
+; that is there whatever this says, so a new name would only split new
+; installs from upgraded ones, and the Server Edition guide, its scripts'
+; examples and the support notes all give this folder. AppId, below, is
+; what makes an upgrade an upgrade, and it never changes.
+#define InstallName "PraxeumBooks"
+
 [Setup]
 AppId={{8B1D6F3A-4C52-4E8B-9A7D-2F5E0C6B91D4}
-AppName=PraxeumBooks
+AppName={#ProductName}
 AppVersion={#AppVersion}
 AppPublisher=BEEON.NET LLC
 AppPublisherURL=https://beeon.net/craft
@@ -23,6 +38,15 @@ UninstallDisplayIcon={app}\PraxeumBooks.exe
 SetupIconFile=slowbookspro.ico
 OutputDir=.
 OutputBaseFilename=PraxeumBooks-Setup-x64
+; The uninstaller Setup writes into the program folder (unins000.exe) carries
+; the publisher's signature, like every other program file there. Windows
+; Smart App Control checks it as it does the app's files, and without one an
+; all-users uninstall prompt named no verified publisher. No sign tool is
+; given here, so the build is two passes (.github/workflows/windows.yml): the
+; first writes the uninstaller into this folder and stops, CI signs that
+; file, and the second builds Setup around the signed one.
+SignedUninstaller=yes
+SignedUninstallerDir=signed-uninstaller
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64
@@ -65,6 +89,14 @@ PrivilegesRequiredOverrideCurrentUserRecommended=Install for &me only (no admini
 ; under {app} (see the header), so clearing it is safe.
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
+; The shortcuts were named with the year through 2.32.
+; They are now named for the product alone. Setup makes a shortcut by its
+; name, so a new name is made beside the old one; removing the old files
+; first leaves one Start-menu entry and one desktop icon after an upgrade.
+; On an upgrade {group} is the group of the copy that is there.
+Type: files; Name: "{group}\PraxeumBooks.lnk"
+Type: files; Name: "{group}\Uninstall PraxeumBooks.lnk"
+Type: files; Name: "{autodesktop}\PraxeumBooks.lnk"
 
 [Files]
 ; ignoreversion: every build is stamped x.y.z.0 (version_info.py), so a
@@ -80,6 +112,8 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "MicrosoftEdgeWebView2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
+; Named for the product alone, with no year: a shortcut's name is a file
+; on disk, and it should not need changing at an edition.
 Name: "{group}\PraxeumBooks"; Filename: "{app}\PraxeumBooks.exe"
 Name: "{group}\Uninstall PraxeumBooks"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\PraxeumBooks"; Filename: "{app}\PraxeumBooks.exe"; Tasks: desktopicon
@@ -100,7 +134,7 @@ Filename: "{tmp}\MicrosoftEdgeWebView2Setup.exe"; Parameters: "/silent /install"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN PraxeumBooksServer"; \
   StatusMsg: "Starting the Server Edition task..."; \
   Check: IsAdminInstallMode and ServerTaskExists; Flags: runhidden waituntilterminated
-Filename: "{app}\PraxeumBooks.exe"; Description: "Launch PraxeumBooks"; Flags: nowait postinstall skipifsilent; \
+Filename: "{app}\PraxeumBooks.exe"; Description: "Launch {#ProductName}"; Flags: nowait postinstall skipifsilent; \
   Check: not ServerTaskExists
 
 [Code]
@@ -249,7 +283,7 @@ begin
   else
     Why := 'Installing or updating it for everyone on this computer needs an administrator, ' +
       'and this install is for you only.';
-  SuppressibleMsgBox('PraxeumBooks is installed, but its window needs the Microsoft Edge ' +
+  SuppressibleMsgBox('{#ProductName} is installed, but its window needs the Microsoft Edge ' +
     'WebView2 runtime version ' + MinWebView2 + ' or later, and this computer has ' + Found + '.' + #13#10#13#10 +
     Why + #13#10#13#10 +
     'Install or update it from Microsoft: ' + WebView2Page + ' (the Evergreen Bootstrapper), ' +
@@ -272,9 +306,9 @@ begin
   Result := True;
   if (not IsAdminInstallMode) and AllUsersInstallExists() then
   begin
-    SuppressibleMsgBox('PraxeumBooks is already installed for all users on this computer ' +
+    SuppressibleMsgBox('{#ProductName} is already installed for all users on this computer ' +
       '(in Program Files), and only an administrator can update that copy.' + #13#10#13#10 +
-      'Ask an administrator to run this installer, or to uninstall PraxeumBooks so you can ' +
+      'Ask an administrator to run this installer, or to uninstall {#ProductName} so you can ' +
       'install it for you only. Nothing has been changed, and your books are not touched either way.',
       mbError, MB_OK, IDOK);
     Result := False;

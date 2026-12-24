@@ -7,30 +7,28 @@
  * to open invoices from here, from the payment and from the customer page.
  */
 const PaymentsPage = {
-    showAll() { PaymentsPage._showAll = true; App.navigate(location.hash); },
-
     async render() {
-        const { rows: payments, note: capNote } = await listRows(PaymentsPage, '/payments', 'PaymentsPage.showAll()', 'payments');
-        let html = `
-            <div class="page-header">
-                <h2>Payments</h2>
-                <button class="btn btn-primary" ${App.shortcutAttrs('P', 'Record Payment')} onclick="PaymentsPage.showForm()">+ Record Payment</button>
-            </div>` + capNote;
-
-        if (payments.length === 0) {
-            html += `<div class="empty-state">
-                <p>No payments recorded yet.</p>
-                <button class="btn btn-primary" onclick="PaymentsPage.showForm()" style="margin-top:10px;">+ Record your first payment</button>
-            </div>`;
-        } else {
-            html += `<div class="table-container"><table>
-                <thead><tr>
-                    <th scope="col">Date</th><th scope="col">${T('Customer')}</th><th scope="col">Method</th><th scope="col">Reference</th>
-                    <th scope="col" class="amount">Amount</th><th scope="col" class="amount">Not Applied</th><th scope="col">Actions</th>
-                </tr></thead><tbody>`;
-            for (const p of payments) {
+        // every payment, the first page at once (#1647)
+        const source = await listSource('/payments');
+        return renderListPage({
+            title: 'Payments',
+            headerHtml: `<button class="btn btn-primary" ${App.shortcutAttrs('P', 'Record Payment')} onclick="PaymentsPage.showForm()">+ Record Payment</button>`,
+            empty: `<p>No payments recorded yet.</p>
+                <button class="btn btn-primary" onclick="PaymentsPage.showForm()" style="margin-top:10px;">+ Record your first payment</button>`,
+            columns: [
+                { label: 'Date', key: 'date' },
+                { label: T('Customer'), key: 'customer_name' },
+                { label: 'Method', key: 'method' },
+                { label: 'Reference', key: 'reference' },
+                { label: 'Amount', cls: 'amount', key: 'amount' },
+                { label: 'Not Applied', cls: 'amount', key: 'unapplied' },
+                'Actions'],
+            sort: { id: 'pay-list' },
+            items: source.rows,
+            source,
+            row: p => {
                 const unapplied = parseFloat(p.unapplied) || 0;
-                html += `<tr>
+                return `<tr data-id="${Number(p.id)}">
                     <td>${formatDate(p.date)}</td>
                     <td>${escapeHtml(p.customer_name || '')}</td>
                     <td>${escapeHtml(p.method || '')}${p.is_voided ? ' <span style="color:var(--danger);font-weight:700;">[VOID]</span>' : ''}</td>
@@ -41,10 +39,8 @@ const PaymentsPage = {
                         <button class="btn btn-sm btn-secondary" onclick="PaymentsPage.view(${p.id})">View</button>
                     </td>
                 </tr>`;
-            }
-            html += `</tbody></table></div>`;
-        }
-        return html;
+            },
+        });
     },
 
     async view(id) {
@@ -55,6 +51,10 @@ const PaymentsPage = {
         if (Terms.isNonprofit() && !p.is_voided) {
             try { ack = await API.get(`/donors/gifts/payment/${id}/acknowledgment/preview`); } catch (e) { ack = null; }
         }
+        // Every invoice and credit memo named here opens its own document
+        // (#1653): a click on its link, or a double-click on its row.
+        const invoiceLink = (id, number) => `<a href="#/invoices/${Number(id)}" data-row-open style="color:var(--text-link); text-decoration:none;">#${escapeHtml(number || String(id))}</a>`;
+        const creditMemoLink = (id, number) => `<a href="#/credit-memos/${Number(id)}" style="color:var(--text-link); text-decoration:none;">${escapeHtml(number || `#${Number(id)}`)}</a>`;
         let allocHtml = '';
         if (p.allocations.length) {
             allocHtml = `<h4 style="margin:12px 0 8px;">Applied to ${T('Invoices')}</h4>
@@ -67,7 +67,7 @@ const PaymentsPage = {
                 // response without the field still offers it
                 const take = !p.is_voided && !discounted.has(a.invoice_id) && a.can_take_discount !== false
                     ? ` <button type="button" class="btn btn-sm btn-secondary" data-write onclick="PaymentsPage.showTakeDiscount(${p.id}, ${a.invoice_id})">Take discount</button>` : '';
-                allocHtml += `<tr><td>#${escapeHtml(a.invoice_number || String(a.invoice_id))}</td><td class="amount">${formatCurrency(a.amount)}${take}</td></tr>`;
+                allocHtml += `<tr><td>${invoiceLink(a.invoice_id, a.invoice_number)}</td><td class="amount">${formatCurrency(a.amount)}${take}</td></tr>`;
             }
             allocHtml += `</tbody></table></div>`;
         }
@@ -76,7 +76,7 @@ const PaymentsPage = {
             allocHtml += `<h4 style="margin:12px 0 8px;">Discounts taken</h4>
                 <div class="table-container"><table><thead><tr>
                 <th scope="col">${T('Invoice')}</th><th scope="col">Credit memo</th><th scope="col" class="amount">Discount</th></tr></thead><tbody>
-                ${p.discounts.map(d => `<tr><td>#${escapeHtml(d.invoice_number || String(d.invoice_id))}</td><td>${escapeHtml(d.memo_number)}${d.override ? ' (against the terms)' : ''}</td><td class="amount">${formatCurrency(d.amount)}</td></tr>`).join('')}
+                ${p.discounts.map(d => `<tr><td>${invoiceLink(d.invoice_id, d.invoice_number)}</td><td>${creditMemoLink(d.credit_memo_id, d.memo_number)}${d.override ? ' (against the terms)' : ''}</td><td class="amount">${formatCurrency(d.amount)}</td></tr>`).join('')}
                 </tbody></table></div>`;
         }
         // a discount taken against the terms says who and why (#665)
@@ -92,12 +92,13 @@ const PaymentsPage = {
                 <strong>${T('Customer')}:</strong> ${escapeHtml(p.customer_name || '')}<br>
                 <strong>Date:</strong> ${formatDate(p.date)}<br>
                 <strong>Amount:</strong> ${formatCurrency(p.amount)}<br>
+                ${PaymentsPage._feeHtml(p)}
                 <strong>Method:</strong> ${escapeHtml(p.method || 'N/A')}<br>
                 ${p.check_number ? `<strong>Check #:</strong> ${escapeHtml(p.check_number)}<br>` : ''}
                 ${p.reference ? `<strong>Reference:</strong> ${escapeHtml(p.reference)}<br>` : ''}
                 ${p.notes ? `<strong>Notes:</strong> ${escapeHtml(p.notes)}<br>` : ''}
                 ${p.deposited_in ? `<strong>Deposited:</strong> in ${escapeHtml(p.deposited_in)}<br>` : ''}
-                ${p.class_name ? `<strong>${T('Class')}:</strong> ${escapeHtml(p.class_name)}<br>` : ''}
+                ${ClassPick.said(p.class_name)}
             </div>
             ${allocHtml}
             ${unapplied > 0 ? `<div style="margin:12px 0; padding:8px 10px; border-radius:4px; background:#fff4d6; color:#7a5500;">
@@ -106,6 +107,7 @@ const PaymentsPage = {
             </div>` : ''}
             ${p.is_voided ? '<div style="color:var(--danger);font-weight:700;margin:12px 0;">This payment has been voided.</div>' : ''}
             ${typeof Replace === 'undefined' ? '' : Replace.links(p, 'payment', n => `#/payments/${n}`)}
+            ${typeof RecordAttachments === 'undefined' ? '' : RecordAttachments.html('payment', p.id)}
             ${typeof activityPanelHtml === 'undefined' ? '' : activityPanelHtml('payment', p.id)}
             <div class="form-actions">
                 ${ack && ack.eligible ? `<button class="btn btn-secondary" onclick="window.open('/api/donors/gifts/payment/${p.id}/acknowledgment/pdf','_blank')">Acknowledgment (PDF)</button>
@@ -113,8 +115,17 @@ const PaymentsPage = {
                 ${!p.is_voided ? `<button data-destructive class="btn btn-danger" onclick="PaymentsPage.void(${p.id}, ${p.has_provider_fee ? 'true' : 'false'})">Void Payment</button>` : ''}
                 <button class="btn btn-secondary" onclick="closeModal()">Close</button>
             </div>`);
+        if (typeof RecordAttachments !== 'undefined') RecordAttachments.load($('#modal-body'));
         // the document's own address, so Back returns to the list and the Open group lists it (NEW-164)
         if (App.documentAddress) App.documentAddress(`#/payments/${Number(id)}`);
+    },
+
+    // What a card processor kept out of the payment (#1689): the invoices
+    // were paid the whole amount, the bank got the rest.
+    _feeHtml(p) {
+        if (!(parseFloat(p.processing_fee) > 0)) return '';
+        return `<strong>Processing fee:</strong> ${formatCurrency(p.processing_fee)}${p.processing_fee_account_name ? ` to ${escapeHtml(p.processing_fee_account_name)}` : ''}<br>
+                <strong>Received after the fee:</strong> ${formatCurrency(p.net_received)}<br>`;
     },
 
     // A discount the customer took that wasn't recorded with the payment
@@ -127,13 +138,13 @@ const PaymentsPage = {
             API.get('/accounts'),
         ]);
         const cents = PaymentTerms.suggestedCents(inv, p.date);
-        openModal(`Take a discount on ${T('Invoice')} #${escapeHtml(inv.invoice_number)}`, `
-            <form id="take-discount-form" onsubmit="PaymentsPage.saveTakeDiscount(event, ${paymentId}, ${invoiceId})">
+        openModal(`Take a discount on ${escapeHtml(invoiceDocName(inv))} #${escapeHtml(inv.invoice_number)}`, `
+            <form id="take-discount-form" onsubmit="PaymentsPage.saveTakeDiscount(event, ${paymentId}, ${invoiceId})" data-amount-form>
                 <p style="font-size:13px; margin:0 0 8px;">${escapeHtml(PaymentTerms.dueSentence(inv.discount_line))}
                     ${formatCurrency(inv.balance_due)} is still due on it; the discount is dated ${formatDate(p.date)}, as the payment is.</p>
                 <div class="form-grid">
                     <div class="form-group"><label for="take-discount-amount">Discount</label>
-                        <input id="take-discount-amount" name="discount" class="money" type="number" step="0.01" min="0.01" required value="${cents > 0 ? (cents / 100).toFixed(2) : ''}"></div>
+                        <input id="take-discount-amount" name="discount" class="money" type="number" step="any" required value="${cents > 0 ? (cents / 100).toFixed(2) : ''}"></div>
                     <div class="form-group"><label for="take-discount-account">Discount account</label>
                         <select id="take-discount-account" name="account" data-no-search required>${PaymentTerms.discountAccountOptions(accounts, 'sales')}</select>
                         ${PaymentTerms.createDiscountAccountHtml(accounts, 'sales', 'take-discount-account')}</div>
@@ -150,7 +161,7 @@ const PaymentsPage = {
         const form = e.target;
         const body = {
             invoice_id: invoiceId,
-            discount: Math.round((parseFloat(form.discount.value) || 0) * 100) / 100,
+            discount: parseFloat(form.discount.value) || 0,
             discount_account_id: parseInt(form.account.value) || null,
         };
         const send = () => API.post(`/payments/${paymentId}/discount`, body);
@@ -163,7 +174,7 @@ const PaymentsPage = {
             PaymentTerms.rememberDiscountAccount('sales', body.discount_account_id);
             toastPosted('Discount taken');
             PaymentsPage.view(paymentId);
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { AmountProblem.show(form, err, { discount: ['A discount'] }); toast(err.message, 'error'); }
     },
 
     // An online payment with a booked processing fee asks one more thing:
@@ -222,13 +233,28 @@ const PaymentsPage = {
     async replace(id) {
         const p = await API.get(`/payments/${id}`);
         if (p.is_voided) { toast('This payment is void; there is nothing to change.', 'error'); return; }
-        await PaymentsPage.showForm(null, null, p.deposit_to_account_id || null);
+        // its own Deposit To and Method, even when the form's lists leave
+        // them out (#1237): a liability such as Customer Deposits, a method
+        // an import or the API wrote
+        await PaymentsPage.showForm(null, null, p.deposit_to_account_id || null, p.method || null);
         const form = $('#payment-form');
         if (!form) return;
         const back = {};
         for (const a of p.allocations || []) back[a.invoice_id] = (back[a.invoice_id] || 0) + (parseFloat(a.amount) || 0);
         for (const d of p.discounts || []) back[d.invoice_id] = (back[d.invoice_id] || 0) + (parseFloat(d.amount) || 0);
         PaymentsPage._giveBack = back;
+        // the edited payment's own Deposit To, what it left unapplied and
+        // its home-currency amount, in cents: an edit keeping a customer
+        // deposit or retainer account is weighed against them on Save
+        // (#1237). A foreign payment's home amount is the server's to say
+        // (null): the form leaves that question to the server's answer.
+        const homeCur = String((typeof App !== 'undefined' && App.settings && App.settings.home_currency) || 'USD').toUpperCase();
+        const foreignPay = !!p.currency && String(p.currency).toUpperCase() !== homeCur;
+        PaymentsPage._giveBackDeposit = {
+            id: String(p.deposit_to_account_id || ''),
+            unapplied: PaymentsPage._cents(p.unapplied),
+            home: foreignPay ? null : PaymentsPage._cents(p.amount),
+        };
         Replace.set(form, 'customer_id', p.customer_id);
         Replace.set(form, 'date', p.date);
         Replace.set(form, 'amount', Number(p.amount).toFixed(2));
@@ -237,28 +263,48 @@ const PaymentsPage = {
         Replace.set(form, 'reference', p.reference || '');
         Replace.set(form, 'deposit_to_account_id', p.deposit_to_account_id || '');
         Replace.set(form, 'notes', p.notes || '');
+        // its own class, before the invoices are loaded and the box follows them
+        if (typeof PaymentClass !== 'undefined') PaymentClass.keep(document.getElementById('payment-class'), p.class_id);
         await PaymentsPage.loadInvoices(p.customer_id);
+        // loading the invoices filled Apply oldest first, as for a new
+        // payment: only this payment's own amounts go in (#1710), and its
+        // rows count as typed, so a new date leaves them
+        for (const input of $$('#payment-invoices .alloc-amount, #payment-invoices .alloc-discount')) {
+            input.value = '';
+            if (input.dataset.invoice in back) input.dataset.edited = '1';
+        }
         for (const a of p.allocations || []) {
             const input = document.querySelector(`#payment-invoices .alloc-amount[data-invoice="${Number(a.invoice_id)}"]`);
             if (input) input.value = Number(a.amount).toFixed(2);
         }
         for (const d of p.discounts || []) {
             const input = document.querySelector(`#payment-invoices .alloc-discount[data-invoice="${Number(d.invoice_id)}"]`);
-            if (input) { input.value = Number(d.amount).toFixed(2); PaymentsPage._discountChanged(input); }
+            if (input) input.value = Number(d.amount).toFixed(2);
         }
         if ((parseFloat(p.unapplied) || 0) > 0 && $('#keep-credit')) $('#keep-credit').checked = true;
-        PaymentsPage._updateAllocStatus();
-        Replace.mark(form, 'payment', id);
+        PaymentsPage._discountChanged();
+        // a processing fee the payment came in net of stays on it (#1689)
+        if (parseFloat(p.processing_fee) > 0) {
+            form.insertAdjacentHTML('afterbegin', `<p id="payment-fee-note" style="font-size:12px; margin:0 0 8px;">${formatCurrency(p.processing_fee)} of this payment is a processing fee, and stays one when you save. To change the fee, void the payment and receive it again from its bank line.</p>`);
+        }
         // an edit is one payment: no Save & New (#1006)
         form.querySelector('[data-save-new]')?.remove();
+        Replace.mark(form, 'payment', id);
     },
     _giveBack: null,
+    _giveBackDeposit: null,
+    // Customer deposit and retainer accounts on the open form (#1237)
+    _retainerIds: new Set(),
 
     // `keepDepositId`: Edit's payment's own Deposit To account, offered even
-    // when Settings' "Deposit into these accounts" leaves it out (#735)
-    async showForm(_ignoredId = null, prefillCustomerId = null, keepDepositId = null) {
+    // when Settings' "Deposit into these accounts" leaves it out (#735), or
+    // when it is no bank account at all (#1237: a pay application's deposit
+    // applied to Customer Deposits, a retainer imported to a liability).
+    // `keepMethod`: its own Method, offered when the list lacks it (#1237).
+    async showForm(_ignoredId = null, prefillCustomerId = null, keepDepositId = null, keepMethod = null) {
         PaymentsPage._requestKey = null; // a new form, a new key (#292)
         PaymentsPage._giveBack = null;
+        PaymentsPage._giveBackDeposit = null;
         const [customers, accounts] = await Promise.all([
             API.get('/customers?active_only=true&tree=1'),
             API.get('/accounts'),
@@ -281,23 +327,38 @@ const PaymentsPage = {
         const depositBanks = typeof DepositAccounts !== 'undefined'
             ? DepositAccounts.defaultFirst(DepositAccounts.banks(bankAccts, null, keepDepositId)) : bankAccts;
         const startBank = !undeposited && typeof DepositAccounts !== 'undefined' ? DepositAccounts.startId(depositBanks) : '';
-        const bankOpts = depositBanks.map(a => `<option value="${a.id}"${String(a.id) === startBank ? ' selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
+        let bankOpts = depositBanks.map(a => `<option value="${a.id}"${String(a.id) === startBank ? ' selected' : ''}>${escapeHtml(a.name)}</option>`).join('');
+        // Customer deposits and retainers (#1237): the liability accounts
+        // Settings → Deposits lists, in a group of their own, each saying
+        // it applies money held rather than deposits any; none listed, no
+        // group
+        const retainers = typeof DepositAccounts !== 'undefined' && DepositAccounts.customerDeposits
+            ? DepositAccounts.customerDeposits(accounts, null, keepDepositId) : [];
+        PaymentsPage._retainerIds = new Set(retainers.map(a => String(a.id)));
+        bankOpts += PaymentsPage._keptAccountOption(accounts, depositBanks.concat(retainers), keepDepositId);
+        if (retainers.length) {
+            bankOpts += '<optgroup label="' + escapeHtml(Terms.text('Apply a customer deposit or retainer (no money moves)')) + '">'
+                + retainers.map(a => `<option value="${Number(a.id)}" data-retainer>${escapeHtml(a.name)}</option>`).join('')
+                + '</optgroup>';
+        }
+        const methods = ['Check', 'Cash', 'Credit Card', 'ACH/EFT', 'Other'];
+        const methodOpts = methods.map(m => `<option>${m}</option>`).join('')
+            + (keepMethod && !methods.includes(String(keepMethod))
+                ? `<option value="${escapeHtml(keepMethod)}">${escapeHtml(keepMethod)}</option>` : '');
 
         openModal('Record Payment', `
-            <form id="payment-form" onsubmit="PaymentsPage.save(event)" onkeydown="PaymentsPage._keys(event)">
+            <form id="payment-form" onsubmit="PaymentsPage.save(event)" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label>${T('Customer')} *</label>
                         <select name="customer_id" required onchange="PaymentsPage.loadInvoices(this.value)">
                             <option value="">Select...</option>${custOpts}</select></div>
                     <div class="form-group"><label>Date *</label>
-                        <input name="date" type="date" required value="${todayISO()}" onchange="PaymentsPage._suggestDiscounts()"></div>
+                        <input name="date" type="date" required value="${todayISO()}" onchange="PaymentsPage._dateChanged()"></div>
                     <div class="form-group"><label>Amount *</label>
-                        <input name="amount" class="money" type="number" step="0.01" min="0.01" required oninput="PaymentsPage._autoApply()"></div>
+                        <input name="amount" class="money" type="number" step="any" required oninput="PaymentsPage._autoApply()"></div>
                     <div class="form-group"><label>Method</label>
                         <select name="method">
-                            <option value="">--</option>
-                            <option>Check</option><option>Cash</option>
-                            <option>Credit Card</option><option>ACH/EFT</option><option>Other</option>
+                            <option value="">--</option>${methodOpts}
                         </select></div>
                     <div class="form-group"><label>Check #</label>
                         <input name="check_number"></div>
@@ -318,15 +379,49 @@ const PaymentsPage = {
                 <div id="payment-credits" style="margin-top:12px;"></div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Record Payment</button>
+                    <button type="submit" class="btn btn-primary">Save Payment</button>
                     <button type="submit" class="btn btn-primary" data-write data-save-new
-                        title="Record this payment and start the next one (Ctrl+Enter)" aria-keyshortcuts="Control+Enter">Save &amp; New</button>
+                        title="Save this payment and start the next one">Save &amp; New</button>
                 </div>
             </form>`);
         // If we opened from the customer details flow, the customer is
         // already selected but the change event didn't fire — trigger the
         // invoice list manually so the operator sees the unpaid invoices.
         if (prefillCustomerId) PaymentsPage.loadInvoices(prefillCustomerId);
+    },
+
+    // the customer deposit or retainer account chosen in Deposit To
+    // (#1237), or null
+    _retainerAccount(form) {
+        const v = form && form.deposit_to_account_id ? String(form.deposit_to_account_id.value || '') : '';
+        if (!v || !PaymentsPage._retainerIds.has(v)) return null;
+        return (PaymentsPage._accounts || []).find(a => String(a.id) === v) || null;
+    },
+
+    // The server's "holds less than applied" refusal for a customer deposit
+    // or retainer account (#1237), when the form did not ask (a foreign
+    // amount rounded a cent apart): the same question, true on Yes. Once
+    // the override was sent it is never asked again.
+    OVERDRAW: 'confirm applying more than it holds',
+    _asksOverdraw(err, data) {
+        const msg = String((err && err.message) || '');
+        if (data.allow_overdraw || err?.status !== 422 || !msg.includes(PaymentsPage.OVERDRAW)) return false;
+        const at = msg.indexOf(' Lower the amount');
+        const why = at > 0 ? msg.slice(0, at) : msg;
+        return confirm(`${why} Apply it anyway?`);
+    },
+
+    // Edit's own Deposit To when no list above offers it (#1237): the
+    // account itself, so Save sends it back instead of a blank that would
+    // move the payment to Undeposited Funds. Undeposited Funds is the blank
+    // option already; '' when there is nothing to add.
+    _keptAccountOption(accounts, listed, keepId) {
+        if (keepId === null || keepId === undefined || keepId === '') return '';
+        const keep = String(keepId);
+        if ((listed || []).some(a => String(a.id) === keep)) return '';
+        const acct = (accounts || []).find(a => String(a.id) === keep);
+        if (!acct || (acct.is_control && acct.account_number === '1200')) return '';
+        return `<option value="${Number(acct.id)}">${escapeHtml(acct.name)}</option>`;
     },
 
     async loadInvoices(customerId) {
@@ -393,14 +488,14 @@ const PaymentsPage = {
                 <td class="amount">${PaymentsPage._fmt(inv.balance_due)}</td>
                 <td>${inv.discount_date ? formatDate(inv.discount_date) : ''}</td>
                 <td><input class="alloc-discount money" data-invoice="${inv.id}"
-                    type="number" step="0.01" min="0" max="${inv.balance_due}"
+                    type="number" step="any"
                     aria-label="Discount on ${escapeHtml(inv.invoice_number)}"
                     oninput="PaymentsPage._discountChanged(this)"
                     style="width:80px;"></td>
                 <td><input class="alloc-amount money" data-invoice="${inv.id}" data-max="${inv.balance_due}"
-                    type="number" step="0.01" min="0" max="${inv.balance_due}"
+                    type="number" step="any"
                     aria-label="Apply to ${escapeHtml(inv.invoice_number)}"
-                    oninput="PaymentsPage._updateAllocStatus()"
+                    oninput="PaymentsPage._applyChanged(this)"
                     style="width:100px;"></td>
             </tr>`;
         }
@@ -483,6 +578,8 @@ const PaymentsPage = {
             const owed = PaymentsPage._cents(input.dataset.max) - planned;
             const take = Math.max(0, Math.min(left, owed));
             input.value = take > 0 ? (take / 100).toFixed(2) : '';
+            // filled here, so no longer an amount the person typed (#1639)
+            delete input.dataset.edited;
             // a discount comes with a payment: none on a row this one doesn't reach
             if (disc) disc.value = take > 0 && planned > 0 ? (planned / 100).toFixed(2) : '';
             left -= take;
@@ -506,6 +603,50 @@ const PaymentsPage = {
             delete input.dataset.edited;
         }
         PaymentsPage._autoApply();
+    },
+
+    // An Apply amount typed by hand is marked, so a date change knows the
+    // person has set the amounts (#1639).
+    _applyChanged(input) {
+        if (input && input.dataset) input.dataset.edited = '1';
+        PaymentsPage._updateAllocStatus();
+    },
+
+    // The payment date changed (#1639). Only the early-payment discounts
+    // depend on the date, so a date that moves no discount leaves the form
+    // as the person has it; before, any date change filled Apply again
+    // oldest first and dropped what had been typed. When a suggested
+    // discount does move: with nothing typed in Apply or Discount the
+    // column is filled again, as before; with an amount typed, every
+    // Apply and typed discount stays, and only the discounts the person
+    // did not type follow the terms, on the rows a payment is applied to.
+    _dateChanged() {
+        const host = $('#payment-invoices');
+        if (!host) return;
+        const payDate = $('#payment-form [name="date"]')?.value;
+        const discounts = [...host.querySelectorAll('.alloc-discount')];
+        const applies = [...host.querySelectorAll('.alloc-amount')];
+        let moved = false;
+        for (const input of discounts) {
+            const inv = (PaymentsPage._invoices || []).find(i => String(i.id) === input.dataset.invoice);
+            const cents = inv ? PaymentTerms.suggestedCents(inv, payDate) : 0;
+            const next = cents > 0 ? (cents / 100).toFixed(2) : '';
+            if ((input.dataset.suggested || '') !== next) moved = true;
+            input.dataset.suggested = next;
+        }
+        if (!moved) return;
+        if (![...applies, ...discounts].some(i => i.dataset.edited)) {
+            PaymentsPage._autoApply();
+            return;
+        }
+        for (const input of discounts) {
+            if (input.dataset.edited) continue;
+            const apply = applies.find(a => a.dataset.invoice === input.dataset.invoice);
+            input.value = apply && PaymentsPage._cents(apply.value) > 0 ? input.dataset.suggested : '';
+        }
+        const row = $('#discount-account-row');
+        if (row) row.hidden = !PaymentsPage._anyDiscount();
+        PaymentsPage._updateAllocStatus();
     },
 
     _discountCents(invoiceId) {
@@ -547,7 +688,9 @@ const PaymentsPage = {
             if (PaymentsPage._cents(input.value) + discount > max) {
                 const inv = (PaymentsPage._invoices || [])
                     .find(i => String(i.id) === String(input.dataset.invoice));
-                return { number: inv && inv.invoice_number, max, discount };
+                // named by its own document: a nonprofit's program-fee
+                // invoice is an Invoice, its pledge a Pledge
+                return { number: inv && inv.invoice_number, noun: inv ? invoiceDocName(inv) : T('Invoice'), max, discount };
             }
         }
         return null;
@@ -592,12 +735,15 @@ const PaymentsPage = {
             // The field's max blocks the save, so nothing may read as done.
             status.style.background = '#fde2e2';
             status.style.color = '#a4242b';
-            status.textContent = Terms.text(over.discount
-                ? `The Apply amount and discount for ${over.number ? `invoice #${over.number}` : 'an invoice'} are more than ` +
+            // the invoice by its own name, outside the vocabulary swap (the
+            // rest of the sentence holds no word the swap changes)
+            const which = over.number ? `${over.noun.toLowerCase()} #${over.number}` : Terms.text('an invoice');
+            status.textContent = over.discount
+                ? `The Apply amount and discount for ${which} are more than ` +
                   `its balance of ${PaymentsPage._fmt(over.max / 100)}. Lower one of them.`
-                : `The Apply amount for ${over.number ? `invoice #${over.number}` : 'an invoice'} is more than ` +
+                : `The Apply amount for ${which} is more than ` +
                   `its balance of ${PaymentsPage._fmt(over.max / 100)}. Apply at most the balance; ` +
-                  `money left over can be kept as a credit.`);
+                  `money left over can be kept as a credit.`;
         } else if (total === 0 && allocated > 0) {
             // Amount cleared (or never entered) but money is allocated — this
             // would submit a NaN/zero payment with real allocations. Warn.
@@ -680,13 +826,13 @@ const PaymentsPage = {
                 <td>#${escapeHtml(i.invoice_number)}</td>
                 <td>${formatDate(i.date)}</td>
                 <td class="amount">${formatCurrency(i.balance_due)}</td>
-                <td><input class="credit-alloc money" data-invoice="${i.id}" data-number="${escapeHtml(i.invoice_number)}" data-max="${i.balance_due}" type="number" step="0.01" min="0" max="${i.balance_due}"
+                <td><input class="credit-alloc money" data-invoice="${i.id}" data-number="${escapeHtml(i.invoice_number)}" data-noun="${escapeHtml(invoiceDocName(i))}" data-max="${i.balance_due}" type="number" step="any"
                     value="${take > 0 ? (take / 100).toFixed(2) : ''}" aria-label="Apply to ${escapeHtml(i.invoice_number)}"
                     oninput="PaymentsPage._creditStatus(${PaymentsPage._cents(credit.available)})" style="width:100px;"></td>
             </tr>`;
         }).join('');
         openModal(`Apply Credit — ${credits.customer_name}`, `
-            <form onsubmit="PaymentsPage.saveApplyCredit(event, '${kind}', ${creditId}, ${customerId}, ${backToForm ? 'true' : 'false'})">
+            <form onsubmit="PaymentsPage.saveApplyCredit(event, '${kind}', ${creditId}, ${customerId}, ${backToForm ? 'true' : 'false'})" data-amount-form>
                 <p style="margin-bottom:8px;">${escapeHtml(PaymentsPage._creditLabel(credit))}: <strong>${formatCurrency(credit.available)}</strong> available.</p>
                 ${open.length ? `<div class="table-container"><table><thead><tr>
                     <th scope="col">${T('Invoice')}</th><th scope="col">Date</th><th scope="col" class="amount">Balance</th><th scope="col" class="amount">Apply</th>
@@ -702,6 +848,13 @@ const PaymentsPage = {
         PaymentsPage._creditStatus(PaymentsPage._cents(credit.available));
     },
 
+    // An Apply Credit row's document, as the dialog named it (data-noun:
+    // a nonprofit's program-fee invoice is an Invoice, its pledge a
+    // Pledge); a row drawn without one takes the company's word.
+    _rowNoun(input) {
+        return (input && input.dataset && input.dataset.noun) || T('Invoice');
+    },
+
     _creditStatus(availableCents) {
         const el = $('#credit-status');
         if (!el) return;
@@ -714,7 +867,7 @@ const PaymentsPage = {
         });
         el.style.color = over || used > availableCents ? 'var(--text-danger)' : 'var(--gray-600)';
         el.textContent = over
-            ? Terms.text(`The Apply amount for invoice #${over.dataset.number} is more than its balance of ${formatCurrency(over.dataset.max)}.`)
+            ? `The Apply amount for ${PaymentsPage._rowNoun(over).toLowerCase()} #${over.dataset.number} is more than its balance of ${formatCurrency(over.dataset.max)}.`
             : used > availableCents
             ? `That is ${formatCurrency((used - availableCents) / 100)} more than the credit has.`
             : `Applying ${formatCurrency(used / 100)}; ${formatCurrency((availableCents - used) / 100)} stays as a credit.`;
@@ -764,19 +917,26 @@ const PaymentsPage = {
     // was applied before it and opens the dialog again on what remains.
     async saveApplyCredit(e, kind, creditId, customerId, backToForm) {
         e.preventDefault();
-        const allocations = [], numbers = [];
+        const form = e.target;
+        // a figure finer than a cent or a minus, at its box (#1442)
+        if (AmountProblem.rows(form, $$('.credit-alloc'))) return;
+        const allocations = [], numbers = [], nouns = [];
         let total = 0;
         for (const input of $$('.credit-alloc')) {
             const cents = PaymentsPage._cents(input.value);
             if (cents <= 0) continue;
             const number = input.dataset.number || input.dataset.invoice;
+            const noun = PaymentsPage._rowNoun(input);
             if (input.dataset.max !== undefined && cents > PaymentsPage._cents(input.dataset.max)) {
-                toast(Terms.text(`Invoice #${number}: ${formatCurrency(cents / 100)} is more than its ${formatCurrency(input.dataset.max)} balance. Nothing was applied.`), 'error');
+                const said = `${noun} #${number}: ${formatCurrency(cents / 100)} is more than its ${formatCurrency(input.dataset.max)} balance. Nothing was applied.`;
+                AmountProblem.say(form, input, said);
+                toast(said, 'error');
                 return;
             }
             total += cents;
             allocations.push({ invoice_id: parseInt(input.dataset.invoice), amount: cents / 100 });
             numbers.push(number);
+            nouns.push(noun);
         }
         if (!allocations.length) { toast('Enter an amount to apply', 'error'); return; }
         const available = PaymentsPage._applyAvailable;
@@ -787,9 +947,9 @@ const PaymentsPage = {
         try {
             await PaymentsPage.applyCredit(kind, creditId, allocations);
         } catch (err) {
-            if (err.row === undefined) { toast(err.message, 'error'); return; }
-            const before = err.applied.map((a, i) => Terms.text(`${formatCurrency(a.amount)} to invoice #${numbers[i]}`));
-            toast(PaymentsPage._stoppedAt(Terms.text(`Invoice #${numbers[err.row]}`), err, before), 'error');
+            if (err.row === undefined) { AmountProblem.show(form, err); toast(err.message, 'error'); return; }
+            const before = err.applied.map((a, i) => `${formatCurrency(a.amount)} to ${nouns[i].toLowerCase()} #${numbers[i]}`);
+            toast(PaymentsPage._stoppedAt(`${nouns[err.row]} #${numbers[err.row]}`, err, before), 'error');
             if (err.applied.length) {
                 // the refused row and those after it keep what was typed
                 const keep = {};
@@ -807,9 +967,32 @@ const PaymentsPage = {
     async save(e) {
         e.preventDefault();
         const form = e.target;
+        // a minus is not a payment: the server's own sentence, at the box,
+        // not the Apply amounts' (the box no longer stops it, #1442)
+        if (form.amount && parseFloat(form.amount.value) < 0) {
+            const said = 'Payment amount must be positive; use a credit memo for refunds';
+            AmountProblem.say(form, form.amount, said);
+            toast(said, 'error');
+            return;
+        }
+        // the Discount and Apply rows: a figure finer than a cent or a minus
+        // is refused at its box before the rows are added up in cents (#1442)
+        if (AmountProblem.rows(form, $$('#payment-invoices .alloc-discount, #payment-invoices .alloc-amount'))) return;
         const { remaining } = PaymentsPage._remainingCents();
         if (remaining < 0) {
             toast('The Apply amounts add up to more than the payment. Lower one of them or raise the amount.', 'error');
+            return;
+        }
+        // A customer deposit or retainer account (#1237) is applied in full:
+        // money left over would be a customer credit taken out of it. An
+        // edit keeping its own account may leave no more unapplied than the
+        // payment had (one saved before the account was ticked may have
+        // left some), as the server weighs it
+        const retainer = PaymentsPage._retainerAccount(form);
+        const kept = PaymentsPage._giveBackDeposit;
+        const keptHere = retainer && kept && kept.id === String(retainer.id) ? kept : null;
+        if (retainer && remaining > (keptHere ? keptHere.unapplied || 0 : 0)) {
+            toast(`Deposit To is ${retainer.name}, ${Terms.text('a customer deposit or retainer account, so the whole payment must be applied to invoices;')} ${PaymentsPage._fmt(remaining / 100)} is not applied. Apply it, or lower the amount.`, 'error');
             return;
         }
         // Leaving money unapplied is a choice the user makes, not a default.
@@ -836,7 +1019,9 @@ const PaymentsPage = {
         });
         if (over) {
             const inv = (PaymentsPage._invoices || []).find(i => String(i.id) === String(over.input.dataset.invoice));
-            toast(Terms.text(`Invoice #${inv ? inv.invoice_number : over.input.dataset.invoice}: ${PaymentsPage._fmt(over.cents / 100)} is more than its ${PaymentsPage._fmt(over.input.dataset.max)} balance. Nothing was recorded.`), 'error');
+            const said = `${inv ? invoiceDocName(inv) : T('Invoice')} #${inv ? inv.invoice_number : over.input.dataset.invoice}: ${PaymentsPage._fmt(over.cents / 100)} is more than its ${PaymentsPage._fmt(over.input.dataset.max)} balance. Nothing was recorded.`;
+            AmountProblem.say(form, over.input, said);
+            toast(said, 'error');
             return;
         }
         // a discount comes with a payment on its invoice (#664)
@@ -875,6 +1060,22 @@ const PaymentsPage = {
             class_id: classIdFromForm(form),
         };
 
+        // more than the retainer account holds: asked, then sent with the
+        // server's override (#1237). An edit keeping its own account gets
+        // the payment's money back from its void first, and is asked only
+        // when it takes more than the payment did. A foreign amount the
+        // form rounds a cent apart from the server is asked on the server's
+        // answer instead (`_asksOverdraw`).
+        if (retainer && !(keptHere && keptHere.home === null)) {
+            const keptHome = keptHere ? keptHere.home || 0 : 0;
+            const held = PaymentsPage._cents(retainer.balance) + keptHome;
+            const wanted = Math.round(data.amount * (foreign ? rate : 1) * 100);
+            if (wanted > held && !(keptHere && wanted <= keptHome)) {
+                if (!confirm(`${retainer.name} holds ${PaymentsPage._fmt(held / 100)}, less than the ${PaymentsPage._fmt(wanted / 100)} applied from it. Apply it anyway?`)) return;
+                data.allow_overdraw = true;
+            }
+        }
+
         if (!(await TxnWarn.ok(form))) return;
         if (!(await ClassWarn.ok(form))) return;
 
@@ -891,15 +1092,22 @@ const PaymentsPage = {
         if (!PaymentsPage._requestKey) PaymentsPage._requestKey = App.requestKey ? App.requestKey() : 'k-' + Date.now();
         let saved = null;
         try {
-            try {
-                saved = await API.post('/payments' + (typeof Replace === 'undefined' ? '' : Replace.suffix(form)), data, null, { 'Idempotency-Key': PaymentsPage._requestKey });
-            } catch (err) {
-                // a discount the terms don't offer is the person's call:
-                // asked, and sent again with the override (#664)
-                if (!PaymentTerms.asksOverride(err, data)) throw err;
-                data.allow_discount_override = true;
-                PaymentsPage._requestKey = App.requestKey ? App.requestKey() : 'k-' + Date.now();
-                saved = await API.post('/payments' + (typeof Replace === 'undefined' ? '' : Replace.suffix(form)), data, null, { 'Idempotency-Key': PaymentsPage._requestKey });
+            // each override is asked at most once: once sent, its question
+            // no longer matches, and the refusal is shown
+            for (;;) {
+                try {
+                    saved = await API.post('/payments' + (typeof Replace === 'undefined' ? '' : Replace.suffix(form)), data, null, { 'Idempotency-Key': PaymentsPage._requestKey });
+                    break;
+                } catch (err) {
+                    // a discount the terms don't offer is the person's call:
+                    // asked, and sent again with the override (#664)
+                    if (PaymentTerms.asksOverride(err, data)) data.allow_discount_override = true;
+                    // more than a retainer account holds, by the server's
+                    // own rounding (#1237): asked, and sent again with it
+                    else if (retainer && PaymentsPage._asksOverdraw(err, data)) data.allow_overdraw = true;
+                    else throw err;
+                    PaymentsPage._requestKey = App.requestKey ? App.requestKey() : 'k-' + Date.now();
+                }
             }
             PaymentsPage._requestKey = null;
             if ((typeof Replace !== 'undefined' && Replace.replacing(form)) && saved) toastPosted(`Payment voided and replaced by payment #${saved.id}`);
@@ -907,23 +1115,12 @@ const PaymentsPage = {
             if (andNew) await PaymentsPage._newAfterSave(data.date);
             else App.refresh();
         } catch (err) {
+            AmountProblem.show(form, err, { amount: ['Payment amount'] });
             toast(err.message, 'error');
         } finally {
             PaymentsPage._saving = false;
             buttons.forEach(b => { b.disabled = false; });
         }
-    },
-
-    // Ctrl+Enter is Save & New (#1006), as on Quick Entry; a sign-in that
-    // can't save has the button hidden (data-write) and the keys do nothing.
-    _keys(e) {
-        if (!(e.ctrlKey && e.key === 'Enter') || e.altKey || e.metaKey || e.shiftKey) return;
-        const form = e.currentTarget;
-        const more = form && form.querySelector ? form.querySelector('[data-save-new]') : null;
-        e.preventDefault();
-        e.stopPropagation();
-        if (!more || more.disabled || more.classList.contains('hidden')) return;
-        form.requestSubmit(more);
     },
 
     // After Save & New: the page under redrawn as Record Payment's own

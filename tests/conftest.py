@@ -90,6 +90,8 @@ if os.environ.get("SLOWBOOKS_SQLITE_FSYNC") != "1":
 # would run against a lifespan test's single shared connection from its own
 # thread. Off for the suite; the tests of the task call it directly.
 os.environ["SLOWBOOKS_AUTO_ENTER"] = "0"
+# The weekly email sign-in keep-alive task is off for the suite; its tests call it directly.
+os.environ["SLOWBOOKS_EMAIL_KEEPALIVE"] = "0"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -342,6 +344,11 @@ def alembic_cli():
     return for_file
 
 
+# Where a test was shortly before its time limit, kept for a worker that is
+# then stopped (#1715): only when SLOWBOOKS_STALL_STACKS names a folder.
+from tests.stall_stacks import pytest_runtest_protocol  # noqa: E402,F401
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
     seen_before = _ENGINE_MISSING_SEEN
@@ -584,6 +591,16 @@ def _forget_closing_date_override_attempts():
 
 
 @pytest.fixture(autouse=True)
+def _forget_exchange_rates():
+    """The rate feed's answers are kept in the process for the day; start
+    each test with none, so one test's rate never answers another's."""
+    import app.services.fx_service as fx_service
+
+    fx_service.clear_cache()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _release_closed_event_loops():
     """anyio 4.12 keeps a registry of per-run variables keyed weakly by
     event loop — and one of the values is the run's root Task, which holds
@@ -692,6 +709,11 @@ def _wire_app(TestSession):
 
     def override_get_db(request: HTTPConnection = None):
         session = TestSession()
+        if request is not None:
+            # one save id for the request's audit rows, as get_db names it
+            from app.services.audit import begin_request_save
+
+            begin_request_save(session)
         # Mirror production's attribution stamping so tests exercise the
         # session.info path (the mechanism that works on frozen Windows),
         # not just the contextvar fallback.
@@ -812,4 +834,13 @@ def books_fixture(client, seed_accounts, db_session):
     uncategorized_class_id(db_session)
     ensure_seeded(db_session)
     db_session.commit()
-    return seed_books(client, seed_accounts)
+    books = seed_books(client, seed_accounts)
+    # Union Payroll is the one area off until a company turns it on (#1654):
+    # on here, so the sweeps that open every page (read-only, bookkeeper,
+    # field names, contrast, the Fast Rack) open its page as they do every
+    # other area's, rather than its "turned off" notice. The bakery has no
+    # union local, so no pay is figured differently
+    # (tests/test_union_pay_unchanged_1654.py).
+    r = client.put("/api/settings", json={"feature_union_payroll": "true"})
+    assert r.status_code == 200, r.text
+    return books

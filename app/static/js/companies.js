@@ -32,6 +32,17 @@ const CompaniesPage = {
         window.pywebview.api.show_picker();
     },
 
+    // A company's own logo on its card (2.32.0): only when the list gave
+    // its address, which it does for a company that turned "Show the
+    // company logo in PraxeumBooks" on (routes/companies.py). An <img> of
+    // the server's own logo route, named by the company, gone if it fails
+    // to load; every other card is drawn as before.
+    _logoHTML(c) {
+        const url = String((c && c.logo_url) || '');
+        if (!/^\/api\/auth\/company-logo\?[A-Za-z0-9=&._%-]+$/.test(url)) return '';
+        return `<img class="company-card-logo" src="${escapeHtml(url)}" alt="${escapeHtml(c.name || 'Company logo')}" onerror="this.remove()">`;
+    },
+
     async render() {
         const companies = await API.get('/companies');
         // a Server Edition host serving several company files (#358)
@@ -42,6 +53,7 @@ const CompaniesPage = {
         try { ac = { ...ac, ...((await API.get('/accountants-copy/status')) || {}) }; } catch (e) { /* an older server */ }
         if (!Array.isArray(ac.sent)) ac.sent = [];
         CompaniesPage._ac = ac;
+        CompaniesPage._onDatabases = companies.some(c => c.database_name && !c.file);
         let html = `
             <div class="page-header">
                 <div style="display:flex; gap:4px; align-items:center;"><h2>Company Files</h2>${hint(`Each company is stored in its own separate database.
@@ -72,11 +84,11 @@ const CompaniesPage = {
             for (const c of companies) {
                 const fileLabel = c.file || c.database_name || '';
                 html += `<div class="card">
-                    <div class="card-header">${escapeHtml(c.name)}${c.sample ? ' <span class="badge badge-draft" data-sample style="font-size:9px;">Sample</span>' : ''}${c.is_current ? ' <span style="font-size:9px;color:var(--text-success);">(currently open)</span>' : ''}</div>
+                    ${CompaniesPage._logoHTML(c)}<div class="card-header">${escapeHtml(c.name)}${c.sample ? ' <span class="badge badge-draft" data-sample style="font-size:9px;">Sample</span>' : ''}${c.is_current ? ' <span style="font-size:9px;color:var(--text-success);">(currently open)</span>' : ''}</div>
                     <div style="font-size:10px;color:var(--text-muted);">${escapeHtml(fileLabel)}</div>
                     ${c.description ? `<div style="font-size:11px;margin-top:4px;">${escapeHtml(c.description)}</div>` : ''}
                     ${c.last_accessed ? `<div style="font-size:9px;color:var(--text-light);margin-top:4px;">Last accessed: ${new Date(c.last_accessed).toLocaleDateString()}</div>` : ''}
-                    ${serves && c.file && !c.is_current ? `<div style="margin-top:8px;"><button class="btn btn-sm btn-secondary" data-file="${escapeHtml(c.file)}" onclick="App.switchServedCompany(this.dataset.file)">Open</button></div>` : ''}
+                    ${serves && c.file && !c.is_current ? `<div style="margin-top:8px;"><button class="btn btn-sm btn-secondary" data-file="${escapeHtml(c.file)}" aria-label="Open ${escapeHtml(c.name || c.file)}" onclick="App.switchServedCompany(this.dataset.file)">Open</button></div>` : ''}
                 </div>`;
             }
             html += '</div>';
@@ -256,20 +268,38 @@ const CompaniesPage = {
         }
     },
 
+    // What File name is for. A PostgreSQL server keeps a company as a
+    // database of that name and cannot make one up; everywhere else it is
+    // the company file's own name, made from the company's when left blank.
+    _onDatabases: false,
+    _fileNameHint() {
+        if (CompaniesPage._onDatabases) {
+            return "The name this company's books are kept under on the server: letters, numbers, hyphens and underscores, saved in lowercase. It is needed here.";
+        }
+        return `The name of this company's file on ${CompaniesPage._isDesktop() ? 'this computer' : 'the server'}: letters, numbers, hyphens and underscores, saved in lowercase. Leave it blank to use the company name.`;
+    },
+
     showCreate() {
         openModal('New Company', `
             <form onsubmit="CompaniesPage.create(event)">
                 <div class="form-grid">
                     <div class="form-group"><label>Company Name *</label>
                         <input name="name" required></div>
-                    <div class="form-group"><label>Database Name</label>
-                        <input name="database_name" pattern="[a-z0-9_]+" title="Lowercase letters, numbers, underscores only"
-                            placeholder="Server installs only — auto-generated on desktop"></div>
+                    <div class="form-group"><label for="new-company-type">Company Type</label>
+                        <select id="new-company-type" name="company_type">
+                            ${SettingsPage.companyTypeOptions('business')}
+                        </select></div>
+                    <div class="form-group full-width"><label for="new-company-file">File name</label>
+                        <input id="new-company-file" name="database_name" pattern="[A-Za-z0-9_\\-]+" title="Letters, numbers, hyphens and underscores only"
+                            autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"
+                            aria-describedby="new-company-file-hint">
+                        <div id="new-company-file-hint" style="font-size:11px; color:var(--text-muted); margin-top:4px;">${escapeHtml(CompaniesPage._fileNameHint())}</div></div>
                     <div class="form-group full-width"><label>Description</label>
                         <textarea name="description"></textarea></div>
                 </div>
                 <div id="company-create-status" role="status" aria-live="polite"
                     style="font-size:11px; color:var(--text-muted); min-height:14px; margin-top:6px;"></div>
+                <div id="company-create-error" role="alert" style="color:var(--danger); font-size:12px; margin-top:8px;"></div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
                     <button type="submit" class="btn btn-primary">Create Company</button>
@@ -281,12 +311,18 @@ const CompaniesPage = {
         e.preventDefault();
         const form = e.target;
         const data = Object.fromEntries(new FormData(form).entries());
+        // A capital is not a reason to refuse a file name: macOS capitalises
+        // the first letter typed into a box as focus leaves it, and the form
+        // then would not send (NEW-328, 2.33.3 gate). The file is lowercase.
+        data.database_name = (data.database_name || '').trim().toLowerCase();
         if (!data.database_name) delete data.database_name;
         // Building a company file (its tables and chart of accounts) takes a
         // few seconds, and the dialog used to sit unchanged until it was done
         // (explore 2.17.3, skytech M18). Say so, and take away a second click.
         const btn = form.querySelector('button[type="submit"]');
         const status = form.querySelector('#company-create-status');
+        const refused = form.querySelector('#company-create-error');
+        if (refused) refused.textContent = '';
         if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
         if (status) status.textContent = `Setting up ${data.name || 'the company'} — this takes a few seconds.`;
         try {
@@ -304,6 +340,8 @@ const CompaniesPage = {
             App.navigate('#/companies');
         } catch (err) {
             toast(err.message, 'error');
+            // on the form too, where it stays after the toast has gone
+            if (refused) refused.textContent = err.message;
             if (btn) { btn.disabled = false; btn.textContent = 'Create Company'; }
             if (status) status.textContent = '';
         }

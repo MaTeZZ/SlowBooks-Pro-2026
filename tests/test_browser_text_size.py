@@ -36,6 +36,7 @@ from tests.test_theme_contrast import (  # noqa: E402,F401  (the fixtures)
     new_page,
     settle,
 )
+from tests.splash import NO_SPLASH  # noqa: E402
 
 SIZES = ["100", "115", "125", "150"]
 WIDTH, HEIGHT = 1366, 768
@@ -80,9 +81,13 @@ def _open(
         page.route("**/*", _served_by(client, handled, SERVED))
     page.goto(f"{ORIGIN}/{page_hash}")
     page.wait_for_function("window.App && document.readyState === 'complete'")
-    page.evaluate(
-        "() => { const s = document.getElementById('splash'); if (s) s.classList.add('hidden'); }"
+    # the page opens its splash itself once it has read the release notes,
+    # so it is shut only after that: shut sooner, it opens again over the
+    # page and takes the next click
+    page.wait_for_function(
+        "() => { const b = document.getElementById('splash-whatsnew'); return !b || !b.hidden; }"
     )
+    page.evaluate(NO_SPLASH)
     settle(page, handled)
     return page, handled
 
@@ -126,7 +131,7 @@ DIALOG = """() => {
     const box = el => { const r = el.getBoundingClientRect();
         return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
     const modal = document.getElementById('modal');
-    // the form's own submit: Save on the invoice, Post Entry on the register's
+    // the form's own submit: Save Invoice on the invoice, Save Entry on the register's
     const save = [...modal.querySelectorAll('#modal-body .form-actions button[type="submit"]')]
         .filter(b => b.offsetParent !== null)[0];
     return {
@@ -500,6 +505,10 @@ def test_the_top_bar_and_settings_fit_the_smallest_window(
         browser, company, "#/", size, width=width, height=height, user=LONG_NAME
     )
     try:
+        if width <= 700:
+            # a phone's width starts with the sidebar hidden; the frame is
+            # checked with it open, as its Hide sidebar button opens it
+            page.evaluate("() => App.setSidebarHidden(false, false)")
         page.evaluate(
             "(n) => { document.getElementById('topbar-company').textContent = n; }",
             LONG_COMPANY,

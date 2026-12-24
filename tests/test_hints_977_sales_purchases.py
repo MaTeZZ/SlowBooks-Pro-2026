@@ -98,7 +98,7 @@ MOVED = [
         204,
         "app.js",
         "Enter invoice details and press <strong>Save &amp; Next</strong> (or"
-        " Ctrl+Enter) to save and immediately start a new invoice.",
+        " ${saveKey}) to save and immediately start a new invoice.",
         "Quick Entry Mode",
     ),
     (
@@ -128,6 +128,21 @@ MOVED = [
         " Retainage Payable.",
         "Retainage",
     ),
+    # the Email Purchase Order window (#1231) words its boxes as the
+    # estimate's does
+    (
+        "1231-cc",
+        "purchase_orders.js",
+        "Optional. Separate addresses with commas.",
+        "CC",
+    ),
+    ("1231-bcc", "purchase_orders.js", "Optional. Hidden from the recipient.", "BCC"),
+    (
+        "1231-message",
+        "purchase_orders.js",
+        "Appears at the top of the email, above the attached PDF.",
+        "Message",
+    ),
     (
         216,
         "purchase_orders.js",
@@ -145,22 +160,23 @@ MOVED = [
     (
         218,
         "bill_quick_entry.js",
-        "Enter the bill and press <strong>Save &amp; Next</strong> (or Ctrl+Enter)"
+        "Enter the bill and press <strong>Save &amp; Next</strong> (or ${saveKey})"
         " to save it and start the next one. Each line is an account and an amount.",
         "Bill Quick Entry",
     ),
 ]
 
-# tortoises each file ends up with, all of them from the lines above
+# tortoises each file ends up with, all of them from the lines above but
+# deposits.js's fourth, Less a fee (#1689)
 TORTOISES = {
     "invoices.js": 4,
     "estimates.js": 6,
     "payments.js": 2,
-    "deposits.js": 3,
+    "deposits.js": 4,
     "sales_receipts.js": 1,
     "bills.js": 1,
     "vendor_credits.js": 1,
-    "purchase_orders.js": 3,
+    "purchase_orders.js": 6,
     "expenses.js": 1,
     "bill_quick_entry.js": 1,
 }

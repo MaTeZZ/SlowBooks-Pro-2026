@@ -3,8 +3,8 @@
 #
 # /api/system tells the frontend what it's running (version, desktop mode);
 # /api/system/update-check compares against the published latest.json on
-# dl.slowbookspro.com on desktop installs, unless the operator turns it off
-# with SLOWBOOKS_UPDATE_CHECK=0.
+# dl.slowbookspro.com on desktop installs. There is no setting that turns
+# it off: an install that never asks never learns of the next release.
 #
 # The check is proxied through the backend (not fetched from the browser)
 # so the manifest host needs no CORS relationship with the app, and it is
@@ -15,17 +15,22 @@
 import os
 import platform
 import sys
+import threading
 import time
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
 
 from app import __version__, build_info
+from app.database import get_db
+from app.services import app_update
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
-# PraxeumBooks has no update manifest yet (the upstream project's belongs to it):
-# with no URL the check is off and nothing is requested.
+# PraxeumBooks has no update manifest (the upstream project's belongs to it):
+# with no URL the check is off and nothing is requested. The in-app update is
+# off too (app_update.offered).
 LATEST_URL = ""
 _CHECK_TTL_SECONDS = 12 * 60 * 60
 
@@ -40,15 +45,9 @@ def _is_desktop() -> bool:
     return os.environ.get("SLOWBOOKS_DESKTOP") == "1"
 
 
-_OFF = ("0", "false", "no", "off")
-
-
 def _update_check_enabled() -> bool:
-    """On for desktop installs, so an install on an old version hears about
-    the new one; SLOWBOOKS_UPDATE_CHECK=0 in .env turns it off (the request
-    tells dl.slowbookspro.com the install's IP address and version)."""
-    setting = os.environ.get("SLOWBOOKS_UPDATE_CHECK", "1").strip().lower()
-    return bool(LATEST_URL) and _is_desktop() and setting not in _OFF
+    """Off: PraxeumBooks has no update manifest of its own (LATEST_URL)."""
+    return bool(LATEST_URL) and _is_desktop()
 
 
 def _is_server_mode() -> bool:
@@ -105,16 +104,56 @@ async def system_info():
         "desktop": _is_desktop(),
         "server_mode": _is_server_mode(),
         "update_check_enabled": _update_check_enabled(),
+        # Settings offers "Install updates from inside the app" here only:
+        # the installed desktop app on Windows or macOS (#765)
+        "in_app_update_offered": _in_app_update_offered(),
     }
 
 
+def _in_app_update_offered() -> bool:
+    return app_update.offered(_is_desktop(), _is_server_mode())
+
+
+INSTALL_SETTING = "install_updates_in_app"
+
+
+def _signed_in_admin(request: Request) -> bool:
+    """An administrator signed in to PraxeumBooks: never an API token, the
+    AI assistant's included, whatever role it carries."""
+    from app.routes._roles import is_admin
+
+    if getattr(getattr(request, "state", None), "token_principal", None):
+        return False
+    return is_admin(request)
+
+
+def _setting_on(db: Session) -> bool:
+    from app.services.settings_service import get_setting_raw
+
+    return (get_setting_raw(db, INSTALL_SETTING) or "false") == "true"
+
+
 @router.get("/update-check")
-async def update_check():
-    # Guard the network sink as well as the UI: a direct API request must
-    # never turn an installation with default settings into an update ping.
+async def update_check(request: Request, db: Session = Depends(get_db)):
+    # Only a desktop install asks; the browser-only development server
+    # never makes the request, whichever way it is reached.
     if not _update_check_enabled():
         return _NO_UPDATE
+    result = dict(await _checked())
+    installers = result.pop("installers", ())
+    if result.get("update_available"):
+        # Update now (#765): the setting is on, this computer's installer is
+        # listed, and the one asking is an administrator signed in here.
+        result["in_app_update"] = bool(
+            _in_app_update_offered()
+            and app_update.platform_key() in installers
+            and _signed_in_admin(request)
+            and _setting_on(db)
+        )
+    return result
 
+
+async def _checked() -> dict:
     now = time.monotonic()
     if _cache["result"] is not None and now - _cache["at"] < _CHECK_TTL_SECONDS:
         return _cache["result"]
@@ -129,10 +168,13 @@ async def update_check():
             resp.raise_for_status()
             data = resp.json()
         remote = str(data.get("version", "")).strip()
-        download_url = str(data.get("download_url", "")).strip()
+        # The banner puts these links on screen, so only an https page of
+        # the product's own site or this repository passes; any other link
+        # becomes the known download page (or, for notes, nothing).
+        download_url = app_update.download_page(data)
         if (
-            remote
-            and download_url
+            app_update.is_version(remote)
+            and str(data.get("download_url", "")).strip()
             and is_newer(remote, __version__)
             and runs_here(data)
         ):
@@ -140,7 +182,13 @@ async def update_check():
                 "update_available": True,
                 "latest_version": remote,
                 "download_url": download_url,
-                "notes_url": str(data.get("notes_url", "")).strip(),
+                "notes_url": app_update.safe_link(data.get("notes_url")),
+                "installers": tuple(
+                    plat
+                    for plat in app_update.INSTALLER_NAMES
+                    if data.get(f"{plat}_installer_url")
+                    and data.get(f"{plat}_installer_sha256")
+                ),
             }
     except Exception:  # noqa: BLE001 — best-effort by design (see header)
         result = _NO_UPDATE
@@ -148,3 +196,91 @@ async def update_check():
     _cache["at"] = now
     _cache["result"] = result
     return result
+
+
+# ---------------------------------------------------------------------------
+# Update now (#765): download, verify and open the installer. The route takes
+# no address, path or checksum from the browser: it reads the manifest
+# itself (app/services/app_update.py).
+# ---------------------------------------------------------------------------
+
+
+def _require_update_allowed(request: Request, db: Session) -> None:
+    if not _signed_in_admin(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Only an administrator signed in to PraxeumBooks can install an update.",
+        )
+    if not _in_app_update_offered():
+        raise HTTPException(
+            status_code=403,
+            detail="Updates are installed from inside the app only in the "
+            "PraxeumBooks desktop app on Windows and macOS.",
+        )
+    if not _setting_on(db):
+        raise HTTPException(
+            status_code=403,
+            detail="Installing updates from inside the app is off. An "
+            "administrator can turn it on under Settings, Users and security, Updates.",
+        )
+
+
+def _record(job: app_update.Job) -> None:
+    """The audit row: who, from which version, to which, and how it ended."""
+    from app.database import SessionLocal
+    from app.services.audit import log_event
+
+    db = SessionLocal()
+    try:
+        db.info["acting_username"] = job.who
+        log_event(
+            db,
+            table_name="app_updates",
+            record_id=0,
+            action="INSTALL",
+            new_values={
+                "from_version": job.from_version,
+                "to_version": job.to_version,
+                "result": app_update.result_words(job),
+            },
+            source="admin",
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+def _work(job: app_update.Job, plat: str) -> None:
+    app_update.run(job, plat=plat, record=_record)
+
+
+@router.post("/app-update/start")
+def start_app_update(request: Request, db: Session = Depends(get_db)):
+    _require_update_allowed(request, db)
+    who = request.session.get("username") or "operator"
+    job = app_update.claim(who)
+    if job is None:
+        raise HTTPException(status_code=409, detail="An update is already under way.")
+    threading.Thread(
+        target=_work,
+        args=(job, app_update.platform_key()),
+        name="slowbooks-app-update",
+        daemon=True,
+    ).start()
+    return job.public()
+
+
+@router.get("/app-update/status")
+def app_update_status(request: Request, db: Session = Depends(get_db)):
+    _require_update_allowed(request, db)
+    job = app_update.current()
+    return job.public() if job is not None else {"state": "idle"}
+
+
+@router.post("/app-update/cancel")
+def cancel_app_update(request: Request, db: Session = Depends(get_db)):
+    _require_update_allowed(request, db)
+    job = app_update.current()
+    if job is not None and job.state not in app_update.DONE_STATES:
+        job.cancel.set()
+    return job.public() if job is not None else {"state": "idle"}

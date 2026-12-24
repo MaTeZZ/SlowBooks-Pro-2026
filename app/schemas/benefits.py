@@ -2,7 +2,8 @@ from datetime import date
 from typing import Optional
 
 from pydantic import BaseModel, field_validator
-from app.schemas.common import StrictModel
+from app.schemas.common import StrictModel, WholeCents
+from app.schemas.earnings_types import Box14Label
 
 from app.models.benefits import (
     BENEFIT_CATEGORIES,
@@ -11,6 +12,7 @@ from app.models.benefits import (
     CALC_METHODS,
     EMPLOYER_CALC_METHODS,
 )
+from app.services.w2_box12 import clean_code
 
 
 def _one_of(value, allowed, label):
@@ -25,10 +27,10 @@ class BenefitRateIn(StrictModel):
     effective_to: Optional[date] = None
     employee_rate: float = 0
     employer_rate: float = 0
-    per_period_cap: Optional[float] = None
-    annual_cap: Optional[float] = None
-    wage_base_ceiling: Optional[float] = None
-    employer_annual_cap: Optional[float] = None
+    per_period_cap: Optional[WholeCents("A per-period cap", float)] = None
+    annual_cap: Optional[WholeCents("An annual cap", float)] = None
+    wage_base_ceiling: Optional[WholeCents("A wage-base ceiling", float)] = None
+    employer_annual_cap: Optional[WholeCents("An employer annual cap", float)] = None
     employer_match_limit_pct: Optional[float] = None
     tiers_json: Optional[str] = None
 
@@ -70,6 +72,11 @@ class _CodeValidators(StrictModel):
     def _routing(cls, v):
         return _one_of(v, BURDEN_ROUTINGS, "burden_routing")
 
+    @field_validator("w2_box12_employee", "w2_box12_employer", check_fields=False)
+    @classmethod
+    def _box12(cls, v):
+        return clean_code(v)
+
 
 class BenefitCodeBase(_CodeValidators):
     code: str
@@ -82,12 +89,23 @@ class BenefitCodeBase(_CodeValidators):
     reduces_state: bool = False
     reduces_fica: bool = False
     employer_taxable: bool = False
+    # the taxes a taxable employer side is subject to (#1729)
+    employer_subject_federal: bool = True
+    employer_subject_state: bool = True
+    employer_subject_local: bool = True
+    employer_subject_ss: bool = True
+    employer_subject_medicare: bool = True
+    employer_subject_futa: bool = False
+    employer_subject_suta: bool = False
+    employer_box14_label: Box14Label = None
     sequence: int = 100
     expense_account_id: Optional[int] = None
     liability_account_id: Optional[int] = None
     remittance_vendor_id: Optional[int] = None
     burden_routing: str = "fringe_pool"
     tracks_balance: bool = False
+    w2_box12_employee: Optional[str] = None
+    w2_box12_employer: Optional[str] = None
     effective_from: Optional[date] = None
     effective_to: Optional[date] = None
     notes: Optional[str] = None
@@ -109,12 +127,22 @@ class BenefitCodeUpdate(_CodeValidators):
     reduces_state: Optional[bool] = None
     reduces_fica: Optional[bool] = None
     employer_taxable: Optional[bool] = None
+    employer_subject_federal: Optional[bool] = None
+    employer_subject_state: Optional[bool] = None
+    employer_subject_local: Optional[bool] = None
+    employer_subject_ss: Optional[bool] = None
+    employer_subject_medicare: Optional[bool] = None
+    employer_subject_futa: Optional[bool] = None
+    employer_subject_suta: Optional[bool] = None
+    employer_box14_label: Box14Label = None
     sequence: Optional[int] = None
     expense_account_id: Optional[int] = None
     liability_account_id: Optional[int] = None
     remittance_vendor_id: Optional[int] = None
     burden_routing: Optional[str] = None
     tracks_balance: Optional[bool] = None
+    w2_box12_employee: Optional[str] = None
+    w2_box12_employer: Optional[str] = None
     effective_from: Optional[date] = None
     effective_to: Optional[date] = None
     is_active: Optional[bool] = None
@@ -178,9 +206,9 @@ class EmployeeBenefitCreate(StrictModel):
     benefit_code_id: int
     employee_rate: Optional[float] = None
     employer_rate: Optional[float] = None
-    per_period_cap: Optional[float] = None
-    annual_cap: Optional[float] = None
-    balance_remaining: Optional[float] = None
+    per_period_cap: Optional[WholeCents("A per-period cap", float)] = None
+    annual_cap: Optional[WholeCents("An annual cap", float)] = None
+    balance_remaining: Optional[WholeCents("A balance remaining", float)] = None
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     notes: Optional[str] = None
@@ -189,9 +217,9 @@ class EmployeeBenefitCreate(StrictModel):
 class EmployeeBenefitUpdate(StrictModel):
     employee_rate: Optional[float] = None
     employer_rate: Optional[float] = None
-    per_period_cap: Optional[float] = None
-    annual_cap: Optional[float] = None
-    balance_remaining: Optional[float] = None
+    per_period_cap: Optional[WholeCents("A per-period cap", float)] = None
+    annual_cap: Optional[WholeCents("An annual cap", float)] = None
+    balance_remaining: Optional[WholeCents("A balance remaining", float)] = None
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     is_active: Optional[bool] = None
@@ -261,6 +289,15 @@ class PayStubBenefitResponse(BaseModel):
     employer_rate: float = 0
     employee_amount: float = 0
     employer_amount: float = 0
+    # the employer amount was added to these taxes' wages (#1729)
+    employer_taxable: bool = False
+    employer_subject_federal: bool = True
+    employer_subject_state: bool = True
+    employer_subject_local: bool = True
+    employer_subject_ss: bool = True
+    employer_subject_medicare: bool = True
+    employer_subject_futa: bool = False
+    employer_subject_suta: bool = False
     model_config = {"from_attributes": True}
 
 

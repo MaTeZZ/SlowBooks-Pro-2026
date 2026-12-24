@@ -2,7 +2,19 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="robots" content="noindex, nofollow">
+    <!-- Install as an app (Chrome, Edge, Android; Add to Home Screen on iOS):
+         the manifest, the icons, and /sw.js registered by js/pwa.js. -->
+    <!-- theme-color: the top bar's own top color; js/pwa.js keeps it on the
+         current theme's, and on the navy band in the iPhone and iPad app. -->
+    <meta name="theme-color" content="#e8edf2">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="PraxeumBooks">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="manifest" href="/static/manifest.webmanifest" crossorigin="use-credentials">
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/img/apple-touch-icon.png">
     <title>PraxeumBooks</title>
     <!-- First, before every other script: when the scripts cannot run in
          this web engine, it puts what to do where a white page would be
@@ -11,8 +23,14 @@
     <!-- The text size (Settings, My Preferences) is on the page before its
          first paint, the sign-in screen included (text_size.js, #717). -->
     <script src="/static/js/text_size.js"></script>
+    <!-- The installed app (css/pwa.css): marks the page html.pwa-standalone
+         (and html.pwa-ios on an iPhone or iPad) before the first paint, and
+         registers /sw.js on https or localhost, never in the desktop app. -->
+    <script src="/static/js/pwa.js"></script>
     <link rel="stylesheet" href="/static/css/style.css">
     <link rel="stylesheet" href="/static/css/dark.css">
+    <link rel="stylesheet" href="/static/css/email-signin.css">
+    <link rel="stylesheet" href="/static/css/pwa.css">
 </head>
 <body>
     <!-- ================================================================
@@ -20,42 +38,47 @@
          ================================================================ -->
     <div id="splash" class="splash-overlay">
         <div class="splash-box">
-            <div class="splash-title">PraxeumBooks</div>
-            <div class="splash-subtitle">by Beeon.net</div>
-            <div class="splash-divider"></div>
-            <div class="splash-info">
-                <strong>Free &amp; source-available</strong> &mdash; no caps, no subscriptions
-            </div>
-            <div class="splash-info" id="splash-version" hidden></div>
-            <div class="splash-whatsnew" id="splash-whatsnew" hidden>
-                <div class="splash-whatsnew-title" id="splash-whatsnew-title"></div>
-                <ul id="splash-whatsnew-list"></ul>
-            </div>
-            <div class="splash-terms" id="splash-terms" hidden>
-                <div class="splash-terms-title">Before you start</div>
-                <ul class="splash-terms-list">
-                    <li><strong>Free, forever, for what has shipped.</strong> Use it for yourself or your business, including a for-profit one. Modify it, redistribute it. Do not sell it or offer it as a paid service. Tools that connect to it are welcome.</li>
-                    <li><strong>The forms and figures are aids, not advice.</strong> Payroll, W-2, 940, 941, state withholding, sales tax, NACHA files: review everything before you rely on it, file it, or pay from it. Tax tables carry the year they were compiled. Nothing here is filed for you, and it is not a substitute for a licensed professional.</li>
-                    <li><strong>No warranty, no liability, no obligation to maintain.</strong> Provided as is. You are responsible for your books, your filings, your backups, and any machine you serve it from; you agree to hold the author harmless for claims arising from your use.</li>
-                    <li>Governed by Illinois law; disputes in Will County, Illinois. The full terms are the <a href="https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/blob/main/LICENSE" target="_blank" rel="noopener">license</a>, version <span id="splash-license-version"></span>.</li>
-                </ul>
-            </div>
-            <!-- The artists credited (#635): /static/artists.json, read by
-                 app.js App.loadArtists. One entry per artist in that file is
-                 the whole of adding a credit; while it is empty, its note and
-                 a link to the art repo. -->
-            <div class="splash-artists" id="splash-artists" hidden>
-                <div class="splash-artists-title">Artists</div>
-                <ul id="splash-artists-list" hidden></ul>
-                <p id="splash-artists-note" hidden></p>
-            </div>
-            <div class="splash-legal">
-                Not affiliated with, endorsed by or sponsored by Intuit Inc.,<br>
-                Mercury Technologies, Inc., SimpleFIN, or any AI provider.
-            </div>
-            <div class="splash-legal">
-                Need a hand? <a href="#" id="splash-support-link">Contact support</a> from
-                inside the app &mdash; it opens your mail program with the details filled in.
+            <!-- all but the button scrolls inside the box when the window is
+                 short, so the button is always in view (#1704); a tab stop,
+                 so the arrow and Page keys scroll it too -->
+            <div class="splash-scroll" tabindex="0" role="region" aria-label="About PraxeumBooks">
+                <div class="splash-title">PraxeumBooks</div>
+                <div class="splash-subtitle">by Beeon.net</div>
+                <div class="splash-divider"></div>
+                <div class="splash-info">
+                    <strong>Free &amp; source-available</strong> &mdash; no caps, no subscriptions
+                </div>
+                <div class="splash-info" id="splash-version" hidden></div>
+                <div class="splash-whatsnew" id="splash-whatsnew" hidden>
+                    <div class="splash-whatsnew-title" id="splash-whatsnew-title"></div>
+                    <ul id="splash-whatsnew-list"></ul>
+                </div>
+                <div class="splash-terms" id="splash-terms" hidden>
+                    <div class="splash-terms-title">Before you start</div>
+                    <ul class="splash-terms-list">
+                        <li><strong>Free, forever, for what has shipped.</strong> Use it for yourself or your business, including a for-profit one. Modify it, redistribute it. Do not sell it or offer it as a paid service. Tools that connect to it are welcome.</li>
+                        <li><strong>The forms and figures are aids, not advice.</strong> Payroll, W-2, 940, 941, state withholding, sales tax, NACHA files: review everything before you rely on it, file it, or pay from it. Tax tables carry the year they were compiled. Nothing here is filed for you, and it is not a substitute for a licensed professional.</li>
+                        <li><strong>No warranty, no liability, no obligation to maintain.</strong> Provided as is. You are responsible for your books, your filings, your backups, and any machine you serve it from; you agree to hold the author harmless for claims arising from your use.</li>
+                        <li>Governed by Illinois law; disputes in Will County, Illinois. The full terms are the <a href="https://github.com/VonHoltenCodes/SlowBooks-Pro-2026/blob/main/LICENSE" target="_blank" rel="noopener">license</a>, version <span id="splash-license-version"></span>.</li>
+                    </ul>
+                </div>
+                <!-- The artists credited (#635): /static/artists.json, read by
+                     app.js App.loadArtists. One entry per artist in that file is
+                     the whole of adding a credit; while it is empty, its note and
+                     a link to the art repo. -->
+                <div class="splash-artists" id="splash-artists" hidden>
+                    <div class="splash-artists-title">Artists</div>
+                    <ul id="splash-artists-list" hidden></ul>
+                    <p id="splash-artists-note" hidden></p>
+                </div>
+                <div class="splash-legal">
+                    Not affiliated with, endorsed by or sponsored by Intuit Inc.,<br>
+                    Mercury Technologies, Inc., SimpleFIN, or any AI provider.
+                </div>
+                <div class="splash-legal">
+                    Need a hand? <a href="#" id="splash-support-link">Contact support</a> from
+                    inside the app &mdash; it opens your mail program with the details filled in.
+                </div>
             </div>
             <button class="splash-btn" id="splash-dismiss">OK</button>
         </div>
@@ -156,8 +179,9 @@
                         <span class="nav-icon" aria-hidden="true">&#9733;</span> Payments</a></li>
                     <li><a href="#/collections" class="nav-link" data-page="collections">
                         <span class="nav-icon" aria-hidden="true">&#9993;</span> Collections</a></li>
-                    <li><a href="#/recurring" class="nav-link" data-page="recurring">
-                        <span class="nav-icon" aria-hidden="true">&#8634;</span> Recurring Invoices</a></li>
+                    <!-- Recurring Invoices is reached from Memorized Transactions
+                         (#1319): its page keeps its address, #/recurring, and lights
+                         this entry (app.js App.routes). -->
                     <li><a href="#/memorized" class="nav-link" data-page="memorized">
                         <span class="nav-icon" aria-hidden="true">&#9783;</span> Memorized Transactions</a></li>
                     <li><a href="#/credit-memos" class="nav-link" data-page="credit-memos">
@@ -183,15 +207,13 @@
                     <li><a href="#/expenses" class="nav-link" data-page="expenses">
                         <span class="nav-icon" aria-hidden="true">&#9873;</span> Expenses</a></li>
 
-                    <li class="nav-section">Manage</li>
-                    <li><a href="#/items" class="nav-link" data-page="items">
-                        <span class="nav-icon" aria-hidden="true">&#9642;</span> Items & Services</a></li>
+                    <li class="nav-section">Payroll &amp; HR</li>
+                    <!-- Employees and Payroll sit with the rest of payroll (#1319);
+                         the Manage section they shared with Items & Services is gone. -->
                     <li><a href="#/employees" class="nav-link" data-page="employees">
                         <span class="nav-icon" aria-hidden="true">&#9786;</span> Employees</a></li>
                     <li><a href="#/payroll" class="nav-link" data-page="payroll">
                         <span class="nav-icon" aria-hidden="true">&#9733;</span> Payroll</a></li>
-
-                    <li class="nav-section">Payroll &amp; HR</li>
                     <li><a href="#/hr/onboarding" class="nav-link" data-page="hr-onboarding">
                         <span class="nav-icon" aria-hidden="true">&#9654;</span> Onboarding</a></li>
                     <li><a href="#/hr/time-entries" class="nav-link" data-page="hr-time-entries">
@@ -200,6 +222,12 @@
                         <span class="nav-icon" aria-hidden="true">&#9788;</span> Time Off</a></li>
                     <li><a href="#/hr/benefits" class="nav-link" data-page="hr-benefits">
                         <span class="nav-icon" aria-hidden="true">&#8722;</span> Benefits</a></li>
+                    <li><a href="#/hr/earnings-types" class="nav-link" data-page="hr-earnings">
+                        <span class="nav-icon" aria-hidden="true">&#8853;</span> Earnings Types</a></li>
+                    <li><a href="#/hr/union" class="nav-link" data-page="hr-union">
+                        <span class="nav-icon" aria-hidden="true">&#9776;</span> Union Payroll</a></li>
+                    <li><a href="#/hr/local-taxes" class="nav-link" data-page="hr-local-tax">
+                        <span class="nav-icon" aria-hidden="true">&#9873;</span> Local Taxes</a></li>
                     <li><a href="#/hr/deductions" class="nav-link" data-page="hr-deductions">
                         <span class="nav-icon" aria-hidden="true">&#8722;</span> Garnishments</a></li>
                     <li><a href="#/hr/tax-forms" class="nav-link" data-page="hr-tax-forms">
@@ -212,12 +240,6 @@
                         <span class="nav-icon" aria-hidden="true">&#9638;</span> Bank Accounts</a></li>
                     <li><a href="#/bank-rules" class="nav-link" data-page="bank-rules">
                         <span class="nav-icon" aria-hidden="true">&#9889;</span> Bank Rules</a></li>
-                    <li><a href="#/fixed-assets" class="nav-link" data-page="fixed-assets">
-                        <span class="nav-icon" aria-hidden="true">&#127970;</span> Fixed Assets</a></li>
-                    <li data-write><a href="#/opening-balances" class="nav-link" data-page="opening-balances">
-                        <span class="nav-icon" aria-hidden="true">&#9878;</span> Opening Balances</a></li>
-                    <li data-write><a href="#/migrate" class="nav-link" data-page="migrate">
-                        <span class="nav-icon" aria-hidden="true">&#10515;</span> Migrate Data</a></li>
                     <li><a href="#/deposits" class="nav-link" data-page="deposits">
                         <span class="nav-icon" aria-hidden="true">&#9660;</span> Make Deposits</a></li>
                     <li><a href="#/cc-charges" class="nav-link" data-page="cc-charges">
@@ -226,6 +248,8 @@
                     <li class="nav-section">Accounting</li>
                     <li><a href="#/accounts" class="nav-link" data-page="accounts">
                         <span class="nav-icon" aria-hidden="true">&#9776;</span> Chart of Accounts</a></li>
+                    <li><a href="#/items" class="nav-link" data-page="items">
+                        <span class="nav-icon" aria-hidden="true">&#9642;</span> Items & Services</a></li>
                     <li><a href="#/journal" class="nav-link" data-page="journal">
                         <span class="nav-icon" aria-hidden="true">&#9998;</span> Journal Entries</a></li>
                     <li><a href="#/classes" class="nav-link" data-page="classes">
@@ -234,6 +258,12 @@
                         <span class="nav-icon" aria-hidden="true">&#8646;</span> Releases from Restriction</a></li>
                     <li data-nonprofit data-hidden-kind="1" hidden><a href="#/functional-allocations" class="nav-link" data-page="functional-allocations">
                         <span class="nav-icon" aria-hidden="true">&#9707;</span> Functional Allocations</a></li>
+                    <!-- Fixed Assets and Opening Balances are the books' own, not the
+                         bank's: here since #1319 (they were under Banking). -->
+                    <li><a href="#/fixed-assets" class="nav-link" data-page="fixed-assets">
+                        <span class="nav-icon" aria-hidden="true">&#127970;</span> Fixed Assets</a></li>
+                    <li data-write><a href="#/opening-balances" class="nav-link" data-page="opening-balances">
+                        <span class="nav-icon" aria-hidden="true">&#9878;</span> Opening Balances</a></li>
                     <li><a href="#/budgets" class="nav-link" data-page="budgets">
                         <span class="nav-icon" aria-hidden="true">&#9783;</span> Budgets</a></li>
                     <li><a href="#/reports" class="nav-link" data-page="reports">
@@ -243,12 +273,6 @@
                     <li><a href="#/tax" class="nav-link" data-page="tax">
                         <span class="nav-icon" aria-hidden="true">&#9783;</span> Tax Reports</a></li>
 
-                    <li class="nav-section">Interop</li>
-                    <li><a href="#/iif" class="nav-link" data-page="iif">
-                        <span class="nav-icon" aria-hidden="true">&#8644;</span> Interoperability</a></li>
-                    <li><a href="#/csv" class="nav-link" data-page="csv">
-                        <span class="nav-icon" aria-hidden="true">&#8644;</span> CSV Import/Export</a></li>
-
                     <li class="nav-section">System</li>
                     <li><a href="#/settings" class="nav-link" data-page="settings">
                         <span class="nav-icon" aria-hidden="true">&#9881;</span> Settings</a></li>
@@ -256,6 +280,14 @@
                         <span class="nav-icon" aria-hidden="true">&#9783;</span> Audit Log</a></li>
                     <li><a href="#/companies" class="nav-link" data-page="companies">
                         <span class="nav-icon" aria-hidden="true">&#9632;</span> Companies</a></li>
+                    <!-- Bringing books in and taking them out (#1319): Migrate Data
+                         was under Banking, the other two a section of their own. -->
+                    <li data-write><a href="#/migrate" class="nav-link" data-page="migrate">
+                        <span class="nav-icon" aria-hidden="true">&#10515;</span> Migrate Data</a></li>
+                    <li><a href="#/iif" class="nav-link" data-page="iif">
+                        <span class="nav-icon" aria-hidden="true">&#8644;</span> Interoperability</a></li>
+                    <li><a href="#/csv" class="nav-link" data-page="csv">
+                        <span class="nav-icon" aria-hidden="true">&#8644;</span> CSV Import/Export</a></li>
                 </ul>
                 <div class="sidebar-footer" id="sidebar-footer">
                     <span id="app-version-footer">PraxeumBooks</span><br>
@@ -302,13 +334,17 @@
     <script src="/static/js/terms.js"></script>
     <script src="/static/js/payment_terms.js"></script>
     <script src="/static/js/active_lists.js"></script>
+    <script src="/static/js/row_open.js"></script>
     <script src="/static/js/ocr_canvas.js"></script>
     <script src="/static/js/ocr.js"></script>
+    <script src="/static/js/contacts.js"></script>
     <script src="/static/js/customers.js"></script>
     <script src="/static/js/collections.js"></script>
     <script src="/static/js/dashboard.js"></script>
     <script src="/static/js/jobs.js"></script>
     <script src="/static/js/field_tickets.js"></script>
+    <script src="/static/js/billing_schedule.js"></script>
+    <script src="/static/js/lien_papers.js"></script>
     <script src="/static/js/classes.js"></script>
     <script src="/static/js/job_costs.js"></script>
     <script src="/static/js/nonprofit.js"></script>
@@ -322,8 +358,10 @@
     <script src="/static/js/estimates.js"></script>
     <script src="/static/js/payments.js"></script>
     <script src="/static/js/banking.js"></script>
+    <script src="/static/js/fiscal_calendar.js"></script>
     <script src="/static/js/reports.js"></script>
     <script src="/static/js/settings.js"></script>
+    <script src="/static/js/email_signin.js"></script>
     <script src="/static/js/iif.js"></script>
     <!-- Phase 1: Foundation -->
     <script src="/static/js/audit.js"></script>
@@ -349,6 +387,10 @@
     <script src="/static/js/pto.js"></script>
     <script src="/static/js/deductions.js"></script>
     <script src="/static/js/benefits.js"></script>
+    <script src="/static/js/union_payroll.js"></script>
+    <script src="/static/js/certified_payroll.js"></script>
+    <script src="/static/js/earnings_types.js"></script>
+    <script src="/static/js/local_tax.js"></script>
     <script src="/static/js/tax_forms.js"></script>
     <script src="/static/js/reseller_permits.js"></script>
     <!-- Phase 9: Analytics (Chart.js is self-hosted, no CDN) -->

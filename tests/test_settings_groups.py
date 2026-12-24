@@ -21,8 +21,13 @@ JS = (ROOT / "app" / "static" / "js" / "settings.js").read_text(encoding="utf-8"
 EXPECTED = {
     "company": [
         "settings-h-company-information",
+        # the company's optional areas (#1320)
+        "settings-h-features",
         "settings-h-company-logo",
+        "settings-h-app-icon",
         "settings-h-closing-date",
+        # report basis and PDF paper size, out of Invoice Defaults (#1630)
+        "settings-h-reports",
     ],
     "sales": [
         "settings-h-invoice-defaults",
@@ -31,6 +36,7 @@ EXPECTED = {
         "settings-h-late-fees",
         "settings-h-giving-statement",
         "settings-h-collections",
+        "settings-h-bill-job-costs",
     ],
     "email": [
         "settings-h-email-smtp",
@@ -53,19 +59,25 @@ EXPECTED = {
     ],
     "connections": [
         "settings-h-deposits",
+        # Pay Bills' default pay-from account (#1423)
+        "settings-h-bill-payments",
         "settings-h-online-payments",
         "settings-h-ai-insights",
         "settings-h-claude-agents",  # PraxeumBooks Switchboard (#829)
         "settings-h-receipt-scanning",
+        # bank feed setup, moved here from Banking (#1322)
+        "settings-h-bank-feeds",
     ],
     "preferences": [
         "settings-h-my-preferences",
         "settings-h-menu",
         "settings-h-sounds",
+        "settings-h-install-app",
         "settings-h-warnings",
     ],
     "security": [
         "settings-h-sign-in",
+        "settings-h-app-updates",  # #765
         "settings-h-users-server-edition",
         "settings-h-api-tokens-agents-integrations",
         "settings-h-company-file",
@@ -103,7 +115,7 @@ def test_the_groups_are_the_nine_in_order_with_their_names():
 def test_every_section_carries_a_known_group():
     known = {key for key, _ in _groups()}
     tags = _section_tags()
-    assert len(tags) == 36  # every section of the page, the conditional ones too
+    assert len(tags) == 44  # every section of the page, the conditional ones too
     missing = [t for t in tags if 'data-group="' not in t]
     assert missing == [], "a section with no data-group: " + "; ".join(missing)
     unknown = [
@@ -168,6 +180,7 @@ def test_the_guide_names_the_group_where_it_names_a_setting():
         "Company Information",
         "Company Logo",
         "Closing Date",
+        "Reports",  # #1630
         "Payment Terms",
         "Late Fees",
         "Giving Statement",
@@ -224,6 +237,7 @@ def test_one_path_shows_and_hides_the_sections():
         "loadCompanyFile",
         "loadUsers",
         "loadSignInPref",
+        "loadAppUpdatePref",
         "loadApiTokens",
         "loadBackups",
         "loadLegacyFiles",

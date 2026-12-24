@@ -6,6 +6,8 @@
 #   annual taxable    = wages − standard deduction(status) − base exemption(status)
 #                       − allowances × exemption
 #   annual tax        = flat rate × taxable   |   brackets(status)
+#                       |   table row's withholding + (taxable − row's lower
+#                           amount) × row's rate
 #   period tax        = annual tax ÷ pay periods + extra withholding
 # plus flat "other" items (SDI / TDI / PFML / UI) on gross up to their wage
 # base, and an optional flat local rate on taxable wages.
@@ -40,6 +42,18 @@ def tax_from_brackets(wage: Decimal, brackets) -> Decimal:
         if upper is None or wage <= upper:
             break
     return tax
+
+
+def tax_from_table(wage: Decimal, rows) -> Decimal:
+    """Withholding from a state's printed table: the row whose lower amount
+    `wage` is at least (the last such row), its withholding below the row,
+    plus the row's rate on `wage` less the row's own lower amount. A table
+    printed in whole dollars ($0-$25,000, $25,001-$100,000) leaves the cents
+    between two rows in neither; they stay in the lower row."""
+    if wage <= 0 or not rows:
+        return ZERO
+    at_least, lower_withholding, rate = [r for r in rows if r[0] <= wage][-1]
+    return lower_withholding + (wage - at_least) * rate
 
 
 def _capped(gross: Decimal, ytd_gross: Decimal, base: Decimal | None) -> Decimal:
@@ -92,6 +106,8 @@ class TableEngine(StateEngine):
                 else (s.flat_rate or _d(s.default_rate))
             )
             return taxable * rate
+        if s.method == "table":
+            return tax_from_table(taxable, s.table)
         fs = self._status(filing_status)
         table = s.brackets.get(fs) or s.brackets.get("single")
         return tax_from_brackets(taxable, table)
@@ -110,10 +126,11 @@ class TableEngine(StateEngine):
         state_extra_withholding=ZERO,
         state_rate_override=None,
         local_tax_rate=None,
+        local_taxable=None,
         **_ignored,
     ) -> StateTaxResult:
         s = self.spec
-        if gross <= 0:
+        if gross <= 0 and not _ignored.get("non_cash_pay"):
             return StateTaxResult()
         detail: dict = {}
         income_tax = ZERO
@@ -134,10 +151,13 @@ class TableEngine(StateEngine):
             income_tax = _q(_d(state_extra_withholding))
             detail[f"{s.code} income tax"] = income_tax
 
-        # Local (county / city / school district) — flat percent of taxable wages
+        # Local (county / city / school district) — flat percent of taxable
+        # wages: the state's, unless an earnings type is subject to only one
+        # of the two (#1690), which the caller says in local_taxable
         local = ZERO
-        if local_tax_rate is not None and _d(local_tax_rate) > 0 and taxable > 0:
-            local = _q(taxable * _d(local_tax_rate) / Decimal("100"))
+        local_wages = taxable if local_taxable is None else _d(local_taxable)
+        if local_tax_rate is not None and _d(local_tax_rate) > 0 and local_wages > 0:
+            local = _q(local_wages * _d(local_tax_rate) / Decimal("100"))
             detail[f"{s.code} local income tax"] = local
 
         employee_other = local
@@ -176,6 +196,9 @@ def describe(spec: StateSpec) -> dict:
             summary = (
                 f"Employee-elected rate (default {float(spec.default_rate) * 100:.1f}%)"
             )
+    elif spec.method == "table":
+        rates = [r for _lo, _base, r in spec.table]
+        summary = f"Withholding table {float(min(rates)) * 100:.2f}%–{float(max(rates)) * 100:.2f}% ({len(rates)} rows)"
     else:
         s = spec.brackets["single"]
         summary = f"Progressive {float(s[0][1]) * 100:.2f}%–{float(s[-1][1]) * 100:.2f}% ({len(s)} brackets)"
@@ -190,6 +213,7 @@ def describe(spec: StateSpec) -> dict:
         "brackets": {
             k: [(float(lo), float(r)) for lo, r in v] for k, v in spec.brackets.items()
         },
+        "table": [(float(lo), float(b), float(r)) for lo, b, r in spec.table],
         "std_deduction": {k: money(v) for k, v in spec.std_deduction.items()},
         "base_exemption": {k: money(v) for k, v in spec.base_exemption.items()},
         "exemption_per_allowance": money(spec.exemption),

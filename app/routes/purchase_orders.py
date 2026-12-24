@@ -4,16 +4,23 @@
 # ============================================================================
 
 from app.routes._print import print_html
+from datetime import date
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.exc import IntegrityError
 
 from app.database import get_db
-from app.routes._helpers import clamp_pagination, reject_null_updates
+from app.routes._helpers import (
+    clamp_pagination,
+    empty_tax_rate_is_zero,
+    reject_null_updates,
+)
 from app.models.purchase_orders import PurchaseOrder, PurchaseOrderLine, POStatus
 from app.models.contacts import Vendor
 from app.schemas.purchase_orders import (
@@ -22,6 +29,7 @@ from app.schemas.purchase_orders import (
     POResponse,
     POUpdate,
 )
+from app.schemas.common import StrictModel
 from app.schemas.pay_applications import ReleaseRetainageRequest
 from app.services.accounting import _q, compute_line_totals, refuse_total_past_column
 from app.services.field_tickets import (
@@ -33,6 +41,7 @@ from app.services.job_costing import line_cost_type
 from app.services.invoice_po_links import invoice_to_fill
 from app.services.numbering import next_po_number
 from app.services import pending_attachments
+from app.services import attention
 from app.services.payment_terms import term_id_for
 from app.services.request_utils import content_disposition
 from app.services.purchase_posting import (
@@ -52,6 +61,7 @@ def po_response(po: PurchaseOrder) -> POResponse:
     """A purchase order as the API answers it: with its vendor's and its
     package's names, and the number of the invoice it fills (#986)."""
     resp = POResponse.model_validate(po)
+    resp.contact_name = attention.printed_name(po)
     if po.vendor:
         resp.vendor_name = po.vendor.name
     if po.trade_package:
@@ -117,6 +127,7 @@ def list_pos(
     # Eager-load to avoid N+1 on .vendor and .lines during model_validate.
     q = db.query(PurchaseOrder).options(
         joinedload(PurchaseOrder.vendor),
+        joinedload(PurchaseOrder.contact),
         joinedload(PurchaseOrder.invoice),
         selectinload(PurchaseOrder.lines),
     )
@@ -149,6 +160,9 @@ def create_po(data: POCreate, db: Session = Depends(get_db)):
     vendor = db.query(Vendor).filter(Vendor.id == data.vendor_id).first()
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
+    # the Attn contact (#1231): one of the vendor's active contacts, saved
+    # with its name
+    contact = attention.for_new(db, vendor, data.contact_id)
 
     vendor_id = vendor.id
     # the invoice it fills (#986), checked before anything is written
@@ -167,6 +181,8 @@ def create_po(data: POCreate, db: Session = Depends(get_db)):
         po = PurchaseOrder(
             po_number=po_number,
             vendor_id=vendor_id,
+            contact_id=contact["contact_id"],
+            contact_name=contact["contact_name"],
             date=data.date,
             expected_date=data.expected_date,
             ship_to=data.ship_to,
@@ -228,8 +244,17 @@ def update_po(po_id: int, data: POUpdate, db: Session = Depends(get_db)):
 
     was_closed = po.status == POStatus.CLOSED
     update_data = reject_null_updates(
-        PurchaseOrder, data.model_dump(exclude_unset=True, exclude={"lines"})
+        PurchaseOrder,
+        empty_tax_rate_is_zero(data.model_dump(exclude_unset=True, exclude={"lines"})),
     )
+    # The Attn contact (#1231), checked before anything changes: one of the
+    # vendor's active contacts; the one already picked keeps the name saved
+    # with it, and a move to another vendor clears it, the contact being the
+    # old vendor's.
+    vendor_after = db.get(Vendor, update_data.get("vendor_id") or po.vendor_id)
+    if vendor_after is None:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    attention.check_edit(db, po, vendor_after, update_data)
     # A new invoice to fill (#986) must be one a link can be made to; the
     # one it already fills, or none, is always allowed.
     if update_data.get("invoice_id") not in (None, po.invoice_id):
@@ -396,7 +421,7 @@ def update_po(po_id: int, data: POUpdate, db: Session = Depends(get_db)):
                         line_order=i,
                     )
                 )
-        tax_rate = data.tax_rate if data.tax_rate is not None else po.tax_rate
+        tax_rate = update_data.get("tax_rate", po.tax_rate)
         subtotal, tax_amount, total = compute_line_totals(data.lines, tax_rate)
         refuse_total_past_column(subtotal, tax_amount, total)
         po.subtotal = subtotal
@@ -407,11 +432,14 @@ def update_po(po_id: int, data: POUpdate, db: Session = Depends(get_db)):
         db.flush()
         db.expire(po, ["lines"])
         receipt_status(po)
-    elif data.tax_rate is not None:
+    elif "tax_rate" in update_data:
         # A new rate without the lines re-totals the stored lines. It changed
         # the rate and kept the old tax and total, and the bill the order
-        # became carried that tax.
-        subtotal, tax_amount, total = compute_line_totals(po.lines, data.tax_rate)
+        # became carried that tax. A null sent is 0 (empty_tax_rate_is_zero)
+        # and re-totals as an explicit 0 does.
+        subtotal, tax_amount, total = compute_line_totals(
+            po.lines, update_data["tax_rate"]
+        )
         refuse_total_past_column(subtotal, tax_amount, total)
         po.subtotal = subtotal
         po.tax_amount = tax_amount
@@ -457,6 +485,92 @@ def po_print_preview(po_id: int, db: Session = Depends(get_db)):
     return HTMLResponse(content=print_html(html_str))
 
 
+class _EmailPORequest(StrictModel):
+    recipient: Optional[str] = None
+    subject: Optional[str] = None
+    message: Optional[str] = None
+    cc: Optional[str] = Field(default=None, max_length=2000)
+    bcc: Optional[str] = Field(default=None, max_length=2000)
+
+
+@router.post("/{po_id}/email")
+def email_purchase_order(
+    po_id: int,
+    data: _EmailPORequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Email the purchase order PDF to its vendor (#1231), by the path an
+    estimate uses: the vendor's own email, else its first contact that
+    receives invoices and estimates, is the To address; the other contacts
+    that do are copied unless the request names its own CC. The same
+    address checks, the same send_email (EmailLog row, always-copy
+    settings) and the same 502 when SMTP is not set up."""
+    from app.routes._roles import reads_mail_server_words
+    from app.services.contacts import copies_for, send_to
+    from app.services.email_errors import send_failed_detail, sent_answer
+    from app.services.email_service import (
+        _get_smtp_settings,
+        bad_addresses,
+        copy_lists,
+        render_purchase_order_email_parts,
+        send_email,
+    )
+    from app.services.pdf_service import render_pdf
+    from app.services.terminology import AsWritten
+
+    po, html_str = _po_html(db, po_id)
+    recipient = (data.recipient or "").strip() or send_to(
+        db, po.vendor, "purchase_order"
+    )
+    if not recipient:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This purchase order has no email address to send to. Add one "
+                "to the vendor or type one here."
+            ),
+        )
+    cc = copies_for(db, po.vendor, "purchase_order", data, recipient)
+    rejected = bad_addresses(cc) + bad_addresses(data.bcc)
+    if rejected:
+        raise HTTPException(
+            status_code=400,
+            detail=AsWritten("Not an email address: " + ", ".join(rejected[:5]) + "."),
+        )
+    try:
+        copy_lists(_get_smtp_settings(db), cc, data.bcc)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    from app.services.settings_service import get_all_settings
+
+    subject, body = render_purchase_order_email_parts(
+        po, get_all_settings(db), note=data.message
+    )
+    subject = (data.subject or "").strip() or subject
+    sent = send_email(
+        db=db,
+        to_email=recipient,
+        subject=subject,
+        html_body=body,
+        attachment_bytes=render_pdf(html_str),
+        attachment_name=f"PurchaseOrder_{po.po_number}.pdf",
+        entity_type="purchase_order",
+        entity_id=po.id,
+        cc=cc,
+        bcc=data.bcc,
+    )
+    if not sent:
+        raise HTTPException(
+            status_code=502,
+            detail=send_failed_detail(
+                db, "purchase_order", po.id, reads_mail_server_words(request)
+            ),
+        )
+    return sent_answer(db, "purchase_order", po.id)
+
+
 def _commitment_retainage(db: Session, po: PurchaseOrder):
     """(held_to_date, released_to_date) for a commitment: Σ retainage_held of
     its non-void bills, and what has been released so far."""
@@ -467,7 +581,8 @@ def _commitment_retainage(db: Session, po: PurchaseOrder):
             (
                 _q(b.retainage_held or 0)
                 for b in db.query(Bill).filter(
-                    Bill.po_id == po.id, Bill.status != BillStatus.VOID
+                    Bill.po_id == po.id,
+                    Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)),
                 )
             ),
             Decimal("0"),
@@ -502,7 +617,10 @@ def commitment_pay_app(po_id: int, db: Session = Depends(get_db)):
     held, released = _commitment_retainage(db, po)
     bills = (
         db.query(Bill)
-        .filter(Bill.po_id == po.id, Bill.status != BillStatus.VOID)
+        .filter(
+            Bill.po_id == po.id,
+            Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)),
+        )
         .order_by(Bill.date, Bill.id)
         .all()
     )
@@ -558,6 +676,7 @@ def release_retainage(
         ensure_construction_accounts,
         get_ap_account_id,
     )
+    from app.services.bank_register import date_text, money_text
     from app.services.closing_date import check_closing_date
 
     if data is None:
@@ -576,11 +695,71 @@ def release_retainage(
         raise HTTPException(
             status_code=422,
             detail=(
-                f"Release {amount:.2f} is more than the {outstanding:.2f} of "
+                f"Release {money_text(amount)} is more than the "
+                f"{money_text(outstanding)} of "
                 "retainage held on this commitment."
             ),
         )
-    when = data.date or po.date
+    # The release is dated the day it is made, not the PO's date (#1227):
+    # the retainage is owed now, so a bill back-dated to a commitment opened
+    # in May posts the release into an already-reported period and shows up
+    # in A/P Aging past due the day it was released. An explicit date (the
+    # caller's, e.g. a back-office import) still wins.
+    when = data.date or date.today()
+    # Never more than was held by the release date, nor on any later day:
+    # what the commitment's standing bills dated on or before a day hold,
+    # less what its standing release (RET-) bills dated on or before it
+    # already released. A release past that on the release date, or on a
+    # later day a release already posted on (a release back-dated before an
+    # existing one), would post Retainage Payable a debit balance in a period
+    # that held less. Same definitions as _commitment_retainage (non-void
+    # bills' retainage_held) and a release bill's retainage_released.
+    dated = [
+        (b.date, _q(b.retainage_held or 0), _q(b.retainage_released or 0))
+        for b in db.query(Bill).filter(
+            Bill.po_id == po.id,
+            Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)),
+        )
+        if b.date is not None
+    ]
+
+    def _available_on(day: date) -> Decimal:
+        return _q(sum((h - r for d, h, r in dated if d <= day), Decimal("0")))
+
+    def _short_from(start: date) -> Optional[date]:
+        """The first day, from ``start`` on, that a release of ``amount``
+        dated ``start`` would leave holding less than nothing."""
+        days = [start] + sorted({d for d, _h, _r in dated if d > start})
+        return next((d for d in days if _available_on(d) < amount), None)
+
+    short_on = _short_from(when)
+    if short_on is not None:
+        enough_on = next(
+            (
+                d
+                for d in sorted({d for d, _h, _r in dated if d > when})
+                if _short_from(d) is None
+            ),
+            None,
+        )
+        if short_on == when:
+            detail = (
+                f"A retainage release of {money_text(amount)} can't be dated "
+                f"{date_text(when)}: by then {po.po_number} held "
+                f"{money_text(_available_on(when))} of retainage not yet "
+                "released."
+            )
+        else:
+            detail = (
+                f"A retainage release of {money_text(amount)} can't be dated "
+                f"{date_text(when)}: on {date_text(short_on)} {po.po_number} "
+                f"held {money_text(_available_on(short_on))} of retainage not "
+                "yet released, so the release would be more than was held "
+                "that day."
+            )
+        if enough_on is not None:
+            detail += f" Enough is held from {date_text(enough_on)}."
+        raise HTTPException(status_code=422, detail=detail)
     check_closing_date(db, when)
     vendor = po.vendor
     terms = (vendor.terms if vendor else None) or "Net 30"

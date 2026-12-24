@@ -5,11 +5,17 @@
 # Method for Automated Payroll Systems) using the 2020+ redesigned Form W-4 —
 # there are no "allowances" anymore. Supplemental wages use Worksheet 4 (flat).
 #
-# Sources for the figures below (verified against the publications 2026-10-31):
+# Sources for the figures below (verified against the publications 2026-10-31;
+# the 2027 schedules 2026-12-10, see FEDERAL_2027_SOURCE):
+#   * IRS Publication 15-T (2027), Federal Income Tax Withholding Methods,
+#     final, dated Dec 2, 2026 (Cat. No. 32112B) — Worksheet 1A page 10 and
+#     the "2027 Percentage Method Tables for Automated Payroll Systems",
+#     page 12. https://www.irs.gov/pub/irs-pdf/p15t.pdf
 #   * IRS Publication 15-T (2026), Federal Income Tax Withholding Methods,
 #     Dec. 2025 (Cat. No. 32112B) — Worksheet 1A and the "2026 Percentage
 #     Method Tables for Automated Payroll Systems", pages 11-12.
-#     https://www.irs.gov/pub/irs-pdf/p15t.pdf
+#     https://www.irs.gov/pub/irs-pdf/p15t.pdf until the 2027 edition
+#     replaced it there (December 2026).
 #   * IRS Publication 15 (2026), (Circular E) Employer's Tax Guide, Dec. 15,
 #     2025 (Cat. No. 10000W) — Social Security wage base, supplemental-wage
 #     rates (section 7), FUTA rate and credit (section 14).
@@ -54,12 +60,18 @@ SS_WAGE_BASES = {
 SS_WAGE_BASE = SS_WAGE_BASES[2026]
 MEDICARE_RATE = Decimal("0.0145")  # Medicare 1.45% (employee & employer each)
 MEDICARE_ADDITIONAL_RATE = Decimal("0.009")  # extra 0.9% (employee only)
+# Pub 15 (2027) section 9: "a 0.9% Additional Medicare Tax from wages you
+# pay to an employee in excess of $200,000 in a calendar year" (fixed by
+# statute, 26 U.S.C. 3102(f); read 2026-12-21).
 MEDICARE_ADDITIONAL_THRESHOLD = Decimal("200000")  # withhold the extra above this
 
 # --- Federal unemployment (FUTA) -------------------------------------------
 # $7,000 by statute (26 U.S.C. 3306(b)(1)) since 1983: the same every year.
 # Pub 15 (2026) section 14: "For 2026, the FUTA tax rate is 6.0%" and the
 # credit for state unemployment tax "may be as much as 5.4%", so 0.6% net.
+# Pub 15 (2027), Dec 8, 2026, section 14: "For 2027, the FUTA tax rate is
+# 6.0%" and the credit "may be as much as 5.4%"; section 9: "a single FUTA
+# tax wage base limit ($7,000 for 2027)". Read 2026-12-21: unchanged.
 # A credit-reduction state's extra FUTA is figured on the annual Form 940
 # (tax_forms/form_940.py), not on the paycheck.
 FUTA_WAGE_BASE = Decimal("7000")
@@ -221,6 +233,95 @@ _CHECKBOX_2025 = {
     ],
 }
 
+# The 2027 schedules. The one place their source is named: when the IRS
+# revises Publication 15-T (2027), check every row below against it and
+# update this line.
+FEDERAL_2027_SOURCE = (
+    "IRS Publication 15-T (2027), final, dated Dec 2, 2026: Worksheet 1A "
+    "(page 10) and the 2027 Percentage Method Tables for Automated Payroll "
+    "Systems (page 12)"
+)
+# Worksheet 1A (2027) line 1g: "enter $12,900 if the taxpayer is married
+# filing jointly or $8,600 otherwise", the same add-back as 2025 and 2026.
+STD_DEDUCTION_ADDBACK_2027 = {
+    "married": Decimal("12900"),
+    "single": Decimal("8600"),
+    "head_of_household": Decimal("8600"),
+}
+# Rows are (column A, column D, column C): at least A, the tentative amount
+# is C plus D of the amount over A (Worksheet 1A lines 2b-2g); column B is
+# the next row's A. Column C is carried as printed because the Step 2
+# checkbox schedules' bounds are rounded half-brackets: for Single the
+# printed C is up to $0.10 a year off what the rounded bounds accumulate
+# ($2,993.50 printed against $2,993.56), and the publication's figure is
+# the one to withhold by.
+# STANDARD Withholding Rate Schedules, Pub 15-T (2027) page 12, left half.
+_STANDARD_2027 = {
+    "single": [  # Single or Married Filing Separately
+        (Decimal("0"), Decimal("0"), Decimal("0.00")),
+        (Decimal("8000"), Decimal("0.10"), Decimal("0.00")),
+        (Decimal("20800"), Decimal("0.12"), Decimal("1280.00")),
+        (Decimal("60025"), Decimal("0.22"), Decimal("5987.00")),
+        (Decimal("117125"), Decimal("0.24"), Decimal("18549.00")),
+        (Decimal("216325"), Decimal("0.32"), Decimal("42357.00")),
+        (Decimal("272550"), Decimal("0.35"), Decimal("60349.00")),
+        (Decimal("669375"), Decimal("0.37"), Decimal("199237.75")),
+    ],
+    "married": [  # Married Filing Jointly
+        (Decimal("0"), Decimal("0"), Decimal("0.00")),
+        (Decimal("20300"), Decimal("0.10"), Decimal("0.00")),
+        (Decimal("45900"), Decimal("0.12"), Decimal("2560.00")),
+        (Decimal("124350"), Decimal("0.22"), Decimal("11974.00")),
+        (Decimal("238550"), Decimal("0.24"), Decimal("37098.00")),
+        (Decimal("436950"), Decimal("0.32"), Decimal("84714.00")),
+        (Decimal("549400"), Decimal("0.35"), Decimal("120698.00")),
+        (Decimal("813950"), Decimal("0.37"), Decimal("213290.50")),
+    ],
+    "head_of_household": [
+        (Decimal("0"), Decimal("0"), Decimal("0.00")),
+        (Decimal("16325"), Decimal("0.10"), Decimal("0.00")),
+        (Decimal("34575"), Decimal("0.12"), Decimal("1825.00")),
+        (Decimal("85975"), Decimal("0.22"), Decimal("7993.00")),
+        (Decimal("125425"), Decimal("0.24"), Decimal("16672.00")),
+        (Decimal("224625"), Decimal("0.32"), Decimal("40480.00")),
+        (Decimal("280875"), Decimal("0.35"), Decimal("58480.00")),
+        (Decimal("677675"), Decimal("0.37"), Decimal("197360.00")),
+    ],
+}
+# Form W-4, Step 2, Checkbox, Withholding Rate Schedules, page 12, right half.
+_CHECKBOX_2027 = {
+    "single": [  # Single or Married Filing Separately
+        (Decimal("0"), Decimal("0"), Decimal("0.00")),
+        (Decimal("8300"), Decimal("0.10"), Decimal("0.00")),
+        (Decimal("14700"), Decimal("0.12"), Decimal("640.00")),
+        (Decimal("34313"), Decimal("0.22"), Decimal("2993.50")),
+        (Decimal("62863"), Decimal("0.24"), Decimal("9274.50")),
+        (Decimal("112463"), Decimal("0.32"), Decimal("21178.50")),
+        (Decimal("140575"), Decimal("0.35"), Decimal("30174.50")),
+        (Decimal("338988"), Decimal("0.37"), Decimal("99618.88")),
+    ],
+    "married": [  # Married Filing Jointly
+        (Decimal("0"), Decimal("0"), Decimal("0.00")),
+        (Decimal("16600"), Decimal("0.10"), Decimal("0.00")),
+        (Decimal("29400"), Decimal("0.12"), Decimal("1280.00")),
+        (Decimal("68625"), Decimal("0.22"), Decimal("5987.00")),
+        (Decimal("125725"), Decimal("0.24"), Decimal("18549.00")),
+        (Decimal("224925"), Decimal("0.32"), Decimal("42357.00")),
+        (Decimal("281150"), Decimal("0.35"), Decimal("60349.00")),
+        (Decimal("413425"), Decimal("0.37"), Decimal("106645.25")),
+    ],
+    "head_of_household": [
+        (Decimal("0"), Decimal("0"), Decimal("0.00")),
+        (Decimal("12463"), Decimal("0.10"), Decimal("0.00")),
+        (Decimal("21588"), Decimal("0.12"), Decimal("912.50")),
+        (Decimal("47288"), Decimal("0.22"), Decimal("3996.50")),
+        (Decimal("67013"), Decimal("0.24"), Decimal("8336.00")),
+        (Decimal("116613"), Decimal("0.32"), Decimal("20240.00")),
+        (Decimal("144738"), Decimal("0.35"), Decimal("29240.00")),
+        (Decimal("343138"), Decimal("0.37"), Decimal("98680.00")),
+    ],
+}
+
 # Each year's federal schedules: the standard and Step 2 checkbox rate
 # schedules and the line 1g add-back. A pay run uses its pay date's year.
 FEDERAL_TABLES = {
@@ -234,10 +335,18 @@ FEDERAL_TABLES = {
         "checkbox": _CHECKBOX,
         "addback": STD_DEDUCTION_ADDBACK,
     },
+    2027: {
+        "standard": _STANDARD_2027,
+        "checkbox": _CHECKBOX_2027,
+        "addback": STD_DEDUCTION_ADDBACK_2027,
+    },
 }
 TABLE_YEARS = tuple(sorted(FEDERAL_TABLES))
-# The newest year's tables: what a caller that names no year is figured with.
-TABLES_YEAR = max(TABLE_YEARS)
+# The current year's tables: what a caller that names no year is figured
+# with, the same year as the states' (state_tax.NEWEST_YEAR). Next year's
+# schedules are in FEDERAL_TABLES for runs dated in it; this moves when the
+# year turns, as SS_WAGE_BASE does.
+TABLES_YEAR = 2026
 
 
 class PayrollYearError(ValueError):
@@ -251,18 +360,48 @@ def has_tables(year: int | None) -> bool:
 
 def tables_year_refusal(year: int) -> str:
     """The sentence a pay run dated in a year with no tables is refused with."""
-    years = " and ".join(str(y) for y in TABLE_YEARS)
+    years = [str(y) for y in TABLE_YEARS]
     return (
-        f"PraxeumBooks keeps payroll tables for {years}, not for {year}, so a "
-        f"pay run dated {year} cannot be figured. Date the run in "
-        f"{' or '.join(str(y) for y in TABLE_YEARS)}."
+        f"PraxeumBooks keeps payroll tables for {_and(years)}, not for {year}, "
+        f"so a pay run dated {year} cannot be figured. Date the run in "
+        f"{_and(years, 'or')}."
     )
 
 
-def check_tables_year(year: int | None) -> None:
-    """Raise PayrollYearError with the sentence when `year` has no tables."""
-    if year is not None and not has_tables(year):
-        raise PayrollYearError(tables_year_refusal(year))
+def tables_refusal(
+    year: int | None,
+    states=(),
+    prior_state_tables: bool = False,
+    by_person: bool = True,
+) -> str | None:
+    """The sentence a run dated in `year` is refused with: the federal one
+    when PraxeumBooks keeps no federal schedules for the year (never
+    overridden), else the one naming each of `states` (work and withholding
+    states) with no tables of the year (#835); None when the run can be
+    figured. `prior_state_tables` is a person's choice to figure those
+    states with the newest tables kept for them (#1590): no state sentence
+    then. `by_person` is False for a request made with an API token, whose
+    sentence says a person must make that choice."""
+    from app.services.state_tax import state_tables_refusal
+
+    if year is None:
+        return None
+    if not has_tables(year):
+        return tables_year_refusal(year)
+    if prior_state_tables:
+        return None
+    return state_tables_refusal(year, states, by_person=by_person)
+
+
+def check_tables_year(
+    year: int | None, states=(), prior_state_tables: bool = False
+) -> None:
+    """Raise PayrollYearError with the sentence when `year` has no federal
+    schedules, or no tables for one of `states` and nobody chose to figure
+    it with its newest (#1590)."""
+    refusal = tables_refusal(year, states, prior_state_tables)
+    if refusal:
+        raise PayrollYearError(refusal)
 
 
 def _federal_tables(year: int | None) -> dict:
@@ -273,16 +412,23 @@ def _federal_tables(year: int | None) -> dict:
 # Supplemental wage withholding (Pub 15 (2026) section 7 / Pub 15-T
 # Worksheet 4): "The withholding rate on supplemental wages remains 22% (37%
 # if supplemental wages paid to an employee during the calendar year exceed
-# $1 million)".
+# $1 million)". Pub 15 (2027), Dec 8, 2026, What's New: the same words for
+# 2027 (P.L. 119-21 made the rates permanent). Read 2026-12-21.
 SUPPLEMENTAL_RATE = Decimal("0.22")
 SUPPLEMENTAL_HIGH_RATE = Decimal("0.37")
 SUPPLEMENTAL_HIGH_THRESHOLD = Decimal("1000000")
 
 
 def _tax_from_brackets(wage: Decimal, brackets) -> Decimal:
-    """Progressive tax on `wage` given ascending (lower_bound, rate) brackets."""
+    """Progressive tax on `wage` given ascending (lower_bound, rate) brackets,
+    or (column A, column D, column C) rows read as Worksheet 1A lines 2b-2g:
+    the row with the highest A not above the wage, C plus D of the amount
+    over A."""
     if wage <= 0:
         return Decimal("0")
+    if len(brackets[0]) == 3:
+        lower, rate, base = next(r for r in reversed(brackets) if wage >= r[0])
+        return base + (wage - lower) * rate
     tax = Decimal("0")
     for i, (lower, rate) in enumerate(brackets):
         if wage <= lower:
@@ -425,20 +571,29 @@ def ss_wage_base(year: int | None = None) -> Decimal:
 # a version before 2.32.0, which kept only 2026's federal schedules, state
 # tables and leave rates and used them whatever the pay date.
 META_TABLES_YEAR = "meta:tables_year"
+# The published figures of the pay date's year a stub took in place of the
+# earlier tables' matching ones, in words by state (#1392). Only on a stub
+# of a state a person chose to figure with an earlier year's tables.
+META_PUBLISHED_FIGURES = "meta:published_figures"
 LEGACY_TABLES_YEAR = 2026
 
 
-def tables_year_note(year: int | None, states=()) -> str | None:
+def tables_year_note(year: int | None, states=(), chosen=()) -> str | None:
     """The sentence a pay run carries when a state it was figured in has no
     tables of the pay date's own year here (its nearest year's were used);
     None when every table was the year's own. `states` are the work and
-    withholding states of the run's stubs."""
+    withholding states of the run's stubs. `chosen` are the states a person
+    chose to figure with an earlier year's tables when the run was made
+    (#1590): the run says that choice in its own line, so they are left out
+    here (this sentence's "check against the year's publications" does not
+    fit a year whose tables are not out yet)."""
     from app.services.state_tax import state_name, state_tables_year
 
     if year is None or not has_tables(year):
         return None
     used: dict[int, list[str]] = {}
-    for code in sorted({(c or "").strip().upper() for c in states} - {""}):
+    skip = {(c or "").strip().upper() for c in chosen} | {""}
+    for code in sorted({(c or "").strip().upper() for c in states} - skip):
         got = state_tables_year(code, year)
         if got != year:
             used.setdefault(got, []).append(state_name(code))
@@ -448,10 +603,10 @@ def tables_year_note(year: int | None, states=()) -> str | None:
         f"{got}'s tables for {_and(names)}" for got, names in sorted(used.items())
     )
     return (
-        f"This run is dated {year}. PraxeumBooks keeps {year}'s federal schedules "
-        f"but not every state's {year} tables: this run used {parts}. Check "
-        f"those figures against the state's {year} publications before "
-        f"relying on them."
+        f"This run is dated {year}. PraxeumBooks keeps {year}'s federal "
+        f"schedules but not every state's {year} tables: this run used "
+        f"{parts}. Check those figures against the state's {year} "
+        f"publications before relying on them."
     )
 
 
@@ -471,10 +626,10 @@ def legacy_tables_note(year: int | None) -> str | None:
     )
 
 
-def _and(names: list[str]) -> str:
+def _and(names: list[str], word: str = "and") -> str:
     if len(names) <= 1:
         return "".join(names)
-    return ", ".join(names[:-1]) + " and " + names[-1]
+    return ", ".join(names[:-1]) + f" {word} " + names[-1]
 
 
 def wage_base_note(year: int | None) -> str | None:
@@ -501,7 +656,19 @@ def stub_taxable_wages(stub) -> dict:
     "fica" (Social Security, Medicare, FUTA and SUTA wages) drops only the
     codes that reduce FICA (Section 125, HSA): a 401(k) does not. This is
     the same arithmetic calculate_withholdings did when the stub was
-    figured, so the caps, the paychecks and the forms agree."""
+    figured, so the caps, the paychecks and the forms agree.
+
+    Earnings types (#1690): "federal" and "state" also drop the stub's
+    earnings lines that tax does not apply to. "local" is the state wages
+    before that, less the lines local income tax does not apply to (what
+    the employee's local rate is charged on). "ss", "medicare", "futa" and
+    "suta" are "fica" less the lines each does not apply to: read those for
+    a tax's wages. A stub with no such line has all four equal to "fica"
+    and "local" equal to "state".
+
+    Wages not paid in cash (#1729: an earnings line marked so, the employer
+    side of a benefit code taxable to the employee) are in the wages of each
+    tax that applies to them, never in "gross" or "fica"."""
     gross = Decimal(str(stub.gross_pay or 0))
     pretax = Decimal(str(stub.pretax_deductions or 0))
     codes = [
@@ -512,18 +679,31 @@ def stub_taxable_wages(stub) -> dict:
     coded = sum((Decimal(str(b.employee_amount)) for b in codes), Decimal("0"))
     adhoc = max(Decimal("0"), pretax - coded)
 
-    def less(flag: str, extra: Decimal) -> Decimal:
+    # {tax: the earnings lines it does not apply to}, by exception (#1690)
+    from app.services.earnings_types import non_cash_of, non_cash_wages, not_subject
+
+    added = non_cash_wages(non_cash_of(stub))
+
+    def less(flag: str, extra: Decimal, tax: str = "") -> Decimal:
         reduced = sum(
             (Decimal(str(b.employee_amount)) for b in codes if getattr(b, flag)),
             Decimal("0"),
         )
-        return max(Decimal("0"), gross - reduced - extra)
+        exempt = not_subject(stub, tax) if tax else Decimal("0")
+        more = added[tax] if tax else Decimal("0")
+        return max(Decimal("0"), gross + more - reduced - extra - exempt)
 
+    none = Decimal("0")
     return {
         "gross": gross,
-        "federal": less("reduces_federal", adhoc),
-        "state": less("reduces_state", adhoc),
-        "fica": less("reduces_fica", Decimal("0")),
+        "federal": less("reduces_federal", adhoc, "federal"),
+        "state": less("reduces_state", adhoc, "state"),
+        "local": less("reduces_state", adhoc, "local"),
+        "fica": less("reduces_fica", none),
+        "ss": less("reduces_fica", none, "ss"),
+        "medicare": less("reduces_fica", none, "medicare"),
+        "futa": less("reduces_fica", none, "futa"),
+        "suta": less("reduces_fica", none, "suta"),
     }
 
 
@@ -618,6 +798,11 @@ def calculate_withholdings(
     employee_count: int | None = None,
     state_employee_count: int | None = None,
     employer_share_applies: bool | None = None,
+    prior_state_tables: bool = False,
+    not_subject: dict | None = None,
+    non_cash: dict | None = None,
+    local_tax=None,
+    local_taxable_wages=None,
 ) -> dict:
     """Compute a full set of payroll taxes for one employee for one pay period.
 
@@ -628,9 +813,16 @@ def calculate_withholdings(
     ``ytd_gross``, as before. ``year`` is the pay date's: the Social
     Security wage base is that year's (ss_wage_base), and so are the
     federal schedules and the state tables (#818); a year PraxeumBooks keeps
-    no tables for raises PayrollYearError with the sentence. A blank
-    ``work_state`` figures no state taxes at all: no income tax, leave
-    premiums, L&I or state unemployment (the run says the state is missing).
+    no federal schedules for, or a year after the newest it keeps for the
+    work or withholding state (#835), raises PayrollYearError with the
+    sentence. ``prior_state_tables`` is a person's choice to go on in such
+    a state (#1590): its figures (withholding, the unemployment wage base,
+    the other state items) are then the newest year's it keeps, with the
+    figures of ``year`` the state has published in place of the matching
+    ones (#1392), and the federal figures stay ``year``'s; the federal
+    refusal stands. A blank ``work_state`` figures no state taxes at all: no
+    income tax, leave premiums, L&I or state unemployment (the run says the
+    state is missing).
 
     ``pretax_deductions`` is the total of pre-tax deductions that reduce
     federal income-tax wages; ``pretax_fica`` is the subset of those that
@@ -645,20 +837,38 @@ def calculate_withholdings(
     False outranks ``employee_count`` / ``state_employee_count``; None (the
     default) follows them.
 
+    ``not_subject`` is the part of the gross each tax does not apply to
+    (#1690, an earnings type's switches): any of "federal", "state",
+    "local", "ss", "medicare", "futa" and "suta". The state's own premiums
+    (disability, paid leave, transit, L&I) stay on the whole gross.
+
+    ``non_cash`` is what each of the same taxes' wages have on top of the
+    gross (#1729): amounts taxable to the employee and not paid in cash. They
+    are never in the gross, the net or the state's own premiums.
+
+    ``local_tax`` is a local_tax.LocalTaxPlan (#1691) for an employee with
+    local tax jurisdictions; ``local_tax_rate`` is then not used. What it
+    withholds is part of ``state_other_employee``, as the flat rate's is,
+    and the result carries it apart as ``local_taxes``. The earned income
+    tax is figured on ``local_taxable_wages``; left out, that is the state
+    taxable wages less what ``not_subject`` takes from local tax, as for the
+    flat rate.
+
     Returns employee-side withholding, employer-side taxes, the per-state
     results, and an itemized ``detail`` map for pay-stub / form rendering.
     """
     from app.config import SUTA_RATE
 
-    check_tables_year(year)
+    check_tables_year(year, (work_state, withholding_state), prior_state_tables)
     gross = _q(gross_pay)
     ytd = Decimal(str(ytd_gross))
     pretax = Decimal(str(pretax_deductions))
     pretax_fica_amt = Decimal(str(pretax_fica))
     pretax_state_amt = pretax if pretax_state is None else Decimal(str(pretax_state))
     pay_periods = periods_per_year(pay_frequency)
+    added = {k: Decimal(str(v or 0)) for k, v in (non_cash or {}).items()}
 
-    if gross <= 0:
+    if gross <= 0 and not any(added.values()):
         zero = Decimal("0")
         return {
             "gross": zero,
@@ -680,9 +890,23 @@ def calculate_withholdings(
 
     # Income-tax wages drop the full pre-tax total; FICA wages drop only the
     # cafeteria-plan / HSA subset.
-    fed_taxable = max(Decimal("0"), gross - pretax)
-    state_taxable = max(Decimal("0"), gross - pretax_state_amt)
-    fica_wages = max(Decimal("0"), gross - pretax_fica_amt)
+    # Each tax's wages also drop the earnings it does not apply to (#1690).
+    exempt = {k: Decimal(str(v or 0)) for k, v in (not_subject or {}).items()}
+
+    def wages_of(tax: str, reduced: Decimal) -> Decimal:
+        none = Decimal("0")
+        more = added.get(tax, none)
+        return max(none, gross + more - reduced - exempt.get(tax, none))
+
+    fed_taxable = wages_of("federal", pretax)
+    state_taxable = wages_of("state", pretax_state_amt)
+    # what a local income tax is charged on: the state's wages, but for the
+    # earnings local tax does or does not apply to
+    local_taxable = wages_of("local", pretax_state_amt)
+    ss_wages = wages_of("ss", pretax_fica_amt)
+    medicare_wages = wages_of("medicare", pretax_fica_amt)
+    futa_wages = wages_of("futa", pretax_fica_amt)
+    suta_wages = wages_of("suta", pretax_fica_amt)
 
     # --- Federal income tax ---
     if supplemental:
@@ -721,11 +945,11 @@ def calculate_withholdings(
             bases[k] = Decimal(str(v))
 
     # --- FICA (on FICA wages — Section 125 / HSA reduce these) ---
-    ss_emp, ss_empr = social_security(fica_wages, bases["ss"], year)
-    med_emp, med_empr = medicare(fica_wages, bases["medicare"])
+    ss_emp, ss_empr = social_security(ss_wages, bases["ss"], year)
+    med_emp, med_empr = medicare(medicare_wages, bases["medicare"])
 
     # --- Employer unemployment taxes ---
-    futa_tax = futa(fica_wages, bases["futa"])
+    futa_tax = futa(futa_wages, bases["futa"])
 
     # --- State engine ---
     # The work-state engine drives SUTA situs and state disability/leave
@@ -735,7 +959,14 @@ def calculate_withholdings(
         state_allowances=state_allowances,
         state_extra_withholding=state_extra_withholding,
         state_rate_override=state_rate_override,
-        local_tax_rate=local_tax_rate,
+        # jurisdictions replace the flat rate (#1691)
+        local_tax_rate=None if local_tax is not None else local_tax_rate,
+        local_taxable=local_taxable,
+        # earnings the state's income tax does not apply to (#1690) can leave
+        # no taxable wages; the premiums on the gross are still due
+        state_exempt_pay=exempt.get("state", Decimal("0")) > 0,
+        # and wages not paid in cash (#1729) can be taxed with no gross
+        non_cash_pay=any(added.get(k) for k in ("state", "local")),
         # Oregon subtracts the period's federal withholding from wages
         # before its rates (150-206-436); the other engines ignore it.
         federal_withholding=federal,
@@ -788,12 +1019,28 @@ def calculate_withholdings(
 
     rate = Decimal(str(suta_rate)) if suta_rate is not None else Decimal(str(SUTA_RATE))
     if (work_state or "").strip():
-        suta_tax = suta(fica_wages, bases["suta"], rate, engine.suta_wage_base)
+        suta_tax = suta(suta_wages, bases["suta"], rate, engine.suta_wage_base)
     else:
         # no work state, no SUTA situs: nothing is charged until it is set
         suta_tax = Decimal("0.00")
 
-    total_employee = federal + state_income + state.employee_other + ss_emp + med_emp
+    employee_other = state.employee_other
+    local_taxes = None
+    if local_tax is not None:
+        # --- Local taxes from jurisdictions (#1691) ---
+        if local_taxable_wages is None:
+            # the state's wages, less the earnings a local income tax does
+            # not apply to (#1690)
+            local_taxable_wages = local_taxable
+        local_taxes = local_tax.figure(
+            local_taxable_wages,
+            room=gross
+            - pretax
+            - (federal + state_income + employee_other + ss_emp + med_emp),
+        )
+        employee_other += local_taxes.total
+
+    total_employee = federal + state_income + employee_other + ss_emp + med_emp
     total_employer = ss_empr + med_empr + futa_tax + suta_tax + state.employer_other
     net = gross - total_employee - pretax
 
@@ -810,14 +1057,16 @@ def calculate_withholdings(
     }
     detail.update(state.detail)
     detail["state_income_tax"] = state_income
+    if local_taxes is not None:
+        detail.update(local_taxes.detail)
 
-    return {
+    result = {
         "gross": gross,
         "federal": federal,
         "ss": ss_emp,
         "medicare": med_emp,
         "state_income": state_income,
-        "state_other_employee": state.employee_other,
+        "state_other_employee": employee_other,
         "employer_ss": ss_empr,
         "employer_medicare": med_empr,
         "futa": futa_tax,
@@ -828,3 +1077,6 @@ def calculate_withholdings(
         "net": _q(net),
         "detail": detail,
     }
+    if local_taxes is not None:
+        result["local_taxes"] = local_taxes
+    return result

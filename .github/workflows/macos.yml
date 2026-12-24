@@ -63,9 +63,10 @@ jobs:
           APP_VERSION="$(python -c 'from app import __version__; print(__version__)')"
           [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            # A pre-release tag (v2.32.0-beta.1) builds the version it is a
-            # pre-release OF: only "-beta.<number>" may follow the version.
-            [[ "${GITHUB_REF_NAME}" =~ ^v${APP_VERSION//./\\.}(-beta\.[0-9]+)?$ ]]
+            # A pre-release tag (v2.33.0-rc.1, v2.32.0-beta.1) builds the
+            # version it is a pre-release OF: only "-rc.<number>" or
+            # "-beta.<number>" may follow the version.
+            [[ "${GITHUB_REF_NAME}" =~ ^v${APP_VERSION//./\\.}(-(rc|beta)\.[0-9]+)?$ ]]
           fi
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "APP_BUILD_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
@@ -167,6 +168,10 @@ jobs:
           # built from, the same <version>+<sha> as CFBundleVersion, About and
           # Contact support's diagnostics.
           grep -F "smoke: version ${APP_VERSION}+${GITHUB_SHA:0:12}" "$log"
+          # Every module of the app is in the bundle (2.33.2 gate, W1-1): the
+          # smoke test fails by itself when one is missing; this refuses a
+          # bundle whose smoke test never looked.
+          grep -E "smoke: modules [0-9]+ of [0-9]+" "$log"
 
       - name: Package unsigned transport artifacts and provenance
         run: |
@@ -253,6 +258,11 @@ jobs:
     needs: build
     # Signing secrets exist only in the canonical repo; forks build unsigned.
     if: github.repository == 'VonHoltenCodes/SlowBooks-Pro-2026'
+    # The Developer ID certificate and the notary password are secrets of the
+    # `release` environment and of nothing else, so only a job bound to it can
+    # read them, under that environment's protection rules (as the Windows
+    # signing job is). A job that drops this line gets empty secrets.
+    environment: release
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -390,8 +400,8 @@ jobs:
       - name: Attach to release
         uses: softprops/action-gh-release@v2
         with:
-          # a -beta.N tag's release is a pre-release (see windows.yml)
-          prerelease: ${{ contains(github.ref_name, '-beta.') }}
+          # a -rc.N or -beta.N tag's release is a pre-release (see windows.yml)
+          prerelease: ${{ contains(github.ref_name, '-rc.') || contains(github.ref_name, '-beta.') }}
           files: |
             dist/PraxeumBooks-*-macos-arm64.dmg
             dist/PraxeumBooks-macos-arm64.dmg

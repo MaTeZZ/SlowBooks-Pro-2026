@@ -60,6 +60,151 @@ const SettingsPage = {
         return names.map(opt).join('');
     },
 
+    // The fiscal calendar (#1504). Built with string concatenation, like
+    // _monthOptions, so no backtick-returning statement comes ahead of the
+    // page's render function.
+    // The choices, [value, name], named by FiscalCalendar.SCHEME_NAMES
+    // (fiscal_calendar.js), the server's words.
+    _fiscalSchemes() {
+        const names = typeof FiscalCalendar !== 'undefined' ? FiscalCalendar.SCHEME_NAMES : { months: 'Months' };
+        return ['months', 'periods_13', '445', '454', '544']
+            .filter(function (k) { return names[k]; })
+            .map(function (k) { return [k, names[k]]; });
+    },
+
+    _isPeriodScheme(scheme) {
+        return ['periods_13', '445', '454', '544'].indexOf(String(scheme || '')) >= 0;
+    },
+
+    _schemeName(scheme) {
+        const found = SettingsPage._fiscalSchemes().filter(function (o) { return o[0] === scheme; })[0];
+        return found ? found[1] : 'Months';
+    },
+
+    _options(pairs, selected) {
+        return pairs.map(function (o) {
+            return '<option value="' + o[0] + '"' + (String(o[0]) === String(selected) ? ' selected' : '') + '>' + o[1] + '</option>';
+        }).join('');
+    },
+
+    // The 53rd-week choices: the last period, or periods 1 to the
+    // scheme's count (13, or 12 on the quarter schemes).
+    _extraWeekOptions(scheme, selected) {
+        const count = scheme === 'periods_13' ? 13 : 12;
+        const pairs = [['last', 'The last period']];
+        for (let n = 1; n <= count; n++) pairs.push([String(n), 'Period ' + n]);
+        return SettingsPage._options(pairs, selected);
+    },
+
+    // The calendar choice, the year-end rule (shown only for a period
+    // calendar), and the sentence saying what year the rule gives. A
+    // company already on a period calendar sees it all locked: it cannot
+    // be changed (the server refuses it too).
+    _fiscalCalendarFields(s) {
+        const scheme = SettingsPage._isPeriodScheme(s.fiscal_calendar) ? s.fiscal_calendar : 'months';
+        const locked = scheme !== 'months';
+        const off = locked ? ' disabled' : '';
+        const weekdays = [['monday', 'Monday'], ['tuesday', 'Tuesday'], ['wednesday', 'Wednesday'],
+            ['thursday', 'Thursday'], ['friday', 'Friday'], ['saturday', 'Saturday'], ['sunday', 'Sunday']];
+        const rules = [['last', 'the last one in'], ['nearest', 'the one nearest the end of']];
+        return '<div class="form-group full-width"><label for="fiscal-calendar">Fiscal calendar</label>'
+            + '<select id="fiscal-calendar" name="fiscal_calendar" data-no-search data-saved="' + scheme + '"'
+            + ' aria-describedby="fiscal-calendar-help fiscal-calendar-state" onchange="SettingsPage._onFiscalCalendarChange()"' + off + '>'
+            + SettingsPage._options(SettingsPage._fiscalSchemes(), scheme) + '</select>'
+            + '<div id="fiscal-calendar-state" class="hint"' + (locked ? '' : ' hidden') + '>'
+            + 'The fiscal calendar is set to ' + escapeHtml(SettingsPage._schemeName(scheme)) + ' and cannot be changed.</div></div>'
+            + '<div class="form-group full-width" id="fiscal-period-rule-group"' + (locked ? '' : ' hidden') + '>'
+            + '<fieldset style="border:0; padding:0; margin:0;"><legend id="fiscal-year-end-legend">Year ends on</legend>'
+            + '<select id="fiscal-year-end-weekday" name="fiscal_year_end_weekday" data-no-search aria-label="Weekday the fiscal year ends on" aria-describedby="fiscal-year-end-help" onchange="SettingsPage._showFiscalYear()"' + off + '>'
+            + SettingsPage._options(weekdays, s.fiscal_year_end_weekday || 'saturday') + '</select> '
+            + '<select id="fiscal-year-end-rule" name="fiscal_year_end_rule" data-no-search aria-label="Which one: the last in the month, or the one nearest its end" aria-describedby="fiscal-year-end-help" onchange="SettingsPage._showFiscalYear()"' + off + '>'
+            + SettingsPage._options(rules, s.fiscal_year_end_rule || 'last') + '</select> '
+            + '<select id="fiscal-year-end-month" name="fiscal_year_end_month" data-no-search aria-label="Month the fiscal year ends in" aria-describedby="fiscal-year-end-help" onchange="SettingsPage._showFiscalYear()"' + off + '>'
+            + SettingsPage._monthOptions(s.fiscal_year_end_month || '12') + '</select></fieldset>'
+            + '<label for="fiscal-extra-week-period" style="margin-top:6px;">The 53rd week goes to</label>'
+            + '<select id="fiscal-extra-week-period" name="fiscal_extra_week_period" data-no-search aria-describedby="fiscal-extra-week-help" onchange="SettingsPage._showFiscalYear()"' + off + '>'
+            + SettingsPage._extraWeekOptions(scheme === 'months' ? 'periods_13' : scheme, s.fiscal_extra_week_period || 'last') + '</select>'
+            + '<p id="fiscal-calendar-preview" class="hint" aria-live="polite">' + escapeHtml(SettingsPage._fiscalYearSentence(s)) + '</p>'
+            + '</div>';
+    },
+
+    // What the chosen rule gives for today's fiscal year, in words; the
+    // server's own sentence once the calendar is saved.
+    _fiscalYearSentence(values) {
+        const info = (typeof App !== 'undefined' && App.settings && App.settings.fiscal_calendar_info) || null;
+        if (typeof FiscalCalendar === 'undefined') return info ? info.sentence : '';
+        return FiscalCalendar.describeYear(FiscalCalendar.fromSettings(values), new Date());
+    },
+
+    // The rule's values as the form has them now.
+    _fiscalFormValues() {
+        const v = (id) => { const el = document.getElementById(id); return el ? el.value : ''; };
+        return {
+            fiscal_calendar: v('fiscal-calendar'),
+            fiscal_year_end_weekday: v('fiscal-year-end-weekday'),
+            fiscal_year_end_rule: v('fiscal-year-end-rule'),
+            fiscal_year_end_month: v('fiscal-year-end-month'),
+            fiscal_extra_week_period: v('fiscal-extra-week-period'),
+        };
+    },
+
+    _showFiscalYear() {
+        const p = document.getElementById('fiscal-calendar-preview');
+        if (p) p.textContent = SettingsPage._fiscalYearSentence(SettingsPage._fiscalFormValues());
+    },
+
+    // A period calendar shows its year-end rule and hides the start month
+    // (the rule's month replaces it); months shows the start month.
+    _onFiscalCalendarChange() {
+        const sel = document.getElementById('fiscal-calendar');
+        if (!sel) return;
+        const periods = SettingsPage._isPeriodScheme(sel.value);
+        const group = document.getElementById('fiscal-period-rule-group');
+        if (group) group.hidden = !periods;
+        const startGroup = document.getElementById('fiscal-year-start-month-group');
+        if (startGroup) startGroup.hidden = periods;
+        const extra = document.getElementById('fiscal-extra-week-period');
+        if (extra && periods) {
+            const keep = extra.value;
+            extra.innerHTML = SettingsPage._extraWeekOptions(sel.value, keep);
+            if (extra.value !== keep) extra.value = 'last';
+        }
+        SettingsPage._showFiscalYear();
+    },
+
+    // Before a save that moves the company onto a period calendar: the
+    // year it gives, and that it cannot be changed afterwards. False when
+    // the person says no.
+    _confirmFiscalCalendar(data) {
+        const sel = document.getElementById('fiscal-calendar');
+        if (!sel || sel.disabled || sel.getAttribute('data-saved') !== 'months') return true;
+        if (!SettingsPage._isPeriodScheme(data.fiscal_calendar)) return true;
+        return confirm('Put this company on ' + SettingsPage._schemeName(data.fiscal_calendar) + '? '
+            + SettingsPage._fiscalYearSentence(data) + ' '
+            + 'Once saved, the fiscal calendar, its year end and the 53rd-week period cannot be changed, '
+            + 'and the company cannot go back to months. Nothing already posted changes.');
+    },
+
+    // After a save that set a period calendar: the fields lock where they
+    // are, with the sentence that says so, as the page draws them next time.
+    _lockFiscalCalendar(saved) {
+        if (!saved || !SettingsPage._isPeriodScheme(saved.fiscal_calendar)) return;
+        ['fiscal-calendar', 'fiscal-year-end-weekday', 'fiscal-year-end-rule', 'fiscal-year-end-month',
+            'fiscal-extra-week-period', 'fiscal-year-start-month'].forEach(function (id) {
+            const el = document.getElementById(id);
+            if (el) el.disabled = true;
+        });
+        const sel = document.getElementById('fiscal-calendar');
+        if (sel) sel.setAttribute('data-saved', saved.fiscal_calendar);
+        const state = document.getElementById('fiscal-calendar-state');
+        if (state) {
+            state.textContent = 'The fiscal calendar is set to ' + SettingsPage._schemeName(saved.fiscal_calendar) + ' and cannot be changed.';
+            state.hidden = false;
+        }
+        const p = document.getElementById('fiscal-calendar-preview');
+        if (p && saved.fiscal_calendar_info) p.textContent = saved.fiscal_calendar_info.sentence;
+    },
+
     // The clearing-account card for one provider (#583): a toggle and, when
     // on, pickers for the clearing (asset) and fee (expense) accounts.
     // Built with string concatenation — like _monthOptions, no backtick
@@ -156,8 +301,10 @@ const SettingsPage = {
     // chart's active bank accounts, blank for none (the list's first, as
     // before), and a labelled box per bank account for the list it offers,
     // none ticked for every one. A saved id that is no longer an active bank
-    // account stays selected (or ticked) and named, so Save says what is
-    // wrong instead of dropping it. String concatenation, like
+    // account stays selected (or ticked) and named "(unavailable)", and is
+    // not dropped: Save keeps a default made inactive since as it was and
+    // says it needs a new choice (#1449); a newly chosen one is refused.
+    // String concatenation, like
     // _payrollAccountsHtml.
     _depositAccountsHtml(s, accounts) {
         const all = Array.isArray(accounts) ? accounts : [];
@@ -201,6 +348,77 @@ const SettingsPage = {
         h += '</fieldset>';
         h += '</div>';
         return h;
+    },
+
+    // Pay Bills' Pay From Account (#1423): a labelled picker of the
+    // accounts Pay Bills itself offers (the chart's active bank and credit
+    // card accounts), blank for none (Select..., as before). A saved id that
+    // is no longer one of them stays selected and named, as the default
+    // deposit account's does, instead of being dropped; one made inactive
+    // since is kept as it was by Save, which says it needs a new choice
+    // (#1449). String concatenation, like _depositAccountsHtml.
+    _payFromAccountsHtml(s, accounts) {
+        const all = Array.isArray(accounts) ? accounts : [];
+        const offered = all.filter(a => a.bank_kind && a.is_active !== false);
+        const sel = String(s.default_pay_from_account_id || '');
+        let h = '<div class="form-grid">';
+        h += '<div class="form-group full-width"><label for="settings-default-pay-from-account">Default pay-from account</label>';
+        h += '<select name="default_pay_from_account_id" id="settings-default-pay-from-account" data-no-search aria-describedby="settings-default-pay-from-account-help">';
+        h += '<option value=""' + (sel ? '' : ' selected') + '>None: choose the account each time</option>';
+        let matched = false;
+        for (const a of offered) {
+            const isSel = String(a.id) === sel;
+            if (isSel) matched = true;
+            h += '<option value="' + Number(a.id) + '"' + (isSel ? ' selected' : '') + '>' + escapeHtml(accountWords(a)) + '</option>';
+        }
+        if (sel && !matched) {
+            const gone = all.find(a => String(a.id) === sel);
+            h += '<option value="' + escapeHtml(sel) + '" selected>(unavailable) ' + escapeHtml(gone ? accountWords(gone) : '#' + sel) + '</option>';
+        }
+        // its description is in the Bill Payments note (#977)
+        h += '</select></div>';
+        h += '</div>';
+        return h;
+    },
+
+    // Customer deposits and retainers (#1237): a labelled box per active
+    // liability account canHoldCustomerDeposits takes (no bank or credit
+    // card account, no control account, no construction account the app
+    // posts to and no payroll account), none ticked by default. Ticked ones
+    // appear in Record Payment's Deposit To, in their own group. A saved id
+    // that no longer qualifies stays ticked and named "(unavailable)": it is
+    // not offered in Deposit To, the server keeps it as it is on a save of
+    // other settings, and unticking it takes it off.
+    _customerDepositAccountsHtml(s, accounts) {
+        const all = Array.isArray(accounts) ? accounts : [];
+        // utils.js loads first in the app; a probe that loads this file alone
+        // gets none, as it got no Deposits section
+        const can = typeof DepositAccounts !== 'undefined' ? a => DepositAccounts.canHoldCustomerDeposits(a, s, all) : () => false;
+        const usable = all.filter(a => a.is_active !== false && can(a));
+        let chosen = [];
+        try { chosen = JSON.parse(s.customer_deposit_account_ids || '[]'); } catch (err) { chosen = []; }
+        chosen = (Array.isArray(chosen) ? chosen : []).map(String);
+        const ticked = new Set(chosen);
+        let h = '<fieldset class="form-group full-width" aria-describedby="settings-customer-deposit-accounts-help" style="border:0; padding:0; margin:8px 0 0;">';
+        h += '<legend style="font-weight:700; font-size:11px; padding:0;">' + escapeHtml(T('Customer')) + ' deposits and retainers</legend>';
+        const box = (id, words) => '<label style="display:block; font-weight:normal; text-transform:none; letter-spacing:0;">'
+            + '<input type="checkbox" name="customer-deposit-account:' + escapeHtml(id) + '" data-customer-deposit-account="' + escapeHtml(id) + '"'
+            + (ticked.has(id) ? ' checked' : '') + ' style="width:auto; vertical-align:middle; margin-right:6px;">'
+            + escapeHtml(words) + '</label>';
+        for (const a of usable) h += box(String(Number(a.id)), accountWords(a));
+        for (const id of chosen) {
+            if (usable.some(a => String(a.id) === id)) continue;
+            const gone = all.find(a => String(a.id) === id);
+            h += box(id, '(unavailable) ' + (gone ? accountWords(gone) : '#' + id));
+        }
+        if (!usable.length && !chosen.length) h += '<div style="font-size:11px; color:var(--text-muted);">' + escapeHtml(Terms.text('The chart has no liability account that can hold customer deposits.')) + '</div>';
+        h += '</fieldset>';
+        return h;
+    },
+
+    // the ticked Customer deposits and retainers boxes (#1237), as the list to save
+    _customerDepositAccountsToSave(boxes) {
+        return boxes.filter(b => b.checked).map(b => parseInt(b.getAttribute('data-customer-deposit-account'), 10)).filter(n => n > 0);
     },
 
     // the ticked Deposit into these accounts boxes (#735), as the list to save
@@ -275,14 +493,17 @@ const SettingsPage = {
     // Where each encrypted setting is entered again, for the notice below.
     _SECRET_PLACES: {
         smtp_password: 'the email password, under Email (SMTP)',
+        email_oauth_client_secret: 'the Google client secret, under Email (SMTP)',
+        email_oauth_refresh_token: 'the Google or Microsoft sign-in, under Email (SMTP): sign in again',
+        email_oauth_pending: 'a sign-in that was under way, under Email (SMTP): start it again',
         stripe_secret_key: 'the Stripe secret key, under Online Payments',
         stripe_webhook_secret: 'the Stripe webhook secret, under Online Payments',
         paypal_client_secret: 'the PayPal client secret, under Online Payments',
         square_access_token: 'the Square access token, under Online Payments',
         square_webhook_signature_key: 'the Square webhook signature key, under Online Payments',
-        simplefin_access_url: 'the SimpleFIN bank feed: connect again on Banking',
-        mercury_api_token: 'the Mercury bank feed: connect again on Banking',
-        mercury_webhook_secret: 'the Mercury webhook signing secret, on Banking',
+        simplefin_access_url: 'the SimpleFIN bank feed: connect again under Connections, Bank Feeds',
+        mercury_api_token: 'the Mercury bank feed: connect again under Connections, Bank Feeds',
+        mercury_webhook_secret: 'the Mercury webhook signing secret, under Connections, Bank Feeds',
         closing_date_password: 'the closing-date password, under Closing Date',
         ai_api_key: 'the AI Insights API key, under AI Insights',
     },
@@ -320,6 +541,163 @@ const SettingsPage = {
         return text ? `<div id="company-logo-note" style="font-size:10px; color:var(--text-muted); margin-bottom:6px;">${escapeHtml(text)}</div>` : '';
     },
 
+    // The app icon picker (the App icon section): the picture PraxeumBooks
+    // shows on the home screen, dock, taskbar or app list when it is
+    // installed as an app. The three stock turtles, the company logo when it
+    // can be one (there is one, it is not missing and it is not an SVG), and
+    // the icons an administrator uploaded. An administrator also gets the
+    // upload cell and the delete buttons; everyone sees the picker locked
+    // (data-admin) with the background choice. The logo's and the uploaded
+    // icons' previews carry data-bg-preview so choosing a background
+    // recolours them (appIconBackgroundChanged).
+    _appIconPickerHtml(s, logo, list) {
+        const icons = list && Array.isArray(list.icons) ? list.icons : [];
+        const admin = SettingsPage._isAdmin();
+        // the colour the see-through previews are filled with
+        const bgs = { white: '#ffffff', black: '#000000', dark: '#161e30' };
+        const bg = bgs[s.app_icon_background] ? s.app_icon_background : 'white';
+        const bgColor = bgs[bg];
+        // the logo can be the icon only when there is one, it is not missing
+        // and it is not an SVG (the app icon cannot carry one)
+        const logoUsable = !!(s.company_logo_path && !(logo && logo.missing)
+            && !(logo && logo.content_type === 'image/svg+xml'));
+        // the current choice: a custom icon that is no longer in the list, or
+        // the logo without a usable picture, falls back to the turtle
+        let current = s.app_icon || 'turtle';
+        if (current === 'company_logo' && !logoUsable) current = 'turtle';
+        if (current.indexOf('custom:') === 0 && !icons.some(i => 'custom:' + i.id === current)) current = 'turtle';
+        // one cell: the radio, the preview and the caption. previewBg fills
+        // the see-through parts and marks the span for
+        // appIconBackgroundChanged; imgStyle gives the padded pictures room.
+        const cell = (value, caption, imgSrc, previewBg, imgStyle, del) => `
+            <div class="app-icon-cell" style="position:relative;">
+                <label class="app-icon-tile" style="display:block; cursor:pointer; text-align:center; font-size:10px;">
+                    <input type="radio" name="app_icon" value="${value}" data-admin data-write${current === value ? ' checked' : ''} style="width:auto; margin:0 0 4px;">
+                    <span class="app-icon-preview"${previewBg ? ' data-bg-preview' : ''} style="display:block; width:64px; height:64px; border-radius:14px; overflow:hidden; border:1px solid var(--border, #c8ccd4); background:${previewBg || 'transparent'};">
+                        <img alt="" src="${imgSrc}" style="width:100%; height:100%; object-fit:contain;${imgStyle || ''}">
+                    </span>
+                    ${caption}
+                </label>
+                ${del || ''}
+            </div>`;
+        let h = '<div class="app-icon-tiles" role="radiogroup" aria-label="App icon" aria-describedby="app-icon-help" style="display:flex; flex-wrap:wrap; gap:10px;">';
+        h += cell('turtle', 'Turtle', '/static/img/pwa-icon-192.png', null, '');
+        h += cell('turtle_dark', 'Turtle on dark', '/static/img/pwa-icon-192-dark.png', null, '');
+        h += cell('turtle_silhouette', 'Turtle silhouette', '/static/img/pwa-icon-192-silhouette.png', null, '');
+        h += cell('turtle_santa', 'Turtle in a Santa hat', '/static/img/pwa-icon-192-santa.png', null, '');
+        if (logoUsable) h += cell('company_logo', 'Company logo', escapeHtml(s.company_logo_path), bgColor, 'padding:8%;');
+        for (const icon of icons) {
+            const name = String(icon.filename || '');
+            const short = name.length > 14 ? name.slice(0, 14) + '…' : name;
+            h += cell('custom:' + Number(icon.id), escapeHtml(short), escapeHtml(icon.url), bgColor, 'padding:8%;',
+                `<button type="button" class="btn btn-sm btn-secondary" data-destructive data-admin data-write aria-label="Delete icon ${escapeHtml(name)}" onclick="SettingsPage.deleteAppIcon(${Number(icon.id)})" style="position:absolute; top:22px; right:2px;">&times;</button>`);
+        }
+        if (admin) {
+            // the list is full: no more uploads until one is deleted
+            const full = list && list.limit && icons.length >= list.limit;
+            h += `<div class="app-icon-cell" style="flex-basis:100%;">
+                <button type="button" class="btn btn-sm btn-secondary" id="app-icon-upload-btn" data-admin data-write${full ? ' disabled' : ''} onclick="document.getElementById('app-icon-upload').click()">Upload your icon</button>
+                <input type="file" id="app-icon-upload" hidden accept="image/png,image/jpeg,image/webp,image/gif" aria-describedby="app-icon-upload-help" onchange="SettingsPage.uploadAppIcon(this)">
+            </div>`;
+            if (full) {
+                h += `<div style="flex-basis:100%; font-size:10px; color:var(--text-muted);">The list holds ${list.limit} icons; delete one to upload another.</div>`;
+            }
+        }
+        h += '</div>';
+        // the upload rules, always visible for an administrator (not only in
+        // the note); the numbers come from the list when it is set
+        if (admin) {
+            const minPx = list && list.min_px ? list.min_px : 192;
+            const mb = list && list.max_bytes ? Math.round(list.max_bytes / 1048576) : 5;
+            const limit = list && list.limit ? list.limit : 10;
+            h += `<div id="app-icon-upload-help" style="font-size:10px; color:var(--text-muted); margin-top:6px;">PNG, JPG, WebP or a still GIF &middot; at least ${minPx} px &middot; square looks best &middot; up to ${mb} MB &middot; up to ${limit} icons.</div>`;
+        }
+        h += '<div id="app-icon-reinstall-note" style="font-size:10px; color:var(--text-muted); margin-top:6px;">Already installed? iPhone, iPad and Mac Safari keep the old icon until you remove the app and add it again; Chrome, Edge and Android update it on their own, usually within a day.</div>';
+        // the background of the see-through parts, for everyone
+        h += `<div class="form-group" style="margin-top:14px;"><label for="app-icon-background">Icon background</label>
+            <select id="app-icon-background" name="app_icon_background" data-admin data-write aria-describedby="app-icon-background-help" onchange="SettingsPage.appIconBackgroundChanged(this)">
+                <option value="white"${bg === 'white' ? ' selected' : ''}>White</option>
+                <option value="black"${bg === 'black' ? ' selected' : ''}>Black</option>
+                <option value="dark"${bg === 'dark' ? ' selected' : ''}>Dark</option>
+            </select>
+            <div id="app-icon-background-help" style="font-size:10px; color:var(--text-muted);">Fills the see-through parts of the company logo or your own icon, and is used even when the image has none.</div></div>`;
+        return h;
+    },
+
+    // The background choice recolours every preview marked data-bg-preview
+    // (the company logo's and the uploaded icons'): the colour of the chosen
+    // background, filling the see-through parts.
+    appIconBackgroundChanged(sel) {
+        const colors = { white: '#ffffff', black: '#000000', dark: '#161e30' };
+        const color = colors[sel.value] || colors.white;
+        document.querySelectorAll('[data-bg-preview]').forEach(el => {
+            el.style.background = color;
+        });
+    },
+
+    // Redraw the picker after an upload or a delete: remember what is chosen
+    // in the DOM, fetch the list afresh, and rebuild from the settings and
+    // the logo render() kept (SettingsPage._appIconSettings and
+    // _appIconLogo), with the remembered choice. A custom icon that is no
+    // longer in the list falls back to the turtle in the picker. The dirty
+    // mark is left as it was: a rebuild over unsaved edits keeps them.
+    async refreshAppIcons() {
+        const checked = document.querySelector('input[name="app_icon"]:checked');
+        const choice = checked ? checked.value : 'turtle';
+        const sel = document.getElementById('app-icon-background');
+        const bg = sel ? sel.value : 'white';
+        const wasClean = !SettingsPage.isDirty();
+        const list = await API.get('/uploads/app-icons').catch(() => null);
+        const s = Object.assign({}, SettingsPage._appIconSettings || {}, {
+            app_icon: choice,
+            app_icon_background: bg,
+        });
+        const picker = document.getElementById('app-icon-picker');
+        if (picker) picker.innerHTML = SettingsPage._appIconPickerHtml(s, SettingsPage._appIconLogo, list);
+        if (wasClean) SettingsPage._markClean();
+        else SettingsPage._updateDirty();
+    },
+
+    // Upload an icon, like uploadLogo: the file goes to
+    // POST /api/uploads/app-icons and the picker is drawn afresh with it.
+    async uploadAppIcon(input) {
+        if (!input.files[0]) return;
+        const formData = new FormData();
+        formData.append('file', input.files[0]);
+        try {
+            const resp = await fetch('/api/uploads/app-icons', { method: 'POST', body: formData });
+            // Parse JSON defensively — a reverse-proxy or framework error can
+            // return a non-JSON body, and the raw SyntaxError ("Unexpected
+            // token <") confuses end users worse than the actual problem.
+            let data = null;
+            try { data = await resp.json(); }
+            catch (_) { data = null; }
+            if (!resp.ok) {
+                const fallback = `Upload failed (HTTP ${resp.status}). The file may be too large or the server returned an unexpected response.`;
+                // a 422 is a list of entries: API.errorMessage makes sentences of it
+                const msg = data && data.detail ? API.errorMessage(data.detail, fallback) : fallback;
+                throw new Error(msg);
+            }
+            toast((data && data.message) || 'Icon uploaded');
+            if (data && data.warning) toast(data.warning, 'info');
+            input.value = '';
+            await SettingsPage.refreshAppIcons();
+        } catch (err) { toast(err.message, 'error'); }
+    },
+
+    // Delete an uploaded icon. The server says which setting the delete left
+    // (app_icon): when the deleted one was in use that is the turtle, and
+    // the picker's checked radio follows it.
+    async deleteAppIcon(id) {
+        if (!confirm('Delete this icon? If it is the one in use, the app goes back to the turtle.')) return;
+        try {
+            const res = await API.del('/uploads/app-icons/' + id);
+            toast('Icon deleted');
+            if (res && res.app_icon) SettingsPage._appIconSettings.app_icon = res.app_icon;
+            await SettingsPage.refreshAppIcons();
+        } catch (err) { toast(err.message, 'error'); }
+    },
+
     // My Preferences (#480, #482): what each person sets for themselves,
     // kept per sign-in (the preferences store: /api/preferences/data_entry
     // and /api/preferences/reports), so it follows them to another computer
@@ -342,7 +720,9 @@ const SettingsPage = {
                 typeof FastRack !== 'undefined' ? { name: 'Fast Rack', id: 'fr-hint', text: FastRack.hintText() } : null,
             ]) + '</div>'
             + box('pref-enter-moves', 'enter_moves', 'Enter key moves between fields',
-                'Enter goes to the next field; Enter in the last field (or Save) saves. Off: Enter saves the form, and posts the register&rsquo;s new entry.')
+                'Enter goes to the next field, and from a form&rsquo;s last field to its Save button, where Enter presses it; a notes box keeps Enter for a new line, so from a notes box Tab goes on to Save. '
+                + 'On or off, Enter in a field never saves a record: ' + escapeHtml(typeof SaveKeys === 'undefined' ? 'Ctrl+Enter' : SaveKeys.shown().text) + ' does, from any field, or the Save button. '
+                + 'In the register&rsquo;s new entry row, Enter posts the entry: from any box when this is off, from the last amount when it is on.')
             + box('pref-auto-decimal', 'auto_decimal', 'Automatically place the decimal point',
                 'Type 12345 in an amount for $123.45. A decimal point you type yourself is kept.')
             + box('pref-report-refresh', null, 'Refresh reports automatically',
@@ -459,15 +839,31 @@ const SettingsPage = {
         // Default Terms offers the terms list (#664)
         await PaymentTerms.load(true);
         const logo = s.company_logo_path ? await API.get('/uploads/logo').catch(() => null) : null;
+        // The app icon list (the App icon section); a failed load leaves it
+        // null, which shows only the built-in tiles, the logo and the chosen
+        // one. The settings and the logo are kept for refreshAppIcons to
+        // redraw the picker with.
+        const appIcons = SettingsPage._isAdmin() ? await API.get('/uploads/app-icons').catch(() => null) : null;
+        SettingsPage._appIconSettings = s;
+        SettingsPage._appIconLogo = logo;
         // The clearing-account pickers (#583) list the chart; a failed load
         // leaves them empty rather than breaking the whole settings page.
         const accounts = await API.get('/accounts').catch(() => []);
+        // the Bill job costs item pickers (#1206); a failed load, or an
+        // answer that is not a list, leaves them empty rather than breaking
+        // the page
+        const loadedItems = await API.get('/items?active_only=true').catch(() => []);
+        const jobCostItems = (Array.isArray(loadedItems) ? loadedItems : [])
+            .filter(i => !i.is_discount && !i.track_inventory);
+        const jobCostItemOptions = (picked) => '<option value="">None (the panel asks)</option>'
+            + jobCostItems.map(i => `<option value="${i.id}" ${String(i.id) === String(picked || '') ? 'selected' : ''}>${escapeHtml(ItemQuickAdd.label(i))}</option>`).join('');
         // the payroll posting pickers (#620); a failed load says so in place
         const payrollAccounts = await API.get('/settings/payroll-accounts').catch(() => null);
         // what the books hold; the closing date's state line describes this
         SettingsPage._savedClosingDate = s.closing_date || '';
         setTimeout(() => {
             SettingsPage.loadBackups();
+            SettingsPage.loadAtClose();
             SettingsPage.loadCompanyFile();
             SettingsPage.loadLegacyFiles();
             SettingsPage.loadEmailTemplates();
@@ -485,13 +881,18 @@ const SettingsPage = {
             SettingsPage.loadUsers();
             SettingsPage.loadApiTokens();
             SettingsPage.loadSignInPref();
+            SettingsPage.loadAppUpdatePref();
             SettingsPage.loadOcrStatus();
             SettingsPage.loadSwitchboard();
+            SettingsPage.loadBankFeeds();
             SettingsPage.loadOcrEnginePref();
             SettingsPage.loadPostSoundPref();
+            SettingsPage.loadInstallApp();
             SettingsPage.loadMyPreferences();
             SettingsPage.loadUnreadableSecrets();
             SettingsPage.loadEmailLog(true);
+            if (typeof EmailSignIn !== 'undefined') EmailSignIn.mount(s);
+            SettingsPage.loadFeatures();
             // the groups down the left, from the sections now on the page
             // (before scrollToFocus: a jump opens its section's group)
             SettingsPage._initGroups();
@@ -520,10 +921,13 @@ const SettingsPage = {
                         s.company_type === 'construction' ? { name: 'Estimate style', id: 'estimate-style-help', text: 'How a new estimate is laid out; an estimate that already uses packages, allowances, alternates or markups opens as a commercial bid.' } : null,
                         s.company_type === 'construction' ? { name: 'Default markup (%)', id: 'estimate-default-markup-help', hidden: s.estimate_style !== 'line_markup', text: 'A new estimate line starts with this markup on its cost; change it on any line.' } : null,
                         { name: 'Company Type', id: 'company-type-help', text: 'Nonprofit shows donors, pledges, donations and funds in place of customers, invoices, sales receipts and classes, and adds the net-asset accounts and statements. Construction adds the contractor accounts (retainage, customer deposits, use tax, Construction in Progress), the standard cost codes (only if you have none of your own yet), and a Sub vendor type. Your data does not change; switch back any time.' },
-                        { name: 'Entity type', id: 'entity-type-help', text: "Your company's legal form. It decides which tax return applies and, chosen before the first posting, the equity accounts: owner's equity and draw; partner capital and distributions; or common stock, paid-in capital and shareholder distributions. Once the books have postings the chart is yours to rename under Chart of Accounts; nothing is reseeded. It never changes your books." },
+                        { name: 'Entity type', id: 'entity-type-help', text: "Your company's legal form. It decides which tax return applies and, chosen before the first posting, the equity accounts: owner's equity and draw; partner capital and distributions; or common stock, paid-in capital and shareholder distributions. A nonprofit corporation files Form 990 and keeps the equity accounts it has; donor words and the net-asset accounts come with Company Type. Once the books have postings the chart is yours to rename under Chart of Accounts; nothing is reseeded. It never changes your books." },
                         { name: 'Taxed as', id: 'llc-tax-election-help', hidden: s.entity_type !== 'llc', text: 'How this LLC is taxed. A single-member LLC taxed as a sole proprietor files Schedule C; the others file a partnership or corporate return.' },
                         { name: 'Use account numbers', id: 'use-account-numbers-help', text: 'On, the chart has a Number column, accounts list by number, and every picker and report names an account "6100 - Name". Off, for a business that does not number its accounts: the number is left off the chart, the pickers, the reports and the PDFs, accounts list by name within their type, and an imported account without a number stays without one. A number is optional either way; an account keeps the number it has.' },
-                        { name: 'First month of fiscal year', id: 'fiscal-year-start-month-help', text: "Reports' This/Last Fiscal Year presets, the dashboard's profit and nonprofit mode's year to date follow it. Payroll forms stay on the calendar year." },
+                        { name: 'First month of fiscal year', id: 'fiscal-year-start-month-help', hidden: SettingsPage._isPeriodScheme(s.fiscal_calendar), text: "Reports' This/Last Fiscal Year presets, the dashboard's profit and nonprofit mode's year to date follow it. Payroll forms stay on the calendar year." },
+                        { name: 'Fiscal calendar', id: 'fiscal-calendar-help', text: 'Months keeps the fiscal year on the first of a month. A period calendar is a 52-week year (53 in some years) cut into 13 four-week periods, or into 12 periods in quarters of 4, 4 and 5 weeks (4-4-5, 4-5-4 or 5-4-4). Nothing posted changes; the calendar decides how dates are grouped. A company may move from months to a period calendar once, and a period calendar cannot be changed after it is saved. Payroll forms, sales tax and 1099s stay on the calendar year.' },
+                        { name: 'Year ends on', id: 'fiscal-year-end-help', hidden: !SettingsPage._isPeriodScheme(s.fiscal_calendar), text: 'The weekday the fiscal year ends on: the last one in the month, or the one nearest the month\'s last day (which can fall a few days into the next month). The next year starts the day after.' },
+                        { name: 'The 53rd week goes to', id: 'fiscal-extra-week-help', hidden: !SettingsPage._isPeriodScheme(s.fiscal_calendar), text: 'Some years have 53 weeks. The extra week makes one period a week longer: the last period, or the one you name.' },
                     ])}</div>
                     <div class="form-grid">
                         <div class="form-group full-width"><label>Company Name *</label>
@@ -561,9 +965,7 @@ const SettingsPage = {
                             <input id="estimate-default-markup" name="estimate_default_markup_pct" aria-describedby="estimate-default-markup-help" type="number" step="0.0001" min="0" max="1000" value="${escapeHtml(s.estimate_default_markup_pct || '')}"></div>` : ''}
                         <div class="form-group full-width"><label for="company-type">Company Type</label>
                             <select id="company-type" name="company_type" aria-describedby="company-type-help" data-prev="${s.company_type === 'nonprofit' ? 'nonprofit' : (s.company_type === 'construction' ? 'construction' : 'business')}" onchange="SettingsPage.changeCompanyType(this)">
-                                <option value="business" ${(s.company_type !== 'nonprofit' && s.company_type !== 'construction') ? 'selected' : ''}>Business</option>
-                                <option value="nonprofit" ${s.company_type === 'nonprofit' ? 'selected' : ''}>Nonprofit</option>
-                                <option value="construction" ${s.company_type === 'construction' ? 'selected' : ''}>Construction</option>
+                                ${SettingsPage.companyTypeOptions(s.company_type)}
                             </select>
                         </div>
                         <div class="form-group"><label for="entity-type">Entity type</label>
@@ -584,19 +986,32 @@ const SettingsPage = {
                                 Use account numbers
                             </label>
                         </div>
-                        <div class="form-group full-width"><label for="fiscal-year-start-month">First month of fiscal year</label>
-                            <select id="fiscal-year-start-month" name="fiscal_year_start_month" aria-describedby="fiscal-year-start-month-help">
+                        <div class="form-group full-width" id="fiscal-year-start-month-group" ${SettingsPage._isPeriodScheme(s.fiscal_calendar) ? 'hidden' : ''}><label for="fiscal-year-start-month">First month of fiscal year</label>
+                            <select id="fiscal-year-start-month" name="fiscal_year_start_month" aria-describedby="fiscal-year-start-month-help" ${SettingsPage._isPeriodScheme(s.fiscal_calendar) ? 'disabled' : ''}>
                                 ${SettingsPage._monthOptions(s.fiscal_year_start_month || '1')}
                             </select>
                         </div>
+                        ${SettingsPage._fiscalCalendarFields(s)}
+                    </div>
+                </div>
+
+                <div class="settings-section" data-group="company" id="settings-features" role="group" aria-labelledby="settings-h-features">
+                    <div class="settings-h-row"><h3 id="settings-h-features">Features</h3>${hintList('Features', [
+                        { id: 'settings-features-help', text: `Turn off an area this company does not use, and it leaves the sidebar, the pages, the Fast Rack, the forms and the Report Center for everyone. Nothing is deleted, nothing already posted changes, and turning it back on shows it all again. Connected AI assistants and integrations still reach it.` },
+                        ...SettingsPage._featureHints(s),
+                    ])}</div>
+                    <div id="feature-switches" role="group" aria-labelledby="settings-h-features" aria-describedby="settings-features-help">
+                        ${SettingsPage._featureSwitches(s)}
                     </div>
                 </div>
 
                 <div class="settings-section" data-group="company" role="group" aria-labelledby="settings-h-company-logo">
                     <div class="settings-h-row"><h3 id="settings-h-company-logo">Company Logo</h3>${hintList('Company Logo', [
-                        SettingsPage._isAdmin() ? { name: 'Logo image', id: 'logo-upload-help', admin: true, text: 'PNG, JPG, GIF, WebP, or SVG &middot; max 5 MB &middot; 200&times;80 px recommended.' } : null,
+                        SettingsPage._isAdmin() ? { name: 'Logo image', id: 'logo-upload-help', admin: true, text: 'PNG, JPG, WebP, a still GIF or SVG &middot; up to 5 MB &middot; 200&times;80 px recommended.' } : null,
                         s.company_logo_path ? { name: 'Show company logo on invoices', id: 'invoice-show-logo-help', text: 'Applies to PDF, Print, and emailed invoice attachments.' } : null,
                         s.company_logo_path ? { name: 'Logo only', id: 'invoice-logo-only-help', text: 'Print the logo without the company name heading on invoices, estimates, statements and receipts. Only applies when a logo is set.' } : null,
+                        s.company_logo_path ? { name: 'Logo size when printed', id: 'invoice-logo-size-help', text: 'How tall the logo prints on invoices, estimates, statements, credit memos and the other printed forms. Small is the size it has always printed; a wide logo stops at the width it reaches first.' } : null,
+                        s.company_logo_path && SettingsPage._isAdmin() ? { name: 'Show the company logo in PraxeumBooks', id: 'company-logo-in-app-help', admin: true, text: 'Shows this logo in the top bar, on the sign-in screen and beside the company in the list of companies. Off by default.' } : null,
                     ])}</div>
                     <div class="form-grid">
                         <div class="form-group">
@@ -614,23 +1029,38 @@ const SettingsPage = {
                                     <input type="checkbox" id="invoice-logo-only" name="invoice_logo_only" value="true" data-bool data-write aria-describedby="invoice-logo-only-help" style="width:auto; vertical-align:middle; margin-right:6px;" ${s.invoice_logo_only === 'true' ? 'checked' : ''}>
                                     Logo only
                                 </label>
+                                <label for="invoice-logo-size" style="font-weight:normal; display:block; margin-top:8px;">Logo size when printed</label>
+                                <select id="invoice-logo-size" name="invoice_logo_size" data-write aria-describedby="invoice-logo-size-help" style="width:auto;">
+                                    ${[['small', 'Small (60 px tall, as before)'], ['medium', 'Medium (0.9 in tall)'], ['large', 'Large (1.25 in tall)'], ['xlarge', 'Extra large (1.6 in tall)']].map(([v, l]) =>
+                                        `<option value="${v}" ${(s.invoice_logo_size || 'small') === v ? 'selected' : ''}>${l}</option>`).join('')}
+                                </select>
+                                ${SettingsPage._isAdmin() ? `<label for="company-logo-in-app" style="font-weight:normal; display:block; margin-top:8px;">
+                                    <input type="checkbox" id="company-logo-in-app" name="company_logo_in_app" value="true" data-bool data-admin data-write aria-describedby="company-logo-in-app-help" style="width:auto; vertical-align:middle; margin-right:6px;" ${s.company_logo_in_app === 'true' ? 'checked' : ''}>
+                                    Show the company logo in PraxeumBooks
+                                </label>` : ''}
                             </div>` : ''}
                         </div>
                     </div>
                 </div>
 
+                <div class="settings-section" data-group="company" role="group" aria-labelledby="settings-h-app-icon">
+                    <div class="settings-h-row"><h3 id="settings-h-app-icon">App icon</h3>${hintList('App icon', [
+                        { name: 'App icon', id: 'app-icon-help', admin: true, text: 'The picture on the home screen, dock, taskbar or app list when PraxeumBooks is installed as an app (Install app in Chrome or Edge, Add to Home Screen on an iPhone or iPad). A phone or computer shows one icon for each server address, and an app installed before the change may need installing again to show it. Installing as an app needs https:// (or this computer), not plain http://. An SVG logo cannot be used.' },
+                    ])}</div>
+                    <div id="app-icon-picker">${SettingsPage._appIconPickerHtml(s, logo, appIcons)}</div>
+                </div>
+
                 <div class="settings-section" data-group="sales" role="group" aria-labelledby="settings-h-invoice-defaults">
                     <div class="settings-h-row"><h3 id="settings-h-invoice-defaults">${T('Invoice')} Defaults</h3>${hintList(`${T('Invoice')} Defaults`, [
                         { name: 'New lines and items are taxable', id: 'new-lines-taxable-help', text: `For a company that charges no sales tax. A line still takes its item's own setting, you can tick Tax on any line, and a tax-exempt ${T('customer')} is never charged.` },
-                        { name: 'Refuse a sale of more than is on hand', id: 'inventory-refuse-oversell-help', text: `Off, an ${T('invoice')} or sales receipt that sells more of a stock item than is on hand is saved and the form says so; the count goes below zero until the receiving bill is entered. On, the sale is refused, naming the item and how many short.` },
-                        { name: 'PDF Paper Size', id: 'pdf-paper-size-help', text: 'Checks, mailing labels and the IRS forms print on Letter whatever this says: they are measured for that stock.' },
+                        { name: 'Refuse a sale of more than is on hand', id: 'inventory-refuse-oversell-help', text: `Off, ${Terms.text('an invoice or sales receipt')} that sells more of a stock item than is on hand is saved and the form says so; the count goes below zero until the receiving bill is entered. On, the sale is refused, naming the item and how many short.` },
                     ])}</div>
                     <div class="form-grid">
                         <div class="form-group"><label>Default Terms</label>
                             <select name="default_terms">
                                 ${PaymentTerms.optionsHtml(s.default_terms || 'Net 30')}
                             </select></div>
-                        <div class="form-group"><label>Default Tax Rate (%)</label>
+                        <div class="form-group"><label>Default Sales Tax Rate (%)</label>
                             <input name="default_tax_rate" type="number" min="0" max="100" step="0.0001"
                                 title="A percent from 0 to 100, up to four decimal places: 8.875 means 8.875%"
                                 value="${escapeHtml(SettingsPage._ratePercent(s.default_tax_rate))}"></div>
@@ -667,16 +1097,6 @@ const SettingsPage = {
                             <textarea name="invoice_notes">${escapeHtml(s.invoice_notes || '')}</textarea></div>
                         <div class="form-group full-width"><label>${`${T('Invoice')} Footer`}</label>
                             <input name="invoice_footer" value="${escapeHtml(s.invoice_footer || '')}"></div>
-                        <div class="form-group"><label>PDF Paper Size</label>
-                            <select name="pdf_paper_size" aria-describedby="pdf-paper-size-help" title="The paper every document and report PDF is drawn on; checks, labels and the tax forms stay on Letter, the stock they print on">
-                                <option value="letter" ${s.pdf_paper_size !== 'a4' ? 'selected' : ''}>US Letter</option>
-                                <option value="a4" ${s.pdf_paper_size === 'a4' ? 'selected' : ''}>A4</option>
-                            </select></div>
-                        <div class="form-group"><label>Report Basis</label>
-                            <select name="report_basis" title="${escapeHtml(`The basis the ${T('Profit & Loss')}, ${T('Balance Sheet')}, Trial Balance, General Ledger and related reports run on unless the report says otherwise`)}">
-                                <option value="accrual" ${s.report_basis !== 'cash' ? 'selected' : ''}>Accrual (income when billed)</option>
-                                <option value="cash" ${s.report_basis === 'cash' ? 'selected' : ''}>Cash (income when paid)</option>
-                            </select></div>
                     </div>
                 </div>
 
@@ -699,11 +1119,36 @@ const SettingsPage = {
                     </div>
                 </div>
 
+                <!-- The installed desktop app on Windows and macOS only, for an
+                     administrator (shown by loadAppUpdatePref, #765). The update
+                     check itself is always on and has no setting. -->
+                <div class="settings-section" data-group="security" id="settings-app-updates" data-admin hidden role="group" aria-labelledby="settings-h-app-updates">
+                    <div class="settings-h-row"><h3 id="settings-h-app-updates">Updates</h3>${hintList('Updates', [
+                        { name: 'Install updates from inside the app', id: 'install-updates-in-app-help', text: `With Yes, when a new version is out the notice at the top of the menu offers Update now
+                                to an administrator. PraxeumBooks downloads the installer, checks that it is the published file and that it is signed
+                                by the PraxeumBooks publisher, and opens it; you click through the installer, then open PraxeumBooks again.
+                                Nothing is installed without you. With No, the notice links to the download page. Either way PraxeumBooks
+                                tells you when a new version is out. Make a backup first under Settings, Backups if you want one.` },
+                    ])}</div>
+                    <div class="form-grid">
+                        <div class="form-group full-width">
+                            <label for="install-updates-in-app">Install updates from inside the app</label>
+                            <select id="install-updates-in-app" name="install_updates_in_app" data-admin aria-describedby="install-updates-in-app-help">
+                                <option value="false" ${s.install_updates_in_app !== 'true' ? 'selected' : ''}>No: the notice links to the download page</option>
+                                <option value="true" ${s.install_updates_in_app === 'true' ? 'selected' : ''}>Yes: the notice offers Update now</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="settings-section" data-group="company" id="settings-closing-date" role="group" aria-labelledby="settings-h-closing-date">
                     <div class="settings-h-row"><h3 id="settings-h-closing-date">Closing Date</h3>${hintList('Closing Date', [
                         { id: 'closing-date-help', text: 'Prevent modifications to transactions before this date.' },
                         { name: 'Password (optional)', id: 'closing-date-password-help', text: [SettingsPage._secretNote(s.closing_date_password), `With a password set, a change dated on or before the closing date asks for it
-                                and goes through when it is right. Without one, such changes are refused.`].filter(Boolean).join(' ') },
+                                and goes through when it is right.`].filter(Boolean).join(' ') },
+                        { name: 'Without a password', id: 'closing-date-no-password-help', text: `With no password set, a change dated on or before the
+                                closing date is refused, or asks &ldquo;Save the change anyway?&rdquo; and saves it when you say yes. Each change
+                                saved that way is listed in the Closing Date Exceptions report. An API token or AI assistant can never say yes.` },
                     ])}</div>
                     <div class="form-grid">
                         <div class="form-group"><label for="closing-date">Closing Date</label>
@@ -722,6 +1167,33 @@ const SettingsPage = {
                         <div class="form-group"><label>Password (optional)</label>
                             <input name="closing_date_password" type="password" aria-describedby="closing-date-password-help" value="${escapeHtml(s.closing_date_password || '')}"
                                 placeholder="Leave blank for no password" autocomplete="new-password"></div>
+                        <div class="form-group"><label for="closing-date-no-password">Without a password</label>
+                            <select id="closing-date-no-password" name="closing_date_no_password" aria-describedby="closing-date-no-password-help">
+                                <option value="refuse"${s.closing_date_no_password !== 'warn' ? ' selected' : ''}>Refuse the change</option>
+                                <option value="warn"${s.closing_date_no_password === 'warn' ? ' selected' : ''}>Warn, then let it be saved</option>
+                            </select></div>
+                    </div>
+                </div>
+
+                <!-- Reports (#1630): the basis reports run on and the paper PDFs
+                     print on, moved here from Invoice Defaults with the same
+                     setting keys, so nothing changes for a company. -->
+                <div class="settings-section" data-group="company" id="settings-reports" role="group" aria-labelledby="settings-h-reports">
+                    <div class="settings-h-row"><h3 id="settings-h-reports">Reports</h3>${hintList('Reports', [
+                        { name: 'Report Basis', id: 'report-basis-help', text: `The basis reports run on unless one is picked on the report. Each report's Basis box shows the basis it will use, and picking the other there changes that report only. A report left as it opened follows this setting if it changes later.` },
+                        { name: 'PDF Paper Size', id: 'pdf-paper-size-help', text: 'Checks, mailing labels and the IRS forms print on Letter whatever this says: they are measured for that stock.' },
+                    ])}</div>
+                    <div class="form-grid">
+                        <div class="form-group"><label for="settings-report-basis">Report Basis</label>
+                            <select id="settings-report-basis" name="report_basis" aria-describedby="report-basis-help" title="${escapeHtml(`The basis the ${T('Profit & Loss')}, ${T('Balance Sheet')}, Trial Balance, General Ledger and related reports run on unless the report says otherwise`)}">
+                                <option value="accrual" ${s.report_basis !== 'cash' ? 'selected' : ''}>Accrual (income when billed)</option>
+                                <option value="cash" ${s.report_basis === 'cash' ? 'selected' : ''}>Cash (income when paid)</option>
+                            </select></div>
+                        <div class="form-group"><label for="settings-pdf-paper-size">PDF Paper Size</label>
+                            <select id="settings-pdf-paper-size" name="pdf_paper_size" aria-describedby="pdf-paper-size-help" title="The paper every document and report PDF is drawn on; checks, labels and the tax forms stay on Letter, the stock they print on">
+                                <option value="letter" ${s.pdf_paper_size !== 'a4' ? 'selected' : ''}>US Letter</option>
+                                <option value="a4" ${s.pdf_paper_size === 'a4' ? 'selected' : ''}>A4</option>
+                            </select></div>
                     </div>
                 </div>
 
@@ -748,7 +1220,10 @@ const SettingsPage = {
                         SettingsPage._secretEntry(s.smtp_password, 'Password', 'smtp-password-help'),
                         { name: 'Always CC', id: 'smtp-always-cc-help', text: 'Copied on every email sent. Separate addresses with commas.' },
                         { name: 'Always BCC', id: 'smtp-always-bcc-help', text: "Blind-copied on every email sent; recipients don't see it." },
+                        { name: 'Send all email to a test address', id: 'email-safe-mode-help', text: 'On: every email PraxeumBooks sends (invoices, estimates, statements, reminders, acknowledgments, test emails) goes to the test address instead of the recipient, with no copies. The subject and the top of each email say who it was for. For setting up and trying things out without emailing anyone.' },
+                        { name: 'Test address', id: 'email-safe-mode-redirect-help', text: 'The one inbox every email goes to while this is on. Needed to turn it on; with none, nothing is sent.' },
                     ])}</div>
+                    ${typeof EmailSignIn !== 'undefined' ? EmailSignIn.sectionHtml(s, SettingsPage._isAdmin()) : ''}
                     <div class="form-grid">
                         <div class="form-group"><label>SMTP Host</label>
                             <input name="smtp_host" value="${escapeHtml(s.smtp_host || '')}" placeholder="smtp.gmail.com"></div>
@@ -767,7 +1242,15 @@ const SettingsPage = {
                             <input name="smtp_always_cc" aria-describedby="smtp-always-cc-help" value="${escapeHtml(s.smtp_always_cc || '')}" placeholder="office@example.com"></div>
                         <div class="form-group"><label>Always BCC</label>
                             <input name="smtp_always_bcc" aria-describedby="smtp-always-bcc-help" value="${escapeHtml(s.smtp_always_bcc || '')}" placeholder="books@example.com"></div>
+                        <div class="form-group"><label for="email-safe-mode-enabled">Send all email to a test address</label>
+                            <select name="email_safe_mode_enabled" id="email-safe-mode-enabled" aria-describedby="email-safe-mode-help">
+                                <option value="false" ${String(s.email_safe_mode_enabled).toLowerCase() !== 'true' ? 'selected' : ''}>Off</option>
+                                <option value="true" ${String(s.email_safe_mode_enabled).toLowerCase() === 'true' ? 'selected' : ''}>On</option>
+                            </select></div>
+                        <div class="form-group"><label for="email-safe-mode-redirect-to">Test address</label>
+                            <input name="email_safe_mode_redirect_to" id="email-safe-mode-redirect-to" type="email" aria-describedby="email-safe-mode-redirect-help" value="${escapeHtml(s.email_safe_mode_redirect_to || '')}" placeholder="test-inbox@example.com" autocomplete="off"></div>
                     </div>
+                    <div id="email-test-mode-state" data-email-test-mode style="margin-top:8px;">${SettingsPage._testModeNotice(s)}</div>
                     <button type="button" class="btn btn-sm btn-secondary" data-admin data-write onclick="SettingsPage.testEmail()" style="margin-top:8px;">
                         Send Test Email</button>
                 </div>
@@ -786,7 +1269,7 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <div class="settings-section" data-group="payroll" role="group" aria-labelledby="settings-h-direct-deposit">
+                <div class="settings-section" data-group="payroll" data-feature="payroll"${SettingsPage._featureHidden(s, 'payroll')} role="group" aria-labelledby="settings-h-direct-deposit">
                     <div class="settings-h-row"><h3 id="settings-h-direct-deposit">Direct Deposit (ACH)</h3>${hintList('Direct Deposit (ACH)', [
                         { id: 'settings-direct-deposit-help', text: `What the bank prints on its ACH origination agreement. With these saved, a processed
                         pay run has a <strong>Direct deposit file</strong> button; upload the file to the bank.
@@ -807,7 +1290,7 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <div class="settings-section" data-group="payroll" id="settings-payroll-accounts" role="group" aria-labelledby="settings-h-payroll-accounts">
+                <div class="settings-section" data-group="payroll" data-feature="payroll"${SettingsPage._featureHidden(s, 'payroll')} id="settings-payroll-accounts" role="group" aria-labelledby="settings-h-payroll-accounts">
                     <div class="settings-h-row"><h3 id="settings-h-payroll-accounts">Payroll Accounts</h3>${hintList('Payroll Accounts', [
                         { id: 'settings-payroll-accounts-help', text: `Where a pay run posts. Each piece goes to its usual account unless another is chosen here.
                         Net pay leaves the bank account when the run is processed; choose 2300 Payroll Liabilities
@@ -819,7 +1302,7 @@ const SettingsPage = {
                     ${SettingsPage._payrollAccountsHtml(payrollAccounts)}
                 </div>
 
-                <div class="settings-section" data-group="payroll" id="settings-leave-employer-share" role="group" aria-labelledby="settings-h-leave-employer-share">
+                <div class="settings-section" data-group="payroll" data-feature="payroll"${SettingsPage._featureHidden(s, 'payroll')} id="settings-leave-employer-share" role="group" aria-labelledby="settings-h-leave-employer-share">
                     <div class="settings-h-row"><h3 id="settings-h-leave-employer-share">Paid Leave Employer Share</h3>${hintList('Paid Leave Employer Share', [
                         { id: 'settings-leave-employer-share-help', text: `Washington PFML and Paid Leave Oregon charge the employer share only from a size of employer.
                         A pay run counts the active employees when it is figured; the agency counts over its own period.
@@ -850,11 +1333,28 @@ const SettingsPage = {
                         { id: 'settings-deposits-help', text: 'Where Make Deposits puts the money. A deposit or a payment already saved keeps its own account.' },
                         { name: 'Default deposit account', id: 'settings-default-deposit-account-help', text: 'Make Deposits opens on this account. On Receive Payment and Enter Sales Receipt it is the first bank account under Undeposited Funds in Deposit To, which still starts on Undeposited Funds. When accounts are ticked below, it must be one of them.' },
                         { name: 'Deposit into these accounts', id: 'settings-deposit-accounts-help', text: 'Make Deposits, and Deposit To on Receive Payment and Enter Sales Receipt, offer only the accounts ticked here; none ticked offers every bank account. An account left off is still in the chart, its register and the reports, and a deposit already made into it keeps it.' },
+                        { name: `${T('Customer')} deposits and retainers`, id: 'settings-customer-deposit-accounts-help', text: Terms.text('Liability accounts that hold money a customer paid ahead, such as Retainer Payable. Ticked ones appear in Deposit To on Record Payment only, in a group of their own, to apply that money to invoices: the payment takes it out of the account and no money moves. Such a payment must be applied to invoices in full, and the form asks before applying more than the account holds. Bank, credit card, control and payroll accounts cannot be ticked, nor the construction accounts the app posts to itself, such as Retainage Payable and ') + 'Customer Deposits' + Terms.text(' (job deposits are applied on the pay application). An account marked (unavailable) no longer qualifies and is not offered; untick it. None ticked leaves Deposit To as it is.') },
                     ])}</div>
                     ${SettingsPage._depositAccountsHtml(s, accounts)}
+                    ${SettingsPage._customerDepositAccountsHtml(s, accounts)}
                 </div>
 
-                <div class="settings-section" data-group="connections" role="group" aria-labelledby="settings-h-online-payments">
+                <div class="settings-section" data-group="connections" id="settings-bill-payments" role="group" aria-labelledby="settings-h-bill-payments">
+                    <div class="settings-h-row"><h3 id="settings-h-bill-payments">Bill Payments</h3>${hintList('Bill Payments', [
+                        { id: 'settings-bill-payments-help', text: 'Where Pay Bills and Enter Expense take the money from. A bill payment or expense already saved keeps its own account.' },
+                        { name: 'Default pay-from account', id: 'settings-default-pay-from-account-help', text: 'Pay Bills opens with this account in Pay From Account and Enter Expense opens with it in Paid From, and either can still be changed for a run. A bill payment sent through the API without pay_from_account_id pays from it too. Only the accounts Pay Bills offers can be chosen: active bank and credit card accounts. With none, or with an account made inactive or deleted since, Pay From Account starts on Select..., Enter Expense keeps its own starting account, and an API payment without pay_from_account_id pays from Checking.' },
+                        ...(Terms.isConstruction() ? [{ name: 'Hold bills for missing paperwork', id: 'settings-program-holds-help', text: 'Four facts already in the books say a Sub\'s bill should wait: the Sub\'s certificate of insurance has expired, no W-9 is on file, an earlier bill of theirs on the same job was paid and no unconditional lien waiver for it is on file, or a supplier or sub-subcontractor of theirs asked for a joint check on the job in a lien notice. Off, the bill and Pay Bills show these as a suggested hold and nothing is held. On, PraxeumBooks puts the bill on payment hold itself, saying it did and why. Turning it on puts every open bill missing this paperwork on hold at once, and the save says how many and their total. Either way a person releases the hold as any other, and PraxeumBooks does not put it back for the same reason. When the missing paperwork is recorded, PraxeumBooks releases its own hold. An API token or the AI assistant can\'t release a hold PraxeumBooks placed.' }] : []),
+                    ])}</div>
+                    ${SettingsPage._payFromAccountsHtml(s, accounts)}
+                    ${Terms.isConstruction() ? `<div class="form-group full-width">
+                            <label for="settings-program-holds" style="font-weight:normal;">
+                                <input type="checkbox" id="settings-program-holds" name="program_payment_holds" value="true" data-bool aria-describedby="settings-program-holds-help" style="width:auto; vertical-align:middle; margin-right:6px;" ${s.program_payment_holds === 'true' ? 'checked' : ''}>
+                                Hold bills for missing paperwork
+                            </label>
+                        </div>` : ''}
+                </div>
+
+                <div class="settings-section" data-group="connections" data-feature="online_payments"${SettingsPage._featureHidden(s, 'online_payments')} role="group" aria-labelledby="settings-h-online-payments">
                     <div class="settings-h-row"><h3 id="settings-h-online-payments">Online Payments</h3>${hintList('Online Payments', [
                         { id: 'settings-online-payments-help', text: `Accept online payments on emailed invoice links. Enable any combination of
                         providers — the customer pay page shows one button per enabled provider.` },
@@ -935,7 +1435,7 @@ const SettingsPage = {
                         { name: 'Provider', id: 'ai-settings-hint', hidden: true, text: '' },
                         { name: 'Cloudflare Worker Gateway', id: 'ai-worker-help', hidden: true, text: `Deploy <code>cloudflare/worker.js</code> in your own
                     Cloudflare account — the real AI credentials live inside
-                    Cloudflare as a Worker secret, not in PraxeumBooks' database.
+                    Cloudflare as a Worker secret, not in PraxeumBooks's database.
                     PraxeumBooks only holds the shared Bearer token. See
                     <code>cloudflare/README.md</code> for the 5-minute setup.` },
                         { name: 'Custom OpenAI-Compatible Endpoint', id: 'ai-endpoint-help', hidden: true, text: `Point PraxeumBooks at any OpenAI-compatible chat API on the
@@ -963,7 +1463,7 @@ const SettingsPage = {
                         work this company's books through the PraxeumBooks relay, with nothing else to install. PraxeumBooks
                         makes a <strong>bookkeeper API token</strong> for the connection and dials out to the relay itself:
                         no port is opened, and there is no account, email or password. Add the address below as a connector
-                        in Claude or Grok, and type a sign-in code from here when it asks, so only someone at the books can
+                        in Claude, Grok or Muse, and type a sign-in code from here when it asks, so only someone at the books can
                         approve a connection. The assistant can do only what the token's role allows, and every change it
                         makes is in the audit log as <code>token:&lt;label&gt;</code>. Before it creates a ${T('customer')}, vendor, item,
                         employee, account or document with little on it, the assistant is told to ask you for what is missing
@@ -1040,6 +1540,16 @@ const SettingsPage = {
                     </label>
                 </div>
 
+                <div class="settings-section" data-group="preferences" id="settings-install-app" hidden role="group" aria-labelledby="settings-h-install-app">
+                    <div class="settings-h-row"><h3 id="settings-h-install-app">Install app</h3>${hintList('Install app', [
+                        { id: 'settings-install-app-help', text: 'Installs PraxeumBooks on this computer, phone or tablet as an app, in its own window or with an icon on the home screen. It shows here only in a browser that can install it, and goes away once it is installed. It is about this browser, not your sign-in.' },
+                    ])}</div>
+                    <div id="install-app-prompt" hidden>
+                        <button type="button" class="btn btn-secondary" id="install-app-btn" aria-describedby="settings-install-app-help" onclick="SettingsPage.installApp()">Install PraxeumBooks</button>
+                    </div>
+                    <div id="install-app-ios" hidden style="font-size:11px; color:var(--text-muted);">To install on this iPhone or iPad: Tap Share, then View More, then Add to Home Screen.</div>
+                </div>
+
                 <div class="settings-section" data-group="sales" role="group" aria-labelledby="settings-h-late-fees">
                     <div class="settings-h-row"><h3 id="settings-h-late-fees">Late Fees</h3>${hintList('Late Fees', [
                         { id: 'settings-late-fees-help', text: `Automatically apply late fees to overdue invoices. Use "Apply Late Fees" on the AR Aging report.` },
@@ -1057,9 +1567,29 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <div class="settings-section" data-group="sales" id="settings-collections" role="group" aria-labelledby="settings-h-collections">
+                <div class="settings-section" data-group="sales" id="settings-bill-job-costs" role="group" aria-labelledby="settings-h-bill-job-costs">
+                    <div class="settings-h-row"><h3 id="settings-h-bill-job-costs">${Terms.text('Bill job costs')}</h3>${hintList(Terms.text('Bill job costs'), [
+                        { id: 'settings-bill-job-costs-help', text: Terms.text("A bill line or an expense line marked Billable on a job can be put on that customer's invoice with Add job costs.") + ` These are what the ${T('Job')} costs to bill panel starts with; each can be changed there.` },
+                        { name: Terms.text('Item for billed job costs'), id: 'job-cost-item-help', text: "The item a billed cost goes on when its bill line has no item of its own. The item's account is where the amount billed is posted." },
+                        { name: 'Item for markup', id: 'job-cost-markup-item-help', text: 'Used only when markup is shown on its own line.' },
+                        { name: 'Default markup (%)', id: 'job-cost-markup-help', text: 'Added to each cost billed: 10 bills a 100.00 cost at 110.00. Empty is no markup.' },
+                    ])}</div>
+                    <!-- data-admin on each picker: its type-ahead box takes the
+                         mark (combobox.js _takeName), so a bookkeeper sees it locked -->
+                    <div class="form-grid">
+                        <div class="form-group"><label for="job-cost-item">${Terms.text('Item for billed job costs')}</label>
+                            <select id="job-cost-item" name="job_cost_item_id" aria-describedby="job-cost-item-help" data-admin>${jobCostItemOptions(s.job_cost_item_id)}</select></div>
+                        <div class="form-group"><label for="job-cost-markup-item">Item for markup</label>
+                            <select id="job-cost-markup-item" name="job_cost_markup_item_id" aria-describedby="job-cost-markup-item-help" data-admin>${jobCostItemOptions(s.job_cost_markup_item_id)}</select></div>
+                        <div class="form-group"><label for="job-cost-markup">Default markup (%)</label>
+                            <input id="job-cost-markup" name="job_cost_markup_pct" aria-describedby="job-cost-markup-help" type="number" step="0.0001" min="0" max="999.9999" value="${escapeHtml(s.job_cost_markup_pct || '')}"></div>
+                    </div>
+                </div>
+
+                <div class="settings-section" data-group="sales" id="settings-collections" data-feature="email_reminders"${SettingsPage._featureHidden(s, 'email_reminders')} role="group" aria-labelledby="settings-h-collections">
+                    <div id="collections-test-mode-state" data-email-test-mode>${SettingsPage._testModeNotice(s)}</div>
                     <div class="settings-h-row"><h3 id="settings-h-collections">Collections</h3>${hintList('Collections', [
-                        { id: 'settings-collections-help', text: `Reminders go to a customer's email when an ${T('invoice')} is coming due or is overdue. Run them from the <a href="#/collections">Collections</a> page, or let PraxeumBooks send them for you.` },
+                        { id: 'settings-collections-help', text: `Reminders go to ${Terms.text("a customer's email when an invoice")} is coming due or is overdue. Run them from the <a href="#/collections">Collections</a> page, or let PraxeumBooks send them for you.` },
                         { name: 'Send reminders automatically', id: 'invoice-reminders-auto-help', text: 'Once a day, when PraxeumBooks is opened. Needs email set up.' },
                         { name: `Remind about a sub-${T('customer').toLowerCase()} billed with its parent`, id: 'invoice-reminders-billed-sub-to-help', text: 'A tenant billed with its property, say. Whoever is written to must have an email and not be opted out.' },
                         { name: 'Reminder rules', id: 'reminder-rules-help', text: `Days from due: negative is before the due date, 0 is the day, positive is after. Each ${T('invoice')} gets one email per run: the latest rule it has reached. On or before the due date, "0 days overdue" is written as due today (or tomorrow, or in so many days).
@@ -1086,11 +1616,10 @@ const SettingsPage = {
                 <div class="settings-section" data-group="email" role="group" aria-labelledby="settings-h-email-templates">
                     <div class="settings-h-row"><h3 id="settings-h-email-templates">Email Templates</h3>${hintList('Email Templates', [
                         { id: 'settings-email-templates-help', text: `Customize email templates for invoices, estimates, payment receipts, and collection notices.
-                        Templates use Jinja2 syntax. Available variables: {{ invoice }}, {{ customer_name }}, {{ company }}, {{ pay_url }}; the estimate email (estimate_email) gets {{ estimate }} in place of {{ invoice }}. The donation acknowledgment letter (nonprofit) also gets {{ donor }}, {{ donor_name }}, {{ gift }} and {{ irs.text }}.` },
+                        Templates use Jinja2 syntax. Available variables: {{ invoice }}, {{ customer_name }}, {{ company }}, {{ pay_url }}; the estimate email (estimate_email) gets {{ estimate }} in place of {{ invoice }}. The donation acknowledgment letter (nonprofit) also gets {{ donor }}, {{ donor_name }}, {{ gift }} and {{ irs.text }}. Missing default templates are created automatically when this page opens.` },
+                        { text: `<strong>Name</strong> is the template's fixed identifier: the key PraxeumBooks uses to find the template when it sends an email, such as invoice_email. It cannot be changed.` },
+                        { text: `<strong>Type</strong> is which kind of email this template is used for: invoice, estimate, payment receipt, past due reminder, collection letter or donation acknowledgment. It decides which variables the template receives.` },
                     ])}</div>
-                    <div style="display:flex; gap:8px; margin-bottom:12px;" data-write>
-                        <button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.seedTemplates()">Seed Default Templates</button>
-                    </div>
                     <div id="email-template-list"></div>
                 </div>
 
@@ -1105,6 +1634,11 @@ const SettingsPage = {
                         <button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.editPaymentTerm()">+ Add Term</button>
                     </div>
                     <div id="payment-term-list"></div>
+                    <label for="invoice-show-amount-due" style="font-weight:normal; display:block; margin-top:12px;">
+                        <input type="checkbox" id="invoice-show-amount-due" name="invoice_show_amount_due" value="true" data-bool data-write aria-describedby="invoice-show-amount-due-help" style="width:auto; vertical-align:middle; margin-right:6px;" ${s.invoice_show_amount_due !== 'false' ? 'checked' : ''}>
+                        Show the Amount Due box on ${Terms.isNonprofit() ? 'pledges and invoices' : 'invoices'}
+                    </label>
+                    <div id="invoice-show-amount-due-help" style="font-size:10px; color:var(--text-muted); margin-top:4px;">The box beside Bill To with the balance owing and the due date, on ${Terms.isNonprofit() ? 'pledges and invoices' : 'invoices'}. Without it, the due date still shows in the row under the title and the balance in the totals.</div>
                 </div>
 
                 <div class="settings-section" data-group="sales" role="group" aria-labelledby="settings-h-invoice-messages">
@@ -1154,7 +1688,7 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <div class="settings-section" data-group="lists" role="group" aria-labelledby="settings-h-classes">
+                <div class="settings-section" data-group="lists" data-feature="classes"${SettingsPage._featureHidden(s, 'classes')} role="group" aria-labelledby="settings-h-classes">
                     <div class="settings-h-row"><h3 id="settings-h-classes">${T('Classes')}</h3>${hintList(T('Classes'), [
                         { id: 'settings-classes-help', text: `Track income and expenses by department, location, or line of
                         business. ${T('Classes')} appear on entry forms and the ${T('P&L by Class')} report.` },
@@ -1175,11 +1709,11 @@ const SettingsPage = {
 
                 <div class="settings-section" data-group="lists" role="group" aria-labelledby="settings-h-cost-types">
                     <div class="settings-h-row"><h3 id="settings-h-cost-types">Cost Types</h3>${hintList('Cost Types', [
-                        { id: 'settings-cost-types-help', text: `How job costs roll up: labor, material, subcontract, equipment, other — add your own
+                        { id: 'settings-cost-types-help', text: Terms.text(`How job costs roll up: labor, material, subcontract, equipment, other — add your own
                         (permits, bonding, warranty…). A labor-type carries a burden % (employer taxes, benefits,
                         insurance) posted as its own line. The cost account is where a job-cost line lands when its
                         code has none; the offset accounts are the credit side of job cost entries (payroll clearing,
-                        applied equipment, applied overhead).` },
+                        applied equipment, applied overhead).`) },
                     ])}</div>
                     <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;" data-write>
                         <input type="text" id="new-ct-code" placeholder="Code (e.g. permits)" style="width:150px;">
@@ -1237,12 +1771,15 @@ const SettingsPage = {
                         { name: 'Check memo', id: 'settings-check-memo-help', text: 'What Pay Bills puts on the memo line of the check: the number the bill was entered under (the vendor\'s own numbering), the bill\'s whole memo, or nothing. A check paying several bills lists their numbers (196132, 196140). A bill numbered by PraxeumBooks because its number was left blank has no reference, so its memo is used instead. The memo can still be changed on the payment before the check prints, and a memo typed there is kept.' },
                         { name: 'Field layout', id: 'settings-check-fields-help', text: 'Move, size or bold one field of the check without moving the others, for stock whose boxes do not all sit where the check prints them. Left/right and up/down are inches from where the field prints today (-1 to 1; a positive offset moves it right and down), on top of the nudges. Size is in points (6 to 18); empty prints today\'s size. A field keeps its baseline as its size changes. It applies to the check at the bottom and on top and to every stock.' },
                         { name: 'Leave the dollar sign off the amount', id: 'settings-check-amount-no-dollar-sign-help', text: 'For check stock that prints its own dollar sign beside the amount box: the amount prints as 1,234.56 instead of $1,234.56. The amount in words and the stubs are unchanged.' },
+                        { name: 'Fill the amount with asterisks', id: 'settings-check-amount-asterisk-fill-help', text: 'Prints two asterisks in front of the amount so nothing can be written in front of it: $**1,234.56, or **1,234.56 with the dollar sign left off. The amount in words and the stubs are unchanged.' },
                         { name: 'Print on blank check stock', id: 'settings-check-blank-stock-help', text: 'Prints everything a pre-printed check carries: the company logo, name and address, the bank\'s name and city, the check number and the MICR line with the routing, account and check numbers, taken from the bank account\'s details below. The labels, lines and borders print as on plain stock, and every field stays where it prints today. A bank reads the MICR line only when it is printed with MICR toner.' },
                         { name: 'Encode the amount in the MICR line', id: 'settings-check-micr-amount-help', text: 'The amount field at the right end of the MICR line is normally encoded by the bank where the check is deposited. Turn this on to print it yourself, so the amount cannot be changed without it showing.' },
                         { name: 'Bank account details for blank stock', id: 'settings-check-bank-details-help', text: 'Each bank account you write checks on keeps its own details. They are saved with their own button, apart from the settings above.' },
-                        { name: 'Print a test check', id: 'settings-check-test-help', text: 'Prints a sample check with placeholder values on plain paper. Hold it against your check stock to see how far to nudge the values left/right (horizontal) or up/down (vertical); a positive nudge moves them right and down. The test print uses the stock, check position, nudges, field layout and blank-stock choices as set here, saved or not; on blank stock it prints sample bank details, never a saved account\'s.' },
+                        { name: 'Print a test check', id: 'settings-check-test-help', text: 'Prints a sample check with placeholder values on plain paper. Hold it against your check stock to see how far to nudge the values left/right (horizontal) or up/down (vertical); a positive nudge moves them right and down. The test print uses the stock, check position, nudges, field layout, the amount\'s dollar sign and asterisks and the blank-stock choices as set here, saved or not; on blank stock it prints sample bank details, never a saved account\'s.' },
                         { name: 'Deposit slip stock', id: 'settings-deposit-slip-stock-help', text: 'Pre-printed slips already carry the bank\'s labels, boxes and MICR line. Choose them to have Print on a deposit lay only the figures (the date, the account, the cash, each check\'s number and amount, the checks subtotal and the total) where the layout below puts them, with no labels, no MICR line and no routing or account numbers. Checks past the slip\'s lines continue on another page at the same lines, for the back of the slip or a second one. Plain paper prints the deposit slip as it always has.' },
                         { name: 'Deposit slip layout', id: 'settings-deposit-slip-fields-help', text: 'Where each figure prints on your bank\'s slip, in inches from the slip\'s top-left corner as it feeds into the printer (0 to 11). Left is where a date, the account or a check number starts and where an amount ends, so the cents line up; top is the top of the figure. Amounts print without a dollar sign. Measure your slip with a ruler, then print a test slip and hold it against one. The check number and amount rows place the first check line; the rest follow at the spacing below. Clear Print to leave a figure off.' },
+                        { name: 'Office copy', id: 'settings-deposit-slip-office-help', text: 'For a slip with an office copy on the same sheet: Print an office copy prints every figure a second time, the copy moved right by the left/right offset and down by the up/down offset (inches, -11 to 11; 3.5 is one generic slip\'s height below), so the copy lands in the office copy\'s boxes. Off, the default, each figure prints once. The nudges move both copies.' },
+                        { name: 'Layout file', id: 'settings-deposit-slip-file-help', text: 'Save layout to a file saves the layout, the office copy and the nudges as they stand here, saved or not, as a small file to keep or to use in another company. Load a layout file reads one back into the boxes above; it is checked the way Save Settings checks the boxes, and a file that is not a layout file, is larger than 16 KB or holds a value out of bounds is refused with the reason. A loaded layout takes effect when you save the settings, so print a test slip first.' },
                         { name: 'Print a test slip', id: 'settings-deposit-slip-test-help', text: 'Prints a sample deposit (two checks and some cash, made-up figures) laid out for pre-printed slips, using the layout and nudges as set here, saved or not. Print it on plain paper and hold it against a slip, or print it on a spare slip.' },
                     ])}</div>
                     <div class="form-grid">
@@ -1278,6 +1815,10 @@ const SettingsPage = {
                             <div style="display:flex; align-items:center; gap:6px; font-size:12px;">
                                 <input type="checkbox" id="settings-check-amount-no-dollar-sign" name="check_amount_no_dollar_sign" value="true" data-bool aria-describedby="settings-check-amount-no-dollar-sign-help" style="width:auto; margin:0;" ${s.check_amount_no_dollar_sign === 'true' ? 'checked' : ''}>
                                 <label for="settings-check-amount-no-dollar-sign" style="font-weight:normal; margin:0;">Leave the dollar sign off the amount</label>
+                            </div>
+                            <div style="display:flex; align-items:center; gap:6px; font-size:12px; margin-top:6px;">
+                                <input type="checkbox" id="settings-check-amount-asterisk-fill" name="check_amount_asterisk_fill" value="true" data-bool aria-describedby="settings-check-amount-asterisk-fill-help" style="width:auto; margin:0;" ${s.check_amount_asterisk_fill === 'true' ? 'checked' : ''}>
+                                <label for="settings-check-amount-asterisk-fill" style="font-weight:normal; margin:0;">Fill the amount with asterisks</label>
                             </div>
                         </div>
                         <div class="form-group full-width">
@@ -1323,12 +1864,35 @@ const SettingsPage = {
                     <div class="settings-h-row"><h3 id="settings-h-backup-restore">Backup / Restore</h3>${hintList('Backup / Restore', [
                         { id: 'settings-backups-help', text: `Backups of this company only, named for it. Restore replaces everything in this
                         company with the backup; a safety backup of the books as they are is taken first,
-                        so a restore can be undone by restoring that one.` },
+                        so a restore can be undone by restoring that one. Restore from a file takes a backup made on another
+                        computer, or downloaded earlier: it joins this list, then restores the same way. It is offered
+                        for a company kept in a PraxeumBooks company file, not for one on PostgreSQL.` },
                     ])}</div>
                     <div style="display:flex; gap:8px; margin-bottom:12px;" data-admin data-write>
                         <button type="button" class="btn btn-primary" onclick="SettingsPage.createBackup()">Create Backup</button>
+                        <button type="button" class="btn btn-secondary" id="restore-file-btn" aria-describedby="restore-file-note"
+                            onclick="document.getElementById('restore-file-input').click()">Restore from a file…</button>
+                        <input type="file" id="restore-file-input" name="restore_file" accept=".db" hidden
+                            aria-label="Backup file to restore from" onchange="SettingsPage.restoreFromFile(this)">
                     </div>
+                    <!-- a page cannot say where the system's file dialog starts, and the app's own backups are in a hidden folder (#1708) -->
+                    <div id="restore-note" data-admin style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">To restore a backup in the list below, press Restore… beside it.
+                        <span id="restore-file-note">Restore from a file… is for a backup from somewhere else, such as another computer.</span></div>
                     <div class="hidden" data-admin-note style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">Backups are made, downloaded and restored by an administrator.</div>
+                    <div id="backup-at-close" role="group" aria-labelledby="backup-at-close-h" style="margin-bottom:12px;">
+                        <h4 id="backup-at-close-h" style="margin:0 0 6px;">Automatic backup when the company closes</h4>
+                        <div class="form-group">
+                            <label for="backup-at-close-on" style="display:inline-flex; align-items:center; gap:6px;">
+                                <input type="checkbox" id="backup-at-close-on" data-admin data-write aria-describedby="backup-at-close-help" style="width:auto; margin:0;">
+                                Make a backup each time this company closes</label>
+                        </div>
+                        <div class="form-group" style="max-width:220px;">
+                            <label for="backup-at-close-keep">Automatic backups to keep</label>
+                            <input type="number" id="backup-at-close-keep" min="1" max="30" step="1" inputmode="numeric" data-admin data-write aria-describedby="backup-at-close-help" value="5">
+                        </div>
+                        <div id="backup-at-close-help" style="font-size:11px; color:var(--text-muted); margin-bottom:6px;"></div>
+                        <button type="button" class="btn btn-sm btn-secondary" id="backup-at-close-save" data-admin data-write onclick="SettingsPage.saveAtClose()">Save automatic backups</button>
+                    </div>
                     <div id="backup-list"></div>
                 </div>
 
@@ -1378,7 +1942,13 @@ const SettingsPage = {
                         change settings or restore a backup. Tick
                         <em>Can make backups</em> for a program that takes a backup
                         before it writes (an import tool); the token may then make,
-                        list and download this company's backups. A bookkeeper token
+                        list and download this company's backups. Tick
+                        <em>Can read tax forms</em> for a program that fills in tax
+                        forms: a token of any role may then read the 941, 940, W-2,
+                        W-3, 1099, state unemployment and local tax figures, and
+                        change nothing. A W-2 shows an employee's name, address, pay
+                        for the year and the last four of the Social Security number;
+                        a 1099 shows a vendor's tax ID. A bookkeeper token
                         can also be let <em>run payroll</em> (pay runs, tax forms,
                         benefits, deductions, and employees added and edited, never
                         deleted, with no portal logins, bank accounts or documents)
@@ -1390,6 +1960,7 @@ const SettingsPage = {
                         A token whose name starts with "AI assistant" stops working
                         when the administrator who made it is no longer one here.` },
                     ])}</div>
+                    <p id="api-token-company" style="font-size:11px; color:var(--text-muted); margin:0 0 10px;">A token works in this company only.</p>
                     <div id="api-token-reveal" style="display:none; margin-bottom:12px; padding:10px; border:1px solid var(--qb-gold); border-radius:4px; background:rgba(224,158,36,0.08); font-size:12px;">
                         <strong>Copy this token now — it will never be shown again:</strong>
                         <div style="display:flex; align-items:center; gap:8px; margin-top:6px;">
@@ -1416,6 +1987,9 @@ const SettingsPage = {
                         <div class="form-group"><label style="font-weight:normal;">
                             <input type="checkbox" id="token-new-imports" disabled style="width:auto; vertical-align:middle; margin-right:6px;">
                             Can import (bookkeeper only; the migration imports)</label></div>
+                        <div class="form-group"><label style="font-weight:normal;">
+                            <input type="checkbox" id="token-new-tax-forms" style="width:auto; vertical-align:middle; margin-right:6px;">
+                            Can read tax forms (any role; shows each employee's name, address, pay for the year and last four of the Social Security number)</label></div>
                     </div>
                     <button type="button" class="btn btn-primary" onclick="SettingsPage.createApiToken()">Create Token</button>
                 </div>
@@ -1447,6 +2021,7 @@ const SettingsPage = {
                 ${SettingsPage._groupNavHtml()}
                 <div class="settings-panel" id="settings-panel" role="tabpanel">
                     ${SettingsPage._myPreferencesHtml()}
+                    ${SettingsPage._bankFeedsHtml()}
                     ${form}
                     ${savebar}
                 </div>
@@ -1476,11 +2051,13 @@ const SettingsPage = {
         const map = {
             invoice: T('Invoice'),
             estimate: 'Estimate',
+            purchase_order: 'Purchase order',
             reminder: 'Payment reminder',
             statement: 'Statement',
             giving_statement: 'Giving statement',
             collection: 'Collection letter',
             settings_test: 'Test',
+            email_template_test: 'Template test',
             portal: 'Portal',
             employee: 'Employee',
         };
@@ -1707,6 +2284,14 @@ const SettingsPage = {
             return; // non-admin or pre-upgrade server: section stays hidden
         }
         SettingsPage._companyFile = st;
+        // Restore from a file takes a PraxeumBooks company file (#1312): a
+        // company on PostgreSQL is restored with the database's own tools
+        const fromFile = document.getElementById('restore-file-btn');
+        if (fromFile && st.engine === 'postgresql') {
+            fromFile.style.display = 'none';
+            const note = document.getElementById('restore-file-note');
+            if (note) note.hidden = true;
+        }
         const status = $('#company-file-status');
         const actions = $('#company-file-actions');
         actions.innerHTML = '';
@@ -1722,7 +2307,7 @@ const SettingsPage = {
             else if (ring) {
                 const who = ring.admins.length ? ring.admins.map(escapeHtml).join(', ') : 'nobody yet';
                 keyWords = `An administrator's sign-in unlocks it (${who}${ring.stale.length ? `; ${ring.stale.map(escapeHtml).join(', ')} at their next sign-in` : ''}), `
-                    + `and so does the recovery key${ring.recovery_made_at ? ` made ${SettingsPage._when(ring.recovery_made_at)}` : ''}. `
+                    + `and so does the recovery key${ring.recovery_made_at ? ` made ${SettingsPage._when(ring.recovery_made_at)}` : (ring.recovery_from_backup ? ' the backup was opened with' : '')}. `
                     + 'Keep the recovery key where the backups are not: it opens the file, and every backup of it, if every administrator\'s password is lost.';
             } else keyWords = 'The key comes from the launcher.';
             // backups made before Turn on stay plain SQLite in the same list
@@ -1987,14 +2572,14 @@ const SettingsPage = {
                         onchange="SettingsPage.updateUser(${u.id}, {expires_on: this.value || null})">${u.ended ? '<div style="font-size:10px; color:var(--danger);">ended</div>' : ''}`
                     : `<span style="color:var(--text-muted);">none</span> <button type="button" class="btn btn-sm btn-secondary" aria-label="Set a day ${escapeHtml(u.username)}'s sign-in ends"
                         onclick="SettingsPage.askEndDate(${u.id}, '${escapeHtml(u.username)}')">Set…</button>`}</td>
-                <td>${u.is_active
+                <td class="actions">${u.is_active
                     ? `<button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.updateUser(${u.id}, {is_active: false})">Deactivate</button>`
                     : `<button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.updateUser(${u.id}, {is_active: true})">Reactivate</button>`}
                     <button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.resetUserPassword(${u.id}, '${escapeHtml(u.username)}')">Reset password</button>
                 </td>
             </tr>`).join('');
             $('#users-list').innerHTML = `<div class="table-container"><table>
-                <thead><tr><th scope="col">Username</th><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Last login</th><th scope="col">Ends</th><th scope="col"></th></tr></thead>
+                <thead><tr><th scope="col">Username</th><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Last login</th><th scope="col">Ends</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>${rows}</tbody></table></div>`;
             SettingsPage._showSection(section, true);
         } catch (e) { /* non-admin or pre-upgrade server: section stays hidden */ }
@@ -2011,6 +2596,18 @@ const SettingsPage = {
         } catch (e) { /* stays hidden */ }
     },
 
+    // Install updates from inside the app (#765): the installed desktop app
+    // on Windows and macOS says it is offered (/api/system), and only an
+    // administrator sets it.
+    async loadAppUpdatePref() {
+        const section = $('#settings-app-updates');
+        if (!section || !SettingsPage._isAdmin()) return;
+        try {
+            const sys = await API.get('/system');
+            if (sys && sys.in_app_update_offered) SettingsPage._showSection(section, true);
+        } catch (e) { /* stays hidden */ }
+    },
+
     // ------------------------------------------------------------------
     // API tokens — admin-only, mirrors the Users section
     // ------------------------------------------------------------------
@@ -2020,6 +2617,7 @@ const SettingsPage = {
         try {
             const status = await API.get('/auth/status');
             if (!status.user || status.user.role !== 'admin') return;
+            SettingsPage._showTokenCompany(status);
             const tokens = await API.get('/tokens');
             if (!tokens.length) {
                 $('#api-token-list').innerHTML =
@@ -2028,7 +2626,7 @@ const SettingsPage = {
                 return;
             }
             const rows = tokens.map(t => `<tr>
-                <td>${escapeHtml(t.label)}</td>
+                <td>${escapeHtml(t.label)}${t.is_active ? '' : ' <span class="badge badge-draft">Revoked</span>'}</td>
                 <td style="font-family:var(--font-mono); font-size:10px;">${escapeHtml(t.token_hint)}&hellip;</td>
                 <td>${escapeHtml(t.role)}${t.refused ? `<div style="font-size:10px;color:var(--text-danger)">no longer accepted: tokens can't be administrators. Revoke it and make a bookkeeper, accountant or read-only token (tick Can make backups if it makes backups). Settings, payroll and HR need an administrator signed in.</div>` : ''}${t.maker_gone ? `<div style="font-size:10px;color:var(--text-danger)">not working: the administrator who made it is no longer an administrator of this company. Revoke it and make a new one.</div>` : ''}</td>
                 <td>${t.is_active
@@ -2037,17 +2635,38 @@ const SettingsPage = {
                 ${['payroll', 'imports'].map(k => `<td>${t.is_active && t.role === 'bookkeeper'
                     ? `<input type="checkbox" aria-label="${escapeHtml(t.label)} can ${k === 'payroll' ? 'run payroll' : 'import'}" style="width:auto;" ${t['allow_' + k] ? 'checked' : ''} onchange="SettingsPage.updateApiToken(${t.id}, {allow_${k}: this.checked})">`
                     : (t['allow_' + k] ? 'Yes' : 'No')}</td>`).join('')}
-                <td>${t.last_used_at ? formatDate(t.last_used_at) : '—'}</td>
                 <td>${t.is_active
-                    ? `<button type="button" class="btn btn-sm btn-secondary" onclick="if (confirm('Revoke this token? A revoked token stays revoked.')) SettingsPage.updateApiToken(${t.id}, {is_active: false})" aria-label="Revoke ${escapeHtml(t.label)}">Revoke</button>`
-                    : 'Revoked'}
+                    ? `<input type="checkbox" aria-label="${escapeHtml(t.label)} can read tax forms" style="width:auto;" ${t.allow_tax_forms ? 'checked' : ''} onchange="SettingsPage.updateApiToken(${t.id}, {allow_tax_forms: this.checked})">`
+                    : (t.allow_tax_forms ? 'Yes' : 'No')}</td>
+                <td>${t.last_used_at ? formatDate(t.last_used_at) : '—'}</td>
+                <td class="actions">${rowAction('Revoke', `if (confirm('Revoke this token? A revoked token stays revoked.')) SettingsPage.updateApiToken(${t.id}, {is_active: false})`, { attrs: `type="button" aria-label="Revoke ${escapeHtml(t.label)}"`, off: t.is_active ? '' : 'This token is already revoked: a revoked token stays revoked' })}
                 </td>
             </tr>`).join('');
             $('#api-token-list').innerHTML = `<div class="table-container"><table>
-                <thead><tr><th scope="col">Label</th><th scope="col">Token</th><th scope="col">Role</th><th scope="col">Backups</th><th scope="col">Payroll</th><th scope="col">Imports</th><th scope="col">Last used</th><th scope="col"></th></tr></thead>
+                <thead><tr><th scope="col">Label</th><th scope="col">Token</th><th scope="col">Role</th><th scope="col">Backups</th><th scope="col">Payroll</th><th scope="col">Imports</th><th scope="col">Tax forms</th><th scope="col">Last used</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>${rows}</tbody></table></div>`;
             SettingsPage._showSection(section, true);
         } catch (e) { /* non-admin or pre-upgrade server: section stays hidden */ }
+    },
+
+    // A token belongs to the company it was made in (#1296): the section says
+    // so, and on a server that serves several companies (/api/auth/status
+    // lists them only then) gives the exact company header a program sends
+    // for this one. The desktop app, a one-company server and PostgreSQL
+    // (no file) get the sentence alone: there the header is not honored.
+    async _showTokenCompany(status) {
+        const el = $('#api-token-company');
+        if (!el) return;
+        let file = '';
+        if (status && Array.isArray(status.companies) && status.companies.length > 1) {
+            try {
+                const me = await API.get('/whoami');
+                file = String((me && me.company_file) || '');
+            } catch (e) { /* the sentence alone */ }
+        }
+        el.innerHTML = file
+            ? `A token works in this company only. When this server keeps more than one company, a program names this company on every request with the header <code>X-PraxeumBooks-Company: ${escapeHtml(file)}</code>; a token sent without it, or with another company's file, is refused.`
+            : 'A token works in this company only.';
     },
 
     // Payroll and imports are a bookkeeper token's only (#755): the boxes
@@ -2070,6 +2689,7 @@ const SettingsPage = {
                 allow_backups: $('#token-new-backups').checked,
                 allow_payroll: $('#token-new-payroll').checked,
                 allow_imports: $('#token-new-imports').checked,
+                allow_tax_forms: $('#token-new-tax-forms').checked,
             });
             $('#api-token-secret').textContent = created.token;
             $('#api-token-reveal').style.display = '';
@@ -2077,6 +2697,7 @@ const SettingsPage = {
             $('#token-new-backups').checked = false;
             $('#token-new-payroll').checked = false;
             $('#token-new-imports').checked = false;
+            $('#token-new-tax-forms').checked = false;
             toast('Token created — press Copy below, it will not be shown again');
             SettingsPage.loadApiTokens();
         } catch (err) { toast(err.message, 'error'); }
@@ -2216,6 +2837,131 @@ const SettingsPage = {
         } catch (err) { toast(err.message, 'error'); }
     },
 
+    // ---- Features (#1320): the company's optional areas ------------------
+    // One box per area of App.FEATURES (app.js), ticked while it shows. The
+    // boxes are named fields of the form (data-bool), saved with Save
+    // Settings as "true" or "false". GET /api/settings/features adds what
+    // the boxes cannot know when drawn: a sentence under an area that holds
+    // records, shown as soon as its box is unticked (before the save), and
+    // the reason a box cannot be unticked now (a construction company's
+    // contractor areas, a nonprofit's Classes; foreign-currency documents
+    // on the books).
+    _featureTable() {
+        return (typeof App !== 'undefined' && App && App.FEATURES) || {};
+    },
+
+    // On in this answer of the settings: the stored switch, except that a
+    // construction company keeps its contractor areas and a nonprofit its
+    // Classes (app/services/features.py).
+    _featureOnIn(s, key) {
+        const f = SettingsPage._featureTable()[key];
+        if (!f) return true;
+        if (SettingsPage._featureKeptBy(f, s)) return true;
+        return String((s || {})[f.setting] ?? (f.offByDefault ? 'false' : 'true')) !== 'false';
+    },
+
+    // The company type that keeps this area on ('construction',
+    // 'nonprofit'), or '' when the company may turn it off.
+    _featureKeptBy(f, s) {
+        const type = (s || {}).company_type;
+        return (type === 'construction' || type === 'nonprofit') && f && f[type] ? type : '';
+    },
+
+    // ' hidden' for a section of an area turned off, drawn into its tag
+    _featureHidden(s, key) {
+        return SettingsPage._featureOnIn(s, key) ? '' : ' hidden';
+    },
+
+    _featureHints(s) {
+        return Object.entries(SettingsPage._featureTable()).map(([key, f]) => ({
+            name: T(f.label), id: `feature-${key}-help`, text: escapeHtml(Terms.text(f.hides || '')),
+        }));
+    },
+
+    _featureSig: '',   // the areas off as the page was drawn or last saved
+
+    _featureSwitches(s) {
+        SettingsPage._featureSig = Object.keys(SettingsPage._featureTable()).filter(k => !SettingsPage._featureOnIn(s, k)).join(',');
+        const rows = Object.entries(SettingsPage._featureTable()).map(([key, f]) => {
+            const on = SettingsPage._featureOnIn(s, key);
+            const kept = SettingsPage._featureKeptBy(f, s);
+            return `<div class="feature-switch" data-feature-switch="${escapeHtml(key)}" style="margin-bottom:6px;">
+                <label for="feature-${escapeHtml(key)}" style="font-weight:normal;">
+                    <input type="checkbox" id="feature-${escapeHtml(key)}" name="${escapeHtml(f.setting)}" value="true" data-bool
+                        aria-describedby="feature-${escapeHtml(key)}-help feature-${escapeHtml(key)}-note"
+                        style="width:auto; vertical-align:middle; margin-right:6px;" ${on ? 'checked' : ''} ${kept ? 'disabled' : ''}
+                        onchange="SettingsPage._featureToggled(this)">
+                    ${escapeHtml(T(f.label))}
+                </label>
+                <div class="hint" id="feature-${escapeHtml(key)}-note" style="margin:2px 0 0 22px; font-size:11px;" ${kept ? '' : 'hidden'}>${kept ? escapeHtml(`${T(f.label)} stays on for a ${kept} company.`) : ''}</div>
+            </div>`;
+        }).join('');
+        return rows || '<span style="color:var(--text-muted);">No features to choose.</span>';
+    },
+
+    // what the server said of each area (loadFeatures), by key
+    _featureStatus: {},
+
+    // An unticked box says what stays, before Save Settings and while the
+    // area is off (#1648: an import that names a class still files it);
+    // ticked again, the sentence goes.
+    _featureToggled(box) {
+        const key = box && box.id ? box.id.replace(/^feature-/, '') : '';
+        const note = document.getElementById(`feature-${key}-note`);
+        const st = SettingsPage._featureStatus[key];
+        if (!note || !st || st.why_not) return;
+        const say = !box.checked && st.note;
+        note.textContent = say ? st.note : '';
+        note.hidden = !say;
+    },
+
+    async loadFeatures() {
+        let r = null;
+        try { r = await API.get('/settings/features'); } catch (e) { r = null; }
+        const list = r && Array.isArray(r.features) ? r.features : [];
+        SettingsPage._featureStatus = {};
+        // a box locked here leaves the form's data: not an edit
+        const wasClean = !SettingsPage.isDirty();
+        list.forEach(st => {
+            SettingsPage._featureStatus[st.key] = st;
+            const box = document.getElementById(`feature-${st.key}`);
+            const note = document.getElementById(`feature-${st.key}-note`);
+            if (!box || !note) return;
+            if (st.why_not) {
+                // cannot be turned off now: the box stays ticked, and says why
+                box.checked = true;
+                box.disabled = true;
+                note.textContent = st.why_not;
+                note.hidden = false;
+            } else {
+                SettingsPage._featureToggled(box);
+            }
+        });
+        if (wasClean) SettingsPage._markClean();
+    },
+
+    // After a save: the payroll sections follow the switch, the Sidebar
+    // choices leave out what an area turned off hides, and the notes are
+    // read again for the new state.
+    _afterFeaturesSaved(saved) {
+        const table = SettingsPage._featureTable();
+        const root = document.getElementById('settings-layout');
+        if (root && typeof root.querySelectorAll === 'function') {
+            root.querySelectorAll('.settings-section[data-feature]').forEach(section => {
+                const on = SettingsPage._featureOnIn(saved, section.getAttribute('data-feature'));
+                if (on === section.hidden) SettingsPage._showSection(section, on);
+            });
+        }
+        const sig = Object.keys(table).filter(k => !SettingsPage._featureOnIn(saved, k)).join(',');
+        const menu = document.getElementById('hidden-menu-choices');
+        if (menu && saved.hidden_menu !== undefined && sig !== SettingsPage._featureSig) {
+            menu.innerHTML = SettingsPage._hiddenMenuChoices(saved.hidden_menu);
+            SettingsPage._markClean();
+        }
+        SettingsPage._featureSig = sig;
+        SettingsPage.loadFeatures();
+    },
+
     // One checkbox per sidebar section and per link (#334), read from the
     // sidebar itself so the list is always the menu as shipped. A ticked box
     // means "show it"; untick to hide (#457). The setting itself still lists
@@ -2233,6 +2979,8 @@ const SettingsPage = {
         let hidden = [];
         try { hidden = JSON.parse(raw || '[]'); } catch (err) { hidden = []; }
         hidden = (Array.isArray(hidden) ? hidden : []).map(String);
+        // a list from before the sections changed reads as it was meant (#1319)
+        if (typeof App !== 'undefined' && typeof App.hiddenMenuKeys === 'function') hidden = App.hiddenMenuKeys(hidden);
         SettingsPage._hiddenMenuStored = hidden;
         const set = new Set(hidden);
         const box = (key, label, indent) => `<label style="display:block; font-weight:normal; ${indent ? 'margin-left:18px;' : 'margin-top:6px;'}">
@@ -2255,7 +3003,7 @@ const SettingsPage = {
                 return;
             }
             const d = li.dataset || {};
-            if (d.hiddenKind || d.hiddenRole) return;
+            if (d.hiddenKind || d.hiddenRole || d.hiddenFeature) return;
             const link = li.querySelector('.nav-link[data-page]');
             if (!link || link.dataset.page === 'settings') return;
             html += section + box(link.dataset.page, link.textContent.trim(), true);
@@ -2271,7 +3019,9 @@ const SettingsPage = {
         const offered = new Set(boxes.map(b => b.dataset.showMenu));
         const keep = (SettingsPage._hiddenMenuStored || []).filter(k => !offered.has(k));
         const hide = boxes.filter(b => !b.checked).map(b => b.dataset.showMenu);
-        return [...new Set([...keep, ...hide])];
+        const keys = [...new Set([...keep, ...hide])];
+        // marked as written against today's sections where that matters (#1319)
+        return (typeof App !== 'undefined' && typeof App.hiddenMenuToStore === 'function') ? App.hiddenMenuToStore(keys) : keys;
     },
 
     // Record a provider payout that arrived without a bank feed (#584):
@@ -2283,16 +3033,16 @@ const SettingsPage = {
             .map(a => `<option value="${a.id}">${accountLabel(a)}</option>`).join('');
         const today = new Date().toISOString().slice(0, 10);
         openModal(`Record ${escapeHtml(label)} payout`, `
-            <form onsubmit="SettingsPage.submitProviderPayout(event, '${provider}')">
+            <form onsubmit="SettingsPage.submitProviderPayout(event, '${provider}')" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label>Date</label>
                         <input id="pp-date" type="date" value="${today}" required></div>
                     <div class="form-group"><label>Deposited to</label>
                         <select id="pp-bank" required>${opts}</select></div>
                     <div class="form-group"><label>Net to bank</label>
-                        <input id="pp-net" type="number" step="0.01" min="0" required></div>
+                        <input id="pp-net" class="money" data-field="net" type="number" step="any" required></div>
                     <div class="form-group"><label>Fee</label>
-                        <input id="pp-fee" type="number" step="0.01" min="0" value="0.00"></div>
+                        <input id="pp-fee" class="money" data-field="fee" type="number" step="any" value="0.00"></div>
                 </div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -2305,7 +3055,11 @@ const SettingsPage = {
         e.preventDefault();
         const net = parseFloat(document.getElementById('pp-net').value) || 0;
         const fee = parseFloat(document.getElementById('pp-fee').value) || 0;
-        if (fee < 0) { toast('The fee cannot be negative', 'error'); return; }
+        if (fee < 0) {
+            AmountProblem.say(e.target, document.getElementById('pp-fee'), 'The fee cannot be negative');
+            toast('The fee cannot be negative', 'error');
+            return;
+        }
         try {
             await API.post(`/payments/${provider}/payout`, {
                 date: document.getElementById('pp-date').value,
@@ -2317,7 +3071,7 @@ const SettingsPage = {
             toast('Payout recorded');
             // Refresh the awaiting-payout balance, but not over unsaved edits.
             if (!SettingsPage.isDirty()) App.navigate('#/settings');
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { AmountProblem.show(e.target, err, { fee: ['The fee cannot'], net: ['The payout must'] }); toast(err.message, 'error'); }
     },
 
     async save(e) {
@@ -2348,6 +3102,14 @@ const SettingsPage = {
         if (depositBoxes.length || 'default_deposit_account_id' in data) {
             data.deposit_account_ids = JSON.stringify(SettingsPage._depositAccountsToSave(depositBoxes));
         }
+        // Customer deposits and retainers (#1237), as a list; the boxes are not form fields
+        const customerDepositBoxes = typeof e.target.querySelectorAll === 'function' ? [...e.target.querySelectorAll('input[data-customer-deposit-account]')] : [];
+        for (const key of Object.keys(data)) if (key.startsWith('customer-deposit-account:')) delete data[key];
+        if (customerDepositBoxes.length) {
+            data.customer_deposit_account_ids = JSON.stringify(SettingsPage._customerDepositAccountsToSave(customerDepositBoxes));
+        }
+        // a period calendar is for good (#1504): say so before it is saved
+        if (!SettingsPage._confirmFiscalCalendar(data)) return;
         const btn = document.getElementById('settings-save-btn');
         if (btn) btn.disabled = true;
         try {
@@ -2357,6 +3119,7 @@ const SettingsPage = {
             }
             SettingsPage._savedClosingDate = saved && typeof saved.closing_date === 'string'
                 ? saved.closing_date : (data.closing_date || '');
+            SettingsPage._lockFiscalCalendar(saved);
             SettingsPage._markClean();
             SettingsPage.showClosingState();
             // the shell's copy too: a new company name shows in the status
@@ -2364,7 +3127,16 @@ const SettingsPage = {
             if (saved && typeof App !== 'undefined' && typeof App.showCompany === 'function') {
                 App.showCompany(saved);
             }
-            toast('Settings saved');
+            // where email goes now: the test-mode notices follow the Save
+            if (saved) SettingsPage.showTestMode(saved);
+            // turning on the holds from the paperwork (#1569) says what it
+            // did: how many open bills were held and their total (P12-1)
+            toast(saved && saved.program_holds_note ? `Settings saved. ${saved.program_holds_note}` : 'Settings saved');
+            // the page's own manifest and touch icon follow the new choice at once
+            try {
+                const st = await API.get('/auth/status');
+                if (window.PraxeumBooksAppIcon) window.PraxeumBooksAppIcon(st.app_manifest_url || '', st.app_touch_icon_url || '');
+            } catch (err) { /* keep the links */ }
             // A newly chosen entity type reseeds the equity accounts only
             // while the chart is untouched and nothing has posted (#488):
             // say what happened either way.
@@ -2373,6 +3145,12 @@ const SettingsPage = {
             else if (equity && equity.note) toast(equity.note);
             // Clearing turned off with money still in the clearing account (#584)
             for (const w of (saved && saved.clearing_warnings) || []) toast(w, 'error');
+            // an area turned off with records in it: what stays (#1320)
+            for (const n of (saved && saved.feature_notes) || []) toast(n, 'info');
+            // a default account made inactive since it was chosen, left as
+            // it was so the rest could save: it needs a new choice (#1449)
+            for (const n of (saved && saved.account_notes) || []) toast(n, 'error');
+            if (saved) SettingsPage._afterFeaturesSaved(saved);
             SettingsPage.loadUnreadableSecrets();
         } catch (err) {
             toast(err.message, 'error');
@@ -2487,6 +3265,18 @@ const SettingsPage = {
             if (!SettingsPage.isDirty()) { App.navigate('#/settings'); return; }
             document.getElementById('company-logo-preview')?.remove();
             document.getElementById('company-logo-note')?.remove();
+            // The server turned "Show the company logo in PraxeumBooks" off
+            // with the logo; drop its box so Save Settings never sends it on.
+            document.querySelector('label[for="company-logo-in-app"]')?.remove();
+            // The App icon picker's company logo cell goes with the logo; when
+            // it was the chosen icon, the turtle takes its place.
+            const logoRadio = document.querySelector('input[name="app_icon"][value="company_logo"]');
+            const logoChosen = logoRadio && logoRadio.checked;
+            logoRadio?.closest('.app-icon-cell')?.remove();
+            if (logoChosen) {
+                const turtle = document.querySelector('input[name="app_icon"][value="turtle"]');
+                if (turtle) turtle.checked = true;
+            }
         } catch (err) { toast(err.message, 'error'); }
     },
 
@@ -2514,6 +3304,20 @@ const SettingsPage = {
                             <div id="smtp-tls-off-warning" role="status" style="color:var(--text-warning); font-size:11px; font-weight:600; margin-top:4px;">${off ? escapeHtml(SettingsPage.TLS_OFF_WARNING) : ''}</div></div>`;
     },
 
+    // Test mode for outgoing email (#1556): the notice says what the saved
+    // settings do, so it changes at Save (showTestMode), not as the select
+    // is changed.
+    _testModeNotice(s) {
+        return typeof EmailTestMode !== 'undefined' ? EmailTestMode.noticeHtml(s) : '';
+    },
+
+    showTestMode(s) {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        for (const el of document.querySelectorAll('[data-email-test-mode]')) {
+            el.innerHTML = SettingsPage._testModeNotice(s);
+        }
+    },
+
     tlsChanged(select) {
         const note = document.getElementById('smtp-tls-off-warning');
         if (note) note.textContent = select.value === 'false' ? SettingsPage.TLS_OFF_WARNING : '';
@@ -2536,6 +3340,15 @@ const SettingsPage = {
         }
     },
 
+    // The company types, here and on + New Company (companies.js, #1705).
+    // app/services/company_type.py holds the same list for the server, and
+    // the desktop's company picker draws it too.
+    companyTypeOptions(current) {
+        return `<option value="business" ${(current !== 'nonprofit' && current !== 'construction') ? 'selected' : ''}>Business</option>
+                                <option value="nonprofit" ${current === 'nonprofit' ? 'selected' : ''}>Nonprofit</option>
+                                <option value="construction" ${current === 'construction' ? 'selected' : ''}>Construction</option>`;
+    },
+
     // Legal entity type (#488) — a plain form field saved with Save Settings,
     // not its own switch like company type. The <select> for it and the LLC
     // "Taxed as" picker, the "Not set" default first.
@@ -2547,6 +3360,7 @@ const SettingsPage = {
         ['llc', 'LLC'],
         ['c_corp', 'C corporation'],
         ['s_corp', 'S corporation'],
+        ['nonprofit_corp', 'Nonprofit corporation'],
     ],
 
     _LLC_ELECTIONS: [
@@ -2657,6 +3471,35 @@ const SettingsPage = {
         } catch (err) { toast(err.message, 'error'); }
     },
 
+    // The Install app section shows only when this browser can install the app (pwa.js
+    // keeps what the browser said): the browser's install question, or on Safari on an
+    // iPhone or iPad the Add to Home Screen steps. It hides again once installed.
+    loadInstallApp() {
+        const section = $('#settings-install-app');
+        if (!section) return;
+        let st = { kind: 'none' };
+        try {
+            if (window.PraxeumBooksInstall) st = window.PraxeumBooksInstall.state() || { kind: 'none' };
+        } catch (e) {
+            st = { kind: 'none' }; // a replaced or broken helper must not stop Settings loading
+        }
+        const ask = $('#install-app-prompt');
+        const steps = $('#install-app-ios');
+        if (ask) ask.hidden = st.kind !== 'prompt';
+        if (steps) steps.hidden = st.kind !== 'ios';
+        SettingsPage._showSection(section, st.kind !== 'none');
+        if (!SettingsPage._installWatch && typeof window !== 'undefined' && window.addEventListener) {
+            SettingsPage._installWatch = true;
+            window.addEventListener('slowbooks-install-change', () => SettingsPage.loadInstallApp());
+        }
+    },
+
+    async installApp() {
+        if (!window.PraxeumBooksInstall) return;
+        await window.PraxeumBooksInstall.prompt();
+        SettingsPage.loadInstallApp();
+    },
+
     // #476: the per-user "sound when a transaction posts" toggle. Stored in
     // the preferences API (post_sound), not the company-settings form, so it
     // follows a person across machines and each user keeps their own. The
@@ -2731,7 +3574,7 @@ const SettingsPage = {
         const when = until && !isNaN(until.getTime())
             ? ` (until ${until.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
             : '';
-        return `It works once, for ten minutes${when}. Type it on the relay's sign-in page when Claude or Grok asks.`;
+        return `It works once, for ten minutes${when}. Type it on the relay's sign-in page when Claude, Grok or Muse asks.`;
     },
 
     // The panel: words for everyone, an administrator's buttons (data-admin,
@@ -2742,7 +3585,7 @@ const SettingsPage = {
     // of them (st.companies) only to someone who is an administrator of
     // every company on it; anyone else hears about this company alone. Each
     // button's name says which company it is for, so no two are alike.
-    switchboardHtml(st, code, error, fallback, busy) {
+    switchboardHtml(st, code, error, fallback, busy, tone) {
         st = st || {};
         const admin = !!st.can_manage;
         // a press is being worked on: no second one until it answers
@@ -2759,8 +3602,11 @@ const SettingsPage = {
             + '</div>';
         if (st.sentence) html += `<div id="claude-relay-sentence" style="margin-top:4px;">${escapeHtml(st.sentence)}</div>`;
         if (error) {
-            html += '<div id="claude-relay-error" role="alert" style="margin-top:4px;">'
-                + `<div style="color:var(--text-danger);">${escapeHtml(error)}</div>`
+            // the message's tone: a refusal (red), a Disconnect that is done
+            // ('ok', green) or one the relay has not finished ('warn', amber)
+            const color = tone === 'ok' ? 'var(--text-success)' : (tone === 'warn' ? 'var(--text-warning)' : 'var(--text-danger)');
+            html += `<div id="claude-relay-error" role="${tone === 'ok' ? 'status' : 'alert'}" style="margin-top:4px;">`
+                + `<div style="color:${color};">${escapeHtml(error)}</div>`
                 + '<div style="margin-top:6px;"><button type="button" class="btn btn-secondary btn-sm" id="claude-relay-error-dismiss" aria-label="Dismiss the relay message" onclick="SettingsPage.dismissClaudeError()">Dismiss</button></div>'
                 + '</div>';
         }
@@ -3069,7 +3915,10 @@ const SettingsPage = {
             && (c.goes === 'linked') === !!c.status.linked
             && !(c.goes === 'linked' && c.status.can_add)) { c.error = ''; }
         if (!c.error) { c.goes = ''; c.looks = 0; }
-        const html = SettingsPage.switchboardHtml(c.status, c.code, c.error || c.readError, c.fallback, c.busy);
+        // a tone belongs to the message it was set with: any other message
+        // (a refusal set after it) is drawn as an error
+        const tone = c.error && c.tone && c.tone.text === c.error ? c.tone.tone : '';
+        const html = SettingsPage.switchboardHtml(c.status, c.code, c.error || c.readError, c.fallback, c.busy, tone);
         // A refresh that changes nothing draws nothing: the keyboard focus, a
         // selection (the relay name being copied) and the screen reader's
         // place stay where they are, and an alert is not announced again.
@@ -3166,7 +4015,7 @@ const SettingsPage = {
             try {
                 c.status = await API.post('/switchboard/connect');
                 c.code = null;
-                toast('The AI assistant is connected. Add the address in Claude or Grok, then show a sign-in code.');
+                toast('The AI assistant is connected. Add the address in Claude, Grok or Muse, then show a sign-in code.');
                 return false;
             } catch (err) {
                 // nothing was made: the sentence stays, with Connect offered
@@ -3329,25 +4178,42 @@ const SettingsPage = {
         const done = 'The AI assistant is disconnected' + (r && r.revoked ? ' and the token revoked. ' : '. ');
         // companies not open now: their tokens are turned off when they open
         const later = ((r && r.results) || []).filter(x => x && x.result === 'later').map(x => x.name || x.file);
-        if (later.length && r && (r.unlinked || r.pending)) {
-            // the relay was told (or its name is in the notice below): what
-            // is left to say is which companies are not open now
-            SettingsPage._claude.error = 'Disconnected.' + later.map(name => ` ${name} is not open now; its token will be turned off the next time it is opened.`).join('');
+        // why the relay still holds its record, as it answered
+        const held = r && r.why === 'refused'
+            ? 'The relay did not accept the request to delete its record: see the relay name below.'
+            : (r && r.why === 'unconfirmed'
+                ? 'The relay did not confirm that it deleted its record: see the relay name below.'
+                : 'The relay was out of reach: see the relay name below.');
+        if (later.length && r && r.unlinked) {
+            // the relay was told: its own sentence says what became of its
+            // record, and which companies are not open now. Done, so it is
+            // drawn as a success, not an error.
+            const text = done + (r.sentence || later.map(name => `${name} is not open now; its token will be turned off the next time it is opened.`).join(' '));
+            SettingsPage._claude.error = text;
+            SettingsPage._claude.tone = { text, tone: 'ok' };
+            toast('The AI assistant is disconnected. See the message on the panel.');
+        } else if (later.length && r && r.pending) {
+            // not finished: the relay still holds its record (its name is in
+            // the notice below, and PraxeumBooks keeps asking), and the
+            // companies not open now are still to be turned off
+            const text = done + held + later.map(name => ` ${name} is not open now; its token will be turned off the next time it is opened.`).join('');
+            SettingsPage._claude.error = text;
+            SettingsPage._claude.tone = { text, tone: 'warn' };
             toast('The AI assistant is disconnected. See the message on the panel.');
         } else if (r && r.say && r.sentence) {
             // something the relay could not do, with no notice kept for
-            // it: the server's sentence stays on the panel until dismissed
+            // it: the server's sentence stays on the panel until dismissed,
+            // drawn as the other Disconnect messages are: a success when
+            // the relay was told, unfinished when it was not; never as an
+            // error, since the Disconnect itself was done
             SettingsPage._claude.error = r.sentence;
+            SettingsPage._claude.tone = { text: r.sentence, tone: r.unlinked ? 'ok' : 'warn' };
             toast('The AI assistant is disconnected. See the message on the panel.');
         } else if (r && r.unlinked === false && r.slug) {
             // the relay still holds its record: the relay name is on the
             // panel, from the server's status (NEW-269), and the toast
             // says why, as the relay answered
-            toast(done + (r.why === 'refused'
-                ? 'The relay did not accept the request to delete its record: see the relay name below.'
-                : (r.why === 'unconfirmed'
-                    ? 'The relay did not confirm that it deleted its record: see the relay name below.'
-                    : 'The relay was out of reach: see the relay name below.')));
+            toast(done + held);
         } else {
             toast(r && r.deleted
                 ? 'The AI assistant is disconnected, and the relay deleted its record of these books.'
@@ -3400,6 +4266,69 @@ const SettingsPage = {
         } catch (err) { toast(err.message, 'error'); }
     },
 
+    // A backup when the company closes (#1538): on in a company made
+    // since 2.33.3 (#1708), off in an older one until an administrator turns
+    // it on; the last so many are kept, and a backup made by hand is
+    // never removed by it. Saved by its own button (PUT /api/backups/at-close),
+    // not by Save Settings: its fields carry no name, so the form leaves them out.
+    _atClose: null,
+
+    _atCloseHelp(st) {
+        const parts = [`When this is on, PraxeumBooks makes a backup of this company each time it closes:
+            when you quit the app or switch to another company, or when a Server Edition server stops. The newest
+            ${st.keep} ${st.keep === 1 ? 'is' : 'are'} kept and older automatic ones are removed then; backups made with
+            Create Backup are never removed. A backup that could not be made never holds up closing: an
+            administrator is told the next time the company opens.`];
+        if (st.encrypted) parts.push('This company file is encrypted, so these backups are encrypted under the same key, like the ones made by hand.');
+        if (st.postgres && st.available) parts.push('On this PostgreSQL server each one is a pg_dump, the same as Create Backup.');
+        if (!st.available && st.unavailable_reason) parts.push(st.unavailable_reason);
+        if (st.kept) parts.push(`${st.kept} automatic ${st.kept === 1 ? 'backup is' : 'backups are'} in the list below.`);
+        return parts.join(' ');
+    },
+
+    async loadAtClose() {
+        const box = document.getElementById('backup-at-close');
+        if (!box) return;
+        let st;
+        try {
+            st = await API.get('/backups/at-close');
+        } catch (e) {
+            box.hidden = true;  // an older server: nothing to show
+            return;
+        }
+        SettingsPage._atClose = st;
+        box.hidden = false;
+        const on = document.getElementById('backup-at-close-on');
+        const keep = document.getElementById('backup-at-close-keep');
+        if (on) {
+            on.checked = !!st.enabled;
+            // it cannot be turned on where it cannot work; it can always be turned off
+            if (!st.available && !st.enabled) on.disabled = true;
+        }
+        if (keep) keep.value = String(st.keep || st.default_keep || 5);
+        const help = document.getElementById('backup-at-close-help');
+        if (help) help.textContent = SettingsPage._atCloseHelp(st).replace(/\s+/g, ' ');
+    },
+
+    async saveAtClose() {
+        const on = document.getElementById('backup-at-close-on');
+        const keep = document.getElementById('backup-at-close-keep');
+        const btn = document.getElementById('backup-at-close-save');
+        if (btn) btn.disabled = true;
+        try {
+            await API.put('/backups/at-close', {
+                enabled: !!(on && on.checked),
+                keep: keep ? keep.value.trim() : '',
+            });
+            toast(on && on.checked ? 'A backup will be made each time this company closes' : 'No backup is made when this company closes');
+            await SettingsPage.loadAtClose();
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    },
+
     async loadBackups() {
         try {
             const backups = await API.get('/backups');
@@ -3412,22 +4341,36 @@ const SettingsPage = {
                 return;
             }
             el.innerHTML = `<div class="table-container"><table>
-                <thead><tr><th scope="col">Filename</th><th scope="col">Size</th><th scope="col">Created</th><th scope="col">Actions</th></tr></thead>
+                <thead><tr><th scope="col">Filename</th><th scope="col">Size</th><th scope="col">Created</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>${backups.map(b => `<tr>
                     <td>${escapeHtml(b.filename)}${b.backup_type === 'pre-restore'
-                        ? ' <span style="font-size:10px; color:var(--text-muted);">(taken before a restore)</span>' : ''}${b.encrypted === false && SettingsPage._companyFile && SettingsPage._companyFile.encrypted
+                        ? ' <span style="font-size:10px; color:var(--text-muted);">(taken before a restore)</span>' : ''}${b.backup_type === 'at-close'
+                        ? ' <span style="font-size:10px; color:var(--text-muted);">(made automatically when the company closed)</span>' : ''}${b.encrypted === false && SettingsPage._companyFile && SettingsPage._companyFile.encrypted
                         ? ' <span style="font-size:10px; color:var(--danger);">(plain SQLite, made before encryption: readable with no key)</span>' : ''}</td>
                     <td>${(b.file_size / 1024).toFixed(1)} KB</td>
-                    <td>${escapeHtml(SettingsPage._when(b.created_at))}</td>
+                    <td>${b.created_at ? escapeHtml(SettingsPage._when(b.created_at))
+                        : b.name_clock_time ? `${escapeHtml(SettingsPage._clockTime(b.name_clock_time))} <span style="font-size:10px; color:var(--text-muted);">(${SettingsPage.NAME_CLOCK_NOTE})</span>`
+                        : 'Not known'}</td>
                     <td class="actions">
                         ${SettingsPage._isAdmin() ? `<a href="/api/backups/download/${encodeURIComponent(b.filename)}" class="btn btn-sm btn-secondary" data-admin download>Download</a>` : ''}
                         <button type="button" class="btn btn-sm btn-secondary" data-admin data-write data-filename="${escapeHtml(b.filename)}"
                             onclick="SettingsPage.confirmRestore(this.dataset.filename)">Restore…</button>
+                        <button type="button" class="btn btn-sm btn-secondary" data-admin data-write data-destructive data-filename="${escapeHtml(b.filename)}"
+                            onclick="SettingsPage.deleteBackup(this.dataset.filename)">Delete</button>
                     </td>
                 </tr>`).join('')}</tbody>
             </table></div>`;
             SettingsPage._showSection(el.closest ? el.closest('.settings-section') : null, true);
         } catch (e) { /* ignore */ }
+    },
+
+    async deleteBackup(filename) {
+        if (!confirm(`Delete the backup ${filename}? This cannot be undone.`)) return;
+        try {
+            await API.del(`/backups/${encodeURIComponent(filename)}`);
+            toast(`Backup deleted: ${filename}`);
+            await SettingsPage.loadBackups();
+        } catch (err) { toast(err.message, 'error'); }
     },
 
     // ------------------------------------------------------------------
@@ -3491,6 +4434,19 @@ const SettingsPage = {
         await SettingsPage.loadLegacyFiles();
     },
 
+    // A backup with no record in these books is known only by the clock
+    // time in its name, written by the computer that made it in a time
+    // zone nothing records: shown as written, never as a moment (NEW-283).
+    NAME_CLOCK_NOTE: 'by the clock of the computer that made it',
+    _clockTime(written) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(written || ''));
+        if (!m) return String(written || '');
+        const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+        return d.toLocaleString('en-US', {
+            timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+        });
+    },
+
     // Date and time: a company often has several backups on one day.
     _when(iso) {
         if (!iso) return '';
@@ -3500,11 +4456,56 @@ const SettingsPage = {
         });
     },
 
+    // Restore from a file (#1312): a backup made on another computer, or
+    // downloaded earlier, is sent to the server, which checks it and keeps
+    // it in this company's list under a name of its own; the restore is then
+    // the same one as for any backup in the list. The file input is the
+    // system's own Open dialog in the desktop window too.
+    RESTORE_FILE_MAX: 1024 * 1024 * 1024,
+
+    async restoreFromFile(input) {
+        const file = input && input.files && input.files[0];
+        if (input) input.value = '';
+        if (!file) return;
+        if (file.size > SettingsPage.RESTORE_FILE_MAX) {
+            toast('This file is larger than 1 GB, more than any company backup. Nothing was changed.', 'error');
+            return;
+        }
+        const btn = document.getElementById('restore-file-btn');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await fetch(`/api/backups/restore/upload?filename=${encodeURIComponent(file.name)}`, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: file,
+            });
+            if (!res.ok) throw new Error(await API.responseError(res, 'The file could not be used'));
+            const result = await res.json();
+            await SettingsPage.loadBackups();
+            if (result.checked === false) {
+                // an encrypted file needs its recovery key before it can be read
+                toast(`${result.filename} could be a backup encrypted under another key, or not a backup at all. The restore asks for its recovery key and checks it then.`);
+            }
+            SettingsPage.confirmRestore(result.filename);
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    },
+
     // Restore had an endpoint and no button (explore 2.17.3, macbase1 F25).
     // It replaces the whole company, so it asks plainly and needs a tick.
     async confirmRestore(filename) {
         const b = (SettingsPage._backups || []).find(x => x.filename === filename) || { filename };
-        const when = b.created_at ? SettingsPage._when(b.created_at) : 'when it was made';
+        // when the backup was made, from its record in these books. With no
+        // record, only the clock time its name carries is known, in a time
+        // zone nothing records: it is shown as written, and the tick names
+        // no time. Never the time the file arrived (NEW-283).
+        const when = b.created_at ? SettingsPage._when(b.created_at) : '';
+        const written = !when && b.name_clock_time
+            ? `its name says ${SettingsPage._clockTime(b.name_clock_time)}, ${SettingsPage.NAME_CLOCK_NOTE}` : '';
         // The company as it is now. The shell's copy of the settings is read
         // when the window opens, so after a rename this named the company by
         // its old name (2.18.0 gate, skytech N4).
@@ -3518,14 +4519,16 @@ const SettingsPage = {
             <form id="restore-form" onsubmit="SettingsPage.restoreBackup(event)">
                 <input type="hidden" name="filename" value="${escapeHtml(filename)}">
                 <p style="margin:0 0 8px;"><strong>This replaces everything in ${escapeHtml(company)} with the books
-                    as they were in ${escapeHtml(filename)} (${escapeHtml(when)}).</strong></p>
-                <p style="margin:0 0 8px;">Anything entered or changed since then (${T('invoices')}, payments, bills,
+                    as they were in ${escapeHtml(filename)} (${when ? escapeHtml(when) : written ? escapeHtml(written) : 'when it was made is not known'}).</strong></p>
+                <p style="margin:0 0 8px;">Anything entered or changed since ${when ? 'then' : 'the backup was made'} (${T('invoices')}, payments, bills,
                     settings, users) is replaced. A safety backup of the books as they are now is taken first;
                     restore that one to undo this.</p>
                 <label style="display:flex; gap:6px; align-items:flex-start; font-weight:normal;">
                     <input type="checkbox" name="understood" required
                         onchange="this.form.querySelector('button[type=submit]').disabled = !this.checked">
-                    <span>I understand that everything since ${escapeHtml(when)} will be replaced.</span></label>
+                    <span>${when
+                        ? `I understand that everything since ${escapeHtml(when)} will be replaced.`
+                        : 'I understand that everything since this backup was made will be replaced.'}</span></label>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
                     <button type="submit" class="btn btn-danger" disabled>Replace my books with this backup</button>
@@ -3577,7 +4580,7 @@ const SettingsPage = {
             }
             closeModal();
             SettingsPage._leaving = true;  // the books were replaced; nothing here to keep
-            toast(`Restored from ${filename}. The books as they were are kept in ${result.safety_backup}. Reloading…`);
+            toast(`Restored from ${filename}. The books as they were are kept in ${result.safety_backup}. A restore signs everyone out: sign in again. Reloading…`);
             setTimeout(() => location.reload(), 1500);
         } catch (err) {
             toast(err.message, 'error');
@@ -3586,11 +4589,11 @@ const SettingsPage = {
         }
     },
 
-    async seedTemplates() {
+    async sendTestTemplate(id) {
         try {
-            const result = await API.post('/email-templates/seed-defaults');
-            toast(`Created ${result.created} default templates`);
-            SettingsPage.loadEmailTemplates();
+            const result = await API.post(`/email-templates/${id}/send-test`);
+            toast(result && result.note ? `Test email sent. ${result.note}` : 'Test email sent',
+                result && result.note ? 'warning' : 'success');
         } catch (err) { toast(err.message, 'error'); }
     },
 
@@ -3600,21 +4603,25 @@ const SettingsPage = {
             const el = $('#email-template-list');
             if (!el) return;
             if (templates.length === 0) {
-                el.innerHTML = '<div style="font-size:11px; color:var(--text-muted);">No templates. Click "Seed Default Templates" to create them.</div>';
+                el.innerHTML = '<div style="font-size:11px; color:var(--text-muted);">No email templates are available.</div>';
                 return;
             }
             // Edit is type="button": the list is inside the Settings form, where
             // a button with no type submits it, so opening a template also saved
             // every setting on the page (and told a bookkeeper "Your role
             // doesn't allow this action").
+            // Name is the fixed key the app looks a template up by; Type is the
+            // kind of email it renders. Send Test mails the template filled with
+            // sample data to the configured From address.
             el.innerHTML = `<div class="table-container"><table>
-                <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Subject</th><th scope="col">Actions</th></tr></thead>
+                <thead><tr><th scope="col">Name (fixed key)</th><th scope="col">Type (email kind)</th><th scope="col">Subject</th><th scope="col" class="actions">Actions</th></tr></thead>
                 <tbody>${templates.map(t => `<tr>
                     <td><strong>${escapeHtml(t.name)}</strong></td>
                     <td>${escapeHtml(t.template_type)}</td>
                     <td style="font-size:11px;">${escapeHtml(t.subject_template)}</td>
                     <td class="actions">
                         <button type="button" class="btn btn-sm btn-secondary" data-readonly-ok onclick="SettingsPage.editTemplate(${t.id})">Edit</button>
+                        <button type="button" class="btn btn-sm btn-secondary" data-write onclick="SettingsPage.sendTestTemplate(${t.id})" title="Send this template with sample data to your From Email address">Send Test</button>
                     </td>
                 </tr>`).join('')}</tbody>
             </table></div>`;
@@ -3636,9 +4643,9 @@ const SettingsPage = {
         openModal('Edit Email Template', `
             <form id="email-template-editor" onsubmit="SettingsPage.saveTemplate(event, ${id})">
                 <div class="form-grid">
-                    <div class="form-group"><label>Name</label>
+                    <div class="form-group"><label>Name (fixed template key)</label>
                         <input name="name" value="${escapeHtml(t.name)}" readonly style="background:var(--gray-100);"></div>
-                    <div class="form-group"><label>Type</label>
+                    <div class="form-group"><label>Type (email it renders)</label>
                         <input name="template_type" value="${escapeHtml(t.template_type)}" readonly style="background:var(--gray-100);"></div>
                     <div class="form-group full-width"><label>Subject Template</label>
                         <input name="subject_template" value="${escapeHtml(t.subject_template)}"></div>
@@ -3692,7 +4699,7 @@ const SettingsPage = {
                 ...against,
                 subject_template: form.elements.subject_template.value,
                 body_template: form.elements.body_template.value,
-            });
+            }, { readOnly: true });
             // A blank where the author expected content is the one outcome
             // that explains nothing. The server reports what resolved to
             // nothing; say so next to the preview rather than leaving them
@@ -3816,7 +4823,7 @@ const SettingsPage = {
         }
         const rows = SettingsPage._rules.map(r => SettingsPage._ruleRowHtml(r)).join('');
         el.innerHTML = `<div class="table-container"><table>
-            <thead><tr><th scope="col">Days from due</th><th scope="col">Enabled</th><th scope="col">Subject</th><th scope="col">Body</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Days from due</th><th scope="col">Enabled</th><th scope="col">Subject</th><th scope="col">Body</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>${rows}${SettingsPage._ruleRowHtml(null)}</tbody></table></div>`;
     },
 
@@ -3883,7 +4890,7 @@ const SettingsPage = {
         // form, and a named radio in it would be sent to PUT /api/settings as
         // a setting (and count as an edit). The handler unchecks the rest.
         el.innerHTML = `<div class="table-container"><table>
-            <thead><tr><th scope="col">Default</th><th scope="col">Name</th><th scope="col">Message</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Default</th><th scope="col">Name</th><th scope="col">Message</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>${messages.map(m => `<tr>
                 <td><input type="radio" class="msg-default" aria-label="Default: ${escapeHtml(m.name)}"
                     data-admin data-write ${m.is_default ? 'checked' : ''} onchange="SettingsPage.setDefaultInvoiceMessage(${m.id}, this, '${kind}')"></td>
@@ -3970,7 +4977,7 @@ const SettingsPage = {
             <thead><tr><th scope="col">Name</th><th scope="col">Rule</th>
                 <th scope="col" class="amount" title="${T('Invoices')} and bills saved under it; their rule stays">${T('Invoices')} &amp; bills</th>
                 <th scope="col" class="amount" title="${T('Customers')}, vendors, recurring ${T('invoices')}, memorized bills and Default Terms that carry it: a change of its rule reaches their next documents">${T('Customers')}, vendors &amp; schedules</th>
-                <th scope="col">Actions</th></tr></thead>
+                <th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>${terms.map(t => `<tr${t.is_active ? '' : ' style="color:var(--text-muted);"'}>
                 <td><strong>${escapeHtml(t.name)}</strong>${t.is_active ? '' : ' (inactive)'}</td>
                 <td style="font-size:11px;">${escapeHtml(t.description)}</td>
@@ -4111,12 +5118,12 @@ const SettingsPage = {
     },
 
     // Opens a sample check PDF in a new tab (#440) with the stock, check
-    // position (#727), nudge, field layout (#749) and dollar sign (#799) as they stand in the form — saved or not — so a nudge can be tried
+    // position (#727), nudge, field layout (#749), dollar sign (#799) and asterisks (#1239) as they stand in the form — saved or not — so a nudge can be tried
     // before it is saved.
     testPrintCheck() {
         const form = document.getElementById('settings-form');
         const params = new URLSearchParams();
-        for (const name of ['check_stock', 'check_position', 'check_nudge_x_in', 'check_nudge_y_in', 'check_blank_stock', 'check_micr_amount', 'check_field_layout', 'check_amount_no_dollar_sign']) {
+        for (const name of ['check_stock', 'check_position', 'check_nudge_x_in', 'check_nudge_y_in', 'check_blank_stock', 'check_micr_amount', 'check_field_layout', 'check_amount_no_dollar_sign', 'check_amount_asterisk_fill']) {
             const el = form && form.querySelector(`[name="${name}"]`);
             if (el) params.set(name, el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : el.value);
         }
@@ -4269,6 +5276,8 @@ const SettingsPage = {
     ],
     DEPOSIT_SLIP_SIZE: 10,
     DEPOSIT_SLIP_LINES: { count: 8, spacing: 0.25 },
+    // the office copy (#1010): off, and one generic slip's height below
+    DEPOSIT_SLIP_OFFICE: { show: false, x: 0, y: 3.5 },
 
     _depositSlipHtml(s) {
         s = s || {};
@@ -4293,13 +5302,15 @@ const SettingsPage = {
         }).join('');
         const lines = layout.check_lines || {};
         const L = SettingsPage.DEPOSIT_SLIP_LINES;
+        const office = layout.office_copy || {};
+        const O = SettingsPage.DEPOSIT_SLIP_OFFICE;
         const pre = s.deposit_slip_stock === 'preprinted';
         return `<div class="form-group full-width" id="settings-deposit-slip" role="group" aria-labelledby="settings-deposit-slip-h">
                             <h4 id="settings-deposit-slip-h" style="margin:12px 0 4px; font-size:12px;">Deposit slips</h4>
                             <div class="form-grid">
                                 <div class="form-group full-width"><label for="settings-deposit-slip-stock">Deposit slip stock</label>
                                     <select name="deposit_slip_stock" id="settings-deposit-slip-stock" aria-describedby="settings-deposit-slip-stock-help">
-                                        <option value="plain" ${pre ? '' : 'selected'}>Plain paper: PraxeumBooks' own deposit slip</option>
+                                        <option value="plain" ${pre ? '' : 'selected'}>Plain paper: PraxeumBooks's own deposit slip</option>
                                         <option value="preprinted" ${pre ? 'selected' : ''}>Pre-printed deposit slips from the bank: figures only</option>
                                     </select>
                                 </div>
@@ -4324,8 +5335,24 @@ const SettingsPage = {
                                             <input type="number" id="deposit-slip-lines-spacing" data-slip-lines="spacing" data-default="${L.spacing}" data-admin min="0.1" max="1" step="0.01" style="width:60px;"
                                                 value="${num(lines.spacing, L.spacing)}" oninput="SettingsPage.syncDepositSlipLayout()"></label>
                                     </div>
+                                    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:6px; font-size:11px;">
+                                        <label for="deposit-slip-office-show" style="font-weight:normal;"><input type="checkbox" id="deposit-slip-office-show" data-slip-office="show" data-admin style="width:auto; margin:0 4px 0 0;"
+                                            aria-describedby="settings-deposit-slip-office-help" ${office.show === true ? 'checked' : ''} onchange="SettingsPage.syncDepositSlipLayout()">Print an office copy</label>
+                                        <label for="deposit-slip-office-x" style="font-weight:normal;">Office copy left/right offset (in)
+                                            <input type="number" id="deposit-slip-office-x" data-slip-office="x" data-default="${O.x}" data-admin min="-11" max="11" step="0.01" style="width:70px;"
+                                                aria-describedby="settings-deposit-slip-office-help" value="${num(office.x, O.x)}" oninput="SettingsPage.syncDepositSlipLayout()"></label>
+                                        <label for="deposit-slip-office-y" style="font-weight:normal;">Office copy up/down offset (in)
+                                            <input type="number" id="deposit-slip-office-y" data-slip-office="y" data-default="${O.y}" data-admin min="-11" max="11" step="0.01" style="width:70px;"
+                                                aria-describedby="settings-deposit-slip-office-help" value="${num(office.y, O.y)}" oninput="SettingsPage.syncDepositSlipLayout()"></label>
+                                    </div>
                                     <div style="margin-top:6px;" data-write>
                                         <button type="button" class="btn btn-sm btn-secondary" data-admin data-write onclick="SettingsPage.resetDepositSlipLayout()">Reset deposit slip layout to defaults</button>
+                                    </div>
+                                    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:6px; font-size:11px;">
+                                        <button type="button" class="btn btn-sm btn-secondary" aria-describedby="settings-deposit-slip-file-help" onclick="SettingsPage.saveDepositSlipLayoutFile()">Save layout to a file</button>
+                                        <label for="deposit-slip-layout-load" style="font-weight:normal;">Load a layout file
+                                            <input type="file" id="deposit-slip-layout-load" accept=".json,application/json" data-admin aria-describedby="settings-deposit-slip-file-help"
+                                                onchange="SettingsPage.loadDepositSlipLayoutFile(this)"></label>
                                     </div>
                                 </div>
                                 <div class="form-group full-width">
@@ -4361,6 +5388,15 @@ const SettingsPage = {
         document.querySelectorAll('#settings-deposit-slip-fields [data-slip-lines]').forEach(el => {
             take('check_lines', el.getAttribute('data-slip-lines'), el);
         });
+        // the office copy (#1010): off by default, so a tick is what is kept
+        document.querySelectorAll('#settings-deposit-slip-fields [data-slip-office]').forEach(el => {
+            const attr = el.getAttribute('data-slip-office');
+            if (attr === 'show') {
+                if (el.checked) (layout.office_copy = layout.office_copy || {}).show = true;
+            } else {
+                take('office_copy', attr, el);
+            }
+        });
         hidden.value = SettingsPage._checkLayoutJson(layout);
     },
 
@@ -4369,6 +5405,10 @@ const SettingsPage = {
     resetDepositSlipLayout() {
         document.querySelectorAll('#settings-deposit-slip-fields [data-slip-field], #settings-deposit-slip-fields [data-slip-lines]').forEach(el => {
             if (el.getAttribute('data-attr') === 'show') el.checked = true;
+            else el.value = el.getAttribute('data-default');
+        });
+        document.querySelectorAll('#settings-deposit-slip-fields [data-slip-office]').forEach(el => {
+            if (el.getAttribute('data-slip-office') === 'show') el.checked = false;
             else el.value = el.getAttribute('data-default');
         });
         SettingsPage.syncDepositSlipLayout();
@@ -4386,6 +5426,64 @@ const SettingsPage = {
         }
         const qs = params.toString();
         window.open('/api/deposits/test-slip' + (qs ? `?${qs}` : ''), '_blank');
+    },
+
+    // The layout, the office copy and the nudges as they stand in the form,
+    // saved or not, as a file (#1010). Asked for inline with the desktop
+    // header: the desktop app's web view takes an "attachment" answer to a
+    // page's own fetch() for a download and never hands it back.
+    async saveDepositSlipLayoutFile() {
+        const form = document.getElementById('settings-form');
+        const params = new URLSearchParams();
+        for (const name of ['deposit_slip_layout', 'deposit_slip_nudge_x_in', 'deposit_slip_nudge_y_in']) {
+            const el = form && form.querySelector(`[name="${name}"]`);
+            if (el) params.set(name, el.value);
+        }
+        const qs = params.toString();
+        const name = 'Deposit slip layout.json';
+        try {
+            const res = await fetch('/api/settings/deposit-slip-layout-file' + (qs ? `?${qs}` : ''), { headers: { 'X-PraxeumBooks-Desktop': '1' } });
+            if (!res.ok) throw new Error(await API.responseError(res, 'The layout file could not be made'));
+            const blob = await res.blob();
+            const desktop = window.PraxeumBooksDesktop;
+            if (desktop && await desktop.saveFile(blob, name)) return;
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = name;
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+            toast(`Saved ${name}`);
+        } catch (err) { toast(err.message, 'error'); }
+    },
+
+    // Reads a layout file back into the form (#1010): the server checks it
+    // the way Save Settings would and answers the values to fill in. Nothing
+    // is saved until Save Settings.
+    async loadDepositSlipLayoutFile(input) {
+        const file = input && input.files && input.files[0];
+        if (!file) return;
+        const formData = new FormData();
+        formData.append('file', file);
+        try {
+            const resp = await fetch('/api/settings/deposit-slip-layout-file', { method: 'POST', body: formData });
+            if (!resp.ok) throw new Error(await API.responseError(resp, 'The layout file could not be loaded'));
+            const loaded = await resp.json();
+            const stock = document.getElementById('settings-deposit-slip-stock');
+            const block = document.getElementById('settings-deposit-slip');
+            if (block) {
+                block.outerHTML = SettingsPage._depositSlipHtml({
+                    deposit_slip_stock: stock ? stock.value : 'plain',
+                    deposit_slip_layout: loaded.deposit_slip_layout,
+                    deposit_slip_nudge_x_in: loaded.deposit_slip_nudge_x_in,
+                    deposit_slip_nudge_y_in: loaded.deposit_slip_nudge_y_in,
+                });
+            }
+            SettingsPage._updateDirty();
+            toast('Layout loaded. Print a test slip, then Save Settings to keep it.');
+        } catch (err) {
+            if (input) input.value = '';
+            toast(err.message, 'error');
+        }
     },
 
     // ----- a bank account's details for blank check stock (#739) --------
@@ -4640,7 +5738,7 @@ const SettingsPage = {
         sel.innerHTML = '<option value="" selected disabled>Loading models…</option>';
         note.textContent = '';
         try {
-            const res = await API.post('/analytics/ai-models', SettingsPage._modelsRequest(provider));
+            const res = await API.post('/analytics/ai-models', SettingsPage._modelsRequest(provider), { readOnly: true });
             if (res.provider !== provider) return; // the provider changed under the request
             SettingsPage._aiModels[provider] = res.models || [];
             SettingsPage._modelsEmptyText[provider] = res.models.length ? '' : 'No models listed — type a model ID';
@@ -4823,7 +5921,7 @@ const SettingsPage = {
             }
             testRes.textContent = 'Testing…';
             try {
-                const res = await API.post('/analytics/ai-config/test', {});
+                const res = await API.post('/analytics/ai-config/test', {}, { readOnly: true });
                 testRes.textContent = `✓ ${res.provider_label} replied: "${res.reply}"`;
                 testRes.classList.add('ai-test-ok');
             } catch (err) {
@@ -4873,6 +5971,71 @@ SettingsPage._clearSaveBar = function (e) {
     if (!b.height || !content) return;
     const over = a.getBoundingClientRect().bottom + 8 - b.top;
     if (over > 0) content.scrollTop += Math.ceil(over);
+};
+
+// --- Bank Feeds (#1322) ---------------------------------------------------
+// Bank feed setup: connecting SimpleFIN or Mercury, where each feed's
+// accounts import, Reverse signs, the token and the webhook secret. It was
+// on Banking, under the accounts; Banking keeps what is done with a feed day
+// to day (Sync, older history, Mercury's balances) and links here. The
+// section is beside the form, not in it, as My Preferences is: it has forms
+// of its own (the connect forms) and saves itself, so Save Settings and the
+// unsaved-changes guard do not count it. It is drawn ahead of the form, so
+// it is the first section of Connections: Banking's link lands on it, and
+// nothing above it grows as the other sections load and moves it away. It
+// is itself filled late, and grows over every other section of the group:
+// what is below it is held where it was (loadBankFeeds). What it shows is drawn by
+// BankingPage (banking.js: _renderFeedSection, _renderMercurySection), whose
+// handlers draw it again here after each change (BankingPage._feedsChanged).
+// Every sign-in sees the section; all but an administrator read it, with
+// the sentence saying whose it is (App.adminPass).
+SettingsPage._bankFeedsHtml = function () {
+    return '<div class="settings-section" data-group="connections" id="settings-bank-feeds" role="group" aria-labelledby="settings-h-bank-feeds">'
+        + '<h3 id="settings-h-bank-feeds">Bank Feeds</h3>'
+        + '<p style="font-size:12px; margin:0 0 4px;">Connect a bank feed and choose the bank account each of its accounts imports into. '
+        + 'Syncing, and the lines waiting for review, are on <a href="#/banking">Bank Accounts</a>.</p>'
+        + '<div id="bank-feed-setup" role="group" aria-label="SimpleFIN and Mercury bank feeds" style="font-size:12px;">Checking…</div>'
+        + '</div>';
+};
+
+SettingsPage.loadBankFeeds = async function () {
+    const box = document.getElementById('bank-feed-setup');
+    if (!box || typeof BankingPage === 'undefined') return;
+    try {
+        const [rows, feed, feeds, mercury] = await Promise.all([
+            API.get('/banking/overview'),
+            API.get('/simplefin/status'),
+            API.get('/banking/accounts'),
+            API.get('/mercury/status'),
+        ]);
+        // the page moved on, or was drawn again, while this loaded
+        if (document.getElementById('bank-feed-setup') !== box) return;
+        // The box is drawn one line high and fills to several hundred
+        // pixels, above the group's other sections. With the section
+        // scrolled off the top (a landing on a section below it: Analytics'
+        // gear, on AI Insights), what is in view is held where it was: the
+        // page scrolls by what the section grew. Measured, as an engine
+        // that anchors its scrolling (Chromium) has by then held it itself,
+        // and the section's bottom has not moved; WebKit does not.
+        const section = box.closest('.settings-section');
+        const content = document.getElementById('content');
+        const edge = () => section.getBoundingClientRect().bottom;
+        const above = section && content
+            && edge() <= content.getBoundingClientRect().top + (parseFloat(getComputedStyle(content).paddingTop) || 0) + 1;
+        const before = above ? edge() : 0;
+        box.innerHTML = BankingPage._renderFeedSection(feed, feeds, rows)
+            + BankingPage._renderMercurySection(mercury, feeds, rows);
+        if (above) {
+            const grew = edge() - before;
+            if (grew) content.scrollTop += grew;
+        }
+        // a section drawn into late (#725): WebKit's tree under the panel
+        if (section) SettingsPage._refreshGroups({ filled: section });
+    } catch (err) {
+        if (document.getElementById('bank-feed-setup') === box) {
+            box.textContent = 'The bank feeds could not be read: ' + err.message;
+        }
+    }
 };
 
 // --- The groups (#720) ----------------------------------------------------
@@ -5388,16 +6551,15 @@ SettingsPage.loadClasses = async function () {
                 <td>${escapeHtml(SettingsPage.FUNCTION_LABELS[c.default_function] || '—')}</td>
                 <td style="font-size:10px;">${escapeHtml(c.donor_name || '')}${c.donor_name && c.purpose ? ' — ' : ''}${escapeHtml(c.purpose || '')}</td>` : '';
         el.innerHTML = `<div class="table-container"><table>
-            <thead><tr><th scope="col">Name</th>${fundCols}<th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Name</th>${fundCols}<th scope="col">Status</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>` + classes.map(c => `<tr>
                 <td>${escapeHtml(c.name)}${c.is_system_default ? ' <span style="font-size:9px;color:var(--text-muted);">(default)</span>' : ''}</td>
                 ${fundCells(c)}
                 <td>${c.is_archived ? 'Archived' : 'Active'}</td>
                 <td class="actions">
                     ${np ? `<button type="button" class="btn btn-sm btn-secondary" data-readonly-ok onclick="SettingsPage.editFund(${c.id})">Edit</button>` : ''}
-                    ${c.is_system_default ? '' : `
-                        <button type="button" class="btn btn-sm btn-secondary" data-write onclick="SettingsPage.renameClass(${c.id})">Rename</button>
-                        <button type="button" class="btn btn-sm btn-secondary" data-write onclick="SettingsPage.toggleArchiveClass(${c.id}, ${!c.is_archived})">${c.is_archived ? 'Unarchive' : 'Archive'}</button>`}
+                    ${rowAction('Rename', `SettingsPage.renameClass(${c.id})`, { attrs: 'type="button" data-write', off: c.is_system_default ? Terms.text('The default class holds what has no class: it keeps its name') : '' })}
+                    ${rowAction(c.is_archived ? 'Unarchive' : 'Archive', `SettingsPage.toggleArchiveClass(${c.id}, ${!c.is_archived})`, { attrs: 'type="button" data-write', off: c.is_system_default ? Terms.text('The default class holds what has no class: it cannot be archived') : '' })}
                 </td>
             </tr>`).join('') + `</tbody></table></div>`;
     } catch (err) {
@@ -5447,7 +6609,7 @@ SettingsPage.editFund = function (id) {
             </div>
             <div class="form-actions">
                 <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                <button type="submit" class="btn btn-primary">Save</button>
+                <button type="submit" class="btn btn-primary">Save Fund</button>
             </div>
         </form>`);
 };
@@ -5500,7 +6662,7 @@ SettingsPage.loadCostCodes = async function () {
         const parentSel = document.getElementById('new-cc-parent');
         if (parentSel) parentSel.innerHTML = '<option value="">(top level)</option>' + codes.filter(c => c.is_active).map(c => `<option value="${c.id}">${'\u00a0\u00a0'.repeat(c.depth || 0)}${escapeHtml(c.label)}</option>`).join('');
         el.innerHTML = `<div class="table-container"><table>
-            <thead><tr><th scope="col">Code</th><th scope="col">Name</th><th scope="col">Level</th><th scope="col">Type</th><th scope="col">Default account</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Code</th><th scope="col">Name</th><th scope="col">Level</th><th scope="col">Type</th><th scope="col">Default account</th><th scope="col">Status</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>` + codes.map(c => `<tr>
                 <td style="padding-left:${8 + (c.depth || 0) * 16}px">${c.depth ? '<span style="color:var(--text-muted)">└ </span>' : ''}<code>${escapeHtml(c.code)}</code></td>
                 <td>${escapeHtml(c.name)}</td>
@@ -5621,7 +6783,7 @@ SettingsPage.loadTradePackages = async function () {
         const sectionOptions = (selectedIds) => sections.map(s =>
             `<option value="${s.id}" ${selectedIds.includes(s.id) ? 'selected' : ''}>${escapeHtml(s.label)}</option>`).join('');
         el.innerHTML = `<div class="table-container"><table style="font-size:12px">
-            <thead><tr><th scope="col">Package</th><th scope="col">Sections</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Package</th><th scope="col">Sections</th><th scope="col">Status</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>` + packages.map(p => `<tr data-tp="${p.id}">
                 <td>${escapeHtml(p.name)}</td>
                 <td><select class="tp-sections" multiple size="4" style="min-width:220px" aria-label="Sections for ${escapeHtml(p.name)}" data-write>${sectionOptions(p.section_ids || [])}</select></td>
@@ -5697,7 +6859,7 @@ SettingsPage.loadCostTypes = async function () {
                 <td><input class="ct-name" value="${escapeHtml(t.name)}" style="width:130px"></td>
                 <td style="text-align:center"><input type="checkbox" class="ct-labor" ${t.is_labor ? 'checked' : ''}></td>
                 <td><input type="number" step="0.01" class="ct-burden" value="${t.burden_pct ?? ''}" style="width:70px" placeholder="%" aria-label="Flat burden percent, ${escapeHtml(t.code)}"></td>
-                <td>${t.is_labor ? `<select class="ct-burden-method" aria-label="Burden method, ${escapeHtml(t.code)}" title="Flat: the % above posts with each time entry. Payroll: the pay run distributes actual employer taxes + job-routed benefit codes by hours — only for stubs built from time entries (Use approved time entries on the pay run); hours typed on a stub leave that employee's burden in the pool.">
+                <td>${t.is_labor ? `<select class="ct-burden-method" aria-label="Burden method, ${escapeHtml(t.code)}" title="${Terms.text("Flat: the % above posts with each time entry. Payroll: the pay run distributes actual employer taxes + job-routed benefit codes by hours — only for stubs built from time entries (Use approved time entries on the pay run); hours typed on a stub leave that employee's burden in the pool.")}">
                     <option value="flat" ${t.burden_method !== 'payroll' ? 'selected' : ''}>Flat %</option>
                     <option value="payroll" ${t.burden_method === 'payroll' ? 'selected' : ''}>Actual payroll</option>
                 </select>` : '—'}</td>
@@ -5711,7 +6873,7 @@ SettingsPage.loadCostTypes = async function () {
             </tr>`);
         }
         el.innerHTML = `<div class="table-container"><table style="font-size:12px">
-            <thead><tr><th scope="col">Code</th><th scope="col">Name</th><th scope="col">Labor?</th><th scope="col">Burden %</th><th scope="col">Burden method</th><th scope="col">Cost account</th><th scope="col">Offset account</th><th scope="col">Burden offset</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Code</th><th scope="col">Name</th><th scope="col">Labor?</th><th scope="col">Burden %</th><th scope="col">Burden method</th><th scope="col">Cost account</th><th scope="col">Offset account</th><th scope="col">Burden offset</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>${rows.join('')}</tbody></table></div>`;
     } catch (err) {
         el.innerHTML = `<div style="color:var(--danger); font-size:11px;">${escapeHtml(err.message)}</div>`;
@@ -5763,7 +6925,7 @@ SettingsPage.setupOffsets = async function () {
     try {
         await API.post('/cost-types/setup-offsets', {});
         SettingsPage._accountsCache = null;
-        toast('Offset accounts ready — job cost entries and time postings can post');
+        toast(Terms.text('Offset accounts ready — job cost entries and time postings can post'));
         SettingsPage.loadCostTypes();
     } catch (err) { toast(err.message, 'error'); }
 };
@@ -5776,15 +6938,17 @@ SettingsPage.loadEquipment = async function () {
         const list = await API.get('/equipment?include_inactive=true');
         if (!list.length) { el.innerHTML = '<div style="font-size:11px; color:var(--text-muted);">No equipment yet.</div>'; return; }
         el.innerHTML = `<div class="table-container"><table>
-            <thead><tr><th scope="col">Code</th><th scope="col">Name</th><th scope="col" class="amount">$/hr</th><th scope="col">Cost code</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">Code</th><th scope="col">Name</th><th scope="col" class="amount">$/hr</th><th scope="col">Cost code</th><th scope="col">Fixed asset</th><th scope="col">Status</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody>` + list.map(q => `<tr>
                 <td><code>${escapeHtml(q.code || '')}</code></td>
                 <td>${escapeHtml(q.name)}</td>
                 <td class="amount">${formatCurrency(q.hourly_rate)}</td>
                 <td>${escapeHtml(q.cost_code_label || '')}</td>
+                <td>${escapeHtml(q.fixed_asset_label || '')}</td>
                 <td>${q.is_active ? 'Active' : 'Inactive'}</td>
                 <td class="actions">
                     <button type="button" class="btn btn-sm btn-secondary" data-write onclick="SettingsPage.rateEquipment(${q.id})">Set rate</button>
+                    <button type="button" class="btn btn-sm btn-secondary" data-write onclick="SettingsPage.linkEquipmentAsset(${q.id})">Fixed asset</button>
                     <button type="button" class="btn btn-sm btn-secondary" data-write onclick="SettingsPage.toggleEquipment(${q.id}, ${!q.is_active})">${q.is_active ? 'Deactivate' : 'Activate'}</button>
                 </td>
             </tr>`).join('') + `</tbody></table></div>`;
@@ -5811,6 +6975,43 @@ SettingsPage.rateEquipment = async function (id) {
     if (v === null) return;
     try {
         await API.put(`/equipment/${id}`, { hourly_rate: parseFloat(v) || 0 });
+        SettingsPage.loadEquipment();
+    } catch (err) { toast(err.message, 'error'); }
+};
+
+// A unit's fixed asset (#1568): the asset's depreciation counts as the
+// unit's cost on the Equipment Earnings and Cost report. One asset stands
+// for one unit.
+SettingsPage.linkEquipmentAsset = async function (id) {
+    let units = [], assets = [];
+    try {
+        [units, assets] = await Promise.all([API.get('/equipment?include_inactive=true'), API.get('/fixed-assets?include_disposed=false')]);
+    } catch (err) { toast(err.message, 'error'); return; }
+    const unit = units.find(q => q.id === id);
+    if (!unit) return;
+    const takenBy = {};
+    units.forEach(q => { if (q.fixed_asset_id && q.id !== id) takenBy[q.fixed_asset_id] = q.name; });
+    const opts = assets.map(a => `<option value="${a.id}"${a.id === unit.fixed_asset_id ? ' selected' : ''}${takenBy[a.id] ? ' disabled' : ''}>${escapeHtml(`${a.asset_number} ${a.name}`)}${takenBy[a.id] ? ` (${escapeHtml(takenBy[a.id])})` : ''}</option>`).join('');
+    openModal(`Fixed asset for ${unit.name}`, `
+        <form onsubmit="event.preventDefault(); SettingsPage.saveEquipmentAsset(${Number(id)})">
+            <div class="form-group">
+                <label for="eq-fixed-asset">Fixed asset ${hint('The fixed asset this unit is on the books as. Its depreciation counts as the unit\'s cost on the Equipment Earnings and Cost report. A fixed asset stands for one unit.', 'Fixed asset')}</label>
+                <select id="eq-fixed-asset"><option value="">None</option>${opts}</select>
+            </div>
+            ${assets.length ? '' : '<p style="font-size:11px; color:var(--text-muted);">No fixed assets on the books yet: add the unit under Fixed Assets first.</p>'}
+            <div class="form-actions">
+                <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Fixed Asset</button>
+            </div>
+        </form>`);
+};
+
+SettingsPage.saveEquipmentAsset = async function (id) {
+    const v = document.getElementById('eq-fixed-asset')?.value || '';
+    try {
+        await API.put(`/equipment/${id}`, { fixed_asset_id: v ? parseInt(v, 10) : null });
+        closeModal();
+        toast('Fixed asset saved');
         SettingsPage.loadEquipment();
     } catch (err) { toast(err.message, 'error'); }
 };

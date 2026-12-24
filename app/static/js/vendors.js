@@ -29,18 +29,20 @@ const VendorsPage = {
             // a contractor's list shows which vendors are subs and when each
             // certificate of insurance runs out
             const subs = Terms.isConstruction();
-            html += `<div class="table-container"><table>
-                <thead><tr>
-                    <th scope="col">Name</th><th scope="col">Company</th><th scope="col">Phone</th><th scope="col">Email</th>
-                    ${subs ? '<th scope="col">Sub</th><th scope="col">COI expires</th>' : ''}
-                    <th scope="col" class="amount">Balance</th><th scope="col">Actions</th>
-                </tr></thead><tbody>`;
-            for (const v of vendors) {
-                const inactive = v.is_active === false;
-                // a row opens the vendor's page, as a customer's does (#223);
-                // the buttons on it keep to themselves
-                const haystack = escapeHtml(`${v.name} ${v.company || ''} ${v.phone || ''} ${v.email || ''}`.toLowerCase());
-                html += `<tr class="clickable vendor-row${inactive ? ' row--dim' : ''}" data-vendor-row="${haystack}" onclick="VendorsPage.showDetails(${v.id})">
+            VendorsPage._q = '';
+            html += listViewHtml({
+                id: 'vend-list',
+                columns: ['Name', 'Company', 'Phone', 'Email',
+                    ...(subs ? ['Sub', 'COI expires'] : []),
+                    { label: 'Balance', cls: 'amount' }, 'Actions'],
+                items: vendors,
+                // the search box keeps the rows it matches, across every page
+                match: v => !VendorsPage._q || VendorsPage._haystack(v).includes(VendorsPage._q),
+                row: v => {
+                    const inactive = v.is_active === false;
+                    // a row opens the vendor's page, as a customer's does (#223);
+                    // the buttons on it keep to themselves
+                    return `<tr class="clickable vendor-row${inactive ? ' row--dim' : ''}" data-id="${Number(v.id)}" data-vendor-row="${escapeHtml(VendorsPage._haystack(v))}" onclick="VendorsPage.showDetails(${v.id})">
                     <td><strong>${escapeHtml(v.name)}</strong>${inactive ? ' <span class="badge badge-draft">inactive</span>' : ''}</td>
                     <td>${escapeHtml(v.company) || ''}</td>
                     <td>${escapeHtml(v.phone) || ''}</td>
@@ -52,10 +54,15 @@ const VendorsPage = {
                         ${ActiveLists.buttonHtml('vendors', v)}
                     </td>
                 </tr>`;
-            }
-            html += `</tbody></table></div>`;
+                },
+            });
         }
         return html;
+    },
+
+    // What the search box looks through for a vendor (#335, #1231).
+    _haystack(v) {
+        return (`${v.name} ${v.company || ''} ${v.phone || ''} ${v.email || ''}` + ' ' + ContactsPanel.searchText(v.contacts)).toLowerCase();
     },
 
     // A sub's COI expiry for the list: red once past (or with no date),
@@ -70,18 +77,15 @@ const VendorsPage = {
     },
 
     // The search box narrows the list as you type (#335): name, company,
-    // phone or email; the note says how many of how many show.
+    // phone or email, or the name, title or email of one of the vendor's
+    // contacts (#1231); the note says how many of how many show.
     filterRows(text) {
-        const needle = (text || '').trim().toLowerCase();
-        const rows = [...document.querySelectorAll('tr[data-vendor-row]')];
-        let shown = 0;
-        for (const row of rows) {
-            const hit = !needle || row.dataset.vendorRow.includes(needle);
-            row.style.display = hit ? '' : 'none';
-            if (hit) shown++;
-        }
+        VendorsPage._q = (text || '').trim().toLowerCase();
+        // every page of the list, not only the one in view (#1647)
+        ListView.refresh('vend-list');
         const note = document.getElementById('vendors-filter-note');
-        if (note) note.textContent = needle ? `${shown} of ${rows.length} vendors` : '';
+        const all = (_listSortState['vend-list'] || { items: [] }).items.length;
+        if (note) note.textContent = VendorsPage._q ? `${ListView.rows('vend-list').length} of ${all} vendors` : '';
     },
 
     // -- Vendor details modal (#223) ----------------------------------------
@@ -163,6 +167,7 @@ const VendorsPage = {
                         <button class="btn btn-sm btn-primary" data-write onclick="closeModal({ keepAddress: true });BillsPage._startVendor=${id};BillsPage.showForm()">Enter Bill</button>
                         <button class="btn btn-sm btn-secondary" data-write onclick="closeModal({ keepAddress: true });BillsPage.showPayForm(${id})">Pay Bills</button>
                         <button class="btn btn-sm btn-secondary" onclick="VendorsPage.showForm(${id})">Edit</button>
+                        ${Terms.isConstruction() ? `<button class="btn btn-sm btn-secondary" title="The lien waivers this vendor gave you, with the signed paper" onclick="LienPapers.openWaivers({ vendor_id: ${Number(id)} }, 'Lien waivers received', () => VendorsPage.showDetails(${Number(id)}))">Lien waivers</button>` : ''}
                     </div>
                     ${VendorsPage._reportsRow(vendor, acct)}
                 </div>
@@ -200,6 +205,9 @@ const VendorsPage = {
                     placeholder="Internal notes about this vendor — visible to everyone with admin access."
                     onblur="VendorsPage._saveNotes(${id}, this.value)">${escapeHtml(vendor.notes || '')}</textarea>
             </div>
+
+            <!-- the people at the vendor (#1231) -->
+            ${ContactsPanel.sectionHtml('vendors', id, vendor.contacts)}
 
             ${creditsHtml}
 
@@ -472,7 +480,8 @@ const VendorsPage = {
                 </div>` : ''}
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">${id ? 'Update' : 'Create'} Vendor</button>
+                    <button type="submit" class="btn btn-primary">Save Vendor</button>
+                    ${id || typeof SaveAndNew === 'undefined' ? '' : SaveAndNew.html('vendor')}
                 </div>
             </form>`);
     },
@@ -516,6 +525,9 @@ const VendorsPage = {
 
     async save(e, id, force) {
         e.preventDefault();
+        // Save & New (#1316): a new vendor only; kept across the duplicate
+        // question (_forceCreate sends the form again)
+        const andNew = !id && typeof SaveAndNew !== 'undefined' && (SaveAndNew.asked(e) || e.andNew === true);
         const data = Object.fromEntries(new FormData(e.target).entries());
         data.default_expense_account_id = data.default_expense_account_id ? parseInt(data.default_expense_account_id) : null;
         // the bank-feed rule (#493): a box left unticked turns it off
@@ -535,13 +547,15 @@ const VendorsPage = {
                 await API.post('/vendors', data, force ? { query: { force: true } } : undefined);
                 toast('Vendor created');
             }
-            App.refresh();
+            if (andNew) await SaveAndNew.next(() => VendorsPage.showForm());
+            else App.refresh();
         } catch (err) {
             // Phase 11: backend returns 409 with {duplicates:[...]} when a
             // similarly-named active vendor already exists. Show the matches
             // and let the user confirm-and-create-anyway.
             if (err.status === 409 && err.detail && err.detail.duplicates) {
                 VendorsPage._confirmDuplicate(e.target, id, data, err.detail.duplicates);
+                VendorsPage._pendingNew = andNew;
                 return;
             }
             toast(err.message, 'error');
@@ -587,10 +601,11 @@ const VendorsPage = {
         const formEl = VendorsPage._pendingForm;
         if (!formEl) { closeModal(); return; }
         // Synthesize a submit-like event and replay save() with force=true
-        const fakeEvt = { preventDefault: () => {}, target: formEl };
+        const fakeEvt = { preventDefault: () => {}, target: formEl, andNew: VendorsPage._pendingNew === true };
         closeModal();
         await VendorsPage.save(fakeEvt, id, true);
         VendorsPage._pendingForm = null;
+        VendorsPage._pendingNew = false;
     },
 };
 
@@ -702,7 +717,27 @@ const VendorQuickAdd = {
         const change = `VendorQuickAdd.selected('${id}');${onchange}`;
         return `
             <select name="vendor_id" id="${id}" ${required ? 'required' : ''} onchange="${change}">
-                <option value="">Select...</option><option value="${this.NEW}">+ New Vendor</option>${opts}</select>
+                <option value="">Select...</option><option value="${this.NEW}">+ New Vendor</option>${opts}</select>${this.panel(id)}`;
+    },
+
+    // A sign-in that can't add a vendor (read-only, an accountant's) is not
+    // offered "+ New Vendor": the server would refuse the save.
+    canAdd() {
+        return !(typeof App !== 'undefined' && App && typeof App.isLocked === 'function' && App.isLocked());
+    },
+
+    // The "+ New Vendor" choice for a page that draws its own select (the
+    // bank rule form, #1221), or nothing for a sign-in that can't add.
+    // explicit: a type-ahead box takes it only when it is chosen, never as
+    // what an unmatched name falls to (combobox.js, data-explicit).
+    option({ explicit = false } = {}) {
+        if (!this.canAdd()) return '';
+        return `<option value="${this.NEW}"${explicit ? ' data-explicit' : ''}>+ New Vendor</option>`;
+    },
+
+    // The quick-add box under the select: the name and Save/Cancel.
+    panel(id) {
+        return `
             <div id="${id}-new" style="display:none; margin-top:8px; padding:8px; border:1px solid var(--gray-300); border-radius:4px; background:var(--primary-light);">
                 <div style="font-weight:700; font-size:11px; margin-bottom:6px;">Quick Add Vendor</div>
                 <input id="${id}-new-name" placeholder="Name *" aria-label="Vendor name" aria-required="true" style="width:100%; margin-bottom:4px;">
@@ -747,8 +782,13 @@ const VendorQuickAdd = {
         return null;
     },
 
+    // The last vendor each picker made or took ({id, name, added}), by the
+    // select's id: a form can tell a vendor its own Save made (#1221).
+    made: {},
+
     async _create(id, name) {
         let vendor;
+        let added = true;
         try {
             vendor = await API.post('/vendors', { name });
         } catch (err) {
@@ -757,8 +797,10 @@ const VendorQuickAdd = {
             const dupes = err.status === 409 && err.detail && err.detail.duplicates;
             if (!dupes || !dupes.length) throw err;
             vendor = dupes[0];
+            added = false;
             toast(`Using existing vendor "${vendor.name}"`);
         }
+        this.made[id] = { id: vendor.id, name: vendor.name, added };
         const sel = $(`#${id}`);
         if (sel) {
             if (!sel.querySelector(`option[value="${vendor.id}"]`)) {

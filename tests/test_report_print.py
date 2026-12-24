@@ -55,10 +55,13 @@ TITLES = {
     "/api/reports/retainage/print": "Retainage owed to me",
     "/api/reports/compliance/print": "Sub Compliance",
     "/api/reports/change-order-log/print": "Change Order Log",
+    "/api/reports/pending-change-order-log/print": "Pending Change Order Log",
     "/api/reports/buyout/print": "Buyout Report",
     "/api/reports/job-cost-by-vendor/print": "Job Cost by Vendor",
+    "/api/reports/equipment-earnings/print": "Equipment Earnings and Cost",
     "/api/reports/job-profitability/print": "Job Profitability",
     "/api/reports/job-budget-vs-actual/print": "Job Budget vs Actual",
+    "/api/reports/unbilled-job-costs/print": "Unbilled Job Costs",
     "/api/reports/sales-tax/print": "Sales Tax Report",
     "/api/reports/books-check/print": "Books Check",
     "/api/reports/ar-aging/print": "Accounts Receivable Aging",
@@ -77,11 +80,16 @@ AS_OF_ONLY = {
     "/api/reports/cost-to-complete-forecast/print",
     "/api/reports/commitment-status/print",
     "/api/reports/change-order-log/print",
+    "/api/reports/pending-change-order-log/print",
     "/api/reports/buyout/print",
     "/api/reports/field-ticket-log/print",
     "/api/reports/retainage/print",
     "/api/reports/compliance/print",
 }
+
+# Construction reports over a date range (#1568): construction mode, with
+# the start and end dates.
+CONSTRUCTION_DATED = {"/api/reports/equipment-earnings/print"}
 
 
 @pytest.fixture
@@ -112,6 +120,9 @@ def urls(client, seed_accounts, seed_customer, completed):  # noqa: F811
             qs = "?as_of_date=2026-09-30"
         if path in AS_OF_ONLY:
             qs = "?as_of=2026-12-31"
+        if "unbilled-job-costs" in url:
+            # reads an as-of date, in every company type (#1206)
+            qs = "?as_of=2026-12-31"
         if "-aging/" in url:
             # the agings refuse a filter they do not read, by name
             qs = "?as_of_date=2026-09-30"
@@ -135,7 +146,8 @@ def test_every_report_pdf_route_has_a_print_route_beside_it():
 def test_each_print_page_is_the_pdfs_html_with_the_print_script(client, urls, rendered):
     for path, (print_url, pdf_url) in urls.items():
         rendered.clear()
-        mode = "construction" if path in AS_OF_ONLY else "business"
+        construction = path in AS_OF_ONLY or path in CONSTRUCTION_DATED
+        mode = "construction" if construction else "business"
         assert (
             client.put("/api/settings", json={"company_type": mode}).status_code == 200
         )

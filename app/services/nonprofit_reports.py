@@ -698,8 +698,7 @@ def financial_position_csv(data: dict) -> str:
         ["Liabilities + Net Assets", f"{data['total_liabilities_and_net_assets']:.2f}"]
     )
     as_of = f"As of {data['as_of_date']}"
-    if data.get("basis") == "cash":
-        as_of += " (cash basis)"
+    as_of += cash_basis.basis_words(data.get("basis"))
     return _csv(["", as_of], rows)
 
 
@@ -777,7 +776,7 @@ def activities_csv(data: dict) -> str:
         + ext(t["change_total"], pt.get("change_total"))
     )
     header = [
-        "(cash basis)" if data.get("basis") == "cash" else "",
+        cash_basis.basis_words(data.get("basis")).strip(),
         "Without Donor Restrictions",
         "With Donor Restrictions",
         "Total",
@@ -846,7 +845,7 @@ def functional_expenses_csv(data: dict) -> str:
     )
     rows.append(["Total"] + [f"{data['totals'][k]:.2f}" for k in keys] + total_ext)
     header = [
-        "Expense (cash basis)" if data.get("basis") == "cash" else "Expense",
+        "Expense" + cash_basis.basis_words(data.get("basis")),
         "Total (A)",
         "Program services (B)",
         "Management and general (C)",
@@ -866,6 +865,19 @@ def _shift_year(d: date) -> date:
         return d.replace(year=d.year - 1)
     except ValueError:  # Feb 29
         return d.replace(year=d.year - 1, day=28)
+
+
+def _prior_dates(db: Session, start: date, end: date) -> tuple[date, date]:
+    """The prior-year dates a comparison reads: on a period fiscal calendar
+    a range starting on a period's first day compares with the same periods
+    of the prior fiscal year (#1504, fiscal_ranges.prior_year_range); any
+    other range, and every range on months, the same dates one year
+    earlier."""
+    from app.services import fiscal_ranges
+    from app.services.fiscal_year import fiscal_calendar
+
+    prior = fiscal_ranges.prior_year_range(fiscal_calendar(db), start, end)
+    return prior or (_shift_year(start), _shift_year(end))
 
 
 def _merge_prior(
@@ -899,11 +911,18 @@ def _merge_prior(
 
 
 def statement_of_activities_compared(
-    db: Session, start: date, end: date, basis: str = "accrual"
+    db: Session,
+    start: date,
+    end: date,
+    basis: str = "accrual",
+    prior_dates: tuple[date, date] | None = None,
 ) -> dict:
-    """The statement with a prior-year column: same dates one year earlier."""
+    """The statement with a prior-year column: the same dates one year
+    earlier, or on a period fiscal calendar the same periods of the prior
+    fiscal year (_prior_dates). `prior_dates` reads other dates instead:
+    the Financial Statements Pack's prior period (#1459)."""
     cur = statement_of_activities(db, start, end, basis)
-    p_start, p_end = _shift_year(start), _shift_year(end)
+    p_start, p_end = prior_dates or _prior_dates(db, start, end)
     prior = statement_of_activities(db, p_start, p_end, basis)
     cur["revenue"] = _merge_prior(
         cur["revenue"], prior["revenue"], "account_id", "total"
@@ -925,7 +944,7 @@ def functional_expenses_compared(
     db: Session, start: date, end: date, basis: str = "accrual"
 ) -> dict:
     cur = functional_expenses(db, start, end, basis)
-    p_start, p_end = _shift_year(start), _shift_year(end)
+    p_start, p_end = _prior_dates(db, start, end)
     prior = functional_expenses(db, p_start, p_end, basis)
     cur["rows"] = _merge_prior(cur["rows"], prior["rows"], "account_id", "total")
     cur["prior"] = {

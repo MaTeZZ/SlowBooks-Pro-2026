@@ -20,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.database import Base
+from app.models.column_types import DocumentTaxRate
 
 
 class POStatus(str, enum.Enum):
@@ -36,6 +37,17 @@ class PurchaseOrder(Base):
     id = Column(Integer, primary_key=True, index=True)
     po_number = Column(String(50), unique=True, nullable=False)
     vendor_id = Column(Integer, ForeignKey("vendors.id"), nullable=False, index=True)
+    # The vendor contact this purchase order is addressed to ("Attn:", #1231).
+    contact_id = Column(
+        Integer,
+        ForeignKey("contacts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # The contact's name as it was when it was picked (#1231): an issued
+    # document prints the name it was issued with after the contact is
+    # renamed, or its row goes and contact_id is cleared.
+    contact_name = Column(String(200), nullable=True)
     status = Column(Enum(POStatus), default=POStatus.DRAFT)
 
     date = Column(Date, nullable=False)
@@ -57,7 +69,9 @@ class PurchaseOrder(Base):
     scope_notes = Column(Text, nullable=True)
 
     subtotal = Column(Numeric(15, 2), default=0)
-    tax_rate = Column(Numeric(7, 6), default=0)  # a fraction: 8.875% is 0.08875
+    tax_rate = Column(
+        DocumentTaxRate, nullable=False, default=0, server_default="0"
+    )  # a fraction: 8.875% is 0.08875
     tax_amount = Column(Numeric(15, 2), default=0)
     total = Column(Numeric(15, 2), default=0)
 
@@ -80,6 +94,7 @@ class PurchaseOrder(Base):
     )
 
     vendor = relationship("Vendor", backref="purchase_orders")
+    contact = relationship("Contact", foreign_keys=[contact_id], lazy="selectin")
     job = relationship("Job")
     invoice = relationship("Invoice", foreign_keys=[invoice_id])
     trade_package = relationship("TradePackage")

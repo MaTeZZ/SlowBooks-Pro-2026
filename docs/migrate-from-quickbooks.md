@@ -109,7 +109,9 @@ invoice with its number, date, due date and open balance, and each payment
 not yet applied as an unapplied payment, so the A/R aging and every
 customer's balance are right; their postings move the open balance to 1100
 Accounts Receivable and touch no income, and "Accounts Receivable (A/R)"
-ends at zero. The dry run checks the report against the Journal and names
+ends at zero. A carried invoice has one summary line naming the QuickBooks
+Online invoice and no terms, so to resend one, send the customer QuickBooks
+Online's copy. The dry run checks the report against the Journal and names
 any difference. Already imported the zip without it? Upload both again: the
 journals are skipped and only the open invoices come across.
 
@@ -171,7 +173,9 @@ QuickBooks Desktop's built-in IIF export (`File → Utilities → Export →
 Lists to IIF Files`) covers **lists only**: chart of accounts,
 customers, vendors, items. Export those and drop each `.iif` file, one at
 a time, on **Interoperability → Import from IIF**; press **Validate**, which
-checks the file before anything is written, then **Import**.
+checks the file before anything is written, then **Import**. Employees
+are not read from the lists IIF, even when the file has them: add them on
+the **Employees** page.
 
 Names typed in ALL CAPS in QuickBooks come across as typed. If you'd rather
 have them in normal capitalization, Validate shows a few of the file's names
@@ -181,6 +185,42 @@ stay as typed (they are often part numbers), and nothing already in your
 books is renamed. Look over the examples first: a name that should stay in
 capitals (a company's initials) may not. A transactions file imported later
 still finds each name, whichever way it spells it.
+
+QuickBooks keeps five free address lines, and the import reads a vendor's
+(and a customer's, when its row has no bill-to lines beyond the name) the
+way it always has: the first line is the vendor's company (a customer's
+first line is who the bill goes to, and is left off), the second and third
+are the street, and the fourth is the city, state and ZIP. A vendor's
+company comes from the file's company name when the first line is empty or
+the same name; any other first line stays the company, so nothing on it is
+lost. The import reads the lines differently only where that reading is
+certainly wrong, and only for a city line it can be sure of: a city, a
+two-letter state or province code and a ZIP or postal code ("Springfield,
+IL 62704", "Springfield IL 62704-1234", "Ottawa, ON K1A 0B1"), where the
+city is not a label such as "Store ID" or "Ref". With no comma, a state
+code that is also an English word (ID, IN, ME, OR, OK, HI, AS) is not taken
+for one, so a note such as "Vendor ID 55012" stays a street line; write
+"Boise, ID 83702" with its comma. A vendor or customer
+entered street-first (a first line such as "1200 Lakeshore Road" or "P.O.
+Box 77", a house number, a street name and a street type, that is not the
+name, with such a city line right after it, or after a "Suite 200" line,
+and no other city line below it, nor a city, state and ZIP on the fourth
+line) comes in with that line as the street; the
+company then comes from the company name, or stays empty. A company named
+with a number ("84 Lumber Company") stays the company. When the fourth line
+is empty and the last line is the only such city line, it gives the city,
+state and ZIP. When the fourth line is such a city line, it is split by it,
+so a postal code such as "K1A 0B1" stays whole and a line with no comma is
+split at all. Everything else reads as before. A customer's bill-to and
+ship-to come from QuickBooks' bill-to and ship-to lines: a first line that
+is the customer's name (the list name, either part of a "Parent:Sub" name,
+the company, the print-as name or the person's first and last name) is left
+off, unless it starts with a house number or a P.O. box and no other line
+does: a job or a property named after its street ("2877 S Rosebush") has no
+other street line, so the line stays (a customer named "84 Lumber" with its
+street on the next line is still left off); the one such
+city line gives the city, state and ZIP (with two, neither is read); and
+every other line is kept as a street line, in order.
 
 Opening balances come with the **first** import of the lists. Importing the
 lists again later (to pick up new customers or vendors, say) posts none; the
@@ -229,13 +269,28 @@ The refusal says:
 > Credit ticked under Customize Report > Display; set Customize Report > Filters >
 > Account > All accounts rather than adding an Account column.
 
-Import your lists IIF first, then upload the report under
-**Interoperability → Import from Report CSV**. Every deposit, check,
+Before importing, make a backup (**Settings → Backups → Backup / Restore →
+Create Backup**). Import your lists IIF first, then choose the report under
+**Interoperability → Import from Report CSV**, click **Dry Run**, and when it
+passes, **Import**. Every deposit, check,
 transfer, general journal entry and opening balance comes across as a
 journal entry with its date, number, name and memo, and each account ends
 with the balance QuickBooks shows. Uploading it again posts nothing twice.
 
-The file is checked first. One that checks out imports at once. A row
+This report already holds every deposit, check, invoice and sales receipt,
+so do not also import Deposit Detail, Check Detail or the Invoice or Sales
+Receipt reports (under *Other transaction reports* below) for the same
+dates: those are for books not brought in this way, and importing one on
+top posts those transactions a second time. If that happens, the bank
+balance, A/R or income no longer matches QuickBooks' for the same dates (a
+doubled Deposit Detail also makes Books Check as of today flag Undeposited
+Funds); restore the backup you made before the import (Settings → Backups →
+Backup / Restore) and import only this report.
+
+The Dry Run checks the file and writes nothing. For one that checks out it
+says what would come in, and **Import** then brings in that file; choosing
+another file, or changing a box, asks for a new Dry Run, as every report in
+this section does. A row
 whose date or amount cannot be read refuses the whole file, every such row
 listed: a guess would post a wrong date or amount. A date is read as
 month/day/year (01/31/2024), the way QuickBooks Desktop writes it in the
@@ -276,6 +331,10 @@ for you to tick the ones to accept and leave the rest:
   how many are dated on or before the closing date and which dates. They
   are left out and the rest imports; to bring them in, move the closing
   date (Settings > Company > Closing Date) and import the file again.
+  An import leaves them out whatever the closing date is set to do
+  without a password: the warning that lets a person save a change in a
+  closed period (Without a password > Warn, then let it be saved) applies
+  to one change made on a form, not to an import.
 
 Each list has Select all and Select none, and is one stop for Tab however
 long: the arrow keys move from row to row (in the accounts, Tab goes on to
@@ -328,9 +387,13 @@ showed "Check 1001 — Name: memo" as the payee; upgrading rewrites those
 entries the same way, and leaves any it cannot read back exactly as they
 were. Either way, uploading the same file again posts nothing twice.
 
-Journal entries carry the history; the A/R and A/P aging read invoices and
-bills, so a company that invoices in QuickBooks brings its open invoices in
-from the invoice report below.
+Journal entries carry the history. The receivables this report brings
+arrive as journal lines naming the customer, not as invoices: customer
+balances and the A/R total are right, but there is no invoice to resend,
+and the A/R Aging ages each one from its transaction date, not its due
+date, so an invoice not yet due can show as past due. Check the due dates
+in QuickBooks' own A/R Aging before sending a reminder; do not import the
+invoice report below for the same dates, which posts the invoices again.
 
 **Parent accounts with sub-accounts.** QuickBooks reports a parent account's
 own postings in a section it names "<Parent> - Other" (for example "Advertising
@@ -366,7 +429,8 @@ QuickBooks Desktop does not export timesheets to IIF (it only imports them),
 so the way across is a report: **Reports > Jobs, Time & Mileage > Time by
 Job Detail**, with the dates covering the time you want, saved as CSV or
 Excel (a Time by Name report customized to group by job reads too). Upload
-it under Interoperability → Import from Report CSV. Every row becomes an approved
+it under Interoperability → Import from Report CSV: **Dry Run** says what would
+come in, and **Import** brings it in. Every row becomes an approved
 time entry under its employee, with the hours (2.25 or 2:15; QuickBooks'
 minutes are kept exact, and an Excel file's Total rows read from the values
 Excel computed), the notes, the
@@ -382,7 +446,8 @@ entries are left out and named, the entries of the people already on the list
 come in, and the report imports the rest once an administrator has added
 them. Over the API it is `add_employees` on the import (`false` leaves them
 out for anyone; `true` from a caller who may not add employees is refused,
-403, with nothing imported). Imported time is history: HR → Time Entries shows it marked
+403, with nothing imported). Adding `?dry_run=true` answers with what the
+import would bring in and writes nothing. Imported time is history: HR → Time Entries shows it marked
 as QuickBooks', and a pay run never picks it up. The whole file is checked
 against QuickBooks' own Total rows before anything is written, and refused
 whole if it does not add up; a second upload posts nothing twice.
@@ -392,7 +457,7 @@ whole if it does not add up; a second upload posts nothing twice.
 A bookkeeper catching up a client's books often cleans the bank export in a
 spreadsheet, adds the account each line belongs to, and bulk-posts the sheet
 with a paid importer. The sheet is the finished work, and **Interoperability →
-Import from Report CSV** takes it as it is. Its columns, in any order:
+Import from Report CSV** takes it as it is: **Dry Run**, then **Import**. Its columns, in any order:
 
 | Column | Meaning |
 |---|---|
@@ -457,8 +522,8 @@ QuickBooks' Automate Transaction Entry and Add to my Reminders List do. The quic
 document it entered, once that is imported: open the bill on its page and
 press **Memorize**, and the same on a journal entry's page; the form opens
 filled from the document, and only the schedule is left to set. Recurring
-invoices are their own page (Recurring Invoices) and are listed on the
-Memorized Transactions page too.
+invoices are listed on the Memorized Transactions page too; their own page
+(Recurring Invoices) is the link beside Show on that page.
 
 ### Other transaction reports
 
@@ -473,7 +538,11 @@ Desktop does not export transactions to IIF natively. Two other options:
 - **For sales receipts, deposits, and checks: a report CSV imports
   directly.** Four Desktop report exports upload straight into
   **Interoperability → Import from Report CSV** (the report type is
-  auto-detected):
+  auto-detected). They are for books not brought in by Transaction Detail
+  by Account, which already holds every deposit, check, invoice and sales
+  receipt: importing one of these for the same dates posts those
+  transactions a second time (see *Transactions: the Transaction Detail by
+  Account report* above for how to tell and how to undo it).
 
   - **Deposit Detail** (`Reports → Banking → Deposit Detail`) — each
     deposit imports as a journal entry moving its payments from
@@ -494,6 +563,11 @@ Desktop does not export transactions to IIF natively. Two other options:
   IIF) so account and item names resolve — deposit and check blocks
   whose accounts are missing are reported with a pointer to do exactly
   that. All four are safe to re-upload; duplicates are skipped.
+  Checks and deposits that look alike (several unnumbered payments to one
+  payee on one day, two equal deposits to one account on one day) each
+  come in: an upload skips only as many of them as the books already
+  hold. A check whose amount you changed in QuickBooks after an earlier
+  upload comes in as a new check; void the earlier one.
 - **A bank or credit card statement (CSV, OFX, QFX, QBO) is not an
   Interoperability import.** It goes in from the account itself, under
   **Banking → Bank Accounts → the account → Import file**. The vendors and accounts on the
@@ -518,8 +592,9 @@ Desktop does not export transactions to IIF natively. Two other options:
   5. **Excel → Create New Worksheet → Create a comma separated values
      (.csv) file → Export** (or Print → Print to: File → Comma delimited
      file).
-  6. Upload it under **Interoperability → Import from Report CSV**; the
-     report type is detected. Each receipt imports as a paid sale + its payment, with
+  6. Choose it under **Interoperability → Import from Report CSV**; the
+     report type is detected. **Dry Run** says what would come in and
+     writes nothing; **Import** then brings it in. Each receipt imports as a paid sale + its payment, with
      balanced journals; applied-deposit and discount lines keep their
      signs, tax rows are recognized by the percentage in Sales Price,
      and re-uploads skip duplicates.
@@ -531,7 +606,10 @@ Desktop does not export transactions to IIF natively. Two other options:
 
 ### Invoices from a report CSV
 
-The same report, filtered to **Invoice** instead of Sales Receipt:
+The same report, filtered to **Invoice** instead of Sales Receipt. Like
+the other reports in this section, it is for books not brought in by
+Transaction Detail by Account; on top of that report it posts the invoices
+a second time.
 
 1. **Reports → Custom Reports → Transaction Detail**, date range **All**.
 2. **Filters** tab → *Transaction Type* → **Invoice**.
@@ -543,8 +621,8 @@ The same report, filtered to **Invoice** instead of Sales Receipt:
    the report again with the column and the invoices here that have
    nothing paid on them are marked paid or partly paid from it.
 4. Excel → Create New Worksheet → Create a comma separated values (.csv)
-   file → Export, and upload it under **Interoperability → Import from
-   Report CSV**. The report type is
+   file → Export, and choose it under **Interoperability → Import from
+   Report CSV**: **Dry Run**, then **Import**. The report type is
    detected from the rows: an invoice's header row posts to Accounts
    Receivable, a receipt's to the deposit account, so one file can hold
    both.

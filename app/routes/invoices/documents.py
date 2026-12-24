@@ -13,8 +13,8 @@ from app.models.invoices import Invoice
 from app.services.pdf_service import generate_invoice_pdf, render_invoice_html
 from app.services.settings_service import get_all_settings as get_settings
 from app.services.request_utils import content_disposition
-from app.services.terminology import AsWritten, terms_for
-from app.services.donor_documents import invoice_doc_kind
+from app.services.terminology import AsWritten, said, terms_for, terms_from_db
+from app.services.donor_documents import invoice_doc_kind, invoice_name
 
 from app.routes.invoices._router import router
 
@@ -70,11 +70,12 @@ def invoice_print_preview(invoice_id: int, db: Session = Depends(get_db)):
     return HTMLResponse(content=html_str)
 
 
-def _email_recipient(inv: Invoice, data: _EmailInvoiceRequest) -> str:
-    """The typed address, else the customer's email on file, else ""."""
-    return (data.recipient or "").strip() or (
-        (inv.customer.email or "").strip() if inv.customer else ""
-    )
+def _email_recipient(db: Session, inv: Invoice, data: _EmailInvoiceRequest) -> str:
+    """The typed address, else the customer's email on file, else the
+    customer's first contact that receives invoices (#1231), else ""."""
+    from app.services.contacts import send_to
+
+    return (data.recipient or "").strip() or send_to(db, inv.customer, "invoice")
 
 
 @router.post("/{invoice_id}/email-preview")
@@ -97,17 +98,15 @@ def email_invoice_preview(
     company = get_settings(db)
 
     from app.services.email_service import render_invoice_email_parts
-    from app.services.payments import enabled_providers
+    from app.services.payments import invoice_pay_url
 
-    pay_url = None
-    if inv.payment_token and enabled_providers(db):
-        pay_url = f"{str(request.base_url).rstrip('/')}/pay/{inv.payment_token}"
+    pay_url = invoice_pay_url(db, request.base_url, inv)
 
     subject, html_body = render_invoice_email_parts(
         inv, company, pay_url=pay_url, note=data.message, db=db, subject=data.subject
     )
     # The address the send would use: typed, else the customer's (#496).
-    recipient = _email_recipient(inv, data) or None
+    recipient = _email_recipient(db, inv, data) or None
     return {"recipient": recipient, "subject": subject, "html_body": html_body}
 
 
@@ -127,20 +126,27 @@ def email_invoice(
     # empty recipient would crash send_email() on its own log row — and the
     # outer except would crash again logging the same None — instead of a
     # clean bounce (#496).
-    recipient = _email_recipient(inv, data)
+    recipient = _email_recipient(db, inv, data)
     if not recipient:
         raise HTTPException(
             status_code=400,
-            detail=(
-                "This invoice has no email address to send to. Add one to the "
-                "customer or type one here."
+            # the document by its own name (a program-fee invoice is no pledge)
+            detail=said(
+                "This {} has no email address to send to. Add one to the "
+                "customer or type one here.",
+                invoice_name(inv, terms_from_db(db)).lower(),
             ),
         )
+    # The copies: as the request names them, or, when it names none, the
+    # customer's contacts that receive invoices (#1231).
+    from app.services.contacts import copies_for
+
+    cc = copies_for(db, inv.customer, "invoice", data, recipient)
     # An entry that is not an address, too many copies, or one too long is a
     # 400 with the reason before anything is rendered or sent.
     from app.services.email_service import bad_addresses, clean_addresses
 
-    rejected = bad_addresses(data.cc) + bad_addresses(data.bcc)
+    rejected = bad_addresses(cc) + bad_addresses(data.bcc)
     if rejected:
         raise HTTPException(
             status_code=400,
@@ -153,24 +159,24 @@ def email_invoice(
     from app.services.email_service import _get_smtp_settings, copy_lists
 
     try:
-        copy_lists(_get_smtp_settings(db), data.cc, data.bcc)
+        copy_lists(_get_smtp_settings(db), cc, data.bcc)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     company = get_settings(db)
+    # read by the failure log below even when the PDF fails first (a local
+    # template refused, #1235), before the subject is worked out
+    subject = None
     try:
         from app.services.email_service import send_email, render_invoice_email_parts
         from app.models.email_log import EmailLog
 
         pdf_bytes = generate_invoice_pdf(inv, company)
 
-        # Build pay URL if any payment provider is enabled and the invoice
-        # has a payment token
-        from app.services.payments import enabled_providers
+        # The pay link, when the invoice offers one (a provider enabled,
+        # Online Payments shown, not kept off online payment)
+        from app.services.payments import invoice_pay_url
 
-        pay_url = None
-        if inv.payment_token and enabled_providers(db):
-            base_url = str(request.base_url).rstrip("/")
-            pay_url = f"{base_url}/pay/{inv.payment_token}"
+        pay_url = invoice_pay_url(db, request.base_url, inv)
 
         # One renderer for the preview and the send, so what an operator is
         # shown is what a customer receives. `db` is what makes the saved
@@ -197,7 +203,7 @@ def email_invoice(
             ),
             entity_type="invoice",
             entity_id=inv.id,
-            cc=data.cc,
+            cc=cc,
             bcc=data.bcc,
         )
         # It returns False rather than raising when SMTP is unconfigured or
@@ -224,14 +230,21 @@ def email_invoice(
         # the response gets — SMTP and provider errors carry hostnames.
         from app.models.email_log import EmailLog
         from app.services.email_errors import stored_text
+        from app.services.local_templates import LocalTemplateError
         from app.services.safe_errors import safe_message
 
+        if isinstance(e, LocalTemplateError):
+            # safe_message logs only the sentence; the path and the error
+            # behind a refused local template (#1235) belong in the log
+            import logging
+
+            logging.getLogger(__name__).warning("%s", e, exc_info=True)
         message = safe_message(e, "invoice email")
         log = EmailLog(
             entity_type="invoice",
             entity_id=inv.id,
             recipient=recipient,
-            cc=", ".join(clean_addresses(data.cc)) or None,
+            cc=", ".join(clean_addresses(cc)) or None,
             bcc=", ".join(clean_addresses(data.bcc)) or None,
             subject=subject,
             status="failed",

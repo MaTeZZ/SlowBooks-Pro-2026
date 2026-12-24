@@ -1,6 +1,10 @@
 /**
  * Recurring Invoices — schedule automatic invoice generation
  * Feature 2: Weekly/monthly/quarterly/yearly templates
+ *
+ * Folded into Memorized Transactions in the sidebar (#1319): this page
+ * keeps its address, #/recurring, is reached from that page (and the Fast
+ * Rack), and says where the rest of the schedules are.
  */
 const RecurringPage = {
     // Every frequency the API takes (recurring_service.FREQUENCIES): the
@@ -24,15 +28,24 @@ const RecurringPage = {
                     <button class="btn btn-primary" onclick="RecurringPage.showForm()">+ New Recurring</button>
                     <button class="btn btn-secondary" onclick="RecurringPage.generateNow()">Generate Due Now</button>
                 </div>
-            </div>`;
+            </div>
+            <p id="rec-memorized-note" style="margin-bottom:12px;">These schedules are listed with every other one, with Enter now, Pause and Resume, on <a href="#/memorized">Memorized Transactions</a>.</p>`;
 
         if (recs.length === 0) {
             html += '<div class="empty-state"><p>No recurring invoices set up</p></div>';
         } else {
-            html += `<div class="table-container"><table>
-                <thead><tr><th scope="col">${T('Customer')}</th><th scope="col">Frequency</th><th scope="col">Next Due</th><th scope="col">Active</th><th scope="col">Created</th><th scope="col">Actions</th></tr></thead><tbody>`;
-            for (const r of recs) {
-                html += `<tr>
+            html += listViewHtml({
+                id: 'rec-list',
+                columns: [
+                    { label: T('Customer'), key: 'customer_name' },
+                    { label: 'Frequency', key: 'frequency' },
+                    { label: 'Next Due', key: 'next_due' },
+                    'Active',
+                    { label: 'Created', key: 'invoices_created' },
+                    'Actions'],
+                sort: { id: 'rec-list' },
+                items: recs,
+                row: r => `<tr data-id="${Number(r.id)}">
                     <td><strong>${escapeHtml(r.customer_name || '')}</strong></td>
                     <td>${r.frequency}</td>
                     <td>${formatDate(r.next_due)}</td>
@@ -42,9 +55,8 @@ const RecurringPage = {
                         <button class="btn btn-sm btn-secondary" onclick="RecurringPage.showForm(${r.id})">Edit</button>
                         <button data-destructive class="btn btn-sm btn-danger" onclick="RecurringPage.del(${r.id})">Delete</button>
                     </td>
-                </tr>`;
-            }
-            html += '</tbody></table></div>';
+                </tr>`,
+            });
         }
         return html;
     },
@@ -74,6 +86,7 @@ const RecurringPage = {
             lines: [],
         };
         if (id) rec = await API.get(`/recurring/${id}`);
+        if (id) await ItemQuickAdd.hold(items, rec.lines);  // an item made inactive since stays on its line
         // the terms list (#664); each invoice's due date follows its rule
         await PaymentTerms.load();
         const classGroup = await classFormGroupHtml(rec.class_id);
@@ -103,9 +116,10 @@ const RecurringPage = {
                         <select name="terms" id="recurring-terms">
                             ${PaymentTerms.optionsHtml(rec.terms, null, !id || rec.payment_term_id != null)}
                         </select></div>
-                    <div class="form-group"><label>Tax Rate (%)</label>
+                    <div class="form-group"><label>Sales Tax Rate (%)</label>
                         <input name="tax_rate" type="number" step="0.0001" value="${+((rec.tax_rate || 0) * 100).toFixed(4)}" oninput="RecurringPage.recalc()"></div>
                     ${classGroup}
+                    ${noOnlinePaymentGroupHtml(rec.no_online_payment, `Each ${T('invoice')} it makes is paid some other way: no pay link, and no Pay Online in its emails.`)}
                     ${id ? `<div class="form-group"><label style="font-weight:normal"><input type="checkbox" name="is_active" ${rec.is_active !== false ? 'checked' : ''}> Active</label></div>` : ''}
                 </div>
                 <h3 style="margin:12px 0 8px;font-size:14px;">Line Items</h3>
@@ -125,7 +139,7 @@ const RecurringPage = {
                     <textarea name="notes">${escapeHtml(rec.notes || '')}</textarea></div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">${id ? 'Update' : 'Create'}</button>
+                    <button type="submit" class="btn btn-primary">Save ${T('Recurring Invoices').replace(/s$/, '')}</button>
                 </div>
             </form>`);
         typeof LineOrder !== 'undefined' && LineOrder.attach('#rec-lines', { add: () => RecurringPage.addLine(), changed: () => RecurringPage.recalc() });
@@ -170,7 +184,7 @@ const RecurringPage = {
     itemSelected(idx) {
         const row = $(`[data-recline="${idx}"]`);
         if (row && ItemQuickAdd.selected(row.querySelector('.line-item'), RecurringPage._items, () => RecurringPage.itemSelected(idx))) return;
-        if (row && SalesLines.fillFromItem(row, RecurringPage._items)) RecurringPage.recalc();
+        if (row && SalesLines.fillFromItem(row, RecurringPage._items, { allowNegative: false })) RecurringPage.recalc();
     },
 
     recalc() {
@@ -205,6 +219,7 @@ const RecurringPage = {
             tax_rate: (parseFloat(form.tax_rate.value) || 0) / 100,
             notes: form.notes.value || null,
             class_id: classIdFromForm(form),
+            no_online_payment: form.no_online_payment ? form.no_online_payment.checked : false,
             lines,
         };
         // Active pauses a schedule that has made invoices (it cannot be deleted);

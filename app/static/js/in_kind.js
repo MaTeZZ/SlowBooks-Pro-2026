@@ -12,25 +12,26 @@ const InKindPage = {
 
     async render() {
         const gifts = await API.get('/in-kind-gifts');
-        const rows = gifts.map(g => `<tr class="clickable${g.status === 'void' ? ' row--dim' : ''}" onclick="InKindPage.view(${g.id})">
-            <td>${escapeHtml(g.number)}</td>
-            <td>${escapeHtml(g.date)}</td>
-            <td>${escapeHtml(g.customer_name || '')}</td>
-            <td>${escapeHtml(g.lines.map(l => l.description).join('; '))}</td>
-            <td>${escapeHtml(g.class_name || '')}</td>
-            <td class="amount">${formatCurrency(g.total)}</td>
-            <td>${g.status === 'void' ? '<span style="color:var(--text-danger)">void</span>' : 'posted'}</td>
-        </tr>`).join('');
         return `
             <div class="page-header">
                 <div style="display:flex; gap:4px; align-items:center;"><h2>In-Kind Gifts</h2>${hint("Donated property and services. The value you enter is the donor's estimate for the books; the acknowledgment letter describes the gift without a dollar figure.", 'In-Kind Gifts')}</div>
                 <button class="btn btn-primary" onclick="InKindPage.showForm()">+ In-Kind Gift</button>
             </div>
             ${gifts.length === 0 ? `<div class="empty-state"><p>No in-kind gifts yet.</p></div>` : `
-            <div class="table-container"><table>
-                <thead><tr><th scope="col">#</th><th scope="col">Date</th><th scope="col">${T('Customer')}</th><th scope="col">Property</th><th scope="col">${T('Class')}</th><th scope="col" class="amount">Book value</th><th scope="col">Status</th></tr></thead>
-                <tbody>${rows}</tbody>
-            </table></div>`}`;
+            ${listViewHtml({
+                id: 'inkind-list',
+                columns: ['#', 'Date', T('Customer'), 'Property', ...ClassPick.column(), { label: 'Book value', cls: 'amount' }, 'Status'],
+                items: gifts,
+                row: g => `<tr data-id="${Number(g.id)}" class="clickable${g.status === 'void' ? ' row--dim' : ''}" onclick="InKindPage.view(${g.id})">
+            <td>${escapeHtml(g.number)}</td>
+            <td>${escapeHtml(g.date)}</td>
+            <td>${escapeHtml(g.customer_name || '')}</td>
+            <td>${escapeHtml(g.lines.map(l => l.description).join('; '))}</td>
+            ${ClassPick.text(g.class_name)}
+            <td class="amount">${formatCurrency(g.total)}</td>
+            <td>${g.status === 'void' ? '<span style="color:var(--text-danger)">void</span>' : 'posted'}</td>
+        </tr>`,
+            })}`}`;
     },
 
     async showForm() {
@@ -42,7 +43,7 @@ const InKindPage = {
         const custOpts = customers.map(c => `<option value="${c.id}">${escapeHtml(customerLabel(c))}</option>`).join('');
         InKindPage._lineCount = 0;
         openModal('In-Kind Gift', `
-            <form onsubmit="InKindPage.save(event)">
+            <form onsubmit="InKindPage.save(event)" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label>${T('Customer')} *</label>
                         <select name="customer_id" id="ik-customer" required><option value="">Select...</option>${custOpts}</select></div>
@@ -61,7 +62,7 @@ const InKindPage = {
                 <div style="margin-top:8px;text-align:right;font-weight:700" id="ik-total">Total: $0.00</div>
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Post Gift</button>
+                    <button type="submit" class="btn btn-primary">Save Gift</button>
                 </div>
             </form>`);
         InKindPage._lineCount = 1;
@@ -73,7 +74,7 @@ const InKindPage = {
         return `<tr data-ikline="${idx}">
             <td><input class="ik-desc" placeholder="Yamaha U1 upright piano" required style="min-width:180px"></td>
             <td><input class="ik-qty" type="number" step="0.01" min="0.01" value="1" oninput="InKindPage.recalc()"></td>
-            <td><input class="ik-fv money" type="number" step="0.01" min="0" value="0" oninput="InKindPage.recalc()"></td>
+            <td><input class="ik-fv money" type="number" step="any" value="0" oninput="InKindPage.recalc()"></td>
             <td class="col-amount ik-amount">$0.00</td>
             <td><select class="ik-debit" required>${opts}</select></td>
             <td><button type="button" class="btn btn-sm btn-danger" aria-label="Remove line" onclick="this.closest('tr').remove();InKindPage.recalc()">X</button></td>
@@ -108,6 +109,8 @@ const InKindPage = {
     async save(e) {
         e.preventDefault();
         const form = e.target;
+        // a fair value finer than a cent, or a minus, at its box (#1442)
+        if (AmountProblem.rows(form, $$('#ik-lines .ik-fv'))) return;
         const lines = [];
         $$('#ik-lines tr').forEach(row => {
             lines.push({
@@ -132,7 +135,7 @@ const InKindPage = {
             toastPosted(`${g.number} posted`);
             closeModal();
             App.navigate('#/in-kind-gifts');
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { AmountProblem.show(form, err); toast(err.message, 'error'); }
     },
 
     async view(id) {

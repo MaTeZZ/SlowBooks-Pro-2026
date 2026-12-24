@@ -5,24 +5,37 @@
  * regular invoices keep their own page.
  */
 const SalesReceiptsPage = {
-    showAll() { SalesReceiptsPage._showAll = true; App.navigate(location.hash); },
+    // One receipt named on the screen (its window, its Void button, its
+    // saved toast): a nonprofit's by its printed face, a Donation Receipt,
+    // as the same receipt reads at its own address; any other company's
+    // as before.
+    docName() { return Terms.isNonprofit() ? 'Donation Receipt' : T('Sales Receipt'); }, // literal face
+    voidLabel() { return Terms.isNonprofit() ? 'Void Donation Receipt' : 'Void Receipt'; }, // literal face
 
     async render() {
-        const { rows: receipts, note: capNote } = await listRows(SalesReceiptsPage, '/sales-receipts', 'SalesReceiptsPage.showAll()', Terms.text('sales receipts'));
+        // every receipt, the first page at once (#1647)
+        const source = await listSource('/sales-receipts');
+        const receipts = source.rows;
         return renderListPage({
             title: T('Sales Receipts'),
-            headerHtml: `<button class="btn btn-primary" onclick="SalesReceiptsPage.showForm()">+ New ${T('Sales Receipt')}</button>` + capNote,
+            headerHtml: `<button class="btn btn-primary" onclick="SalesReceiptsPage.showForm()">+ New ${T('Sales Receipt')}</button>`,
             filter: {
                 id: 'sr-status-filter',
-                rowSelector: '.sr-row',
                 options: [['paid', 'Paid'], ['void', 'Void']],
             },
             empty: Terms.text(`<p>No sales receipts yet. Use them for point-of-sale style sales where the customer pays on the spot.</p>
                 <button class="btn btn-primary" onclick="SalesReceiptsPage.showForm()" style="margin-top:10px;">+ Enter your first sales receipt</button>`),
-            columns: ['Sale #', T('Customer'), 'Date', 'Status',
-                { label: 'Total', cls: 'amount' }, 'Actions'],
+            columns: [
+                { label: 'Sale #', key: 'invoice_number' },
+                { label: T('Customer'), key: 'customer_name' },
+                { label: 'Date', key: 'date' },
+                { label: 'Status', key: 'status' },
+                { label: 'Total', cls: 'amount', key: 'total' },
+                'Actions'],
+            sort: { id: 'sr-list' },
             items: receipts,
-            row: sr => `<tr class="sr-row" data-status="${sr.status}">
+            source,
+            row: sr => `<tr class="sr-row" data-status="${sr.status}" data-id="${Number(sr.id)}">
                     <td><strong>${escapeHtml(sr.invoice_number)}</strong></td>
                     <td>${escapeHtml(sr.customer_name || '')}</td>
                     <td>${formatDate(sr.date)}</td>
@@ -56,9 +69,10 @@ const SalesReceiptsPage = {
             ? (ack && ack.eligible ? Number(ack.document_paid || 0) : 0)
             : Number(sr.amount_paid || 0);
 
-        openModal(`${T('Sales Receipt')} #${sr.invoice_number}`, `
+        openModal(`${SalesReceiptsPage.docName()} #${sr.invoice_number}`, `
             <div style="margin-bottom:12px;">
                 <strong>${T('Customer')}:</strong> ${escapeHtml(sr.customer_name || '')}<br>
+                ${sr.contact_name ? `<strong>Attn:</strong> ${escapeHtml(sr.contact_name)}<br>` : ''}
                 <strong>Date:</strong> ${formatDate(sr.date)}<br>
                 <strong>Status:</strong> ${statusBadge(sr.status)}<br>
                 ${payment && payment.method ? `<strong>Payment Method:</strong> ${escapeHtml(payment.method)}<br>` : ''}
@@ -84,7 +98,7 @@ const SalesReceiptsPage = {
                 <button class="btn btn-secondary" onclick="window.open('/api/invoices/${sr.id}/print-preview','_blank')">Print</button>
                 ${ack && ack.eligible ? `<button class="btn btn-secondary" onclick="window.open('/api/donors/gifts/invoice/${sr.id}/acknowledgment/pdf','_blank')">Acknowledgment (PDF)</button>
                 <button class="btn btn-secondary" onclick="Donors.emailAcknowledgment('invoice', ${sr.id})">Email Acknowledgment</button>` : ''}
-                ${sr.status !== 'void' ? `<button data-destructive class="btn btn-danger" onclick="SalesReceiptsPage.void(${sr.id})">Void Receipt</button>` : ''}
+                ${sr.status !== 'void' ? `<button data-destructive class="btn btn-danger" onclick="SalesReceiptsPage.void(${sr.id})">${SalesReceiptsPage.voidLabel()}</button>` : ''}
                 <button class="btn btn-secondary" onclick="closeModal()">Close</button>
             </div>`);
         // the receipt's files are its invoice's (a scan, or attached before saving, #881)
@@ -105,7 +119,9 @@ const SalesReceiptsPage = {
     // Void = void the payment first (restores the invoice balance), then
     // void the invoice — same order the API requires for the two documents.
     async void(id) {
-        if (!confirm('Void this sales receipt? Its payment and invoice will both be voided. This cannot be undone.')) return;
+        // a nonprofit's receipt is a Donation Receipt, as it prints
+        const doc = Terms.isNonprofit() ? 'Donation receipt' : 'Sales receipt';
+        if (!confirm(`Void this ${doc.toLowerCase()}? Its payment and invoice will both be voided. This cannot be undone.`)) return;
         try {
             const sr = await API.get(`/invoices/${id}`);
             const payment = await SalesReceiptsPage._findPayment(sr);
@@ -114,13 +130,14 @@ const SalesReceiptsPage = {
             // payment; any other is voided here.
             const after = payment ? await API.get(`/invoices/${id}`) : sr;
             if (after.status !== 'void') await API.post(`/invoices/${id}/void`);
-            toast('Sales receipt voided');
+            toast(`${doc} voided`);
             App.refresh();
         } catch (err) { toast(err.message, 'error'); }
     },
 
     lineCount: 0,
     _customers: [],
+    _walkInId: '',
     _items: [],
 
     async showForm() {
@@ -151,6 +168,7 @@ const SalesReceiptsPage = {
         // recorded against the built-in walk-in customer (S-c), which is
         // listed once, as that choice.
         const walkInId = String(settings.walk_in_customer_id || '');
+        SalesReceiptsPage._walkInId = walkInId;
         const walkInLabel = Terms.isNonprofit() ? 'Anonymous Donor' : 'Walk-in Customer';
         const custOpts = customers.filter(c => String(c.id) !== walkInId)
             .map(c => `<option value="${c.id}">${escapeHtml(customerLabel(c))}</option>`).join('');
@@ -170,7 +188,7 @@ const SalesReceiptsPage = {
 
         PendingFiles.reset();  // files attached before the first save (#881)
         openModal(Terms.text('Enter Sales Receipt'), `
-            <form id="sales-receipt-form" onsubmit="SalesReceiptsPage.save(event)">
+            <form id="sales-receipt-form" onsubmit="SalesReceiptsPage.save(event)" data-amount-form>
                 ${ScanHelper.scanRowHtml()}
                 <div class="form-grid">
                     <div class="form-group"><label>${T('Customer')}</label>
@@ -185,6 +203,8 @@ const SalesReceiptsPage = {
                                 <button type="button" class="btn btn-sm btn-secondary" onclick="SalesReceiptsPage.cancelNewCustomer()">Cancel</button>
                             </div>
                         </div></div>
+                    <div class="form-group"><label for="sr-contact-select">Attn:</label>
+                        <select name="contact_id" id="sr-contact-select">${SalesReceiptsPage.contactOptions('')}</select></div>
                     <div class="form-group"><label>Date *</label>
                         <input name="date" type="date" required value="${sr.date}"></div>
                     <div class="form-group"><label>Payment Method</label>
@@ -202,14 +222,14 @@ const SalesReceiptsPage = {
                             <option value=""${undeposited ? ' data-choice' : ''}>${blankDeposit}</option>${bankOpts}</select></div>
                     ${classGroup}${jobGroup}${TaxExempt.switchHtml(false, 'SalesReceiptsPage.recalc()')}
                     ${currencyFormGroupsHtml(null, null)}
-                    <div class="form-group"><label>Tax Rate (%)</label>
+                    <div class="form-group"><label>Sales Tax Rate (%)</label>
                         <input name="tax_rate" type="number" step="0.0001" value="${+((sr.tax_rate || 0) * 100).toFixed(4)}"
                             oninput="SalesReceiptsPage.recalc()"></div>
                     ${Terms.isNonprofit() ? `
                     <div class="form-group full-width" style="border-top:1px solid var(--gray-200); padding-top:8px; margin-top:4px;">
                         <label>Goods or services provided in exchange? ${hint('Leave blank for a pure gift. The receipt states the deductible portion (IRS Pub. 1771).', 'Goods or services provided in exchange')}</label>
                         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                            <input name="fair_value_amount" class="money" type="number" step="0.01" min="0" placeholder="Fair value ($)" style="width:140px;">
+                            <input name="fair_value_amount" class="money" type="number" step="any" placeholder="Fair value ($)" style="width:140px;">
                             <input name="fair_value_description" maxlength="200" placeholder="e.g. gala dinner" style="flex:1; min-width:180px;">
                         </div>
                     </div>` : ''}
@@ -235,7 +255,7 @@ const SalesReceiptsPage = {
                 ${PendingFiles.stripHtml()}
                 <div class="form-actions">
                     <button type="button" class="btn btn-secondary" onclick="ScanHelper.discard(); closeModal()">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Record ${T('Sales Receipt')}</button>
+                    <button type="submit" class="btn btn-primary">Save ${T('Sales Receipt')}</button>
                 </div>
             </form>`, { onClose: () => PendingFiles.discard() });
         typeof LineOrder !== 'undefined' && LineOrder.attach('#sr-lines', { add: () => SalesReceiptsPage.addLine(), changed: () => SalesReceiptsPage.recalc() });
@@ -346,9 +366,19 @@ const SalesReceiptsPage = {
 
     customerSelected(customerId) {
         setTimeout(() => SalesReceiptsPage.recalc(), 0);
+        const contactSel = $('#sr-contact-select');
+        if (contactSel) contactSel.innerHTML = SalesReceiptsPage.contactOptions(customerId);
         const form = $('#sr-new-customer-form');
         if (!form) return;
         form.style.display = customerId === '__new__' ? 'block' : 'none';
+    },
+
+    // The contacts the receipt's customer has, for its Attn picker (#1231);
+    // left blank, the walk-in customer's.
+    contactOptions(customerId) {
+        if (typeof ContactsPanel === 'undefined') return '<option value="">None</option>';
+        const owner = customerId === '' ? (SalesReceiptsPage._walkInId || '') : customerId;
+        return ContactsPanel.contactOptions(SalesReceiptsPage._customers, owner, '');
     },
 
     async saveNewCustomer() {
@@ -364,6 +394,8 @@ const SalesReceiptsPage = {
             const opt = document.createElement('option');
             opt.value = cust.id; opt.textContent = cust.name; opt.selected = true;
             sel.appendChild(opt);
+            const contactSel = $('#sr-contact-select');
+            if (contactSel) contactSel.innerHTML = SalesReceiptsPage.contactOptions(cust.id);
             $('#sr-new-customer-form').style.display = 'none';
             toast(`${T('Customer')} "${cust.name}" created`);
         } catch (err) { toast(err.message, 'error'); }
@@ -372,6 +404,8 @@ const SalesReceiptsPage = {
     cancelNewCustomer() {
         $('#sr-new-customer-form').style.display = 'none';
         $('#sr-customer-select').value = '';
+        const contactSel = $('#sr-contact-select');
+        if (contactSel) contactSel.innerHTML = SalesReceiptsPage.contactOptions('');
     },
 
     // The line's cost code and type cells (#1055), the shared helper in
@@ -456,23 +490,26 @@ const SalesReceiptsPage = {
             ...currencyPayloadFromForm(form),
             tax_rate: (parseFloat(form.tax_rate.value) || 0) / 100,
             notes: form.notes.value || null,
+            ...(typeof ContactsPanel === 'undefined' ? {} : ContactsPanel.contactPayload(form)),
             fair_value_amount: form.fair_value_amount && form.fair_value_amount.value ? parseFloat(form.fair_value_amount.value) : null,
             fair_value_description: form.fair_value_description ? (form.fair_value_description.value || null) : null,
             lines,
         };
 
-        if (!ZeroTotal.ask(T('Sales Receipt'), SalesReceiptsPage.recalc().total)) return;
+        // the receipt by its own name: a nonprofit's donation receipt (as
+        // said, not reworded), a business's sales receipt as before
+        if (!ZeroTotal.ask(SalesReceiptsPage.docName(), SalesReceiptsPage.recalc().total, Terms.isNonprofit())) return;
         if (!(await TxnWarn.ok(form))) return;
         if (!(await ClassWarn.ok(form))) return;
         try {
             const result = await API.post('/sales-receipts', { ...data, pending_attachments: PendingFiles.ids() });
             PendingFiles.saved();
             await ScanHelper.attachAfterSave('invoice', result.invoice.id);
-            toastPosted(`${T('Sales Receipt')} #${result.invoice.invoice_number} recorded`);
+            toastPosted(`${SalesReceiptsPage.docName()} #${result.invoice.invoice_number} recorded`);
             // a stock item sold past what is on hand (#642): posted, and said
             for (const w of (result && result.warnings) || []) toast(w, 'warning');
             App.refresh();
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { AmountProblem.show(form, err, { fair_value_amount: ['Fair value'] }); toast(err.message, 'error'); }
     },
 };
 

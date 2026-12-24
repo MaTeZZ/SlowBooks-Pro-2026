@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.models.accounts import Account, AccountType
 from app.services.account_label import label_for
-from app.services.control_accounts import is_control
+from app.services.control_accounts import also_name_ok, is_control_account
 from app.services.settings_service import get_setting_raw
 
 # Where the pickers are, for a sentence that sends someone to fix a choice.
@@ -96,14 +96,16 @@ PIECES: tuple[PostingPiece, ...] = (
         "SUTA payable",
         ("liability",),
         ("2360", "2300"),
+        "The employer's state unemployment, and the employee's share in the "
+        "states that withhold one (Alaska, New Jersey, Pennsylvania).",
     ),
     PostingPiece(
         "payroll_other_deductions_account_id",
         "Other payroll deductions payable",
         ("liability",),
         ("2370", "2300"),
-        "Garnishments, state taxes other than income tax, and deductions typed "
-        "on a stub with no benefit code.",
+        "Garnishments, state taxes other than income tax and unemployment, and "
+        "deductions typed on a stub with no benefit code.",
     ),
 )
 PIECE_BY_KEY = {piece.key: piece for piece in PIECES}
@@ -148,8 +150,8 @@ def account_problem(acct: Account | None, piece: PostingPiece, db=None) -> str:
     kind = kind_of(acct)
     if kind not in piece.kinds:
         return f"The {piece.label} account must be {wanted(piece)}."
-    if kind == "liability" and is_control(
-        acct.account_number, acct.account_type, acct.name
+    if kind == "liability" and is_control_account(
+        acct, db is not None and also_name_ok(db)
     ):
         return (
             f"The {piece.label} account cannot be {label_for(acct, db)}: that "
@@ -187,14 +189,12 @@ def eligible_accounts(db: Session, kind: str) -> list[Account]:
         .order_by(Account.account_number, Account.name)
         .all()
     )
+    nonprofit = also_name_ok(db)
     return [
         acct
         for acct in rows
         if kind_of(acct) == kind
-        and not (
-            kind == "liability"
-            and is_control(acct.account_number, acct.account_type, acct.name)
-        )
+        and not (kind == "liability" and is_control_account(acct, nonprofit))
     ]
 
 

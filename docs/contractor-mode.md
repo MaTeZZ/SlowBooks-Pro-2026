@@ -995,7 +995,7 @@ approve click.
   budget cell (a schedule typed by hand) just gets the change order's cost.
   The draw counts against the allowance line (refused 409
   `allowance_exceeded` when it would pass the allowance). The Contract tab
-  shows each allowance's used and remaining.
+  shows each allowance's used, cost posted and remaining.
 - *Sub CO* — appends the lines to its commitment, which must be on the **same
   job** and **open** (refused 409 `commitment_job_mismatch` or
   `commitment_not_open` otherwise), and recomputes the commitment's total; the
@@ -1008,11 +1008,12 @@ not the owner's choices used it all. The Contract tab's allowance row shows
 **Return unspent** (when something is left; or
 `POST /api/change-orders/allowance-return` with the allowance line, an
 optional `amount` (default everything unspent) and an optional `date`
-(default today; the dialog asks for it). The date is the change order's date,
+(default today). The dialog asks for both: the amount starts at everything
+left on the allowance and cannot be more than that. The date is the change order's date,
 and approving it cannot take effect earlier, so a month-end return is dated in
 that month; it cannot be before the contract date (422) or in a closed period
 (403). It makes a **draft owner
-change order for minus the unspent amount**, no markup (whatever the job's
+change order for minus the amount returned**, no markup (whatever the job's
 default says), funded against that allowance: it is contract-funded, because
 it takes the money off the contract, and it names the allowance line. Submit
 and approve it like any other (it takes effect on its date, in the open
@@ -1029,7 +1030,16 @@ period). Approving it:
 
 "Unspent" is what the Contract tab shows as **remaining**: the allowance line's
 scheduled value less the allowance-funded change orders that drew it (and any
-earlier return's credit). A return of an allowance with nothing unspent is
+earlier return's credit). Billing the allowance line and posting cost on its
+cost code do not count as used: only an allowance-funded change order does. So
+the Contract tab also shows the **cost posted** on the allowance line's cost
+code (job cost on that code, from bills, checks and journals), and when more
+cost has posted there than the change orders record, the Return dialog warns
+before the return is made, naming both figures. The return is not refused:
+enter only what is really unspent (with 11,650 of fixture cost posted on a
+12,000 allowance and no change order recording it, return 350, not 12,000), or
+record the owner's selections as allowance-funded change orders first. A return
+of an allowance with nothing unspent is
 refused (409 `allowance_nothing_unspent`, "… has nothing unspent to return");
 so is a second return while one is still draft or pending (409
 `allowance_return_open`) and one for more than is unspent (422). Its funding,
@@ -1070,7 +1080,7 @@ screen: a new change order is **Draft** and nothing moves; **Submit** makes it
 nothing moves); **Approve** makes it
 **Approved**, and only then does it take effect. A change order carries no
 contract time: there is no field for the days it adds (see *What this mode
-does not do yet*).
+does not do*).
 
 **Billed change orders are locked.** Once a pay application has billed a
 change order's schedule-of-values line (#555, below), that change order can no
@@ -1114,7 +1124,9 @@ no lines and a zero total is voided like any other (#723).
 **Submit, Approve and the printed application.** **Submit** marks the
 application as sent to the owner; nothing posts. **Approve** is the
 contractor's own button, not the owner's approval: it posts the invoice (from
-a draft or a submitted application). So when the owner's architect or rep
+a draft or a submitted application). That invoice starts as **Sent**, which
+means it was issued with the application, not that it was emailed: email it
+to the owner from the invoice. So when the owner's architect or rep
 certifies less than you asked for, open the submitted application, change its
 amounts to the certified figures, then Approve. The PDF (titled *Application
 for Payment*) prints the application's **Status** (Draft, Submitted,
@@ -1218,6 +1230,15 @@ retainage this period, and the current due is the 5,500 released. Across the
 three, the owner has certified $55,000 and been billed the 5,500 of retainage
 back.
 
+**A final application can release everything in one document.** The release
+does not need an application of its own: the last application can bill its
+period's work and release everything the job holds, the retainage from the
+earlier applications and its own hold on this period's work, so the job closes
+without a release-only application after it. In the example, App 2 could be
+the final one: it bills 20,000 and releases 5,500 in **Release retainage**, so
+retainage to date is 0 and the current due is 23,500 (55,000 completed − 0
+retainage − 31,500 previously certified).
+
 A release followed by more work: bill 30,000 (10% retainage, 3,000 held, 27,000
 due), release 1,500 on the next application (retainage to date 1,500, 1,500
 due), then bill 10,000. Retainage to date is 4,000 − 1,500 = 2,500, the
@@ -1313,12 +1334,13 @@ zero); an application with nothing at all to bill, hold, release, apply or move
 is still refused. Retainage to date can't go below zero either: a release is
 refused (422) when it is more than the retainage held at the application's own
 percent on the work completed, so dropping the percent to 0 and releasing on
-the same application is refused (release at the held percent, or bill the
-release on its own application). A **credit** (a negative line) also takes its
+the same application is refused ("Release less, or keep the retainage percent
+until the release is billed."). A **credit** (a negative line) also takes its
 share of retainage back, so billing one **after** the final release is refused
-(422, "Retainage to date would be −350.00 …: bill the credit before the final
-retainage release, or release less retainage now and the rest after the
-credit"): bill the credit first, then release what is held. We refuse rather
+(422, "Retainage to date would be -$350.00: this application bills a credit
+after the retainage was released, … Bill the credit before the final retainage
+release, or release less retainage now and the rest after the credit."): bill
+the credit first, then release what is held. We refuse rather
 than let retainage go below zero because the release has already paid out the
 credit's share. A lien waiver is for one payment and one
 job, and its amount is the part of the payment applied to that job's invoices. At approval the application keeps the contract sums as they
@@ -1370,7 +1392,12 @@ previous / this period / remaining). Its held retainage is released with
 **Release retainage** (`POST /api/purchase-orders/{id}/release-retainage`),
 which writes a bill for the vendor carrying no expense account: DR **Retainage
 Payable** (2050) / CR Accounts Payable for the amount, payable through Pay Bills
-like any bill. A release over what is held is refused (422), and voiding the
+like any bill. The release bill is dated the day of the release unless a date
+is given, and is due by the vendor's terms from that date. A release of more
+than the commitment held by its date (the retainage on its standing bills dated
+on or before it, less what standing release bills dated on or before it already
+released) is refused (422), naming what was held by then and the first date
+enough is held. A release over what is held is refused (422), and voiding the
 release bill gives the retainage back to the commitment. A release bill's lines,
 tax, job, class or number can't be edited (409, "A retainage release bill can't
 be re-lined; void it and release again."), since a re-post would put its line on an
@@ -1412,6 +1439,129 @@ change-order log, the buyout report and job cost by vendor (#556, see *Job
 reports* below) are built on the contract, the cost tree, the commitments, the
 change orders and the pay applications above.
 
+## Lien waivers received
+
+The other direction from the waivers above: the waivers your subs and
+suppliers give **you** for what you paid them (#1569). **Lien waivers** on a
+vendor's page and on a bill's view, and the job's **Lien papers** tab, list
+the waivers that are theirs; **+ Record waiver** records one:
+
+- the **vendor**, the **job**, and the **bill** (a bill must be the vendor's;
+  its job and the purchase order it was billed against come with it, and a
+  job that is not the bill's is refused);
+- the **kind**: conditional progress, unconditional progress, conditional
+  final or unconditional final;
+- the **through date**, the **amount** on the waiver, the day it was
+  **received**, who **signed** it and notes;
+- the **signed paper**, attached through the same file upload every other
+  record uses (`POST /api/attachments/incoming_lien_waiver/{id}`).
+
+`GET/POST /api/incoming-lien-waivers` (filters `vendor_id`, `job_id`,
+`bill_id`, `purchase_order_id`) and `GET/PUT/DELETE
+/api/incoming-lien-waivers/{id}`. Deleting a waiver deletes its files.
+
+**Lien notices received.** The Lien papers tab keeps the lien notices you
+receive on the job: a preliminary notice, a notice of intent to lien, a lien
+claim or another, from a vendor or a name you type, with the date on the
+notice, the day it came in, the amount it names and the paper attached
+(`/api/lien-notices`, attachments of type `lien_notice`). PraxeumBooks works
+out no deadline from these dates, or any lien or notice date of any kind:
+lien periods are each state's law and change, and a wrong date could cost
+someone their lien rights. The dates are the ones you typed.
+
+A notice from a **second-tier party** (a supplier or sub-subcontractor of one
+of your Subs) names the Sub it stands behind in **Works for (your Sub)**
+(`subcontractor_id`, a vendor marked Sub, never the sender itself), and
+**Joint check asked for** (`joint_check`, which needs that Sub) marks a notice
+whose sender asked to be paid by a check made out to it and the Sub together
+(2.33.1). The notices list shows the Sub under the sender and a **Joint
+check** column; a Sub's notices (`GET /api/lien-notices?vendor_id=`) include
+the ones from the parties behind it. While the mark stands, the Sub's open
+bills on that job carry it as a paperwork fact (below); clear the mark once
+the joint check is arranged. PraxeumBooks writes no joint check and works out
+no deadline from the notice.
+
+## Payment holds from the paperwork
+
+A bill can be put on payment hold by hand (#1555). For a **Sub**'s open bill
+(unpaid or part paid), four facts already in the books say it should wait
+(#1569):
+
+1. the Sub's **certificate of insurance has expired** (its Insurance Expires
+   date is before today);
+2. **no W-9 is on file** for the Sub;
+3. an **earlier paid bill** of the Sub on the same job (or, for a bill on no
+   job, another of their bills on no job; the bill itself counts once part of
+   it is paid) has **no unconditional lien waiver on file**. A waiver received
+   covers a paid bill when it is unconditional and names the bill, or names
+   no bill and is for the bill's job and is a final waiver or waived through
+   a date on or after the bill's date. A bill whose lien-waiver status says
+   Unconditional or Not required counts as covered;
+4. a lien notice received on the bill's job from a supplier or
+   sub-subcontractor of the Sub has **Joint check asked for** marked (2.33.1):
+   "a joint check with <the sender> was asked for on this job". It stands
+   until the mark is cleared or the notice deleted (PraxeumBooks then lifts
+   its own hold), or a person releases the hold. A bill on no job never gets
+   it.
+
+**Off (the default):** these are suggestions only. The bill's view and its
+Pay Bills row say **Suggested payment hold:** and why; **Put on hold** on the
+note opens the hold dialog with the reason filled in. Nothing is held.
+
+**On:** Settings → Connections → Bill Payments → **Hold bills for missing
+paperwork** (construction only; `program_payment_holds` = `"true"`). PraxeumBooks
+Pro puts such a bill on hold itself: when the setting is turned on, when a bill
+is entered or edited, when a Sub is paid (their other open bills on the job),
+when a Sub's paperwork is saved, when a waiver is edited or deleted, when Pay
+Bills opens (`POST /api/bills/apply-program-holds`) and when a payment is made
+from Pay Bills or the API (the payment is refused with the held bill's
+sentence and nothing is paid). The hold's reason is stored beginning "Placed
+by PraxeumBooks:" and names each fact; no sentence shows that lead. The bill
+reads "PraxeumBooks put this bill on payment hold:", its Pay Bills row "On
+hold by PraxeumBooks:", the refusal to pay it "PraxeumBooks put bill … on
+payment hold:", and its Activity "Put on hold by PraxeumBooks:", each
+followed by the facts. The audit log names PraxeumBooks for the hold, with
+the source "paperwork missing"; a change that set it off (a W-9 taken off a
+vendor, a waiver deleted) is logged before it under the person who made it,
+and a person who only opened Pay Bills is not named. A bill
+returns `hold_placed_by` = `"program"`. A hold a person already put on is left
+as it is. Turning the setting on says what it did: the save answers
+`program_holds_placed` (how many open bills were put on hold),
+`program_holds_total` (their balance due) and `program_holds_note`, the
+sentence shown after "Settings saved" ("PraxeumBooks put 48 open bills on
+payment hold ($157,108.82) for missing paperwork.", or "No open bill needed a
+hold for missing paperwork.").
+
+**Releasing.** **Release hold** (or an edit with `on_hold` false) releases a
+hold PraxeumBooks placed, as any hold, for a bookkeeper or an administrator
+signed in. The facts that stood for the bill at that moment are recorded as
+released by that person, so PraxeumBooks neither puts the hold back nor
+suggests it for them; a new fact (another bill paid without its waiver, a
+certificate that expired on a later date) holds the bill again. An **API token,
+and so the AI assistant, can't release or reword a hold PraxeumBooks placed**
+(403); no token permission covers it. A person's own hold is released by a
+token as before. A person's release is in the audit log under that person.
+
+**When the paperwork arrives.** A hold PraxeumBooks placed does not outlive
+the facts it was placed for. Each time holds are looked at (the moments
+above) and when a waiver, a W-9 or a certificate date is recorded, those facts
+are read again. With none left, PraxeumBooks releases its own hold; the audit
+log names PraxeumBooks with the source "paperwork on file", and the bill's
+Activity says "Hold released by PraxeumBooks: the paperwork it was placed for
+is on file or no longer needed." With some left, the hold stays and its reason
+names only what is still missing ("Hold kept by PraxeumBooks for what is still
+missing"). With the setting on, a hold whose own facts are all gone while
+another fact stands for the bill (the W-9 arrives, and the certificate has
+expired since) is kept the same way, naming what is missing now, because the
+bill would be held again at once; with the setting off it is released.
+A certificate whose date is changed to another date that is still past is
+the same missing paper: the hold stays, and its reason takes the new date
+("Hold kept by PraxeumBooks with the certificate of insurance date now on
+file"); only a date of today or later, or none, releases it.
+This happens with the setting on or off. A person's hold is never touched, a
+hold a person released stays released as above, and a fact that comes back
+(a waiver deleted) holds the bill again while the setting is on.
+
 ## How construction maps to the books
 
 Every construction document either posts one journal entry or posts none and
@@ -1446,9 +1596,13 @@ carries the cost code.
 
 Because each pay-application line credits its own revenue account with its
 section, revenue by section appears beside cost by section in the job cost
-tree and P&L by Job. A pay application's revenue has no cost type, so the
-cost tree compares revenue **per section, across cost types**: its type
-branches carry cost only, and its *Revenue by section* table (and
+tree and P&L by Job. A pay application's revenue line names its section but
+no cost type, so the cost tree spreads it over the section's budgeted cost
+types in proportion to their budgeted revenue (a section with no budgeted
+revenue keeps it on its own type). The split follows the budget as of the
+tree's end date, so a change order that adds a cost type re-splits revenue
+billed before it when the tree is run again; the totals do not change. Its
+*Revenue by section* table (and
 `revenue_sections` in the JSON, a grid of its own in the PDF and CSV) gives
 each section's budgeted cost, actual cost, budgeted revenue and actual
 revenue together, a sub-code rolling up to its section. A line or budget
@@ -1461,6 +1615,15 @@ before markup), scaled so the sections take exactly what was billed. A
 section billed in full then reads its budgeted revenue, markups and all. Because each
 cost type has a default account, the P&L's cost lines (5100–5500) and the job
 reports' cost types agree for a costed line that names no account of its own.
+The other way round, a cost line that names no cost type and no cost code (a
+bank entry categorized to 5100 and put on a job, say) reads under the cost type
+whose default account it posted to, so it shows under Material rather than
+Other. The line itself is not changed. When two cost types share the account,
+or none has it as its default, the line stays under Other (#1501). Where the
+account alone does not say, the bank entry names its own: its form has Cost
+Code and Cost Type beside the Job box (each split line a pair), as do a feed
+line's To review row and a bank rule that sets a job, and the type it names
+wins over the account's.
 
 ### Accruing a cost before the bill
 
@@ -1487,6 +1650,103 @@ whose reversal has not posted by the date, each named with its Reverses on
 date. Anything else on 2010 (a hand journal entry, a bill line coded to it)
 is named as the difference, since no accrual reverses it. Voiding an accrual
 that already reversed voids its reversal too.
+
+### Spreading overhead across jobs
+
+Small tools, shop rent, a superintendent's truck: a cost that belongs to the
+jobs as a group, not to one of them. **Job Cost Entries → Allocate a Cost**
+spreads one amount over the jobs ticked below it (every active job to start
+with) in a single entry: each job's line debits the cost account (the one
+picked, else the cost code's, else the cost type's) and the offset is
+credited with no job, so the company's P&L is unchanged while each job
+carries its share. Each share is to the cent, heaviest job first, and the
+last job takes what rounding leaves, so the shares always add up to the
+amount exactly.
+
+**Spread by** picks how the amount is divided:
+
+| Spread by | Each job weighs |
+|---|---|
+| Labor hours in the period | its time entries' hours in the period |
+| Revenue in the period | its income in the period |
+| Costs to date in the period | its cost in the period |
+| Self-performed costs in the period | its cost in the period without subcontract cost (and, with **Leave out material too** ticked, without material) |
+| Costs weighted by cost type in the period | its cost in the period, each cost type counted at the percent typed for it |
+| Equally | the same as every other job |
+| Weights below | the weight typed beside it |
+
+Period start and Period end bound the hours, revenue and cost; left blank, a
+job's whole history counts.
+
+**Self-performed costs and costs by cost type (#1567).** A contractor who does
+much of the work with its own crews and equipment carries most of its
+overhead for that work, not for the subs it manages: a job with $10,000 of
+subcontract and $4,000 of labor should not take more shop overhead than one
+with $6,000 of its own labor. **Self-performed costs** leaves the
+Subcontract cost type out of each job's cost; **Leave out material too**
+leaves Material out with it, so only labor, equipment and other costs count.
+**Costs weighted by cost type** goes further: under **Count each cost type
+at**, each cost type has a percent from 0 to 100, such as labor 100,
+equipment 100, material 35, other 50 and subcontract 10, and each job weighs
+the sum of its cost in each type times that percent. Every box starts at 100
+(counted in full); through the API a cost type left out of `type_weights`
+counts in full too. A percent below 0 or above 100, or every percent at 0,
+is refused with a sentence, and so is an allocation where no ticked job has
+any cost the chosen way counts ("None of the chosen jobs has self-performed
+costs (costs other than subcontract) from 2026-07-01 to 2026-07-31, so there
+is nothing to spread the amount by. Pick another way to spread it, or
+another period."); nothing is posted.
+
+A line's cost type is the one its job's Cost Detail shows it under: the
+line's own type, else its cost code's, else the one cost type whose default
+account it posted to, and Other for anything else. The percents are part of
+the run, not a setting: each allocation by either way keeps how it was
+figured on the entry, as its memo when none is typed and as every line's
+description, for example "Allocated by costs weighted by cost type from
+2026-07-01 to 2026-07-31: Labor 100%, Material 35%, Subcontract 10%,
+Equipment 100%, Other 50%".
+
+A worked example, $1,000 over three jobs with July costs of:
+
+| Job | Labor | Material | Subcontract | Equipment | Other |
+|---|---|---|---|---|---|
+| Alder | 4,000 | 2,000 | 10,000 | | |
+| Birch | 2,000 | | 1,000 | 1,000 | |
+| Cedar | | 3,000 | | | 1,000 |
+
+| Spread by | Alder | Birch | Cedar |
+|---|---|---|---|
+| Costs to date (16,000 / 4,000 / 4,000) | 666.67 | 166.67 | 166.66 |
+| Self-performed costs (6,000 / 3,000 / 4,000) | 461.54 | 230.77 | 307.69 |
+| Self-performed, material left out (4,000 / 3,000 / 1,000) | 500.00 | 375.00 | 125.00 |
+| By cost type at labor 100, equipment 100, material 35, other 50, subcontract 10 (5,700 / 3,100 / 1,550) | 550.72 | 299.52 | 149.76 |
+
+Each row adds up to $1,000.00: the lightest job takes what rounding leaves.
+
+**What each job would get, before anything posts (#1567).** Pressing
+**Allocate** (or **Preview**) first shows a table: a row per ticked job and a
+column per way of spreading (the two above included, with the percents and
+the material choice as the form has them), side by side, with the column Spread by picks
+marked "(chosen)" and a Total row equal to the amount. A way that has
+nothing to spread by (no hours in the period, say) shows a dash and says why
+under the table. Nothing is posted yet. Press **Allocate** again to post the
+column marked chosen. Changing the amount, the way of spreading, the period,
+the jobs, their weights, the cost-type percents or the material choice takes the table away, so the next Allocate shows
+it again; the date, memo, cost code and accounts do not change the shares
+and leave it in place. The preview writes nothing, so anyone who can open
+the screen can use it, a read-only sign-in included; only posting needs a
+bookkeeper or an administrator. The API is `GET
+/api/job-costs/allocation-preview`.
+
+**What counts as a job's cost or revenue.** The cost and revenue a job is
+weighed by are what was posted to it in the period, less what an earlier
+allocation put there: the allocation's own lines, its void, and for an
+allocation offset to 2010 its reversal and that reversal's void are left
+out. A second allocation over the same dates therefore weighs the jobs by
+their own costs and not by overhead they were already given (before 2.33.0
+those lines counted; see the CHANGELOG, #1567). The offset an allocation
+credits (the overhead or Applied Overhead account) is posted with no job, so
+it is never in any job's figure. The WIP adjusting entry is left out too.
 
 ## Field tickets
 
@@ -1559,16 +1819,27 @@ Two ways out, from the tab (tick the signed tickets first):
 - **Make change order** (`POST /api/field-tickets/make-change-order`): one or
   several signed tickets on one job become one **potential change order** to
   the owner, a line per ticket line **at cost** (quantity × cost rate, the
-  line's cost type and code), marked up by the job's change-order markup. The
-  ticket's bill rates are not used on this path, **so the PCO can differ from
-  what the owner's rep signed**: a ticket whose bill rates were left blank
-  (cost rate plus the job's markup) comes to the same figures, give or take a
-  cent of rounding a line, as long as the job's **Markup on change orders**
-  has not changed since the ticket was saved (the ticket's bill rate was
-  figured at the markup of that day; a draft or pending PCO with no markup of
-  its own reads the job's markup as it is now). One with bill rates typed in
-  does not. To make it match, edit the PCO while it is a draft or pending:
-  its **Markup %**, or a line's own Markup %. A sub's ticket is
+  line's cost type and code), each with its own **Markup %** set so the line
+  sells for the ticket line's **bill amount** (quantity × bill rate): the PCO
+  comes to what the owner's rep signed, and its cost stays the cost. A bill
+  rate left blank on the ticket was filled in as the cost rate plus the job's
+  **Markup on change orders** of the day it was saved, so that line carries
+  that figure too, even if the job's markup has changed since. The markup is
+  the line's own, so the PCO's **Markup %** does not move these lines; edit a
+  line's Markup % to change one. When a line cannot get there it gets the
+  markup that comes nearest, and the response's `warnings` names both totals
+  and each line that misses, and the tab shows it once, in the message right
+  after **Make change order** (the change order's form does not repeat it
+  afterward, so act on it or note it then): a bill amount on a line
+  with no cost ("…-PCO-001 sells for 600.00 but the tickets bill 695.00.
+  …-TM-001: Trip charge has no cost to mark up. Give a line with no cost a
+  unit cost on the Change orders tab, or settle the difference with the
+  owner."), a bill more than 11 times its cost (past the 999.9999% a markup
+  holds), or a cent a markup cannot land on (a no-charge line on a large
+  cost sells for 0.01; a cost so large that four decimal places of markup
+  miss the cent). A line with no bill rate (a ticket saved before T&M
+  tickets had them) is priced at the PCO's or the job's markup and is left
+  out of that check. A sub's ticket is
   subcontract cost on the PCO, and also goes, at cost with no markup, on a
   draft **sub change order** on its commitment (one per commitment), so the
   sub's contract rises with the owner's; link it to the owner CO once the PCO
@@ -1751,7 +2022,10 @@ and any difference from billing is over or under billing. Closed jobs are left
 out unless *include closed* (or the status filter) asks for them. Closing is
 read **as of the date**: the job keeps the day it went to Closed (cleared if it
 reopens), so a job closed in November is an open job, measured as any other,
-in September's schedule and its adjusting entry. A job already closed when
+in September's schedule and its adjusting entry. A job closed on a day is
+closed as of that day: schedules dated on or after the day it is closed leave
+it out (or read it 100% complete when closed jobs are included), and a
+schedule dated before that day shows it open. A job already closed when
 this was added takes the day its record was last changed (the latest it can
 have closed); one with no date on file counts as closed on every date.
 
@@ -1767,8 +2041,9 @@ the table, in the PDF note and the CSV):
   spend).
 - *A finished job still showing cost to come.* A job billed in full (billed to
   date at or over the revised contract), its retainage collected and every
-  commitment closed, that still has cost to complete. Close the job (it then
-  reads 100% complete) or enter 0 in the forecast.
+  commitment closed, that still has cost to complete. Enter 0 in the forecast,
+  or close the job: a job closed on or before the schedule's date is left off
+  the schedule.
 
 **Projected loss.** When actual + cost to complete is over the revised contract,
 the whole loss is recognised now, the usual treatment of a loss contract. Earned
@@ -1822,6 +2097,10 @@ change order approved back-dated, a late bill), `posted_differs` is true and a
 sentence in `warnings` (`posted_warning`), and on screen beside Void, gives
 the posted and the current over-billings, under-billings and loss provision
 and says to void the posted entry and post again.
+
+**Year end.** Before posting the year-end WIP entry, a job that is finished but
+not yet closed gets 0 as its cost to complete in the Cost-to-Complete Forecast
+(or is closed on or before the entry's date).
 
 **Posting the same date again is refused** (409) while an entry for it stands,
 two posts sent at the same moment included: Post first writes a row keyed on the
@@ -1974,8 +2253,8 @@ PDF and CSV routes, so every contractor report exports the same way. In
 construction mode both read each job's **contract as of their end date** (the
 WIP schedule's revised contract on that day: a change order approved later is
 out, one voided since is back in); with no end date, today's. Job
-Profitability's PDF, print page and CSV say *(cash basis)* after the dates on
-a cash run, as the other cash-basis reports do.
+Profitability's PDF, print page and CSV say *(cash basis)* or *(accrual
+basis)* after the dates, as the other reports with a basis do.
 
 ## The dashboard
 
@@ -2041,7 +2320,7 @@ API, the database or the export formats changes name.
 
 Customer:Job in QuickBooks prints with no space around the colon; PraxeumBooks
 prints "Customer: Job" (with a space) everywhere today, and that is left
-unchanged in Phase 2 — see *What this mode does not do yet*.
+unchanged in Phase 2 — see *What this mode does not do*.
 
 ## The subcontractor vendor type
 
@@ -2105,17 +2384,17 @@ schedule. Retainage also refuses a `status` that is not a job status, and the
 estimate list's `status` takes `lost` for the estimates marked lost (stored as
 `rejected`; `rejected` still works).
 
-## What this mode does not do yet
+## What this mode does not do
 
 - **Field tickets, version 1:** no mobile or foreman app, no on-screen
   signature pad (a typed name and a photo), no daily reports or timesheets
   on the ticket, and no received-not-billed accrual from delivery tickets.
 
-- **No first-run prompt.** `company_type` still defaults to Business for a
-  new company file; Construction is chosen in Settings afterward, as
-  Nonprofit is. A "what kind of company is this?" step at creation is a
-  later issue.
-- **Customer:Job** still prints with a space; the no-space form is deferred.
+- **No question at first-run setup.** `company_type` defaults to Business
+  for a new company file. **+ New Company** and the desktop's company picker
+  have a Company Type choice, so a contractor's company can be made as one
+  (v2.33.3, #1705); one already made is switched in Settings.
+- **Customer:Job** prints with a space; there is no no-space form.
 - **No cost-plus billing.** Nothing bills a cost-plus or GMP job's cost to
   date plus its fee; enter it on a pay application or an invoice (see *The
   contract on the job*).
@@ -2124,6 +2403,9 @@ estimate list's `status` takes `lost` for the estimates marked lost (stored as
   possible (see *Progress billing and retainage*).
 - **No contract time on a change order.** A change order moves money and
   budget only; it has no field for the days it adds to the schedule.
+- **No lien deadlines.** Lien waivers and lien notices received (see *Lien
+  waivers received*) keep the dates you type; PraxeumBooks works out no
+  preliminary-notice, lien or other deadline from any state's law.
 - **No full section catalog** (the numbered catalog isn't ours to publish);
   the division titles and a set of common sections ship, and you import the
   rest.

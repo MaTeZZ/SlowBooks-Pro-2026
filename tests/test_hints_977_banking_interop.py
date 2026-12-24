@@ -59,7 +59,11 @@ def _method(src, head):
 MOVED = [
     (219, "banking.js", "PraxeumBooks is not affiliated with, endorsed by"),
     (222, "banking.js", "Pull transactions straight from your bank — no file exports."),
-    (227, "banking.js", "See payments arriving in your Mercury account in PraxeumBooks."),
+    (
+        227,
+        "banking.js",
+        "See payments arriving in your Mercury account in PraxeumBooks.",
+    ),
     (
         228,
         "banking.js",
@@ -118,7 +122,7 @@ MOVED = [
     (
         371,
         "iif.js",
-        "A property's tenants, say: each becomes a customer under its parent",
+        "A property's tenants, say: each becomes a ${T('customer')} under its parent",
     ),
     (376, "iif.js", "and Tab goes on to the row's type and then out of the list."),
     (
@@ -135,7 +139,10 @@ MOVED = [
 STAY = [
     ("banking.js", "An administrator connects the bank feed."),
     ("banking.js", "The administrator also sets whether a feed's signs are reversed."),
-    ("banking.js", "Connected. Choose which PraxeumBooks bank account each feed lands in"),
+    (
+        "banking.js",
+        "Connected. Choose which PraxeumBooks bank account each feed lands in",
+    ),
     ("banking.js", "Open PraxeumBooks at your public HTTPS address before copying"),
     ("banking.js", "No bank or credit-card accounts yet."),
     ("banking.js", "Use <strong>+ New bank account</strong> instead."),
@@ -207,7 +214,8 @@ def test_the_words_of_the_report_csv_paragraph_are_kept_whole():
     src = _src("iif.js")
     [call] = [c for c in _calls(src, "hintList") if "'Import from Report CSV'" in c]
     paras = re.findall(r"\{ text: `(.*?)` \}", call, re.S)
-    assert len(paras) == 8
+    assert len(paras) == 9
+    assert paras[8].startswith("<strong>Dry Run</strong> reads the file")  # #1707
     joined = " ".join(paras[:7])
     assert joined.startswith("QuickBooks Desktop can't export transactions to IIF")
     assert (
@@ -232,6 +240,11 @@ def test_the_bank_feed_cards_carry_one_tortoise_each():
     assert not _tortoises(webhook)
     simplefin = _method(src, "    _renderFeedSection(feed, feeds, rows = []) {")
     assert len(_calls(simplefin, "hint")) == 1 and not _calls(simplefin, "hintList")
+    # Banking's own cards for a connected feed (#1322), one each as well
+    card = _method(src, "    _simplefinCard(feed, feeds, rows) {")
+    assert len(_calls(card, "hint")) == 1 and not _calls(card, "hintList")
+    card = _method(src, "    _mercuryCard(feed, feeds, rows) {")
+    assert len(_calls(card, "hintList")) == 1 and not _calls(card, "hint")
     # the page itself adds none
     page = _method(src, "    async render(")
     assert not _tortoises(page)
@@ -377,7 +390,7 @@ const ctx = { console, window: {}, document: { addEventListener: () => {} },
   setTimeout: () => 0, clearTimeout: () => {} };
 vm.createContext(ctx);
 const read = f => fs.readFileSync('app/static/js/' + f, 'utf8');
-vm.runInContext(read('utils.js') + '\n' + read('hint.js') + '\n' + read('banking.js')
+vm.runInContext(read('terms.js') + '\n' + read('utils.js') + '\n' + read('hint.js') + '\n' + read('banking.js')
   + '\n' + read('iif.js') + '\nthis.BankingPage = BankingPage; this.IIFPage = IIFPage;', ctx);
 const B = ctx.BankingPage;
 const off = { connected: false };
@@ -388,6 +401,7 @@ const simplefin = { connected: true, accounts: [], account_map: {}, reversed: []
   console.log(JSON.stringify({
     feeds_off: B._renderFeedSection(off, [], []) + B._renderMercurySection(off, [], []),
     feeds_on: B._renderFeedSection(simplefin, [], []) + B._renderMercurySection(mercury, [], []),
+    banking_on: B._feedCards(simplefin, mercury, [], []),
     interop: await ctx.IIFPage.render(),
   }));
 })();
@@ -415,6 +429,9 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node
 def test_the_drawn_pages_hold_the_words_in_their_notes():
     pages = drawn()
     off, on, interop = pages["feeds_off"], pages["feeds_on"], pages["interop"]
+    # what is done with a feed day to day stayed on Banking when its setup
+    # moved to Settings (#1322), and so did the lines that teach it
+    banking = pages["banking_on"]
     for words in (
         "Pull transactions straight from your bank",
         "See payments arriving in your Mercury account",
@@ -423,12 +440,16 @@ def test_the_drawn_pages_hold_the_words_in_their_notes():
         assert words in off.note_text and words not in off.open_text, words
     assert "An administrator connects the bank feed." in off.open_text
     for words in (
-        "Sync posted deposits and withdrawals",
-        "Each sync checks this date range again",
         "Receive current, available",
         "Register the HTTPS URL below",
     ):
         assert words in on.note_text and words not in on.open_text, words
+    for words in (
+        "Sync posted deposits and withdrawals",
+        "Each sync checks this date range again",
+        "bank rules suggest categories",
+    ):
+        assert words in banking.note_text and words not in banking.open_text, words
     assert "Connected. Choose which PraxeumBooks bank account" in on.open_text
     for words in (
         "Download PraxeumBooks data as .iif files",
@@ -446,6 +467,8 @@ def test_the_drawn_pages_tortoise_counts_and_descriptions():
     # SimpleFIN's one and Mercury's list, not connected; Mercury's list alone connected
     assert pages["feeds_off"].buttons == 2
     assert pages["feeds_on"].buttons == 1
+    # Banking's two connected cards: SimpleFIN's one, Mercury's list
+    assert pages["banking_on"].buttons == 2
     assert pages["interop"].buttons == 3
     for name, page in pages.items():
         missing = [i for i in page.described if i not in page.ids]

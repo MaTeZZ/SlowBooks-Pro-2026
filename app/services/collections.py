@@ -52,7 +52,7 @@ from jinja2 import StrictUndefined, TemplateError, UndefinedError
 from jinja2.sandbox import SandboxedEnvironment
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, object_session
 
 from app.models.collections import (
     CustomerStatement,
@@ -65,12 +65,18 @@ from app.models.email_log import EmailLog
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payments import Payment
 from app.models.settings import Settings
-from app.services.donor_documents import document_label, invoice_doc_kind
+from app.services.contacts import send_addresses, send_to
+from app.services.donor_documents import (
+    document_label,
+    invoice_doc_kind,
+    invoice_name,
+)
 from app.services.email_service import send_email
+from app.services.local_templates import LocalTemplateError
 from app.services.pdf_service import generate_invoice_pdf, generate_statement_pdf
 from app.services.settings_service import get_all_settings, set_setting
 from app.services.sub_customers import billed_balances, billed_subs, billed_to
-from app.services.terminology import AsWritten, terms_from_db
+from app.services.terminology import AsWritten, said, terms_from_db
 
 logger = logging.getLogger(__name__)
 
@@ -437,9 +443,29 @@ def _block_reason(customer) -> str | None:
         return "customer is inactive"
     if not customer.invoice_reminders_enabled:
         return "reminders are turned off for this customer"
-    if not (customer.email or "").strip():
+    if not _reminder_to(customer):
         return "no email address on file"
     return None
+
+
+def _reminder_to(customer) -> str:
+    """Where a reminder to this customer is addressed: its own email, or,
+    with none, its first contact that receives reminders (#1231)."""
+    return send_to(object_session(customer), customer, "reminder")
+
+
+def _reminder_mail(people) -> tuple[str, list[str]]:
+    """(To, CC) of one reminder written to these customers: the first
+    one's address, then each of the others' and every contact of theirs
+    that receives reminders (#1231), each address once."""
+    addresses, seen = [], set()
+    for person in people:
+        to, copies = send_addresses(object_session(person), person, "reminder")
+        for address in [to, *copies]:
+            if address and address.lower() not in seen:
+                seen.add(address.lower())
+                addresses.append(address)
+    return (addresses[0] if addresses else ""), addresses[1:]
 
 
 def recipients_for(customer, settings: dict):
@@ -463,7 +489,7 @@ def recipients_for(customer, settings: dict):
 
 
 def _emails(people) -> str:
-    return ", ".join(p.email.strip() for p in people)
+    return ", ".join(_reminder_to(p) for p in people)
 
 
 def plan_reminders(db: Session, today: date, invoice_ids=None, settings=None):
@@ -697,10 +723,11 @@ def _send_one(db, plan, settings, words, home, trigger, admin=False):
         ctx = _context(inv, to, days, settings, words, home)
         subject, body = render_reminder(rule, ctx, days)
         pdf = generate_invoice_pdf(inv, settings)
+        to_email, copies = _reminder_mail(to)
         ok = send_email(
             db=db,
-            to_email=to[0].email.strip(),
-            cc=[p.email.strip() for p in to[1:]] or None,
+            to_email=to_email,
+            cc=copies or None,
             subject=subject,
             html_body=_html_body(body),
             attachment_bytes=pdf,
@@ -714,12 +741,14 @@ def _send_one(db, plan, settings, words, home, trigger, admin=False):
         if not ok:
             error = _send_failed("The email", "reminder", inv.id, db)
             shown = _send_failed("The email", "reminder", inv.id, db, admin=admin)
-    except Exception:
+    except Exception as exc:
         # The exception's own text stays in the log and the audit row; the
         # sentence that goes back to the screen names no internals.
         logger.exception("Reminder for invoice %s failed", inv.id)
         db.rollback()
         error = "The reminder could not be prepared (the server log has the reason)."
+        if isinstance(exc, LocalTemplateError):
+            error = exc.user_text  # names the local template (#1235)
     row.status = "sent" if ok else "failed"
     row.email_log_id = log_id
     row.error = error
@@ -783,6 +812,7 @@ def run_reminders(
             "ran_on": today.isoformat(),
         },
         notes,
+        db,
     )
 
 
@@ -844,7 +874,14 @@ def remind_invoice(db: Session, invoice_id: int, admin: bool = False) -> dict:
     if not inv:
         raise LookupError("Invoice not found")
     if not open_invoices(db, [invoice_id]):
-        raise RemindError("This invoice isn't open, so there is nothing to remind.")
+        # the invoice by its own document name, kept as written (said()):
+        # a nonprofit's program-fee invoice is an invoice, its pledge a pledge
+        raise RemindError(
+            said(
+                "This {} isn't open, so there is nothing to remind.",
+                invoice_name(inv, terms_from_db(db)).lower(),
+            )
+        )
     settings = get_all_settings(db)
     to, reason = recipients_for(inv.customer, settings)
     if reason:
@@ -854,7 +891,12 @@ def remind_invoice(db: Session, invoice_id: int, admin: bool = False) -> dict:
     spent = _spent_by_invoice(db, [invoice_id]).get(invoice_id, set())
     rule, _ready = next_rule(rules, days, spent)
     if rule is None:
-        raise RemindError("Every reminder rule has already been sent for this invoice.")
+        raise RemindError(
+            said(
+                "Every reminder rule has already been sent for this {}.",
+                invoice_name(inv, terms_from_db(db)).lower(),
+            )
+        )
     if not _smtp_ready(settings):
         raise EmailNotSetUp("reminders")
     from app.services.currency import home_currency
@@ -881,7 +923,10 @@ def remind_invoice(db: Session, invoice_id: int, admin: bool = False) -> dict:
     note = note_for_last_send(db, "reminder", inv.id)
     if note:
         answer["note"] = note
-    return answer
+    from app.services.email_errors import with_test_mode
+
+    # while test mode is on, where it went (#1556)
+    return with_test_mode(db, answer)
 
 
 def invoice_rows(
@@ -1046,7 +1091,8 @@ def statement_candidates(db: Session, today: date) -> list[dict]:
         balance = float(owed.get(c.id, 0))
         if balance == 0 and c.id not in recent:
             continue
-        email = (c.email or "").strip()
+        # its own email, or its first contact that receives statements
+        email = send_to(db, c, "statement")
         row = month.get(c.id)
         sent_on = _local_date(row.sent_at) if row and row.status == "sent" else None
         if not email:
@@ -1174,6 +1220,7 @@ def run_statements(db: Session, force: bool = False, admin: bool = False) -> dic
             skipped += 1
             continue
         ok = ran = False
+        refused = None
         try:
             pdf = generate_statement_pdf(
                 customer, statement_activity(db, customer, today), settings, today
@@ -1182,6 +1229,8 @@ def run_statements(db: Session, force: bool = False, admin: bool = False) -> dic
             ok = send_email(
                 db=db,
                 to_email=c["email"],
+                # the contacts that receive statements (#1231)
+                cc=send_addresses(db, customer, "statement")[1] or None,
                 subject=f"Account Statement — {company_name or 'Our Company'}",
                 html_body=(
                     f"<p>Dear {html.escape(customer.name)},</p>"
@@ -1193,15 +1242,18 @@ def run_statements(db: Session, force: bool = False, admin: bool = False) -> dic
                 entity_type="statement",
                 entity_id=customer.id,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to send statement to customer %s", customer.id)
             db.rollback()
+            if isinstance(exc, LocalTemplateError):
+                refused = exc.user_text  # names the local template (#1235)
         row.status = "sent" if ok else "failed"
         row.email_log_id = _latest_log_id(db, "statement", customer.id) if ok else None
         row.error = (
             None
             if ok
-            else _send_failed("The statement", "statement", customer.id, db, ran)
+            else refused
+            or _send_failed("The statement", "statement", customer.id, db, ran)
         )
         row.sent_at = _now()
         db.commit()
@@ -1216,12 +1268,14 @@ def run_statements(db: Session, force: bool = False, admin: bool = False) -> dic
             failed += 1
             # the reason a single send gives (the month's row keeps the
             # same sentence, worded for every reader)
-            shown = _send_failed(
+            shown = refused or _send_failed(
                 "The statement", "statement", customer.id, db, ran, admin
             )
             errors.append(f"{customer.name}: {shown}")
     from app.services.email_errors import with_notes
 
     return with_notes(
-        {"sent": sent, "failed": failed, "skipped": skipped, "errors": errors}, notes
+        {"sent": sent, "failed": failed, "skipped": skipped, "errors": errors},
+        notes,
+        db,
     )

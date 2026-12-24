@@ -54,7 +54,8 @@ def _local_date(ts: datetime) -> date:
 
 def job_closed_by(job: Job, as_of: Optional[date] = None) -> bool:
     """Whether the job was closed on `as_of`: its status is Closed and it
-    went to Closed by then (a job closed with no date on file counts as
+    went to Closed by then, the close day included: a job closed on a day is
+    closed as of that day (a job closed with no date on file counts as
     closed on every date). None: closed today."""
     if job.status not in _CLOSED:
         return False
@@ -225,12 +226,14 @@ def wip_account_numbers(db: Session) -> dict:
     """The number each WIP account carries: its number in the chart, else the
     one construction setup (or Post) would give it — the suggested number
     when no account holds it yet, else none. A read: nothing is created."""
+    from app.services import system_accounts
     from app.services.accounting import CONSTRUCTION_ACCOUNTS
 
     suggested = {name: number for number, name, _t, _d in CONSTRUCTION_ACCOUNTS}
     out = {}
     for name in WIP_ACCOUNTS:
-        acct = db.query(Account).filter(Account.name == name).first()
+        # under any name it was renamed to (#1432)
+        acct = system_accounts.find(db, system_accounts.construction(suggested[name]))
         if acct is not None:
             out[name] = acct.account_number
             continue
@@ -525,8 +528,9 @@ def _wip_row_warnings(
         out.append(
             f"{job.name}: billed in full, retainage collected and every "
             f"commitment closed, yet {_money_text(ctc)} of cost to complete "
-            "remains. If the job is finished, close it (a closed job reads "
-            "100% complete) or enter 0 in the Cost-to-Complete Forecast."
+            "remains. If the job is finished, enter 0 in the Cost-to-Complete "
+            "Forecast, or close the job: a job closed on or before the "
+            "schedule's date is left off the schedule."
         )
     return out
 
@@ -2063,7 +2067,7 @@ def commitment_status(
                 db.query(Bill)
                 .filter(
                     Bill.po_id == po.id,
-                    Bill.status != BillStatus.VOID,
+                    Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)),
                     Bill.date <= as_of,
                 )
                 .all()
@@ -2072,7 +2076,7 @@ def commitment_status(
                 db.query(Bill.id)
                 .filter(
                     Bill.po_id == po.id,
-                    Bill.status != BillStatus.VOID,
+                    Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)),
                     Bill.date > as_of,
                     # a retainage release pays money already billed
                     sqlfunc.coalesce(Bill.retainage_released, 0) == 0,

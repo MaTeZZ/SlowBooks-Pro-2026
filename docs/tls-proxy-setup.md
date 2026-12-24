@@ -16,6 +16,10 @@ This guide covers three options. Pick one.
   HTTP. So the proxy MUST give the browser HTTPS.
 - The proxy → app hop is allowed to be plain HTTP because it stays
   inside the host / Docker network and never touches the internet.
+- A phone or computer can only install PraxeumBooks as an app (Install
+  app, Add to Home Screen) from an `https://` address or `localhost`; at a
+  plain `http://` address the browser offers nothing and the app works as
+  before. A proxy that gives the browser HTTPS is what makes it installable.
 
 ```
    Browser <──HTTPS──> [Proxy: nginx / Caddy / Traefik]  <──HTTP──> PraxeumBooks
@@ -84,6 +88,8 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         # Uploads: attachments go to 50 MB; receipt scans can be larger.
+        # Restore from a file sends the whole backup: raise this to the
+        # size of your largest backup (the app takes up to 1G) to use it.
         client_max_body_size 50M;
         proxy_read_timeout 300s;
     }

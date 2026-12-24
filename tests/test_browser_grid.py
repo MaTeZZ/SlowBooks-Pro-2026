@@ -23,6 +23,9 @@ R2 #232, R3 #233, R5 #235, R13 #242, v2.22.0):
 Skipped, as one module, where playwright or its Chromium is not installed.
 """
 
+import json
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -37,6 +40,9 @@ from tests.test_theme_contrast import (  # noqa: E402,F401  (the fixtures)
     company_fixture,
     settle,
 )
+from tests.splash import NO_SPLASH  # noqa: E402
+
+STATIC = Path(__file__).resolve().parent.parent / "app" / "static"
 
 SEPT = ("2026-09-01", "2026-09-30")
 BY_CLASS_URL = f"#/reports/profit-loss-by-class?start_date={SEPT[0]}&end_date={SEPT[1]}"
@@ -141,6 +147,14 @@ def divisions_fixture(company, books):
     return ids
 
 
+def _notes_shown(client):
+    """The version whose release notes the splash shows, picked as
+    bootstrap.js picks it: the running version's, or the file's first."""
+    notes = json.loads((STATIC / "whats-new.json").read_text(encoding="utf-8"))
+    version = client.get("/health").json().get("version")
+    return version if version in notes else next(iter(notes))
+
+
 def _open_at(browser, client, page_hash, width=1280, height=800):
     """A fresh document at the address: what a bookmark, a pasted link or a
     reload does."""
@@ -156,13 +170,38 @@ def _open_at(browser, client, page_hash, width=1280, height=800):
         browser, viewport={"width": width, "height": height}, bypass_csp=True
     )
     page.route("**/*", _served_by(client, handled, SERVED))
+    # The release notes count as read already, as in a browser that has
+    # opened this version before. The start-up splash opens again by itself
+    # when unread notes arrive, and they are fetched, so they could land
+    # after the splash was put away below and leave it over the page: the
+    # next click then waited on it until it timed out.
+    page.add_init_script(
+        "try { localStorage.setItem('slowbooks.whatsnew_ack', %s); } catch (e) {}"
+        % json.dumps(_notes_shown(client))
+    )
     page.goto(f"{ORIGIN}/{page_hash}")
     page.wait_for_function("window.App && document.readyState === 'complete'")
-    page.evaluate(
-        "() => { const s = document.getElementById('splash'); if (s) s.classList.add('hidden'); }"
-    )
+    page.evaluate(NO_SPLASH)
+    _first_page(page)
     settle(page, handled)
     return page, handled
+
+
+def _first_page(page):
+    """The app's own first page drawn. App.init draws it once its settings
+    are read, which can be after the document has loaded; a test that
+    opens a form before then has it closed by that page landing. As
+    _visit does: wait for the first move to start (App._navSeq counts
+    them), then for the move in charge (App._navRun) to finish, following
+    any move that took over while it ran."""
+    page.wait_for_function("() => window.App && App._navSeq > 0")
+    page.evaluate("""async () => {
+        let run;
+        while (run !== App._navRun) {
+            run = App._navRun;
+            try { await run; } catch (e) { /* the page says so itself */ }
+        }
+    }""")
 
 
 def _type_to_pick(page, box, typed, name):
@@ -466,6 +505,9 @@ def test_a_subtotal_cell_opens_the_class_and_back_from_its_drill_down_returns_to
             f"#report-content tbody tr:has-text('Net Income') td[data-col='{framing}'] a"
         ).click()
         page.wait_for_function(f"({TITLE})() === 'Profit & Loss — Framing'")
+        # the title is set before the class P&L's second fetch; its body,
+        # with the exports, is drawn after it
+        page.wait_for_selector("#class-pl-body table")
         class_pl = _hash(page)
         assert _query(class_pl)["class_id"] == str(divisions["Framing"])
         assert _history(page) == length + 1
@@ -592,9 +634,10 @@ def test_the_unclassified_card_is_the_uncategorized_column_of_the_grid(
             f"#/reports/profit-loss-unclassified?start_date={SEPT[0]}&end_date={SEPT[1]}",
         )
         page.wait_for_function(f"({TITLE})() === 'Profit & Loss — Uncategorized'")
-        assert _hash(page) == (
-            f"#/reports/profit-loss-class?class_id={divisions['Uncategorized']}&start_date={SEPT[0]}&end_date={SEPT[1]}"
-        )
+        # the title is set before the address is replaced, so wait for the address itself
+        wanted = f"#/reports/profit-loss-class?class_id={divisions['Uncategorized']}&start_date={SEPT[0]}&end_date={SEPT[1]}"
+        page.wait_for_function("(h) => location.hash === h", arg=wanted)
+        assert _hash(page) == wanted
     finally:
         page.close()
 
@@ -913,6 +956,44 @@ def test_choosing_only_classes_with_no_activity_shows_the_empty_state_and_the_co
         assert (
             page.evaluate("() => document.getElementById('grid-choice').textContent")
             == "1 chosen"
+        )
+    finally:
+        page.close()
+
+
+# The release notes are fetched, and unread ones open the start-up splash
+# again by themselves. Landing after _open_at had put the splash away, they
+# left it over the page and the test's next click waited on it until it
+# timed out. Here they are held back until the page is open: the splash
+# stays shut, since _open_at's pages have read them.
+def test_open_at_keeps_the_splash_shut_when_the_notes_land_late(
+    browser, company, monkeypatch
+):
+    serve = _served_by
+    held = []
+
+    def _notes_held(client, handled, served):
+        inner = serve(client, handled, served)
+
+        def handler(route):
+            if "whats-new.json" in route.request.url:
+                held.append((inner, route))
+                return None
+            return inner(route)
+
+        return handler
+
+    monkeypatch.setitem(globals(), "_served_by", _notes_held)
+    page, handled = _open_at(browser, company, "#/")
+    try:
+        assert held, "the page never asked for the release notes"
+        for inner, route in held:
+            inner(route)
+        page.wait_for_function(
+            "() => !document.getElementById('splash-whatsnew').hidden"
+        )
+        assert page.evaluate(
+            "() => document.getElementById('splash').classList.contains('hidden')"
         )
     finally:
         page.close()

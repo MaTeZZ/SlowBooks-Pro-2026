@@ -153,21 +153,20 @@ const JournalPage = {
         } else {
             out += `<div class="table-container"><table>
                 <thead><tr><th scope="col">ID</th><th scope="col">Date</th><th scope="col">Description</th><th scope="col">Reference</th><th scope="col">Posted by</th>
-                <th scope="col" class="amount">Debit</th><th scope="col" class="amount">Credit</th><th scope="col">Actions</th></tr></thead><tbody>`;
+                <th scope="col" class="amount">Debit</th><th scope="col" class="amount">Credit</th><th scope="col" class="actions">Actions</th></tr></thead><tbody>`;
             for (const e of entries) {
                 out += `<tr>
                     <td>${e.id}</td>
                     <td>${formatDate(e.date)}</td>
-                    <td>${escapeHtml(e.description)}${JournalPage.adjustingMark(e)}</td>
+                    <td>${escapeHtml(e.description)}${JournalPage.adjustingMark(e)}${e.voided ? ' <span class="journal-voided" style="color:var(--danger);font-weight:700;">Voided</span>' : ''}</td>
                     <td>${escapeHtml(e.reference || '')}</td>
                     <td>${escapeHtml(e.posted_by || '')}</td>
                     <td class="amount">${formatCurrency(e.total_debit)}</td>
                     <td class="amount">${formatCurrency(e.total_credit)}</td>
                     <td class="actions">
                         <button class="btn btn-sm btn-secondary" onclick="JournalPage.view(${e.id})">View</button>
-                        ${JournalPage.canEdit(e) ? `<button class="btn btn-sm btn-secondary" data-write onclick="JournalPage.editEntry(${e.id})">Edit</button>` : ''}
-                        ${e.voided ? '<span class="journal-voided" style="color:var(--danger);font-weight:700;">Voided</span>' : ''}
-                        ${JournalPage.canVoid(e) ? `<button data-destructive data-accountant-ok class="btn btn-sm btn-danger" onclick="JournalPage.void(${e.id})">Void</button>` : ''}
+                        ${JournalPage.rowEditHtml(e)}
+                        ${JournalPage.rowVoidHtml(e)}
                     </td>
                 </tr>`;
             }
@@ -269,6 +268,28 @@ const JournalPage = {
         return !!e.editable && !e.voided;
     },
 
+    // The list's Edit and Void (#1647): on every row, in their places; one
+    // the entry rules out is unavailable and says why. The accountant's
+    // sign-in still sees neither where its rules leave them out.
+    rowEditHtml(e) {
+        if (typeof App !== 'undefined' && App.isAccountant && App.isAccountant()) return '';
+        const off = e.voided ? 'A void entry cannot be edited'
+            : e.editable ? '' : 'Only a hand-entered entry is edited here: an imported entry or a document\'s posting is corrected where it came from';
+        return rowAction('Edit', `JournalPage.editEntry(${e.id})`, { attrs: 'data-write', off });
+    },
+
+    rowVoidHtml(e) {
+        const live = JournalPage.canVoid(e);
+        // the accountant's sign-in voids only its own entries: no grayed Void
+        if (!live && typeof App !== 'undefined' && App.isAccountant && App.isAccountant()) return '';
+        const source = e.source_type || '';
+        const off = live ? '' : e.voided ? 'This entry is already void'
+            : source.endsWith('_void') ? 'This entry is a reversal: it voids another entry'
+                : source === 'item_opening' ? 'An item\'s opening stock is corrected with an inventory adjustment'
+                    : 'A document\'s posting is voided from its document';
+        return rowAction('Void', `JournalPage.void(${e.id})`, { cls: 'btn-danger', attrs: 'data-destructive data-accountant-ok', off });
+    },
+
     // The register an entry was posted from, opened with the entry in its
     // list (#663): a register opens on the From date it was last read from,
     // and that can be after this entry's date.
@@ -296,7 +317,7 @@ const JournalPage = {
         // a Job column when a line has one (#672)
         const jobCol = entry.lines.some(l => l.job_id);
         let linesHtml = entry.lines.map(l =>
-            `<tr><td>${accountLabel(l, l.account_name)}</td>
+            `<tr><td>${accountLabel(l, l.account_path || l.account_name)}</td>
              <td>${escapeHtml(l.description || '')}</td>
              ${jobCol ? `<td class="je-line-job">${escapeHtml(l.job_name || '')}</td>` : ''}
              ${CostCodes.viewCellHtml(l.cost_code_id)}
@@ -309,7 +330,7 @@ const JournalPage = {
                 <strong>Date:</strong> ${formatDate(entry.date)}<br>
                 <strong>Description:</strong> ${escapeHtml(entry.description)}<br>
                 ${entry.reference ? `<strong>Reference:</strong> ${escapeHtml(entry.reference)}<br>` : ''}
-                <strong>Type:</strong> ${escapeHtml(sourceWord(entry.source_type, entry.source_kind))}${entry.is_adjusting ? ' · <strong>Adjusting entry</strong>' : ''}${entry.basis === 'accrual' ? ' · <strong>Accrual only</strong>' : entry.basis === 'cash' ? ' · <strong>Cash only</strong>' : ''}<br>
+                <strong>Type:</strong> ${escapeHtml(sourceWord(entry.source_type, entry.source_kind, entry.doc_label))}${entry.is_adjusting ? ' · <strong>Adjusting entry</strong>' : ''}${entry.basis === 'accrual' ? ' · <strong>Accrual only</strong>' : entry.basis === 'cash' ? ' · <strong>Cash only</strong>' : ''}<br>
                 ${entry.posted_by ? `<strong>Posted by:</strong> ${escapeHtml(entry.posted_by)}` : ''}
                 ${entry.register_account_id ? `<div id="journal-register-note" style="margin-top:6px; color:var(--gray-500);">Posted from the bank register of <a href="${escapeHtml(registerHref)}">${escapeHtml(entry.register_account_name)}</a>; edit it there.</div>` : ''}
                 ${entry.voided ? '<div class="journal-voided" style="color:var(--danger);font-weight:700;margin-top:6px;">Voided</div>' : ''}
@@ -426,13 +447,11 @@ const JournalPage = {
         JournalPage._accounts = accounts;
         JournalPage._lineCount = 2;
 
-        const acctOpts = accounts.map(a =>
-            `<option value="${a.id}">${accountLabel(a)}</option>`
-        ).join('');
+        const acctOpts = JournalPage._accountOptions();
 
         PendingFiles.reset();  // files attached before the first save (#881)
         openModal(entry ? `Edit Journal Entry #${entry.id}` : 'New Journal Entry', `
-            <form aria-labelledby="modal-title" data-accountant-ok data-skip-to="#je-lines" data-skip-text="Skip to the lines" onsubmit="JournalPage.save(event)">
+            <form aria-labelledby="modal-title" data-accountant-ok data-skip-to="#je-lines" data-skip-text="Skip to the lines" onsubmit="JournalPage.save(event)" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label>Date *</label>
                         <input name="date" type="date" required value="${todayISO()}"></div>
@@ -457,23 +476,23 @@ const JournalPage = {
                     </div>
                 </div>
                 <h3 style="margin:12px 0 8px; font-size:14px;">Lines</h3>
-                <table class="line-items-table">
+                <table class="line-items-table je-lines-table">
                     <thead><tr><th scope="col">Account</th><th scope="col">Description</th>${CostCodes.headHtml()}${CostTypes.headHtml()}${JournalPage.jobHeadHtml()}${Nonprofit.headHtml()}<th scope="col" class="col-rate">Debit</th><th scope="col" class="col-rate">Credit</th><th scope="col" class="col-actions"></th></tr></thead>
                     <tbody id="je-lines">
                         <tr data-jeline="0">
-                            <td><select class="je-account"><option value="">--</option>${acctOpts}</select></td>
+                            <td><select class="je-account" onchange="JournalPage.titleAccount(this)"><option value="">--</option>${acctOpts}</select></td>
                             <td><input class="je-desc"></td>
                             ${CostCodes.cellHtml('je-cost-code')}${CostTypes.cellHtml('je-cost-type')}${JournalPage.jobCellHtml()}${Nonprofit.cellHtml('je-function')}
-                            <td><input class="je-debit money" type="number" step="0.01" value="0" oninput="JournalPage.recalc()"></td>
-                            <td><input class="je-credit money" type="number" step="0.01" value="0" oninput="JournalPage.recalc()"></td>
+                            <td><input class="je-debit money" type="number" step="any" value="0" oninput="JournalPage.recalc()"></td>
+                            <td><input class="je-credit money" type="number" step="any" value="0" oninput="JournalPage.recalc()"></td>
                             <td><button type="button" class="btn btn-sm btn-danger" aria-label="Remove line" onclick="JournalPage.removeLine(this)">X</button></td>
                         </tr>
                         <tr data-jeline="1">
-                            <td><select class="je-account"><option value="">--</option>${acctOpts}</select></td>
+                            <td><select class="je-account" onchange="JournalPage.titleAccount(this)"><option value="">--</option>${acctOpts}</select></td>
                             <td><input class="je-desc"></td>
                             ${CostCodes.cellHtml('je-cost-code')}${CostTypes.cellHtml('je-cost-type')}${JournalPage.jobCellHtml()}${Nonprofit.cellHtml('je-function')}
-                            <td><input class="je-debit money" type="number" step="0.01" value="0" oninput="JournalPage.recalc()"></td>
-                            <td><input class="je-credit money" type="number" step="0.01" value="0" oninput="JournalPage.recalc()"></td>
+                            <td><input class="je-debit money" type="number" step="any" value="0" oninput="JournalPage.recalc()"></td>
+                            <td><input class="je-credit money" type="number" step="any" value="0" oninput="JournalPage.recalc()"></td>
                             <td><button type="button" class="btn btn-sm btn-danger" aria-label="Remove line" onclick="JournalPage.removeLine(this)">X</button></td>
                         </tr>
                     </tbody>
@@ -487,10 +506,10 @@ const JournalPage = {
                     </div>
                     <div class="form-actions" style="margin:0;">
                         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-                        <button type="submit" class="btn btn-primary" id="je-submit">Create Entry</button>
+                        <button type="submit" class="btn btn-primary" id="je-submit">Save Journal Entry</button>
                     </div>
                 </div>
-            </form>`, { onClose: () => PendingFiles.discard() });
+            </form>`, { wide: JournalPage.wideLines(), onClose: () => PendingFiles.discard() });
         if (entry) JournalPage._fillForm(entry);
     },
 
@@ -506,8 +525,6 @@ const JournalPage = {
         form.description.value = entry.description || '';
         if (form.is_adjusting) form.is_adjusting.checked = !!entry.is_adjusting;
         if (form.basis) form.basis.value = entry.basis || 'both';
-        const submit = $('#je-submit');
-        if (submit) submit.textContent = 'Save';
         const body = $('#je-lines');
         if (body) body.innerHTML = '';
         JournalPage._lineCount = 0;
@@ -527,7 +544,16 @@ const JournalPage = {
     // One row of the grid filled from a stored line: an entry's (the edit
     // above) or a memorized journal entry's (#605).
     fillLine(row, l) {
-        row.querySelector('.je-account').value = l.account_id;
+        const acct = row.querySelector('.je-account');
+        // an inactive account the picker doesn't list stays the line's
+        if (l.account_id != null && !Array.from(acct.options).some(o => o.value === String(l.account_id))) {
+            const all = JournalPage._accounts || [];
+            const a = all.find(x => x.id === l.account_id);
+            const name = a ? `${accountLabel(a, App._accountTree(all).path(a))} (inactive)` : escapeHtml(`Account ${l.account_id}`);
+            acct.insertAdjacentHTML('beforeend', `<option value="${Number(l.account_id)}">${name}</option>`);
+        }
+        acct.value = l.account_id;
+        JournalPage.titleAccount(acct);
         row.querySelector('.je-desc').value = l.description || '';
         row.querySelector('.je-debit').value = Number(l.debit || 0).toFixed(2);
         row.querySelector('.je-credit').value = Number(l.credit || 0).toFixed(2);
@@ -539,7 +565,7 @@ const JournalPage = {
         if (job && l.job_id != null) {
             // an inactive job the picker doesn't list stays the line's
             if (!Array.from(job.options).some(o => o.value === String(l.job_id))) {
-                job.insertAdjacentHTML('beforeend', `<option value="${Number(l.job_id)}">${escapeHtml(l.job_name || `Job ${l.job_id}`)}</option>`);
+                job.insertAdjacentHTML('beforeend', `<option value="${Number(l.job_id)}">${escapeHtml(l.job_name || `${T('Job')} ${l.job_id}`)}</option>`);
             }
             job.value = String(l.job_id);
         }
@@ -588,18 +614,58 @@ const JournalPage = {
         if (!LineOrder.removeLine(btn, () => JournalPage.recalc())) JournalPage.recalc();
     },
 
+    // A line's closed Account box can be narrower than its name: a path
+    // ("Rental One: Insurance") and an inactive account's mark were cut
+    // to "Rental One: Ins…" with no way to read the rest (#1502). The
+    // chosen account's whole name is the box's tooltip, kept in step on
+    // every change (the select's onchange, and fillLine); the type-ahead
+    // box the person hovers takes the select's title (combobox.js).
+    titleAccount(sel) {
+        if (!sel) return;
+        const o = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+        const text = o && o.value ? String(o.text ?? o.textContent ?? '').replace(/\s+/g, ' ').trim() : '';
+        sel.title = text;  // an empty title is no tooltip
+    },
+
+    // The line grid opens in the wide dialog, as the bill's and Edit
+    // deposit's do, when it shows a column beyond Account, Description,
+    // Debit and Credit (a Job, a Class, a cost code or type, a Function):
+    // in the 700px dialog a line with Job and Class left the Account box
+    // about 112px (#1502). The Account column takes its share in the
+    // stylesheet (.je-lines-table). Decided by the same heads the grid
+    // draws. Shared with the memorized journal form. A heading kept in the
+    // row but not drawn (the Class column with Classes turned off, #1648)
+    // is not a column shown: it widens nothing.
+    wideLines() {
+        const heads = CostCodes.headHtml() + CostTypes.headHtml() + JournalPage.jobHeadHtml() + Nonprofit.headHtml();
+        return /<th\b(?![^>]*\shidden\b)[^>]*>/.test(heads);
+    },
+
+    // The accounts a line's picker offers: the active ones, in the chart's
+    // tree order, each named by its path ("Accounts Payable: Insurance"), as
+    // Budgets and the bank review name them. A QuickBooks import names a
+    // sub-account by its leaf, so a chart's same-named sub-accounts looked
+    // alike, and retired accounts were offered too. _accounts keeps every
+    // account, so a line that uses an inactive one still names it (fillLine).
+    _accountOptions() {
+        const all = JournalPage._accounts || [];
+        const path = App._accountTree(all).path;
+        return App._accountTreeOrder(all, false)
+            .filter(({ a }) => a.is_active !== false)
+            .map(({ a }) => `<option value="${a.id}">${accountLabel(a, path(a))}</option>`)
+            .join('');
+    },
+
     addLine() {
         const idx = JournalPage._lineCount++;
-        const acctOpts = JournalPage._accounts.map(a =>
-            `<option value="${a.id}">${accountLabel(a)}</option>`
-        ).join('');
+        const acctOpts = JournalPage._accountOptions();
         $('#je-lines').insertAdjacentHTML('beforeend', `
             <tr data-jeline="${idx}">
-                <td><select class="je-account"><option value="">--</option>${acctOpts}</select></td>
+                <td><select class="je-account" onchange="JournalPage.titleAccount(this)"><option value="">--</option>${acctOpts}</select></td>
                 <td><input class="je-desc"></td>
                             ${CostCodes.cellHtml('je-cost-code')}${CostTypes.cellHtml('je-cost-type')}${JournalPage.jobCellHtml()}${Nonprofit.cellHtml('je-function')}
-                <td><input class="je-debit money" type="number" step="0.01" value="0" oninput="JournalPage.recalc()"></td>
-                <td><input class="je-credit money" type="number" step="0.01" value="0" oninput="JournalPage.recalc()"></td>
+                <td><input class="je-debit money" type="number" step="any" value="0" oninput="JournalPage.recalc()"></td>
+                <td><input class="je-credit money" type="number" step="any" value="0" oninput="JournalPage.recalc()"></td>
                 <td><button type="button" class="btn btn-sm btn-danger" aria-label="Remove line" onclick="JournalPage.removeLine(this)">X</button></td>
             </tr>`);
     },
@@ -679,7 +745,7 @@ const JournalPage = {
             toastPosted(form.is_adjusting && form.is_adjusting.checked ? 'Adjusting entry created' : 'Journal entry created');
             closeModal();
             App.navigate('#/journal');
-        } catch (err) { toast(err.message, 'error'); }
+        } catch (err) { AmountProblem.show(form, err); toast(err.message, 'error'); }
     },
 
     // The edit's save (#388). An amount or date change on a reconciled

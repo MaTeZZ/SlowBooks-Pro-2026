@@ -17,7 +17,8 @@ anywhere Python does). What it does, in order:
   4. When the window closes, the server is shut down.
 
 To switch companies: close the window and relaunch — the picker appears
-again. Flags:
+again. One window at a time per data folder: a second copy says PraxeumBooks
+Pro is already running and exits. Flags:
   --no-window   start the server and print the URL (no native window)
   --serve-lan   Server Edition mode: serve the LAN, no window (binds
                 0.0.0.0, or --bind IP for one interface). Plain HTTP —
@@ -37,18 +38,30 @@ re-executed with the internal --_serve flag (no separate Python needed).
 """
 
 import argparse
+import hashlib
+import http.client
 import json
+import math
+import ntpath
 import os
 import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime
 from html import escape as _html_escape
 from pathlib import Path
 from string import Template
+
+# The product's name with its edition year (app/__init__.py). A bundle too
+# broken to import it must still be able to say so in a dialog.
+try:
+    from app import PRODUCT_NAME
+except Exception:  # pragma: no cover - a damaged install
+    PRODUCT_NAME = "PraxeumBooks"
 
 # PyInstaller: the read-only application files (app/, migrations/,
 # alembic.ini, .env.example) live in the bundle; everything writable
@@ -194,6 +207,153 @@ def _bootstrap_frozen_macos_runtime() -> None:
         os.environ["FONTCONFIG_FILE"] = str(fonts_conf)
     except OSError:
         pass
+
+
+# A portable copy extracted from a downloaded .zip (Windows). Explorer's
+# Extract All copies the download's internet mark (the Zone.Identifier
+# stream) onto every file it extracts, and .NET Framework, which pywebview's
+# window runs on through pythonnet, will not load a marked DLL: the window
+# never opened, and the message blamed WebView2. Unblocking the .zip before
+# extracting avoids it; these do the same for the program's own .NET DLLs
+# only, after the person has chosen to start the signed program.
+_ZONE_STREAM = ":Zone.Identifier"
+
+
+def _has_zone_mark(path: str) -> bool:
+    """Does Windows mark this file as downloaded? (Its Zone.Identifier
+    stream; on any other system the open fails and the answer is no.)"""
+    try:
+        with open(path + _ZONE_STREAM, "rb"):
+            return True
+    except OSError:
+        return False
+
+
+def _remove_zone_mark(path: str) -> None:
+    """What Properties > Unblock does to one file."""
+    os.remove(path + _ZONE_STREAM)
+
+
+# The only DLLs whose mark matters: the .NET assemblies that pythonnet and
+# pywebview load through .NET Framework (shown on Windows 11, Nov 2026).
+# The native DLLs, the .pyd files and clr_loader's DLL load with the mark,
+# so they keep it. Each is a folder under _internal, and only the DLLs
+# directly in it (not webview/lib/runtimes/, the native loaders).
+_MANAGED_DLL_FOLDERS = (("pythonnet", "runtime"), ("webview", "lib"))
+_MANAGED_DLL_FOLDER_NAMES = " and ".join(
+    "\\".join(parts) for parts in _MANAGED_DLL_FOLDERS
+)
+
+
+def _is_bundle_folder(root: Path) -> bool:
+    """Is ``root`` the "_internal" folder directly beside the running exe,
+    the layout this copy was built with? Anything else (a future build that
+    puts its files beside the exe, a source run) is never touched."""
+    exe_dir = Path(sys.executable).parent
+    return root.name.lower() == "_internal" and os.path.normcase(
+        os.path.abspath(root.parent)
+    ) == os.path.normcase(os.path.abspath(exe_dir))
+
+
+def _marked_program_dlls(root: Path) -> list[Path]:
+    """The .NET DLLs in the named folders of the program's own folder that
+    carry the internet mark. Each path is resolved and must stay inside the
+    resolved program folder, so a junction or symbolic link that leads out
+    of it is never followed."""
+    try:
+        base = root.resolve(strict=True)
+    except OSError:
+        return []
+    found = []
+    for parts in _MANAGED_DLL_FOLDERS:
+        try:
+            entries = list(root.joinpath(*parts).iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.suffix.lower() != ".dll":
+                continue
+            try:
+                real = entry.resolve(strict=True)
+            except OSError:
+                continue
+            if not real.is_relative_to(base) or not real.is_file():
+                continue
+            if _has_zone_mark(str(real)):
+                found.append(real)
+    return sorted(found)
+
+
+def _is_installed_copy() -> bool:
+    """The installer leaves its uninstaller beside the exe; a portable copy
+    has none."""
+    return (Path(sys.executable).parent / "unins000.exe").exists()
+
+
+def unblock_portable_copy(root: Path | None = None) -> list[Path]:
+    """Remove the internet mark from the portable copy's own .NET DLLs (the
+    named folders in ``root`` only), so the window can open. Nothing happens
+    on the installed copy, outside Windows, from source, when ``root`` is
+    not the "_internal" folder beside the exe, or when no DLL is marked.
+    Returns the DLLs still marked (the folder may be read-only), for the
+    message."""
+    if not (FROZEN and sys.platform == "win32") or _is_installed_copy():
+        return []
+    root = ROOT if root is None else root
+    if not _is_bundle_folder(root):
+        return []
+    started = time.perf_counter()
+    marked = _marked_program_dlls(root)
+    left = []
+    for path in marked:
+        try:
+            _remove_zone_mark(str(path))
+        except OSError:
+            left.append(path)
+    took = round((time.perf_counter() - started) * 1000)
+    if len(left) < len(marked):
+        print(
+            f"This copy was extracted from a downloaded .zip, so Windows had "
+            f"marked its files as downloaded; the mark was removed from "
+            f"{len(marked) - len(left)} .NET DLLs in {_MANAGED_DLL_FOLDER_NAMES} "
+            f"under {root}, as Unblock does, so the window can open "
+            f"({took} ms). No other file was changed."
+        )
+    if left:
+        print(
+            f"The mark could not be removed from {len(left)} of its .NET "
+            f"DLLs, for example {left[0]}."
+        )
+    return left
+
+
+def _still_marked() -> bool:
+    """Are any of this copy's .NET DLLs still marked as downloaded? (For the
+    message when the window fails; an error here is a no.)"""
+    try:
+        return bool(_marked_program_dlls(ROOT))
+    except Exception:
+        return False
+
+
+def _blocked_download_message() -> str:
+    """The window could not open because this copy's DLLs are still marked
+    as downloaded, so Windows will not load them."""
+    return (
+        "Windows has marked this copy's own files as downloaded from "
+        "the internet, and will not load them. That happens when a downloaded "
+        ".zip is extracted without being unblocked first. PraxeumBooks could "
+        "not remove the mark itself (the folder may be read-only). WebView2 "
+        "is probably not the problem.\n"
+        "\n"
+        "To fix it:\n"
+        "  1. Close this message.\n"
+        "  2. Right-click the downloaded .zip and choose Properties.\n"
+        "  3. At the bottom of the General tab, tick Unblock, then press OK.\n"
+        "  4. Extract the .zip again, into a new folder, and start "
+        "PraxeumBooks.exe from there.\n"
+        f"Or install PraxeumBooks with its installer, {WINDOWS_INSTALLER}."
+    )
 
 
 if FROZEN:
@@ -342,6 +502,20 @@ def prepare_env(server_edition: bool = False) -> None:
 # PickerApi alone, so a headless run (--serve-lan, --no-window) never has it.
 _WINDOW_ENV: dict = {}
 
+# The backup at close (#1538): every server child this launcher starts is
+# given this run's close secret, and stop_server sends it back to ask the
+# child for the backup (when its administrator turned it on) before
+# stopping it. Only the launcher and its own children ever hold it.
+_CLOSE_SECRET = secrets.token_urlsafe(32)
+# How long a close waits for that backup. A 1 GB company file is copied
+# in about 3 seconds on an NVMe drive, 12 when encrypted (docs/backups.md);
+# past this the company is closed anyway, and the next open says the backup
+# was not finished.
+CLOSE_BACKUP_WAIT = 120.0
+# How long a server that stopped answering (it got the Ctrl+C too, and is
+# making the backup in its own shutdown) is given before it is stopped.
+CLOSE_SHUTDOWN_WAIT = 60.0
+
 
 def _server_env(
     db_url: str, port: int, bind_host: str = "127.0.0.1", key: bytes | None = None
@@ -360,6 +534,10 @@ def _server_env(
 
     env.pop(desktop_window.SECRET_ENV, None)
     env.pop(desktop_window.RECOVERY_OPENED_ENV, None)
+    # #1538: the close secret, for every child; never a value from the shell
+    from app.services import close_backup
+
+    env[close_backup.CLOSE_SECRET_ENV] = _CLOSE_SECRET
     if bind_host == "127.0.0.1" and _WINDOW_ENV.get("secret"):
         env[desktop_window.SECRET_ENV] = _WINDOW_ENV["secret"]
         if _WINDOW_ENV.get("recovery"):
@@ -390,6 +568,58 @@ def _server_env(
         }
     )
     return env
+
+
+def open_log_for_append(path):
+    """launcher.log, open so that every write goes to the end of the file,
+    whoever makes it.
+
+    The server is a child process that writes through this handle, and a
+    second copy of the app writes its one line through a handle of its own.
+    On Windows `open(path, "a")` appends only in the process that opened it:
+    the C runtime seeks to the end before each of its own writes, and a child
+    that inherits the handle writes wherever the handle's position was left.
+    So the server's next request line was written over what the second copy
+    had just added (the 2.33.3 gate, skytech W1-1). A handle opened with
+    append access alone is appended to by Windows itself, in every process
+    that holds it. Elsewhere O_APPEND already means that."""
+    if os.name != "nt":
+        return open(path, "a", encoding="utf-8", buffering=1)
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+        create.restype = wintypes.HANDLE
+        create.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        # FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, and no
+        # FILE_WRITE_DATA: without it a write cannot land anywhere but the end
+        access = 0x0004 | 0x0080 | 0x00100000
+        share = 0x1 | 0x2 | 0x4  # read, write, delete: as open() shares it
+        handle = create(str(path), access, share, None, 4, 0x80, None)  # OPEN_ALWAYS
+        if handle in (None, wintypes.HANDLE(-1).value):
+            raise OSError(ctypes.get_last_error(), "CreateFileW")
+        try:
+            # binary, as open() makes its own: the text layer above writes the
+            # line ends, and a text-mode descriptor would write them twice
+            fd = msvcrt.open_osfhandle(handle, os.O_APPEND | os.O_BINARY)
+        except OSError:
+            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
+            raise
+        return os.fdopen(fd, "a", encoding="utf-8", buffering=1)
+    except Exception:
+        # the log is a convenience: any surprise here falls back to the
+        # plain open, which is what every release before this one did
+        return open(path, "a", encoding="utf-8", buffering=1)
 
 
 def migrate(db_url: str, output=None, key: bytes | None = None) -> None:
@@ -435,6 +665,12 @@ def migrate(db_url: str, output=None, key: bytes | None = None) -> None:
     )
 
 
+# Each server child is given a random name and says it on /health
+# (app/main.py), so the wait for it never takes another server on the same
+# port for it (#1712). A name, not a secret: it lets nobody do anything.
+SERVER_INSTANCE_ENV = "SLOWBOOKS_SERVER_INSTANCE"
+
+
 def start_server(
     db_url: str,
     port: int,
@@ -456,13 +692,23 @@ def start_server(
         # "already running". Host and port reach it through _server_env().
         cmd = [sys.executable, str(Path(__file__).resolve()), "--_serve"]
         cwd = ROOT
-    return subprocess.Popen(
+    env = _server_env(db_url, port, bind_host, key=key)
+    env[SERVER_INSTANCE_ENV] = instance = secrets.token_hex(8)
+    proc = subprocess.Popen(
         cmd,
         cwd=cwd,
-        env=_server_env(db_url, port, bind_host, key=key),
+        env=env,
         stdout=output,
         stderr=subprocess.STDOUT if output else None,
     )
+    # where stop_server asks it for the backup at close (#1538), and what
+    # wait_for_health knows it by
+    try:
+        proc._slowbooks_port = port
+        proc._slowbooks_instance = instance
+    except AttributeError:
+        pass  # a stand-in a test made
+    return proc
 
 
 # How long the launcher keeps waiting past its timeout after the server's
@@ -482,6 +728,18 @@ def startup_progress_path() -> Path:
     return get_data_dir() / startup_progress.FILENAME
 
 
+def _answered_by(resp, instance: str | None) -> bool:
+    """Whether a /health answer is from the server given this name; any
+    server's, when it was given none (a stand-in a test made)."""
+    if instance is None:
+        return True
+    try:
+        body = json.loads(resp.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    return isinstance(body, dict) and body.get("instance") == instance
+
+
 def wait_for_health(
     proc: subprocess.Popen,
     port: int,
@@ -491,7 +749,9 @@ def wait_for_health(
     on_progress=None,
     stall: float = STARTUP_STALL_SECONDS,
 ) -> bool:
-    """Wait for /health to answer 200.
+    """Wait for ``proc``'s own /health to answer 200. Another server that
+    holds the port is not it, however it answers (#1712): ``proc`` then
+    fails to take the port and exits, and this returns False.
 
     Past ``timeout`` it keeps waiting as long as the server is alive and its
     start-up progress note (``progress_path``) changed within the last
@@ -501,6 +761,7 @@ def wait_for_health(
     text each time it changes."""
     from app.services import startup_progress
 
+    instance = getattr(proc, "_slowbooks_instance", None)
     url = f"http://{host}:{port}/health"
     deadline = time.monotonic() + timeout
     seen = None
@@ -529,7 +790,7 @@ def wait_for_health(
                         pass  # the status line is a courtesy
         try:
             with urllib.request.urlopen(url, timeout=HEALTH_PROBE_SECONDS) as resp:
-                if resp.status == 200:
+                if resp.status == 200 and _answered_by(resp, instance):
                     return True
         except OSError:
             pass
@@ -540,9 +801,68 @@ def wait_for_health(
         time.sleep(max(0.0, HEALTH_POLL_SECONDS - (now - started)))
 
 
+def ask_for_close_backup(proc: subprocess.Popen | None) -> None:
+    """Ask the company's server for the backup at close (#1538) and wait for
+    it, up to CLOSE_BACKUP_WAIT. Never raises and never refuses the close:
+    the server makes the backup only when its administrator turned it on,
+    and keeps any failure for the notice the next open shows."""
+    port = getattr(proc, "_slowbooks_port", None)
+    if proc is None or not isinstance(port, int) or proc.poll() is not None:
+        return
+    from app.services import close_backup
+
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/auth/company-closing",
+        data=b"{}",
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            close_backup.CLOSE_SECRET_HEADER: _CLOSE_SECRET,
+        },
+    )
+    # straight to this computer's server, never through a proxy
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    started = time.monotonic()
+    try:
+        with opener.open(request, timeout=CLOSE_BACKUP_WAIT) as resp:
+            out = json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        print(f"Backup at close: the server answered {exc.code}")
+        return
+    except (OSError, ValueError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(reason, (ConnectionRefusedError, ConnectionResetError)):
+            # It stopped answering: the same Ctrl+C reached it and it is
+            # stopping on its own, making the backup in its shutdown.
+            try:
+                proc.wait(timeout=CLOSE_SHUTDOWN_WAIT)
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            print(f"Backup at close: no answer ({exc!r}); closing anyway")
+        return
+    for entry in (out.get("companies") or []) if isinstance(out, dict) else []:
+        if isinstance(entry, dict) and (entry.get("made") or entry.get("failed")):
+            print(
+                "Backup at close: "
+                + (
+                    f"made {entry['made']}"
+                    if entry.get("made")
+                    else f"not made ({entry['failed']})"
+                )
+                + f" in {time.monotonic() - started:.1f} s"
+            )
+
+
 def stop_server(proc: subprocess.Popen | None) -> None:
+    """Stop a company's server. One that came up and served its company is
+    asked for the backup at close first (#1538)."""
     if proc is None or proc.poll() is not None:
         return
+    if getattr(proc, "_slowbooks_served", None) is True:
+        ask_for_close_backup(proc)
+        if proc.poll() is not None:
+            return
     proc.terminate()
     try:
         proc.wait(timeout=10)
@@ -558,6 +878,22 @@ def _server_already_running(port: int) -> bool:
             return resp.status == 200
     except OSError:
         return False
+
+
+def port_taken_message(platform: str = sys.platform) -> str:
+    """The already-running sentence, naming where this system ends a process
+    by hand: it said Task Manager on a Mac too (2.33.3 round 2, PM2-1)."""
+    where = {"win32": "Task Manager", "darwin": "Activity Monitor"}.get(
+        platform, "your system monitor"
+    )
+    return (
+        "PraxeumBooks is already running (another window is open). "
+        f"Close it first -- or end the PraxeumBooks process in {where} "
+        "if no window is visible -- then try again."
+    )
+
+
+PORT_TAKEN_MESSAGE = port_taken_message()
 
 
 class LockedCompany(RuntimeError):
@@ -633,11 +969,7 @@ def launch_company(
     # A second launch while the app is already open would lose the fight
     # for the port and fail confusingly -- say what's actually wrong.
     if _server_already_running(port):
-        raise RuntimeError(
-            "PraxeumBooks is already running (another window is open). "
-            "Close it first -- or end the PraxeumBooks process in Task "
-            "Manager if no window is visible -- then try again."
-        )
+        raise RuntimeError(PORT_TAKEN_MESSAGE)
 
     db_url = "sqlite:///" + db_path.as_posix()
     if persist:
@@ -666,6 +998,10 @@ def launch_company(
         if refused:
             # the server said why it will not open the file (#769)
             raise RuntimeError(refused)
+        # this copy's own server is stopped, so whoever answers now took the
+        # port after the look above
+        if _server_already_running(port):
+            raise RuntimeError(PORT_TAKEN_MESSAGE)
         last = startup_progress.describe(state)
         raise RuntimeError(
             f"Server did not become healthy on port {port}. "
@@ -679,6 +1015,12 @@ def launch_company(
             "(a setting in .env it refuses is named there); otherwise check for "
             "another app using the port, then try again."
         )
+    # it serves the company: stopping it from here asks for the backup at
+    # close first (#1538)
+    try:
+        proc._slowbooks_served = True
+    except AttributeError:
+        pass  # a stand-in a test made
     return proc
 
 
@@ -690,7 +1032,7 @@ PICKER_HTML = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>PraxeumBooks</title>
+<title>@PRODUCT_NAME@</title>
 <style>
   body { font-family: "Segoe UI", system-ui, sans-serif; background: #f4f6f8;
          margin: 0; display: flex; justify-content: center; }
@@ -706,6 +1048,8 @@ PICKER_HTML = """<!DOCTYPE html>
              padding: 14px 16px; margin-bottom: 10px; cursor: pointer;
              display: flex; justify-content: space-between; align-items: center; }
   .company:hover { border-color: #2f6fed; box-shadow: 0 1px 4px rgba(47,111,237,.15); }
+  .company .logo { flex: none; width: 96px; height: 40px; object-fit: contain; margin-right: 14px; }
+  .company .logo + div { flex: 1; min-width: 0; }
   .company .name { font-weight: 600; color: #1a2b3c; }
   .company .file { font-size: 11px; color: #99a; }
   .company .note { font-size: 12px; color: #a0522d; margin-top: 4px; line-height: 1.4; }
@@ -716,14 +1060,35 @@ PICKER_HTML = """<!DOCTYPE html>
                      background: #e8ecf1; color: #1a2b3c; font-size: 12px; font-weight: 600; cursor: pointer; }
   .company .remove:focus-visible { outline: 2px solid #a37a29; outline-offset: 1px; }
   .open { color: #2f6fed; font-size: 12px; font-weight: 600; }
+  /* the row's own control for the keyboard and a screen reader (#1705),
+     drawn as the plain words it was */
+  button.open { margin: 0; padding: 0; border: 0; background: none; font-family: inherit;
+                line-height: inherit; cursor: pointer; }
+  button.open:focus-visible { outline: 2px solid #a37a29; outline-offset: 3px; border-radius: 2px; }
   .newco { margin-top: 20px; background: #fff; border: 1px dashed #b9c2cc;
            border-radius: 8px; padding: 16px; }
-  .newco input { width: 100%; box-sizing: border-box; padding: 8px 10px;
+  .newco label { display: block; font-size: 12px; color: #334; margin: 10px 0 3px; }
+  .newco select { background: #fff; color: #1a2b3c; }
+  .newco input, .newco select { width: 100%; box-sizing: border-box; padding: 8px 10px;
                  border: 1px solid #c6ccd4; border-radius: 6px; font-size: 14px; }
   .newco button { margin-top: 10px; width: 100%; padding: 9px; border: 0;
                   border-radius: 6px; background: #2f6fed; color: #fff;
                   font-size: 14px; font-weight: 600; cursor: pointer; }
   .newco button:disabled { background: #a9bce0; cursor: default; }
+  .newco button.alt { background: #e8ecf1; color: #1a2b3c; }
+  .newco button.alt:disabled { background: #eef1f4; color: #99a; }
+  .newco .hint { font-size: 12px; color: #667; margin: 6px 0 0; line-height: 1.4; }
+  #backupkey { margin-top: 16px; background: #fff; border: 1px solid #d8dee4; border-radius: 8px; padding: 16px; }
+  #backupkey h2 { font-size: 15px; margin: 0 0 4px; color: #1a2b3c; }
+  #backupkey p { font-size: 12px; color: #556; margin: 0 0 10px; line-height: 1.5; }
+  #backupkey label { display: block; font-size: 12px; color: #334; margin: 8px 0 3px; }
+  #backupkey input { width: 100%; box-sizing: border-box; padding: 8px 10px;
+                     border: 1px solid #c6ccd4; border-radius: 6px; font-size: 14px; }
+  #backupkey .row { display: flex; gap: 8px; margin-top: 12px; }
+  #backupkey button { flex: 1; padding: 9px; border: 0; border-radius: 6px; background: #2f6fed;
+                      color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+  #backupkey button.alt { background: #e8ecf1; color: #1a2b3c; }
+  #backupkey button:disabled { background: #a9bce0; cursor: default; }
   #status { margin-top: 16px; font-size: 13px; color: #556; min-height: 18px; }
   #status.error { color: #c0392b; }
   .empty { color: #778; font-size: 13px; margin-bottom: 8px; }
@@ -746,12 +1111,30 @@ PICKER_HTML = """<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>PraxeumBooks</h1>
-  <div class="sub">Choose a company to open, or create a new one.</div>
+  <h1>@PRODUCT_NAME@</h1>
+  <div class="sub">Choose a company to open, create a new one, or open a backup.</div>
   <div id="list"></div>
   <div class="newco">
     <input id="newname" placeholder="New company name (e.g. Acme Consulting)">
+    <label for="newtype">Company Type</label>
+    <select id="newtype">
+      <option value="business" selected>Business</option>
+      <option value="nonprofit">Nonprofit</option>
+      <option value="construction">Construction</option>
+    </select>
     <button id="createbtn" onclick="createCompany()">+ Create New Company</button>
+    <button id="backupbtn" class="alt" onclick="openBackup('')">Open a backup…</button>
+    <p class="hint">It starts with the backups made on this computer, if there are any. The backup you open, from here or from another computer, is added to the list as a company of its own.</p>
+  </div>
+  <div id="backupkey" hidden>
+    <h2>Open an encrypted backup</h2>
+    <p>An encrypted backup opens with the recovery key it was made under, and the company stays encrypted under that key.</p>
+    <label for="backupkey-key">Recovery key</label>
+    <input id="backupkey-key" autocomplete="off" placeholder="ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567" spellcheck="false">
+    <div class="row">
+      <button id="backupkey-btn" onclick="openBackup(document.getElementById('backupkey-key').value)">Open the backup</button>
+      <button class="alt" onclick="hideBackupKey()">Cancel</button>
+    </div>
   </div>
   <div id="unlock" hidden>
     <h2 id="unlock-title">Unlock the company file</h2>
@@ -844,25 +1227,32 @@ function setStatus(msg, isError) {
 // A big company file catches up once at its first start on a new version
 // (#693); say what it is doing while the open waits.
 function watchStartup() {
+  var stopped = false;
   var timer = setInterval(async function () {
     try {
       var s = await window.pywebview.api.startup_status();
-      if (s && s.text) setStatus(s.text + '…');
+      // an answer that arrives after the open returned never covers the
+      // sentence the page set then (a wrong recovery key's, say)
+      if (!stopped && s && s.text) setStatus(s.text + '…');
     } catch (e) {}
   }, 1000);
-  return function () { clearInterval(timer); };
+  return function () { stopped = true; clearInterval(timer); };
 }
 function setBusy(busy) {
   document.getElementById('createbtn').disabled = busy;
+  document.getElementById('backupbtn').disabled = busy;
+  document.getElementById('backupkey-btn').disabled = busy;
   document.querySelectorAll('.company').forEach(function (el) {
     el.style.pointerEvents = busy ? 'none' : 'auto';
     el.style.opacity = busy ? '0.6' : '1';
   });
 }
+// Text for the page, in an element or inside a quoted attribute: a company
+// name can come from a backup file, so quotes are escaped too.
 function esc(s) {
-  const d = document.createElement('div');
-  d.textContent = s == null ? '' : String(s);
-  return d.innerHTML;
+  return (s == null ? '' : String(s))
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 async function refresh() {
   const info = await window.pywebview.api.list_companies();
@@ -883,14 +1273,24 @@ async function refresh() {
         '<div class="note">Missing: the company file is no longer in the company folder.</div></div>' +
         '<button type="button" class="remove" data-remove="' + esc(c.file) + '">Remove from list</button></div>';
     }
-    return '<div class="company" data-file="' + esc(c.file) + '">' +
+    // its own logo, when the company turned it on (2.32.0): an image the
+    // launcher read from the file, never markup of the company's own
+    const logo = LOGO_URI.test(c.logo || '')
+      ? '<img class="logo" src="' + c.logo + '" alt="' + esc(c.name) + '">' : '';
+    return '<div class="company" data-file="' + esc(c.file) + '">' + logo +
       '<div><div class="name">' + esc(c.name) + sample + last + '</div>' +
       '<div class="file">' + esc(c.file) + '</div>' +
       (c.note ? '<div class="note">' + esc(c.note) + '</div>' : '') + '</div>' +
-      '<div class="open">Open &rsaquo;</div></div>';
+      '<button type="button" class="open" aria-label="Open ' + esc(c.name) + '">Open &rsaquo;</button></div>';
   }).join('');
+  list.querySelectorAll('.company .logo').forEach(function (img) {
+    img.addEventListener('error', function () { img.remove(); });
+  });
   list.querySelectorAll('.company:not(.missing)').forEach(function (el) {
-    el.onclick = function () { openCompany(el.getAttribute('data-file'), el.querySelector('.name').firstChild.textContent); };
+    // one handler for the row: its Open button's click, from the mouse or
+    // from Enter or Space, reaches it too. While a company opens the mouse
+    // is already kept off the rows; the keyboard is kept off here.
+    el.onclick = function () { if (el.style.pointerEvents === 'none') return; openCompany(el.getAttribute('data-file'), el.querySelector('.name').firstChild.textContent); };
   });
   list.querySelectorAll('.company.missing .remove').forEach(function (btn) {
     btn.onclick = function () { removeFromList(btn.getAttribute('data-remove'), btn.closest('.company').querySelector('.name').textContent); };
@@ -906,6 +1306,8 @@ async function refresh() {
   autoOpenTried = true;
 }
 var autoOpenTried = false;
+// a logo as the launcher reads it: a data: image of a logo's own types
+var LOGO_URI = new RegExp('^data:image/(png|jpeg|gif|webp|svg[+]xml);base64,[A-Za-z0-9+/=]+$');
 async function removeFromList(file, name) {
   const result = await window.pywebview.api.remove_from_list(file);
   if (result && result.success) {
@@ -939,19 +1341,68 @@ async function openCompany(file, name) {
     setBusy(false);
   }
 }
+// Open a backup (#1312): the system's Open dialog picks the file, the
+// launcher checks it and adds it to the list as a company of its own, then
+// opens it at its sign-in screen. An encrypted backup asks for its recovery
+// key here and is sent again with it; the file chosen is kept by the
+// launcher, so the dialog is not shown twice.
+function hideBackupKey() {
+  document.getElementById('backupkey').hidden = true;
+  document.getElementById('backupkey-key').value = '';
+  // Cancel takes the box's sentence with it (a wrong key's included), as
+  // Cancel in the Open dialog does
+  setStatus('');
+}
+async function openBackup(recovery) {
+  recovery = (recovery || '').trim();
+  hideUnlock();
+  setBusy(true);
+  setStatus(recovery ? 'Opening the backup…' : 'Choose the backup file…');
+  const stopWatch = watchStartup();
+  let result;
+  try {
+    result = await window.pywebview.api.open_backup(recovery);
+  } catch (e) {
+    result = { success: false, error: 'Could not open the backup.' };
+  }
+  stopWatch();
+  if (result && result.success) {
+    window.location.href = result.url;
+    return;
+  }
+  setBusy(false);
+  if (result && result.cancelled) { setStatus(''); return; }
+  if (result && result.needs_key) {
+    document.getElementById('backupkey').hidden = false;
+    document.getElementById('backupkey-key').focus();
+    setStatus(result.error, Boolean(recovery));
+    return;
+  }
+  hideBackupKey();
+  setStatus((result && result.error) || 'Could not open the backup.', true);
+  if (result && result.added) await refresh();
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Enter' && e.target && e.target.id === 'backupkey-key') openBackup(e.target.value);
+});
 async function createCompany() {
   const name = document.getElementById('newname').value.trim();
   if (!name) { setStatus('Enter a company name first.', true); return; }
   setBusy(true);
   setStatus('Creating "' + name + '"… this takes a moment.');
-  const result = await window.pywebview.api.create_company(name);
+  const result = await window.pywebview.api.create_company(name, document.getElementById('newtype').value);
   if (!result.success) {
     setStatus(result.error || 'Could not create company.', true);
     setBusy(false);
     return;
   }
+  // The company is made and on the list from here, whatever the open that
+  // follows does: when the open failed, the list still read "No companies
+  // yet" and the name was refused as taken (N1-2, the 2.33.3 gate).
+  await refresh();
+  setBusy(true);
   setStatus('Created. Opening…');
-  await openCompany(result.file);
+  await openCompany(result.file, name);
 }
 // Text size (#813): the size the company's pages keep, as CSS zoom, and
 // Ctrl + / Ctrl − / Ctrl 0 (Cmd on a Mac) and Ctrl + wheel step it here
@@ -987,11 +1438,31 @@ window.addEventListener('pywebviewready', function () {
     window.pywebview.api.text_size().then(function (r) { applyTextSize(r && r.size); }, function () {});
   } catch (e) {}
 });
+// Switch company waits for an AI assistant's request still running in the
+// company left (#1401): the list waits with it, and says so.
+async function waitForClose() {
+  var waited = false;
+  for (;;) {
+    var r = null;
+    try { r = await window.pywebview.api.closing(); } catch (e) { r = null; }
+    if (!r || !r.closing) {
+      if (waited) setBusy(false);
+      if (r && r.text) setStatus(r.text, true);
+      else if (waited) setStatus('');
+      return;
+    }
+    waited = true;
+    setBusy(true);
+    setStatus(r.text);
+    await new Promise(function (ok) { setTimeout(ok, 500); });
+  }
+}
 window.addEventListener('pywebviewready', refresh);
+window.addEventListener('pywebviewready', waitForClose);
 </script>
 </body>
 </html>
-"""
+""".replace("@PRODUCT_NAME@", _html_escape(PRODUCT_NAME))
 
 
 def _documents_dir() -> Path:
@@ -1026,6 +1497,70 @@ def _documents_dir() -> Path:
             pass
     docs = Path.home() / "Documents"
     return docs if docs.is_dir() else Path.home()
+
+
+def _cloud_sync_service(folder: Path, environ=None, platform: str | None = None) -> str:
+    """The service that syncs ``folder`` to the cloud ("OneDrive"), or "".
+
+    Windows: OneDrive's own program names its folders in the environment
+    (one variable for a personal account, one for a work account, and
+    OneDrive for either), and a folder inside one of them is synced. Real
+    paths are compared, so a link or a different case does not hide it. Only
+    with none of the variables set is the folder's name read instead: a part
+    beginning "OneDrive" ("OneDrive - Harbor Light").
+
+    A Mac may keep Documents in iCloud, but nothing here can tell that
+    dependably, so nothing is said there (#1708)."""
+    if (platform or sys.platform) != "win32":
+        return ""
+    environ = os.environ if environ is None else environ
+
+    def _real(path) -> Path:
+        return Path(os.path.normcase(os.path.realpath(str(path))))
+
+    roots = [
+        root
+        for name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
+        if (root := (environ.get(name) or "").strip())
+    ]
+    if roots:
+        real = _real(folder)
+        inside = any(real.is_relative_to(_real(root)) for root in roots)
+    else:
+        parts = re.split(r"[\\/]", str(folder))
+        inside = any(part.lower().startswith("onedrive") for part in parts)
+    return "OneDrive" if inside else ""
+
+
+def _saved_result(dest: Path, note: str | None) -> dict:
+    """What a save tells the page: the path, the note when Documents refused
+    the file, and the service that syncs the folder, when one does."""
+    result = {"success": True, "path": str(dest)}
+    if note:
+        result["note"] = note
+    synced = _cloud_sync_service(dest.parent)
+    if synced:
+        result["synced_by"] = synced
+    return result
+
+
+def _backup_dialog_folder() -> Path:
+    """Where the first screen's "Open a backup…" dialog starts (#1708): the
+    app's own backups folder, which sits in a hidden place nobody can browse
+    to, once it holds a backup. With none there (a new computer, given a
+    backup from an old one) it is Downloads, then home. Decided here: the
+    page never names a folder."""
+    backups = get_data_dir() / "backups"
+    try:
+        if any(
+            p.suffix.lower() == ".db" and not p.name.startswith(".")
+            for p in backups.iterdir()
+        ):
+            return backups.resolve()
+    except OSError:
+        pass  # no folder yet, or one that cannot be read
+    downloads = Path.home() / "Downloads"
+    return downloads if downloads.is_dir() else Path.home()
 
 
 def _fallback_reports_dir(folder: str = "Reports") -> Path:
@@ -1138,6 +1673,69 @@ def _save_report(
         return dest, note
 
 
+# Files a report's Save As put outside the app's own folders since it
+# started, so "Show in folder" and "Open in" work for them too, and the
+# folder the last one went to, where the next Save As opens. Neither is
+# written down: a new start opens in Reports again.
+_SAVED_AS: set[Path] = set()
+_SAVE_AS_TYPES = (".pdf", ".csv")
+_last_save_as_folder: Path | None = None
+
+
+def _save_as(window, name: str, data: bytes) -> Path | None:
+    """Save a report where the person picks, in the system's Save dialog.
+    None when they dismiss it, with nothing written."""
+    global _last_save_as_folder
+    import webview
+
+    if window is None:
+        raise RuntimeError("no window")
+    suffix = Path(name).suffix
+    # A report is saved as a PDF or a CSV, and Save As writes nothing else:
+    # the file's kind comes from the page, and this is the one save that can
+    # leave the app's own folders.
+    if suffix.lower() not in _SAVE_AS_TYPES:
+        raise ValueError("Save As saves a report as a PDF or a CSV file.")
+    start = next(
+        (
+            folder
+            for folder in (
+                _last_save_as_folder,
+                _documents_dir() / "PraxeumBooks" / "Reports",
+                _documents_dir(),
+            )
+            if folder is not None and folder.is_dir()
+        ),
+        Path.home(),
+    )
+    picked = window.create_file_dialog(
+        webview.SAVE_DIALOG,
+        directory=str(start),
+        save_filename=name,
+        file_types=(f"{suffix[1:].upper()} file (*{suffix})",),
+    )
+    if not picked:
+        return None
+    dest = Path(picked[0] if isinstance(picked, (list, tuple)) else picked)
+    try:
+        if dest.suffix.lower() == suffix.lower():
+            # the dialog asked before an existing file is replaced
+            dest.write_bytes(data)
+        else:
+            # "TB 12.31.2025" is a name with dots, not a .2025 file. The
+            # dialog asked about the name as typed, so the full name never
+            # replaces a file.
+            dest = _write_unique(dest.parent, dest.name + suffix, data)
+    except PermissionError as exc:
+        raise PermissionError(
+            f"PraxeumBooks could not write to {dest}. If the file is open in "
+            "another program, close it there and try again."
+        ) from exc
+    _SAVED_AS.add(dest.resolve())
+    _last_save_as_folder = dest.parent
+    return dest
+
+
 def _safe_temp_filename(title: str, suffix: str) -> str:
     """Derive a safe filename for a transient viewer file from a title
     string the caller does not fully control (a document's own title,
@@ -1172,7 +1770,9 @@ def _openable_pdf(path) -> Path | None:
         return None
     if target.suffix.lower() != ".pdf" or not target.is_file():
         return None
-    if not any(target.is_relative_to(root) for root in _saved_document_roots()):
+    if target not in _SAVED_AS and not any(
+        target.is_relative_to(root) for root in _saved_document_roots()
+    ):
         return None
     return target
 
@@ -1223,11 +1823,13 @@ def _reveal(path) -> dict:
     """Open the folder that holds a file this app saved (Explorer / Finder /
     the desktop's file manager), with the file selected where the system
     can. Only paths under the app's saved-documents folders and the user's
-    Downloads folder are accepted."""
+    Downloads folder, and files a Save As wrote, are accepted."""
     try:
         target = Path(str(path or "")).resolve()
         allowed = (*_saved_document_roots(), (Path.home() / "Downloads").resolve())
-        if not any(target.is_relative_to(base) for base in allowed):
+        if target not in _SAVED_AS and not any(
+            target.is_relative_to(base) for base in allowed
+        ):
             return {"success": False, "error": "Not a file this app saved"}
         folder = target if target.is_dir() else target.parent
         if sys.platform == "win32":
@@ -1383,14 +1985,31 @@ class DocumentViewerApi:
 
 
 # The window's title (W-206): the product's name on the picker, and
-# "<company> — PraxeumBooks" while a company is open, as the page's
+# "<company> — <product name>" while a company is open, as the page's
 # own document.title reads (app.js showCompany). WebView2 and macOS's
 # WebKit window never take a page's title, so the page hands the company's
 # name over (set_window_title) and the picker puts the plain one back.
 # Nothing finds the window by its title: a second launch is caught by the
 # port (_server_already_running), the gate's tools find it by its process
 # (Windows) or owner name (macOS), and DevTools targets by the page's title.
-WINDOW_TITLE = "PraxeumBooks"
+WINDOW_TITLE = PRODUCT_NAME
+
+
+# Switch company and an AI assistant's call (#1401): how long the switch
+# waits for the calls running in the company being closed to answer, and
+# what the company list says meanwhile and when the wait ran out.
+SWITCH_HOLD_SECONDS = 30.0
+# How long closing the window waits for a switch already stopping the server
+# (stop_server's own 10 s and the kill after it).
+SWITCH_STOP_JOIN = 30.0
+SWITCH_WAITING = (
+    "Waiting for the AI assistant to finish a request in the company you left…"
+)
+SWITCH_CUT_OFF = (
+    "The AI assistant's request did not finish within "
+    f"{SWITCH_HOLD_SECONDS:.0f} seconds, so the company was closed anyway. "
+    "Check that its last change was made only once."
+)
 
 
 def window_title_for(company: str = "") -> str:
@@ -1431,9 +2050,31 @@ class PickerApi:
         self._window_secret = secrets.token_urlsafe(32)
         # the recovery key the open company was unlocked with, if it was
         self._recovery_key = ""
+        # the backup file chosen on the first screen, kept while its
+        # recovery key is asked for (#1312); never a path the page sends
+        self._backup_choice: str | None = None
+        # Switch company waiting on an AI assistant's call (#1401): the
+        # server being closed, set while the wait runs, and what the
+        # picker says about it. Exactly one of the switch and the window's
+        # close stops it: whichever claims it first (_closing_stopper,
+        # under _own_lock); the switch's thread, for the close to wait on.
+        self._own_lock = threading.Lock()
+        self._closing_server: subprocess.Popen | None = None
+        self._closing_stopper = ""
+        self._closing_thread: threading.Thread | None = None
+        self._closing_text = ""
 
     def _prepare_server(self, recovery_key: str = "") -> None:
         """What the next server child is told about the window (#719)."""
+        # the company being closed has stopped first: its server holds the
+        # port (#1401; SWITCH_HOLD_SECONDS and stop_server bound the wait)
+        closing = self._closing_server
+        if closing is not None:
+            try:
+                closing.wait(timeout=SWITCH_HOLD_SECONDS + 30)
+            except subprocess.TimeoutExpired:
+                pass
+        self._closing_text = ""
         self._recovery_key = recovery_key
         _WINDOW_ENV.clear()
         _WINDOW_ENV.update(
@@ -1470,7 +2111,7 @@ class PickerApi:
             import webview
 
             webview.create_window(
-                title or "PraxeumBooks",
+                title or PRODUCT_NAME,
                 html=html,
                 zoomable=True,
                 text_select=True,
@@ -1504,7 +2145,7 @@ class PickerApi:
             import webview
 
             webview.create_window(
-                title or "PraxeumBooks", url, zoomable=True, text_select=True
+                title or PRODUCT_NAME, url, zoomable=True, text_select=True
             )
         except Exception as exc:
             return {"success": False, "error": str(exc)}
@@ -1563,7 +2204,9 @@ class PickerApi:
             return {"success": False, "error": str(exc)}
         return {"success": True}
 
-    def open_document_pdf(self, title: str, base64_data: str, folder: str = "") -> dict:
+    def open_document_pdf(
+        self, title: str, base64_data: str, folder: str = "", save_as: bool = False
+    ) -> dict:
         """Save an already-fetched PDF (base64-encoded by the caller) under
         Documents/PraxeumBooks/Reports — or .../Documents for an invoice,
         estimate, statement or other document someone is sent — and show it
@@ -1586,6 +2229,9 @@ class PickerApi:
         The window shows the PDF under a toolbar (_VIEWER_PAGE): Open in
         <the PDF app>, which has Print and Save — the platform viewer had
         neither on macOS (F24) — and Show in folder.
+
+        ``save_as`` (a report's Save As, #1693) asks where with the system's
+        Save dialog instead; {"cancelled": True} when it is dismissed.
         """
         import base64
 
@@ -1600,9 +2246,14 @@ class PickerApi:
             name = _safe_temp_filename(stem, ".pdf")
             # an attachment says it is a document (the page knows); anything
             # else is sorted by the name the server gave it
-            dest, note = _save_report(
-                name, data, _given_folder(folder) or _folder_for(name)
-            )
+            if save_as is True:
+                dest, note = _save_as(self._window, name, data), None
+                if dest is None:
+                    return {"success": False, "cancelled": True}
+            else:
+                dest, note = _save_report(
+                    name, data, _given_folder(folder) or _folder_for(name)
+                )
             # The PDF under a toolbar (Open in the PDF app, Show in folder);
             # the bare PDF if the page can't be written.
             try:
@@ -1610,7 +2261,7 @@ class PickerApi:
             except OSError:
                 url, api = dest.as_uri(), None
             webview.create_window(
-                title or "PraxeumBooks",
+                title or PRODUCT_NAME,
                 url,
                 js_api=api,
                 zoomable=True,
@@ -1618,13 +2269,10 @@ class PickerApi:
             )
         except Exception as exc:
             return {"success": False, "error": str(exc)}
-        result = {"success": True, "path": str(dest)}
-        if note:
-            result["note"] = note
-        return result
+        return _saved_result(dest, note)
 
     def save_document_file(
-        self, title: str, base64_data: str, folder: str = ""
+        self, title: str, base64_data: str, folder: str = "", save_as: bool = False
     ) -> dict:
         """Save an already-fetched export (a CSV, or anything the page would
         otherwise hand to a download link) under Documents/PraxeumBooks/
@@ -1633,24 +2281,25 @@ class PickerApi:
         this over a blob <a download>: both WebView2 and WKWebView route a
         page-initiated download through native plumbing that the page
         cannot observe, so the user never learns whether or where the
-        file landed."""
+        file landed. ``save_as`` as in open_document_pdf."""
         import base64
 
         try:
             data = base64.b64decode(base64_data)
             given = Path(str(title or ""))
             suffix = given.suffix if given.suffix else ".txt"
-            dest, note = _save_report(
-                _safe_temp_filename(given.stem, suffix),
-                data,
-                _given_folder(folder) or "Reports",
-            )
+            name = _safe_temp_filename(given.stem, suffix)
+            if save_as is True:
+                dest, note = _save_as(self._window, name, data), None
+                if dest is None:
+                    return {"success": False, "cancelled": True}
+            else:
+                dest, note = _save_report(
+                    name, data, _given_folder(folder) or "Reports"
+                )
         except Exception as exc:
             return {"success": False, "error": str(exc)}
-        result = {"success": True, "path": str(dest)}
-        if note:
-            result["note"] = note
-        return result
+        return _saved_result(dest, note)
 
     def save_secret_file(self, name: str, text: str) -> dict:
         """Save a text the person must keep (the company file's recovery
@@ -1786,8 +2435,23 @@ class PickerApi:
     def list_companies(self) -> dict:
         from app.services import company_service
 
+        companies = company_service.manifest_list_companies()
+        # Each company's own logo (2.32.0), for one that turned "Show the
+        # company logo in PraxeumBooks" on: read from its file as it lies,
+        # never an encrypted one (locked until it is unlocked here).
+        from app.services.company_logo import logo_data_uri_from_file
+
+        for c in companies:
+            path = (
+                None
+                if c.get("missing")
+                else company_service.company_db_path(c.get("file") or "")
+            )
+            logo = logo_data_uri_from_file(path) if path is not None else ""
+            if logo:
+                c["logo"] = logo
         return {
-            "companies": company_service.manifest_list_companies(),
+            "companies": companies,
             "last_opened": company_service.get_last_opened(),
             "auto_open": self._auto_open,
         }
@@ -1803,11 +2467,13 @@ class PickerApi:
         except Exception as exc:  # surfaced in the picker, not a traceback
             return {"success": False, "error": str(exc)}
 
-    def create_company(self, name: str) -> dict:
+    def create_company(self, name: str, company_type: str = "business") -> dict:
         from app.services import company_service
 
         try:
-            return company_service.manifest_create_company(name)
+            return company_service.manifest_create_company(
+                name, company_type=company_type
+            )
         except Exception as exc:  # surfaced in the picker, not a traceback
             return {"success": False, "error": str(exc)}
 
@@ -1823,13 +2489,44 @@ class PickerApi:
         URL back instead of navigating: pywebview resolves a JS promise on
         the page that made the call, and that page is about to be gone.
         """
-        import threading
-
-        stop_server(self._server)
-        self._server = None
+        # The open company's server becomes the one being closed: from here
+        # either this switch or the window's close stops it, never both.
+        with self._own_lock:
+            proc, self._server = self._server, None
+            if proc is not None:
+                self._closing_server, self._closing_stopper = proc, ""
         self._recovery_key = ""
         self._auto_open = False  # the person asked for the picker; show it
         window = self._window
+        # An AI assistant's call running in this company answers before its
+        # server stops, and a new one waits for the next company (#1401).
+        running = self._hold_assistant(proc, 0)
+        if not running:
+            if self._claim_closing(proc, "switch"):
+                stop_server(proc)
+            self._closed(proc)
+        else:
+            self._closing_text = SWITCH_WAITING
+
+            def _close():
+                try:
+                    left = self._hold_assistant(proc, SWITCH_HOLD_SECONDS)
+                    if self._claim_closing(proc, "switch"):
+                        stop_server(proc)
+                    if left:
+                        print(
+                            f"Switch company: {left} AI assistant call(s) still "
+                            f"running after {SWITCH_HOLD_SECONDS:.0f} s; the "
+                            "company was closed anyway."
+                        )
+                    self._closing_text = SWITCH_CUT_OFF if left else ""
+                finally:
+                    self._closed(proc)
+
+            closer = threading.Thread(target=_close, daemon=True)
+            with self._own_lock:
+                self._closing_thread = closer
+            closer.start()
 
         def _load():
             time.sleep(0.15)
@@ -1845,6 +2542,83 @@ class PickerApi:
 
         threading.Thread(target=_load, daemon=True).start()
         return {"success": True}
+
+    def _claim_closing(self, proc, who: str) -> bool:
+        """Whether ``who`` (the switch, or the window's close) is the one to
+        stop the server being closed: the first to ask, once."""
+        with self._own_lock:
+            if proc is None or self._closing_server is not proc:
+                return False
+            if self._closing_stopper:
+                return False
+            self._closing_stopper = who
+            return True
+
+    def _closed(self, proc) -> None:
+        """The switch is done with the server it was closing."""
+        with self._own_lock:
+            if self._closing_server is proc:
+                self._closing_server = None
+                self._closing_stopper = ""
+                self._closing_thread = None
+
+    def _stop_for_close(self) -> None:
+        """The window is closing: stop the company's server, once. A server
+        a Switch company is still closing is stopped here if the switch has
+        not begun to stop it; if it has, its stop is waited for instead."""
+        with self._own_lock:
+            proc, self._server = self._server, None
+            closing, closer = self._closing_server, self._closing_thread
+        if closing is not None and self._claim_closing(closing, "window"):
+            if proc is None:
+                proc = closing
+            else:  # a company opened while the last one was closing
+                stop_server(closing)
+        elif closing is not None and closer is not None:
+            closer.join(SWITCH_STOP_JOIN)  # the switch is stopping it
+        stop_server(proc)
+
+    def closing(self) -> dict:
+        """For the picker (#1401): whether the company left is still
+        closing, waiting on an AI assistant's call, and what to say."""
+        return {
+            "closing": self._closing_server is not None,
+            "text": self._closing_text,
+        }
+
+    def _hold_assistant(self, proc, wait: float) -> int:
+        """Ask the company's server to hold the AI assistant's new calls and
+        to wait up to ``wait`` seconds for those running (#1401). The number
+        still running; 0 when there is no connection, no server, or no
+        answer (the switch then goes on as before)."""
+        from app.services import desktop_window, switchboard_link
+
+        if proc is None or proc.poll() is not None:
+            return 0
+        try:
+            # only a kept connection runs the assistant's line
+            if not os.path.lexists(switchboard_link.link_path()):
+                return 0
+        except Exception:
+            return 0
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self._port}/api/auth/window-closing",
+            data=json.dumps({"wait": wait}).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                desktop_window.SECRET_HEADER: self._window_secret,
+            },
+        )
+        # straight to this computer's server, never through a proxy
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=wait + 10) as resp:
+                out = json.loads(resp.read().decode("utf-8") or "{}")
+        except (OSError, ValueError):
+            return 0
+        left = out.get("in_flight") if isinstance(out, dict) else None
+        return left if isinstance(left, int) and left > 0 else 0
 
     def open_company(self, filename: str) -> dict:
         """Launch the company's server and hand the URL back to the picker
@@ -1923,6 +2697,108 @@ class PickerApi:
         except Exception as exc:
             return {"success": False, "error": str(exc)}
         return {"success": True, "url": f"http://127.0.0.1:{self._port}"}
+
+    def _choose_backup_file(self) -> str | None:
+        """The system's Open dialog, for a backup file; None when it is
+        dismissed."""
+        import webview
+
+        window = self._window
+        if window is None:
+            return None
+        chosen = window.create_file_dialog(
+            webview.OPEN_DIALOG,
+            directory=str(_backup_dialog_folder()),
+            allow_multiple=False,
+            file_types=("PraxeumBooks backup (*.db)", "All files (*.*)"),
+        )
+        if not chosen:
+            return None
+        return str(chosen[0] if isinstance(chosen, (list, tuple)) else chosen)
+
+    def open_backup(self, recovery_key: str = "") -> dict:
+        """Open a backup (#1312): the person picks a backup file, it is
+        added to the company list as a company of its own, and opened at its
+        sign-in screen.
+
+        Called with no recovery key, it shows the Open dialog. An encrypted
+        backup answers {"needs_key": True}; the page asks for the recovery
+        key and calls again with it, for the same file. Returns {"success":
+        True, "url"} to navigate to, {"cancelled": True}, or {"success":
+        False, "error"} with nothing added.
+
+        Only from the first screen: while a company is open (this bridge is
+        the app window's too) it is refused before anything is asked or
+        added, so the open company's server and key are never replaced."""
+        if self._server is not None and self._server.poll() is None:
+            self._backup_choice = None
+            return {
+                "success": False,
+                "error": (
+                    "Open a backup from the company list: go back to it "
+                    "first. Nothing was changed."
+                ),
+            }
+        # the page's status line follows this from the moment the file is
+        # chosen: no line from an earlier open while the dialog is up
+        self._set_startup_status("")
+        if not (recovery_key or "").strip() or self._backup_choice is None:
+            try:
+                chosen = self._choose_backup_file()
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+            if chosen is None:
+                self._backup_choice = None
+                return {"success": False, "cancelled": True}
+            self._backup_choice = chosen
+        return self._open_backup_path(self._backup_choice, recovery_key)
+
+    def _open_backup_path(self, path: str, recovery_key: str = "") -> dict:
+        from app.services import backup_files
+
+        # the dialog has returned: the page's start-up watch shows these
+        self._set_startup_status("Opening the backup")
+        out = backup_files.add_company_from_backup(
+            path, recovery_key, on_progress=self._set_startup_status
+        )
+        if not out.get("success"):
+            self._set_startup_status("")
+            asks = out.get("code") in ("needs_key", "wrong_recovery_key")
+            if not asks:
+                self._backup_choice = None
+            return {
+                "success": False,
+                "error": out.get("error") or "Could not open the backup.",
+                "code": out.get("code"),
+                "needs_key": asks,
+            }
+        self._backup_choice = None
+        self._set_startup_status(f"Starting {out['name']}")
+        self._prepare_server(out.get("recovery_key") or "")
+        try:
+            self._server = launch_company(
+                out["file"],
+                self._port,
+                output=self._log_fh,
+                key=out.get("key"),
+                # the server's own start-up lines; its "" (nothing to say
+                # yet) keeps the line above on screen
+                on_progress=lambda text: text and self._set_startup_status(text),
+            )
+        except Exception as exc:
+            self._set_startup_status("")
+            return {
+                "success": False,
+                "added": True,
+                "error": f"{out['name']} was added to the list, but could not be "
+                f"opened: {exc}",
+            }
+        return {
+            "success": True,
+            "url": f"http://127.0.0.1:{self._port}",
+            "name": out["name"],
+            "file": out["file"],
+        }
 
     def reset_admins(self) -> dict:
         """The administrators whose password the window may set (W-125),
@@ -2151,7 +3027,7 @@ def _no_webview2_message() -> str:
     )
 
 
-def _ask_yes_no(message: str, title: str = "PraxeumBooks") -> bool:
+def _ask_yes_no(message: str, title: str = PRODUCT_NAME) -> bool:
     """A native Yes/No box (Windows only; False anywhere it cannot ask)."""
     if sys.platform != "win32":
         return False
@@ -2169,7 +3045,7 @@ def _ask_yes_no(message: str, title: str = "PraxeumBooks") -> bool:
         return False
 
 
-def _hold_until_dismissed(message: str, title: str = "PraxeumBooks") -> None:
+def _hold_until_dismissed(message: str, title: str = PRODUCT_NAME) -> None:
     """Block on a native OK box (Windows); elsewhere, wait for Ctrl+C."""
     if sys.platform == "win32":
         try:
@@ -2251,14 +3127,20 @@ def run_in_browser(port: int, log_fh=None) -> int:
     return 0
 
 
-def _show_error_box(message: str, mailto: str | None = None) -> None:
+def _show_error_box(
+    message: str,
+    mailto: str | None = None,
+    title: str = PRODUCT_NAME,
+    error: bool = True,
+) -> None:
     """Best-effort native popup for fatal errors -- used in --hidden mode,
     where there's no visible console to print to. No-op on unsupported
     platforms, or if it fails for any reason.
 
     When ``mailto`` is given the dialog offers an "Email support" choice that
     opens the user's mail program with the error already written (the same
-    in-app Contact support feature, from the one place the app never started)."""
+    in-app Contact support feature, from the one place the app never started).
+    ``error=False`` is for something to know that is not a fault."""
     try:
         if sys.platform == "darwin":
             buttons = (
@@ -2270,8 +3152,9 @@ def _show_error_box(message: str, mailto: str | None = None) -> None:
                     "-e",
                     "on run argv",
                     "-e",
-                    'display alert "PraxeumBooks" message (item 1 of argv) '
-                    "as critical" + buttons,
+                    f'display alert "{title}" message (item 1 of argv) '
+                    + ("as critical" if error else "as informational")
+                    + buttons,
                     "-e",
                     "end run",
                     "--",
@@ -2295,15 +3178,15 @@ def _show_error_box(message: str, mailto: str | None = None) -> None:
                 clicked = ctypes.windll.user32.MessageBoxW(
                     0,
                     message + "\n\nEmail support about this now?",
-                    "PraxeumBooks",
+                    title,
                     MB_YESNO | MB_ICONERROR,
                 )
                 if clicked == IDYES:
                     os.startfile(mailto)  # noqa: S606 — a mailto we built
                 return
-            MB_ICONERROR = 0x10
+            MB_ICONERROR, MB_ICONINFORMATION = 0x10, 0x40
             ctypes.windll.user32.MessageBoxW(
-                0, message, "PraxeumBooks", MB_ICONERROR
+                0, message, title, MB_ICONERROR if error else MB_ICONINFORMATION
             )
     except Exception:
         pass
@@ -2530,11 +3413,6 @@ def save_window_geometry(geometry: dict, path: Path | None = None) -> bool:
         return False
 
 
-def _default_window_geometry() -> dict:
-    width, height = DEFAULT_WINDOW_SIZE
-    return {"x": None, "y": None, "width": width, "height": height, "maximized": False}
-
-
 def _split_screen(screen) -> tuple[tuple, tuple]:
     """A screen entry is (x, y, width, height), or that followed by the work
     area (x, y, width, height) -- the screen less the taskbar -- where the
@@ -2544,16 +3422,66 @@ def _split_screen(screen) -> tuple[tuple, tuple]:
     return full, work
 
 
+def _logical_screens(screens, scale: float) -> list[tuple]:
+    """Screens (and their work areas) measured in physical pixels, in the
+    logical pixels pywebview's create_window takes and its move and resize
+    events give: at 125% a 1920x1080 screen is 1536x864 of them (#1704).
+    Rounded inward, so a window clamped to the result is inside the physical
+    rectangle once pywebview has multiplied it back up."""
+    if not scale or scale <= 0 or scale == 1:
+        return [tuple(s) for s in screens]
+    result = []
+    for screen in screens:
+        logical: tuple = ()
+        for i in range(0, len(screen), 4):
+            x, y, w, h = screen[i : i + 4]
+            left, top = math.ceil(x / scale), math.ceil(y / scale)
+            right, bottom = math.floor((x + w) / scale), math.floor((y + h) / scale)
+            logical += (left, top, right - left, bottom - top)
+        result.append(logical)
+    return result
+
+
+def _place_unpositioned(width: int, height: int, maximized: bool, screens) -> dict:
+    """A window with no usable saved position: shrunk to the main screen's
+    work area. Where the platform reports that area (Windows) the window is
+    centered in it, because Windows opens an unplaced window a little down
+    from the corner, where one as tall as the work area runs past its bottom
+    edge (#1704). Elsewhere the OS places it."""
+    geometry = {
+        "x": None,
+        "y": None,
+        "width": width,
+        "height": height,
+        "maximized": maximized,
+    }
+    if not screens:
+        return geometry
+    # the main screen holds the origin; failing that, the largest
+    main = [
+        s for s in screens if s[0] <= 0 < s[0] + s[2] and s[1] <= 0 < s[1] + s[3]
+    ] or [max(screens, key=lambda s: s[2] * s[3])]
+    _full, (sx, sy, sw, sh) = _split_screen(main[0])
+    width, height = min(width, sw), min(height, sh)
+    geometry.update(width=width, height=height)
+    if len(main[0]) >= 8:
+        geometry.update(x=sx + (sw - width) // 2, y=sy + (sh - height) // 2)
+    return geometry
+
+
 def restore_window_geometry(
     saved: dict | None, screens, platform: str | None = None
 ) -> dict:
     """Decide where the window opens. ``screens`` is a list of (x, y, width,
     height) for every connected screen, each optionally followed by its work
-    area (see _split_screen); ``platform`` defaults to sys.platform.
+    area (see _split_screen); ``platform`` defaults to sys.platform. Screens
+    and window are in one unit, pywebview's logical pixels (_logical_screens).
 
-    - Nothing saved (missing or malformed file): today's default, 1280x860,
-      placed by the OS.
-    - Never smaller than the 900x600 minimum.
+    - Nothing saved (missing or malformed file): the default, 1280x860, or
+      the main screen's work area where that is smaller
+      (_place_unpositioned).
+    - Never smaller than the 900x600 minimum, unless the work area is (a
+      1920x1080 screen at 200%, #1704): the window always fits the screen.
     - Saved title-bar strip at least 100x40 px on a connected screen: restore
       it there, clamped to that screen's work area (shrunk to fit, then
       shifted so the whole window is on it and clear of the taskbar). When
@@ -2565,32 +3493,17 @@ def restore_window_geometry(
       screen-sized resize, not full screen, so the saved normal rectangle
       opens instead; the green button brings full screen back.
     """
+    screens = list(screens or ())
     if not saved:
-        return _default_window_geometry()
+        return _place_unpositioned(*DEFAULT_WINDOW_SIZE, False, screens)
     platform = platform or sys.platform
     width = max(int(saved["width"]), MIN_WINDOW_SIZE[0])
     height = max(int(saved["height"]), MIN_WINDOW_SIZE[1])
     maximized = bool(saved.get("maximized")) and platform != "darwin"
     x, y = saved.get("x"), saved.get("y")
-    if not screens:
-        return {
-            "x": None,
-            "y": None,
-            "width": width,
-            "height": height,
-            "maximized": maximized,
-        }
-    screens = [_split_screen(s) for s in screens]
-    if x is None or y is None:
-        # No position saved: size only, clamped to the largest screen.
-        _full, (sx, sy, sw, sh) = max(screens, key=lambda s: s[0][2] * s[0][3])
-        return {
-            "x": None,
-            "y": None,
-            "width": max(min(width, sw), MIN_WINDOW_SIZE[0]),
-            "height": max(min(height, sh), MIN_WINDOW_SIZE[1]),
-            "maximized": maximized,
-        }
+    if not screens or x is None or y is None:
+        return _place_unpositioned(width, height, maximized, screens)
+    split = [_split_screen(s) for s in screens]
 
     def _grab_overlap(screen) -> int:
         sx, sy, sw, sh = screen[0]
@@ -2604,16 +3517,14 @@ def restore_window_geometry(
         sx, sy, sw, sh = screen[0]
         return sx <= x < sx + sw and sy <= y < sy + sh
 
-    grabbable = [s for s in screens if _grab_overlap(s)]
+    grabbable = [s for s in split if _grab_overlap(s)]
     if not grabbable:
-        return _default_window_geometry()
+        return _place_unpositioned(*DEFAULT_WINDOW_SIZE, False, screens)
     # An oversized window overlaps its neighbour more than its own screen.
     holding = [s for s in grabbable if _holds_corner(s)]
     best = holding[0] if holding else max(grabbable, key=_grab_overlap)
     sx, sy, sw, sh = best[1]
-    # The minimum wins over a screen smaller than 900x600.
-    width = max(min(width, sw), MIN_WINDOW_SIZE[0])
-    height = max(min(height, sh), MIN_WINDOW_SIZE[1])
+    width, height = min(width, sw), min(height, sh)
     x = max(sx, min(x, sx + sw - width))
     y = max(sy, min(y, sy + sh - height))
     return {"x": x, "y": y, "width": width, "height": height, "maximized": maximized}
@@ -2811,6 +3722,29 @@ def _watch_window_opened(window, session: dict) -> None:
     window.events.loaded += opened
 
 
+def _windows_display_scale() -> float:
+    """The factor pywebview multiplies the window's size and position by on
+    Windows: 1.25 at 125% display scaling. It asks GetDpiForWindow, which in
+    a process that is system DPI aware, as pywebview makes this one, answers
+    the system DPI read here.
+
+    Makes the process DPI aware first, the call pywebview itself makes when
+    the window opens. Without it Windows reports the screens, listed before
+    then, already divided by the scale, or not, depending on what ran before.
+    Call it before anything asks about the screens. 1.0 when it cannot be
+    read. Windows only; never raises."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+        dpi = int(user32.GetDpiForSystem())
+        return dpi / 96 if dpi > 0 else 1.0
+    except Exception as exc:
+        print(f"Could not read the display scaling: {exc}")
+        return 1.0
+
+
 def _windows_work_areas(screens) -> list[tuple]:
     """Each (x, y, width, height) screen followed by its work area -- the
     monitor less the taskbar -- from MonitorFromPoint/GetMonitorInfoW. A
@@ -2912,6 +3846,28 @@ def _window_watchdog(
     os._exit(0)
 
 
+def _close_document_windows(main) -> None:
+    """Close every window but the main one. A saved PDF, a W-2, a pay stub
+    and a printed page each open a window of their own, and the window loop
+    runs until the last window closes: with one of them left open, closing
+    the main window left the app running with no window to come back to, and
+    the next start answered "already running" (2.33.3 round 2, N2-1)."""
+    import webview
+
+    for other in list(getattr(webview, "windows", None) or ()):
+        if other is main:
+            continue
+        try:
+            other.destroy()
+        except Exception as exc:  # one that is already closing
+            print(f"A document window did not close with the main window: {exc!r}")
+
+
+def _close_documents_with(main) -> None:
+    """When the main window has closed, its document windows close too."""
+    main.events.closed += lambda: _close_document_windows(main)
+
+
 def run_window(port: int, log_fh=None) -> int:
     # From the very start: if anything below blocks (even before the window
     # exists) every thread's stack lands in launcher.log after the timeout.
@@ -2926,6 +3882,13 @@ def run_window(port: int, log_fh=None) -> int:
         except Exception:  # noqa: BLE001 -- diagnostics only
             pass
         print("window: start")
+    # Before anything loads pywebview's .NET backend (listing the screens
+    # below does): a portable copy extracted from a downloaded .zip.
+    # Never stops the start: on any failure the message below still applies.
+    try:
+        unblock_portable_copy()
+    except Exception as exc:
+        print(f"Could not check the download mark: {exc!r}")
     try:
         import webview
     except ImportError:
@@ -2948,11 +3911,6 @@ def run_window(port: int, log_fh=None) -> int:
     if status == "old":
         return _run_without_webview2(port, log_fh, _old_webview2_message(version))
 
-    print("window: pywebview imported")
-    if not _webview2_installed():
-        return _run_without_webview2(port, log_fh)
-    print("window: the WebView2 runtime is installed")
-
     # pywebview CANCELS downloads by default -- without this, saving a PDF,
     # a CSV export, or a backup from inside the app silently does nothing.
     # With it, WebView2 shows a normal "Save As" dialog.
@@ -2972,12 +3930,16 @@ def run_window(port: int, log_fh=None) -> int:
 
     # Open where it was closed last time (#681), clamped to today's screens.
     geometry_path = window_geometry_path()
+    scale = _windows_display_scale() if sys.platform == "win32" else 1.0
     screens = _connected_screens(webview)
     if sys.platform == "darwin":
         screens = _mac_top_left_screens(screens)
         install_mac_window_move_guard()
     # Clamp to the work area, clear of the taskbar, where Windows reports one.
-    placement = _windows_work_areas(screens) if sys.platform == "win32" else screens
+    # Both are in physical pixels there and the window's size is not (#1704).
+    placement = screens
+    if sys.platform == "win32":
+        placement = _logical_screens(_windows_work_areas(screens), scale)
     geometry = restore_window_geometry(load_window_geometry(geometry_path), placement)
 
     print("window: creating the window")
@@ -2991,7 +3953,11 @@ def run_window(port: int, log_fh=None) -> int:
         x=geometry["x"],
         y=geometry["y"],
         maximized=geometry["maximized"],
-        min_size=MIN_WINDOW_SIZE,
+        # below 900x600 only where the screen's work area is
+        min_size=(
+            min(MIN_WINDOW_SIZE[0], geometry["width"]),
+            min(MIN_WINDOW_SIZE[1], geometry["height"]),
+        ),
         zoomable=True,
         # pywebview's default (False) puts body { user-select: none } on every
         # page, so no figure, name or sentence could be selected or copied
@@ -3038,6 +4004,10 @@ def run_window(port: int, log_fh=None) -> int:
     ).start()
 
     try:
+        _close_documents_with(api._window)
+    except Exception as exc:  # an older pywebview without the event
+        print(f"Document windows will not close with the main window: {exc}")
+    try:
         # Require the WebView2 (Chromium) renderer on Windows. Without this,
         # pywebview silently falls back to the legacy IE/MSHTML control on
         # machines missing the WebView2 runtime -- where neither the app's
@@ -3063,6 +4033,14 @@ def run_window(port: int, log_fh=None) -> int:
                 f"{exc!r}; the window position was saved."
             )
             return 0
+        if FROZEN and sys.platform == "win32" and _still_marked():
+            msg = (
+                f"Could not open the native window: {exc}\n\n"
+                f"{_blocked_download_message()}"
+            )
+            print(msg)
+            _show_error_box(msg)
+            return 1
         if sys.platform == "win32":
             guidance = (
                 "This usually means the Microsoft WebView2 runtime is missing "
@@ -3087,7 +4065,7 @@ def run_window(port: int, log_fh=None) -> int:
         _show_error_box(msg)
         return 1
     finally:
-        stop_server(api._server)
+        api._stop_for_close()
     return 0
 
 
@@ -3177,10 +4155,9 @@ def _start_default_company(
 
     filename = company_service.get_last_opened()
     if filename is None:
-        companies = company_service.manifest_list_companies()
-        if companies:
-            filename = companies[0]["file"]
-        else:
+        # the first company added, not the first by name (#1384)
+        filename = company_service.first_listed_file()
+        if filename is None:
             print("No companies yet -- creating 'My Company'.")
             result = company_service.manifest_create_company("My Company")
             if not result["success"]:
@@ -3225,6 +4202,18 @@ def run_headless(port: int, bind_host: str = "127.0.0.1") -> int:
     finally:
         stop_server(proc)
     return 0
+
+
+def _close_backup_before_exit() -> None:
+    """The launcher is gone without asking (Command-Q, End task, a crash):
+    the backup at close is made here before the server exits (#1538), once,
+    and never stops the exit."""
+    try:
+        from app.services import close_backup
+
+        close_backup.run_at_close()
+    except Exception:
+        pass
 
 
 def _watch_parent(parent_pid: int, poll_seconds: float = 2.0) -> None:
@@ -3273,6 +4262,7 @@ def _watch_parent(parent_pid: int, poll_seconds: float = 2.0) -> None:
 
         def _wait():
             k32.WaitForSingleObject(handle, INFINITE)
+            _close_backup_before_exit()
             os._exit(0)  # parent gone: take the port down with us
 
         threading.Thread(target=_wait, daemon=True, name="parent-watch").start()
@@ -3284,8 +4274,10 @@ def _watch_parent(parent_pid: int, poll_seconds: float = 2.0) -> None:
             try:
                 os.kill(parent_pid, 0)  # signal 0 = existence check
             except OSError:
+                _close_backup_before_exit()
                 os._exit(0)  # parent gone: take the port down with us
             if os.getppid() != parent_pid:
+                _close_backup_before_exit()
                 os._exit(0)  # reparented (launchd/init adopted us)
 
     threading.Thread(target=_poll, daemon=True, name="parent-watch").start()
@@ -3437,11 +4429,19 @@ def _serve() -> int:
         traceback.print_exc(file=sys.stderr)
         raise
 
+    from app.services import server_log
+
     port = int(os.environ.get("APP_PORT", "3001"))
     host = os.environ.get("APP_HOST", "127.0.0.1")
+    server_log.explain_a_port_in_use(port, _server_already_running)
     restore_timer = raise_timer_resolution()
     try:
-        uvicorn.run(app.main.app, host=host, port=port, use_colors=False)
+        uvicorn.run(
+            server_log.QuietDisconnects(app.main.app),
+            host=host,
+            port=port,
+            use_colors=False,
+        )
     finally:
         restore_timer()
     return 0
@@ -3457,6 +4457,28 @@ def _smoke_build_identity() -> bool:
     print(f"smoke: version {build_info.version_string(sha=sha or '')}")
     if getattr(sys, "frozen", False) and not sha:
         print("smoke: FAIL the bundle carries no build commit (app/BUILD_SHA)")
+        return False
+    return True
+
+
+def _smoke_modules() -> bool:
+    """Print ``smoke: modules <found> of <listed>``. A frozen bundle must
+    carry every module of the app the build listed (app/BUILD_MODULES): one
+    reached only by name is left out without a word otherwise, and the
+    bundle still starts (2.33.2 gate, W1-1). A source run has no list."""
+    from app import build_info
+
+    listed = build_info.baked_modules()
+    if listed is None:
+        if getattr(sys, "frozen", False):
+            print("smoke: FAIL the bundle carries no module list (app/BUILD_MODULES)")
+            return False
+        print("smoke: modules not listed (a source run)")
+        return True
+    missing = build_info.missing_modules(listed)
+    print(f"smoke: modules {len(listed) - len(missing)} of {len(listed)}")
+    if missing:
+        print("smoke: FAIL the bundle is missing " + ", ".join(missing[:20]))
         return False
     return True
 
@@ -3483,6 +4505,21 @@ def run_smoke_test(port: int = 3999) -> int:
     # that does not say which commit it is; About and Contact support show
     # the same string.
     if not _smoke_build_identity():
+        return 1
+    # Every module of the app is in the bundle (2.33.2 gate, W1-1), and the
+    # one that was left out answers: the state registers of local payroll
+    # taxes, which Local Taxes reads before it can add a jurisdiction.
+    if not _smoke_modules():
+        return 1
+    from app.services import local_tax_register
+
+    registers = local_tax_register.registers()
+    print(
+        "smoke: local tax registers "
+        + ", ".join(f"{r['state']} {r['year']}" for r in registers)
+    )
+    if not registers:
+        print("smoke: FAIL the bundle carries no local tax register")
         return 1
 
     from app.services import company_service
@@ -3818,7 +4855,7 @@ def mac_print_pdf(data: bytes, title: str) -> None:
             operation = document.printOperationForPrintInfo_scalingMode_autoRotate_(
                 info, Quartz.kPDFPrintPageScaleNone, True
             )
-            operation.setJobTitle_(title or "PraxeumBooks")
+            operation.setJobTitle_(title or PRODUCT_NAME)
             panel = operation.printPanel()
             panel.setOptions_(
                 panel.options()
@@ -3831,6 +4868,143 @@ def mac_print_pdf(data: bytes, title: str) -> None:
             print(f"Could not print the PDF: {exc}")
 
     AppHelper.callAfter(run)
+
+
+# ---------------------------------------------------------------------------
+# One window at a time (#1712)
+# ---------------------------------------------------------------------------
+# The windowed app holds a lock for its data folder for as long as it runs,
+# the backup at close included. The operating system lets go of it when the
+# process ends, however it ends, so there is never a stale one to clean up.
+# The server child, the windowless modes, --setup-only, --smoke-test and
+# --_repair-schema neither take it nor look at it.
+
+APP_LOCK_FILE = "app.lock"  # macOS and Linux; its existence means nothing
+# How long a start waits for the lock: a copy just closed, or quit to open
+# an updated one, may need a moment to end.
+APP_LOCK_WAIT = 2.0
+APP_LOCK_POLL = 0.1
+ALREADY_RUNNING_TITLE = "PraxeumBooks"
+ALREADY_RUNNING_MESSAGE = (
+    "PraxeumBooks is already running. If you just closed it, it may still be "
+    "saving its backup: give it a moment and try again."
+)
+
+
+class AppAlreadyRunning(Exception):
+    """Another window of PraxeumBooks holds this data folder."""
+
+
+def _app_mutex_name(folder: str) -> str:
+    """The Windows mutex for a data folder: the same for every spelling of
+    its path. Local: the Windows session's own, so two people signed in to
+    one PC do not block each other."""
+    path = ntpath.normcase(ntpath.normpath(folder))
+    digest = hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"Local\\PraxeumBooks-{digest[:32]}"
+
+
+class _WindowsMutexes:
+    """The three kernel32 calls, each returning Windows' own error number."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        k32 = self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+        k32.OpenMutexW.restype = wintypes.HANDLE
+        k32.OpenMutexW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    def create(self, name: str) -> tuple:
+        self._ctypes.set_last_error(0)
+        # no security attributes: no child process inherits the handle
+        handle = self._k32.CreateMutexW(None, False, name)
+        return handle, self._ctypes.get_last_error()
+
+    def open(self, name: str) -> tuple:
+        SYNCHRONIZE = 0x00100000
+        self._ctypes.set_last_error(0)
+        handle = self._k32.OpenMutexW(SYNCHRONIZE, False, name)
+        return handle, self._ctypes.get_last_error()
+
+    def close(self, handle) -> None:
+        self._k32.CloseHandle(handle)
+
+
+def _hold_mutex(name: str, mutexes):
+    """Make the mutex and keep it: what lets go of it. AppAlreadyRunning if
+    it was there already, OSError if Windows would not make it."""
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS = 5, 183
+    handle, error = mutexes.create(name)
+    if handle and error != ERROR_ALREADY_EXISTS:
+        return lambda: mutexes.close(handle)
+    if handle:
+        # Windows hands out a handle to the other copy's mutex too. Kept, it
+        # would hold the name after that copy is gone.
+        mutexes.close(handle)
+        raise AppAlreadyRunning
+    if error == ERROR_ACCESS_DENIED:
+        # The other copy was started "as administrator", so this one may not
+        # open its mutex; or Windows refuses to make one. Asking to open it
+        # tells them apart: a name that is not there is "not found".
+        other, error = mutexes.open(name)
+        if other:
+            mutexes.close(other)
+        if other or error == ERROR_ACCESS_DENIED:
+            raise AppAlreadyRunning
+    raise OSError(f"Windows error {error} making the mutex")
+
+
+def _hold_lock_file(path: Path):
+    """Take the kernel's lock on the file: what lets go of it.
+    AppAlreadyRunning if another process has it. A child process never
+    inherits it (Python opens files close-on-exec)."""
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise AppAlreadyRunning from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return lambda: os.close(fd)
+
+
+def _hold_data_folder(folder: Path):
+    """One try at the lock for a data folder, on this system."""
+    if sys.platform == "win32":
+        return _hold_mutex(_app_mutex_name(os.path.realpath(folder)), _WindowsMutexes())
+    return _hold_lock_file(folder / APP_LOCK_FILE)
+
+
+def take_app_lock(folder: Path, hold=_hold_data_folder, wait: float = APP_LOCK_WAIT):
+    """Hold the data folder for this window, waiting up to ``wait`` seconds
+    for a copy that is just ending. Returns what lets go of it; raises
+    AppAlreadyRunning when another copy keeps it. A lock that cannot be taken
+    for any other reason never keeps anyone out of their books: it is logged,
+    and the app starts without one."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return hold(folder)
+        except AppAlreadyRunning:
+            if time.monotonic() >= deadline:
+                raise
+        except Exception as exc:
+            print(
+                "WARNING: could not check for another copy of PraxeumBooks "
+                f"({exc!r}); starting anyway."
+            )
+            return lambda: None
+        time.sleep(APP_LOCK_POLL)
 
 
 def main() -> int:
@@ -3953,7 +5127,7 @@ def main() -> int:
         data_dir.mkdir(parents=True, exist_ok=True)
         log_path = data_dir / "launcher.log"
         try:
-            log_fh = open(log_path, "a", encoding="utf-8", buffering=1)
+            log_fh = open_log_for_append(log_path)
             log_fh.write(
                 f"\n==== {datetime.now().isoformat(timespec='seconds')} ====\n"
             )
@@ -3961,6 +5135,22 @@ def main() -> int:
             sys.stderr = log_fh
         except OSError:
             log_fh = None  # best effort; proceed without file logging
+
+    # The windowed app only, and before anything is written or started: two
+    # copies opened together must not both prepare .env either.
+    let_go = None
+    if not (args.setup_only or args.smoke_test or args.serve_lan or args.no_window):
+        try:
+            let_go = take_app_lock(get_data_dir())
+        except AppAlreadyRunning:
+            print(
+                "INFO: PraxeumBooks is already running with this data folder, "
+                "so this second copy closes."
+            )
+            _show_error_box(
+                ALREADY_RUNNING_MESSAGE, title=ALREADY_RUNNING_TITLE, error=False
+            )
+            return 0
 
     try:
         prepare_env(
@@ -4025,6 +5215,9 @@ def main() -> int:
             mailto=_support_mailto(log_path, deployment),
         )
         return 1
+    finally:
+        if let_go is not None:
+            let_go()
 
 
 if __name__ == "__main__":

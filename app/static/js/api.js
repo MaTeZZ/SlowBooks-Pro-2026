@@ -3,7 +3,29 @@
  * fetch() layer.
  */
 const API = {
-    async request(method, path, body = null, headers = null) {
+    // Requests under way, and what waits for there to be none (idle):
+    // Ctrl+Enter in an open picker (combobox.js, #1316) saves once the
+    // chosen name's own lookups (an invoice's terms and due date, a
+    // payment's open invoices) have come back.
+    _busy: 0,
+    _idleWaiters: [],
+    busy() { return API._busy > 0; },
+    idle() {
+        if (!API.busy()) return Promise.resolve();
+        return new Promise(resolve => API._idleWaiters.push(resolve));
+    },
+    // readOnly: a POST or PUT that changes nothing in the books (a preview,
+    // a dry run) — it is not announced, so no open report runs again.
+    async request(method, path, body = null, headers = null, readOnly = false) {
+        API._busy += 1;
+        try {
+            return await API._send(method, path, body, headers, readOnly);
+        } finally {
+            API._busy -= 1;
+            if (!API._busy) API._idleWaiters.splice(0).forEach(resolve => resolve());
+        }
+    },
+    async _send(method, path, body = null, headers = null, readOnly = false) {
         // Set when a change refused for the closing date is sent again with
         // the override password the person typed. Used for that one change
         // only: never kept, never logged.
@@ -67,6 +89,13 @@ const API = {
                 // password set, no header comes back and nothing is asked.
                 const override = res.status === 403 && res.headers && typeof res.headers.get === 'function'
                     ? res.headers.get('X-Closing-Date-Override') : null;
+                // No password set and the company warns (Settings → Closing
+                // Date → Without a password): ask, and send the same change
+                // again marked as answered. Cancel keeps the refusal.
+                if (override === 'confirm' && !closingPassword) {
+                    const ok = await API.askClosingDateConfirm(message);
+                    if (ok) { closingPassword = 'confirm'; continue; }
+                }
                 // "locked": too many wrong passwords — show the refusal, don't ask again
                 if (override === 'password' || override === 'wrong-password') {
                     const typed = await API.askClosingDatePassword(message, override === 'wrong-password');
@@ -79,9 +108,21 @@ const API = {
                 throw err;
             }
             const out = await res.json();
-            if (method !== 'GET') API.changed(path);
+            if (API.changesBooks(method, path, body, readOnly)) API.changed(path);
             return out;
         }
+    },
+    // Whether a request that went through may have changed the books. A
+    // GET never does; neither does a request marked read-only, nor a dry
+    // run (`dry_run: true` in the body, or dry_run=true / 1 on the
+    // address), which answers with the plan and writes nothing. Announcing
+    // one reran the open report, and a report that holds the plan (Reports
+    // → Reclassify Transactions) drew itself again without it.
+    changesBooks(method, path, body, readOnly) {
+        if (method === 'GET' || readOnly) return false;
+        if (body && typeof body === 'object' && body.dry_run === true) return false;
+        if (/[?&]dry_run=(1|true)(&|$)/i.test(path || '')) return false;
+        return true;
     },
     // A GET that asks whether its answer changed (#828): `tag` is the ETag
     // of the copy held, sent as If-None-Match. Resolves to {status, etag,
@@ -109,6 +150,11 @@ const API = {
         const body = await res.json().catch(() => null);
         return { status: res.status, etag: body ? etag : null, body };
     },
+    // This window's own name on the slowbooks-books channel. A message
+    // reaches every channel object of that name, the ones in the sending
+    // window included, so a listener skips the ones carrying this name:
+    // this window already heard its change through the event below.
+    _windowId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
     // A write went through: a report open on this page, or in another
     // window or tab of the same books, can run again (#482). Preferences
     // and signing in change nothing in the books.
@@ -118,9 +164,23 @@ const API = {
         try {
             if (typeof BroadcastChannel === 'function') {
                 if (!API._channel) API._channel = new BroadcastChannel('slowbooks-books');
-                API._channel.postMessage({ company: (window.localStorage && window.localStorage.getItem('slowbooks_company')) || '', path });
+                API._channel.postMessage({ company: (window.localStorage && window.localStorage.getItem('slowbooks_company')) || '', path, from: API._windowId });
             }
         } catch (e) { /* no channel: this window still hears its own */ }
+    },
+    // The closed-period warning, one at a time like the
+    // password dialog. A plain confirm(): the desktop app and the browser
+    // each show their own.
+    askClosingDateConfirm(message) {
+        // The refusal's second sentence ("The change was not saved: ...")
+        // is for a caller that cannot confirm; the person here can, so the
+        // dialog gives the date and asks.
+        const dated = String(message).split(' The change was not saved:')[0];
+        const ask = () => Promise.resolve(window.confirm(
+            `${dated}\n\nSave the change anyway?`));
+        const next = API._closingPromptChain.then(ask, ask);
+        API._closingPromptChain = next.catch(() => {});
+        return next;
     },
     // One dialog at a time: a second refused change waits for the first.
     _closingPromptChain: Promise.resolve(),
@@ -173,7 +233,9 @@ const API = {
             buttons.append(cancel, ok);
             box.append(title, text, label, note, buttons);
             overlay.appendChild(box);
-            const opener = document.activeElement;
+            // the focused control, or the one just pressed (utils.js
+            // dialogOpener: WebKit focuses no clicked button, NEW-320)
+            const opener = typeof dialogOpener === 'function' ? dialogOpener() : document.activeElement;
             const finish = value => {
                 document.removeEventListener('keydown', onKey, true);
                 overlay.remove();
@@ -235,10 +297,11 @@ const API = {
     },
     // post/put accept an optional opts.query → appended as a query string.
     // Used e.g. by vendors/customers to retry with ?force=true after a
-    // duplicate-warning 409.
+    // duplicate-warning 409. opts.readOnly marks a call that changes
+    // nothing in the books (a preview): see changesBooks.
     get(path)       { return this.request('GET', path); },
-    post(path, data, opts, headers) { return this.request('POST', path + _qs(opts), data, headers); },
-    put(path, data, opts)  { return this.request('PUT', path + _qs(opts), data); },
+    post(path, data, opts, headers) { return this.request('POST', path + _qs(opts), data, headers, !!(opts && opts.readOnly)); },
+    put(path, data, opts)  { return this.request('PUT', path + _qs(opts), data, null, !!(opts && opts.readOnly)); },
     del(path)       { return this.request('DELETE', path); },
 };
 

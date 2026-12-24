@@ -44,7 +44,7 @@ const ctx = {
   location: { hash: '#/invoices' },
   App: { settings: { home_currency: 'USD' }, navigate: () => {}, refresh: () => {} },
   T: (s) => s,
-  Terms: { text: (s) => s },
+  Terms: { text: (s) => s, isNonprofit: () => false },
   escapeHtml: (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
   formatDate: (s) => s,
   formatCurrency: (n) => '$' + (Number(n) || 0).toFixed(2),
@@ -53,6 +53,8 @@ const ctx = {
   openModal: (title, html) => { modal = { title, html }; fakeInputs = inputs(); },
   $: (sel) => els[sel] || null,
   $$: (sel) => (sel === '.credit-take' ? fakeInputs : []),
+  // the shared refusal at a row (#1442): this probe reads the toasts
+  AmountProblem: { show: () => false, say() {}, clear() {}, rows: () => false },
   API: {
     get: async (path) => {
       if (path === '/invoices/5') return invoice;

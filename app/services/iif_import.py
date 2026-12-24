@@ -13,6 +13,7 @@
 # ============================================================================
 
 import logging
+import re
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
@@ -28,6 +29,7 @@ from app.models.payments import Payment, PaymentAllocation
 from app.models.estimates import Estimate, EstimateLine, EstimateStatus
 from app.models.bills import Bill, BillLine, BillStatus
 from app.models.transactions import Transaction
+from app.services.account_names import bare_name_account
 from app.services.account_label import label_for
 from app.services.column_fit import add_notes, fit_notes, fit_to_columns
 from app.services.csv_export import strip_formula_guard
@@ -274,6 +276,13 @@ def _parse_iif_date(s: str) -> date:
     return None
 
 
+def _hidden(row: dict) -> bool:
+    """QuickBooks flags an inactive list entry HIDDEN=Y. Inactive here
+    means kept on historical rows and absent from entry-form dropdowns.
+    A row with no HIDDEN column is active."""
+    return row.get("HIDDEN", "").strip().upper() in ("Y", "YES", "TRUE")
+
+
 def _parse_decimal(s: str) -> Decimal:
     """Parse a decimal string, returning 0 on failure.
 
@@ -318,31 +327,33 @@ _WELL_KNOWN_ACCOUNTS = {
 def _find_account(db: Session, name: str) -> Account:
     """Find an account by name with fallback strategies.
 
-    1. Exact name match
-    2. Case-insensitive name match
-    3. Well-known account name → account number mapping
+    1. The name, in any case, read as account_names.bare_name_account
+       reads it: the top-level account of that name; with none, the only
+       account of that name; several sub-accounts and no top-level one
+       refuse the line with AmbiguousAccount, naming the paths (#1435)
+    2. Well-known account name → account number mapping
+    3. "Parent:Child" path
     """
     if not name:
         return None
 
-    # 1. Exact match
-    acct = db.query(Account).filter(Account.name == name).first()
+    # an equality, not ILIKE: a "_" or "%" in the name is a character, not
+    # a wildcard
+    acct = bare_name_account(
+        name,
+        db.query(Account).filter(func.lower(Account.name) == name.lower()).all(),
+    )
     if acct:
         return acct
 
-    # 2. Case-insensitive match
-    acct = db.query(Account).filter(Account.name.ilike(name)).first()
-    if acct:
-        return acct
-
-    # 3. Well-known name → account number fallback
+    # 2. Well-known name → account number fallback
     acct_num = _WELL_KNOWN_ACCOUNTS.get(name.lower().strip())
     if acct_num:
         acct = db.query(Account).filter(Account.account_number == acct_num).first()
         if acct:
             return acct
 
-    # 4. "Parent:Child". The list import keeps a sub-account under its own
+    # 3. "Parent:Child". The list import keeps a sub-account under its own
     # name with its parent linked, and a transaction names the whole path, so
     # a bill to "Automobile Expense:Gasoline" was refused as not found. The
     # sub-account whose parents match the path, in any case; else the only
@@ -421,6 +432,7 @@ def import_classes(db: Session, rows: list) -> dict:
     two match at transaction time.
     """
     imported = 0
+    already_here = 0  # the row's record is in the books; left as it was
     errors = []
 
     for i, row in enumerate(rows):
@@ -457,14 +469,11 @@ def import_classes(db: Session, rows: list) -> dict:
             existing = db.query(TxnClass).filter(TxnClass.name.ilike(name)).first()
             if existing:
                 sp.rollback()
+                already_here += 1
                 continue
 
-            # QuickBooks flags inactive list entries with HIDDEN=Y, which is
-            # what archived means here: kept on historical rows, absent from
-            # entry-form dropdowns. Missing column -> "" -> active.
-            hidden = row.get("HIDDEN", "").strip().upper() in ("Y", "YES", "TRUE")
-
-            db.add(TxnClass(name=name, is_archived=hidden))
+            # an inactive class is what archived means here (_hidden)
+            db.add(TxnClass(name=name, is_archived=_hidden(row)))
             db.flush()
             sp.commit()
             imported += 1
@@ -473,7 +482,7 @@ def import_classes(db: Session, rows: list) -> dict:
             sp.rollback()
             errors.append({"row": i + 1, "message": safe_message(e, "IIF import")})
 
-    return {"imported": imported, "errors": errors}
+    return {"imported": imported, "already_here": already_here, "errors": errors}
 
 
 def import_accounts(db: Session, rows: list) -> dict:
@@ -488,6 +497,7 @@ def import_accounts(db: Session, rows: list) -> dict:
     entirely, so without this the imported books have zero balances.
     """
     imported = 0
+    already_here = 0  # the row's record is in the books; left as it was
     errors = []
     warnings = []
     # {account_id: Decimal} — summed per account, fed to _create_opening_balance_entry.
@@ -498,6 +508,10 @@ def import_accounts(db: Session, rows: list) -> dict:
     # {account_id: source_name} — track which IIF row first set an OBAMOUNT so
     # we can warn on collisions.
     ob_first_source: dict = {}
+    # Accounts QuickBooks has inactive, made inactive once the whole list is
+    # in: an inactive account takes no sub-accounts, and its sub-accounts
+    # come after it in the file.
+    hidden_accounts: list = []
 
     # Sort so parents come before children (fewer colons first)
     rows.sort(key=lambda r: r.get("NAME", "").count(":"))
@@ -598,6 +612,7 @@ def import_accounts(db: Session, rows: list) -> dict:
 
             if existing:
                 sp.rollback()
+                already_here += 1
                 # The chart's detail type is the user's: an import never
                 # changes it, and says where the file's differs
                 if iif_type in IIF_TO_DETAIL_TYPE and existing.detail_type != (
@@ -666,6 +681,8 @@ def import_accounts(db: Session, rows: list) -> dict:
                 else:
                     ob_map[acct.id] = obamount
                     ob_first_source[acct.id] = full_name
+            if _hidden(row):
+                hidden_accounts.append(acct)
             sp.commit()
             imported += 1
 
@@ -705,6 +722,12 @@ def import_accounts(db: Session, rows: list) -> dict:
             )
         warnings.append(text + ".")
 
+    # Only accounts this import created: one the chart already had keeps
+    # whatever it is.
+    for acct in hidden_accounts:
+        acct.is_active = False
+    db.flush()
+
     # Build a single opening-balance journal entry from OBAMOUNT values
     # (dropping any that summed to exactly zero after merging).
     opening_balances = [(aid, amt) for aid, amt in ob_map.items() if amt != 0]
@@ -714,6 +737,8 @@ def import_accounts(db: Session, rows: list) -> dict:
 
     return {
         "imported": imported,
+        "already_here": already_here,
+        "skipped": len(skipped_nonposting),
         "errors": errors,
         "warnings": warnings,
         "opening_balance": ob_result,
@@ -818,30 +843,42 @@ def _create_opening_balance_entry(db: Session, balances: list) -> dict:
 
 
 def _customer_fields(row: dict) -> dict:
-    """A CUST row's contact fields, as Customer takes them."""
-    # Parse ADDR4 "City, State ZIP" pattern
-    addr4 = row.get("ADDR4", "").strip()
-    city, state, zipcode = "", "", ""
-    if addr4:
-        city, state, zipcode = _parse_city_state_zip(addr4)
-    return dict(
+    """A CUST row's contact fields, as Customer takes them. The bill-to is
+    QuickBooks' bill-to lines (BADDR1-5) when they hold more than the
+    customer's name, else ADDR1-5 read as the import always read them
+    (_addr_lines); the ship-to is the ship-to lines (SADDR1-5) when the row
+    has any (_list_address)."""
+    bill = _list_address(row, "BADDR") if _has_lines(row, "BADDR") else {}
+    if not any(bill.values()):
+        bill = _addr_lines(row, vendor=False)
+    fields = dict(
         company=row.get("COMPANYNAME", "").strip() or None,
         email=row.get("EMAIL", "").strip() or None,
         phone=row.get("PHONE1", "").strip() or None,
         mobile=row.get("PHONE2", "").strip() or None,
-        bill_address1=row.get("ADDR2", "").strip() or None,
-        bill_address2=row.get("ADDR3", "").strip() or None,
-        bill_city=city or None,
-        bill_state=state or None,
-        bill_zip=zipcode or None,
+        bill_address1=bill["address1"],
+        bill_address2=bill["address2"],
+        bill_city=bill["city"],
+        bill_state=bill["state"],
+        bill_zip=bill["zip"],
         terms=row.get("TERMS", "").strip() or "Net 30",
         tax_id=row.get("TAXID", "").strip() or None,
         credit_limit=_parse_decimal(row.get("LIMIT", "")) or None,
         # a customer QuickBooks marks non-taxable stays so (#864); a row
         # that says nothing is taxable, as before
         is_taxable=row.get("TAXABLE", "").strip().upper() != "N",
-        is_active=True,
+        is_active=not _hidden(row),
     )
+    if _has_lines(row, "SADDR"):
+        ship = _list_address(row, "SADDR")
+        fields.update(
+            ship_address1=ship["address1"],
+            ship_address2=ship["address2"],
+            ship_city=ship["city"],
+            ship_state=ship["state"],
+            ship_zip=ship["zip"],
+        )
+    return fields
 
 
 def import_customers(db: Session, rows: list, sub_customers: bool = False) -> dict:
@@ -854,6 +891,7 @@ def import_customers(db: Session, rows: list, sub_customers: bool = False) -> di
     file holds; off, a child row is a job, as it always was.
     """
     imported = 0
+    already_here = 0  # the row's record is in the books; left as it was
     errors = []
     warnings: list[str] = []
 
@@ -869,6 +907,7 @@ def import_customers(db: Session, rows: list, sub_customers: bool = False) -> di
             existing = _named(db, Customer, name)
             if existing:
                 sp.rollback()
+                already_here += 1
                 continue
             # "A:B:C" keeps one level, and the result says so (#638 review)
             _warn_nested_name(warnings, name, sub_customers)
@@ -886,6 +925,7 @@ def import_customers(db: Session, rows: list, sub_customers: bool = False) -> di
                 ):
                     # already here: a re-import counted it as imported again
                     sp.rollback()
+                    already_here += 1
                     continue
                 if sub_customers:
                     if not parent:
@@ -901,6 +941,10 @@ def import_customers(db: Session, rows: list, sub_customers: bool = False) -> di
                     db.flush()
                 else:
                     _customer, _job = resolve_customer_and_job(db, name)
+                    # a new job, as find_job above said; its customer
+                    # stays as it is
+                    if _job is not None and _hidden(row):
+                        _job.is_active = False
                 sp.commit()
                 imported += 1
                 continue
@@ -915,34 +959,39 @@ def import_customers(db: Session, rows: list, sub_customers: bool = False) -> di
             sp.rollback()
             errors.append({"row": i + 1, "message": safe_message(e, "IIF import")})
 
-    return {"imported": imported, "errors": errors, "warnings": warnings}
+    return {
+        "imported": imported,
+        "already_here": already_here,
+        "errors": errors,
+        "warnings": warnings,
+    }
 
 
 def _vendor_fields(row: dict) -> dict:
-    """A VEND row's contact fields, as Vendor takes them."""
-    addr4 = row.get("ADDR4", "").strip()
-    city, state, zipcode = "", "", ""
-    if addr4:
-        city, state, zipcode = _parse_city_state_zip(addr4)
+    """A VEND row's contact fields, as Vendor takes them: ADDR1-5 read as
+    the import always read them, ADDR1 the company, except where that
+    reading is certainly wrong (_addr_lines)."""
+    a = _addr_lines(row, vendor=True)
     return dict(
-        company=row.get("ADDR1", "").strip() or None,
+        company=a["company"],
         email=row.get("EMAIL", "").strip() or None,
         phone=row.get("PHONE1", "").strip() or None,
         fax=row.get("PHONE2", "").strip() or None,
-        address1=row.get("ADDR2", "").strip() or None,
-        address2=row.get("ADDR3", "").strip() or None,
-        city=city or None,
-        state=state or None,
-        zip=zipcode or None,
+        address1=a["address1"],
+        address2=a["address2"],
+        city=a["city"],
+        state=a["state"],
+        zip=a["zip"],
         terms=row.get("TERMS", "").strip() or "Net 30",
         tax_id=row.get("TAXID", "").strip() or None,
-        is_active=True,
+        is_active=not _hidden(row),
     )
 
 
 def import_vendors(db: Session, rows: list) -> dict:
     """Import vendor rows from IIF."""
     imported = 0
+    already_here = 0  # the row's record is in the books; left as it was
     errors = []
 
     for i, row in enumerate(rows):
@@ -957,6 +1006,7 @@ def import_vendors(db: Session, rows: list) -> dict:
             existing = _named(db, Vendor, name)
             if existing:
                 sp.rollback()
+                already_here += 1
                 continue
 
             vend = Vendor(name=name, **_vendor_fields(row))
@@ -969,12 +1019,13 @@ def import_vendors(db: Session, rows: list) -> dict:
             sp.rollback()
             errors.append({"row": i + 1, "message": safe_message(e, "IIF import")})
 
-    return {"imported": imported, "errors": errors}
+    return {"imported": imported, "already_here": already_here, "errors": errors}
 
 
 def import_items(db: Session, rows: list) -> dict:
     """Import item rows from IIF."""
     imported = 0
+    already_here = 0  # the row's record is in the books; left as it was
     errors = []
 
     for i, row in enumerate(rows):
@@ -989,6 +1040,7 @@ def import_items(db: Session, rows: list) -> dict:
             existing = db.query(Item).filter(Item.name == name).first()
             if existing:
                 sp.rollback()
+                already_here += 1
                 continue
 
             iif_type = row.get("INVITEMTYPE", "").strip().upper()
@@ -1011,7 +1063,7 @@ def import_items(db: Session, rows: list) -> dict:
                 rate=_parse_decimal(row.get("PRICE", "")),
                 income_account_id=income_account_id,
                 is_taxable=(taxable == "Y"),
-                is_active=True,
+                is_active=not _hidden(row),
                 # QuickBooks' discount item takes a negative price (#639)
                 allows_negative_price=(iif_type == "DISC"),
             )
@@ -1024,7 +1076,7 @@ def import_items(db: Session, rows: list) -> dict:
             sp.rollback()
             errors.append({"row": i + 1, "message": safe_message(e, "IIF import")})
 
-    return {"imported": imported, "errors": errors}
+    return {"imported": imported, "already_here": already_here, "errors": errors}
 
 
 # The transaction types import_transactions dispatches. A block of any
@@ -1711,11 +1763,14 @@ def _import_deposit(
     ]
     for i, (spl, spl_acct, spl_amount) in enumerate(spl_resolved):
         spl_memo = spl.get("MEMO", "").strip() or None
+        # The block sums to zero, so a split with the bank line's own sign
+        # takes money off the deposit, as a processor's fee does (#1689).
+        taken_off = spl_amount * trns_amt > 0
         journal_lines.append(
             {
                 "account_id": spl_acct.id,
-                "debit": Decimal("0"),
-                "credit": _q(abs(spl_amount)),
+                "debit": _q(abs(spl_amount)) if taken_off else Decimal("0"),
+                "credit": Decimal("0") if taken_off else _q(abs(spl_amount)),
                 "description": spl_memo or description,
                 "class_id": line_classes[i],
             }
@@ -2326,6 +2381,211 @@ def _parse_city_state_zip(s: str) -> tuple:
     return city, state, zipcode
 
 
+# QuickBooks keeps five free address lines. The import reads ADDR1-5 by
+# position, as it always has (ADDR1 the company or name, ADDR2-3 the street,
+# ADDR4 the city line), and departs from that only where the old reading is
+# certainly wrong: a line that is certainly a street or a city line, by the
+# strict patterns below. Nothing looser is guessed at.
+
+# the states, DC, the territories, the freely associated states and the
+# military's APO/FPO codes, which take a US ZIP code
+_US_CODES = frozenset(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN "
+    "MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA "
+    "WV WI WY PR GU VI AS MP FM MH PW AA AE AP".split()
+)
+# the Canadian provinces and territories, which take a postal code (A1A 1A1)
+_CA_CODES = frozenset("AB BC MB NB NL NS NT NU ON PE QC SK YT".split())
+# "City, ST 12345", "City ST 12345-6789", "City, ST A1A 1A1": a city with no
+# digits or commas, a two-letter code, a ZIP or postal code
+_CITY_LINE = re.compile(
+    r"^(?P<city>[^\W\d_][^\W\d_ .'-]*(?:[ .'-]+[^\W\d_][^\W\d_.'-]*)*\.?)"
+    r"(?P<sep>\s*,\s*|\s+)(?P<st>[A-Za-z]{2})\s+"
+    r"(?:(?P<zip>\d{5}(?:-\d{4})?)|(?P<postal>[A-Za-z]\d[A-Za-z] ?\d[A-Za-z]\d))$"
+)
+# words that label a reference number, not a city ("Store ID 55012",
+# "Ref PA 19103"); a city line holding one is not a city line
+_LABELS = frozenset(
+    "id ref acct account customer member store dept attn net tax invoice "
+    "lockbox suite ste unit apt bldg floor vendor vend client supplier cust "
+    "job order site employee route rep box bin".split()
+)
+# state codes that are also English words ("Vendor ID 55012", "Due IN
+# 46204", "Call ME 04101"): with no comma before them, a line ending in one
+# is not certainly a city line
+_WORD_CODES = frozenset("ID IN ME OR OK HI AS".split())
+# a house number, a street name and a street type ("1200 Lakeshore Road",
+# "4631 W Indian Trail", "12 Oak St NW"), or a P.O. box; a company named with
+# a number ("84 Lumber Company", "3M Company") is not one
+_STREET = re.compile(
+    r"^(?:\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?(?:\s+\S+)+?\s+"
+    r"(?:st|street|ave|av|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way"
+    r"|ct|court|pl|place|pkwy|parkway|hwy|highway|cir|circle|ter|terrace"
+    r"|trl|trail|sq|square|pike)\.?(?:\s+(?:n|s|e|w|ne|nw|se|sw)\.?)?$"
+    r"|p\.?\s?o\.?\s?box\s+\S|post\s+office\s+box\s+\S)",
+    re.IGNORECASE,
+)
+# a line that starts like a street, suffix or not ("2877 S Rosebush", "PO
+# Box 7"): a bill-to or ship-to first line like this is kept when no other
+# line of the block starts like one (it is the only street, _only_street)
+_HOUSE = re.compile(
+    r"^(?:\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?\s+\S"
+    r"|p\.?\s?o\.?\s?box\s+\S|post\s+office\s+box\s+\S)",
+    re.IGNORECASE,
+)
+# a unit line: "Suite 200", "Ste. 5", "Apt 4B", "Unit 12", "# 7"
+_UNIT = re.compile(
+    r"^(?:(?:suite|ste|apt|unit)\.?\s*#?\s*|#\s*)[A-Za-z0-9-]+$", re.IGNORECASE
+)
+
+
+def _strict_city_line(line: str):
+    """(city, state, ZIP) from a line that is certainly a city line, as
+    written; None for anything else."""
+    m = _CITY_LINE.match(line.strip())
+    if not m or _LABELS & set(_plain(m.group("city")).split()):
+        return None
+    st = m.group("st")
+    if "," not in m.group("sep") and st.upper() in _WORD_CODES:
+        return None
+    if m.group("zip") and st.upper() in _US_CODES:
+        return m.group("city"), st, m.group("zip")
+    if m.group("postal") and st.upper() in _CA_CODES:
+        return m.group("city"), st, m.group("postal")
+    return None
+
+
+def _street_first(row: dict, lines: list, vendor: bool) -> int:
+    """The index of the city line when ADDR1 is certainly a street (a
+    street-first address); 0 otherwise. ADDR1 is a street (_STREET), is not
+    the row's name, company or print-as name (for a vendor, not the start of
+    one, nor one the start of it), and the very next line (or the one after
+    a unit line) is a city line, with no other city line below it and no
+    city, state and ZIP the old reading found on ADDR4."""
+    first = _plain(lines[0])
+    names = {_plain(row.get(k, "")) for k in ("NAME", "COMPANYNAME", "PRINTAS")} - {""}
+    if not _STREET.match(lines[0]) or first in names:
+        return 0
+    if vendor and any(n.startswith(first) or first.startswith(n) for n in names):
+        return 0
+    at = 2 if _UNIT.match(lines[1]) else 1
+    if not _strict_city_line(lines[at]):
+        return 0
+    if any(_strict_city_line(ln) for ln in lines[at + 1 :] if ln):
+        return 0
+    if all(_parse_city_state_zip(lines[3])):
+        # the old reading found a city, state and ZIP on ADDR4: it stands
+        return 0
+    return at
+
+
+def _addr_lines(row: dict, vendor: bool) -> dict:
+    """ADDR1-5 as the import always read them: ADDR1 a vendor's company (a
+    customer's name line, left off), ADDR2 and ADDR3 the street, ADDR4 split
+    into city, state and ZIP (_parse_city_state_zip). A filled company name
+    column is the company. It departs from that only where the old reading
+    is certainly wrong:
+
+    - street-first (_street_first): ADDR1 is the street and the city line
+      gives the city, state and ZIP; every other line stays a street line;
+    - ADDR4 a city line (_strict_city_line): it is split by the pattern, so
+      "Ottawa, ON  K1A 0B1" keeps its postal code whole and "Bayshore CA
+      94326" is split at all;
+    - ADDR4 empty and the last line the only city line: it gives the city,
+      state and ZIP instead of staying a street line.
+
+    A vendor's company name column is the company when ADDR1 is empty or
+    the same name; any other ADDR1 stays the company, as it always was."""
+    lines = [row.get(f"ADDR{i}", "").strip() for i in range(1, 6)]
+    company = row.get("COMPANYNAME", "").strip()
+    if vendor and lines[0] and lines[0].lower() != company.lower():
+        company = lines[0]
+    street = [lines[1], lines[2]]
+    city, state, zipcode = _parse_city_state_zip(lines[3])
+    at = _street_first(row, lines, vendor)
+    if at:
+        if vendor:
+            company = row.get("COMPANYNAME", "").strip()
+        city, state, zipcode = _strict_city_line(lines[at])
+        rest = [ln for i, ln in enumerate(lines[1:], 1) if ln and i != at]
+        street = [lines[0], ", ".join(rest)]
+    elif _strict_city_line(lines[3]):
+        city, state, zipcode = _strict_city_line(lines[3])
+    elif not lines[3]:
+        filled = [i for i in (1, 2, 4) if lines[i]]
+        cities = [i for i in range(5) if _strict_city_line(lines[i])]
+        if filled and cities == filled[-1:]:
+            city, state, zipcode = _strict_city_line(lines[filled[-1]])
+            if filled[-1] < 3:
+                street[filled[-1] - 1] = ""
+    return {
+        "company": company or None,
+        "address1": street[0] or None,
+        "address2": street[1] or None,
+        "city": city or None,
+        "state": state or None,
+        "zip": zipcode or None,
+    }
+
+
+def _has_lines(row: dict, prefix: str) -> bool:
+    return any(row.get(f"{prefix}{i}", "").strip() for i in range(1, 6))
+
+
+def _plain(text: str) -> str:
+    """A name with its case, punctuation and runs of spaces set aside."""
+    return " ".join(re.sub(r"[^\w\s]", "", text.lower()).split())
+
+
+def _row_names(row: dict) -> set:
+    """The ways a customer's first bill-to or ship-to line can be its name:
+    the list name, either part of a "Parent:Sub" name, the company, the
+    print-as name, and First [M] Last or Last, First."""
+    name = row.get("NAME", "")
+    first, mid, last = (
+        row.get(k, "").strip() for k in ("FIRSTNAME", "MIDINIT", "LASTNAME")
+    )
+    names = [name, *name.split(":"), row.get("COMPANYNAME", ""), row.get("PRINTAS", "")]
+    if first and last:
+        names += [f"{first} {last}", f"{first} {mid} {last}", f"{last}, {first}"]
+    return {_plain(n) for n in names} - {""}
+
+
+def _only_street(lines: list) -> bool:
+    """The first line starts like a street (_HOUSE) and no other line does.
+    Such a line is kept even when it is the customer's name: a job or a
+    property named after its street ("2877 S Rosebush", "12 Larkspur Ln")
+    has no other street line, and leaving it off would lose the street. A
+    customer named "84 Lumber" with its street on a later line is not one."""
+    return bool(_HOUSE.match(lines[0])) and not any(
+        _HOUSE.match(ln) for ln in lines[1:]
+    )
+
+
+def _list_address(row: dict, prefix: str) -> dict:
+    """A customer's bill-to (BADDR1-5) or ship-to (SADDR1-5): a first line
+    that is the customer's name (_row_names) is left off, unless it is the
+    block's only street line (_only_street), the one city line
+    (_strict_city_line) gives the city, state and ZIP (two or more give
+    none), and every other line is the street, in order (the first one
+    Address 1, the rest Address 2)."""
+    lines = [row.get(f"{prefix}{i}", "").strip() for i in range(1, 6)]
+    lines = [ln for ln in lines if ln]
+    if lines and not _only_street(lines) and _plain(lines[0]) in _row_names(row):
+        lines = lines[1:]
+    city = state = zipcode = None
+    cities = [i for i, ln in enumerate(lines) if _strict_city_line(ln)]
+    if len(cities) == 1:
+        city, state, zipcode = _strict_city_line(lines.pop(cities[0]))
+    return {
+        "address1": lines[0] if lines else None,
+        "address2": ", ".join(lines[1:]) or None,
+        "city": city,
+        "state": state,
+        "zip": zipcode,
+    }
+
+
 # ============================================================================
 # Validation (pre-flight check without importing)
 # ============================================================================
@@ -2591,7 +2851,19 @@ def _import_all(
         "transaction_blocks": 0,
         "unsupported": 0,
         "unsupported_blocks": [],
+        "records": {},
     }
+
+    def account_for(section: str, r: dict) -> None:
+        """What became of every row of a list the file holds, under the
+        name Validate counts it by: the four add up to its count (#1707)."""
+        result["records"][section] = {
+            "in_file": len(parsed[section]),
+            "imported": r["imported"],
+            "already_here": r["already_here"],
+            "skipped": r.get("skipped", 0),
+            "failed": len(r["errors"]),
+        }
 
     parsed = parse_iif(content)
     if retitle_names:
@@ -2605,11 +2877,13 @@ def _import_all(
     if parsed["CLASS"]:
         r = import_classes(db, parsed["CLASS"])
         result["classes"] = r["imported"]
+        account_for("CLASS", r)
         result["errors"].extend(r["errors"])
 
     if parsed["ACCNT"]:
         r = import_accounts(db, parsed["ACCNT"])
         result["accounts"] = r["imported"]
+        account_for("ACCNT", r)
         result["errors"].extend(r["errors"])
         result["warnings"].extend(r.get("warnings", []))
         ob = r.get("opening_balance") or {}
@@ -2619,17 +2893,20 @@ def _import_all(
     if parsed["CUST"]:
         r = import_customers(db, parsed["CUST"], sub_customers=sub_customers)
         result["customers"] = r["imported"]
+        account_for("CUST", r)
         result["errors"].extend(r["errors"])
         result["warnings"].extend(r.get("warnings", []))
 
     if parsed["VEND"]:
         r = import_vendors(db, parsed["VEND"])
         result["vendors"] = r["imported"]
+        account_for("VEND", r)
         result["errors"].extend(r["errors"])
 
     if parsed["INVITEM"]:
         r = import_items(db, parsed["INVITEM"])
         result["items"] = r["imported"]
+        account_for("INVITEM", r)
         result["errors"].extend(r["errors"])
 
     # Import transactions
@@ -2652,6 +2929,17 @@ def _import_all(
         result["transaction_blocks"] = len(parsed["TRNS"])
         result["unsupported"] = counts.get("unsupported", 0)
         result["unsupported_blocks"] = r.get("unsupported", [])
+        blocks = len(parsed["TRNS"])
+        result["records"]["TRNS"] = {
+            "in_file": blocks,
+            "imported": blocks
+            - result["duplicates_skipped"]
+            - result["unsupported"]
+            - len(r["errors"]),
+            "already_here": result["duplicates_skipped"],
+            "skipped": result["unsupported"],
+            "failed": len(r["errors"]),
+        }
         result["errors"].extend(r["errors"])
         # said once: a three-level name the customer list already
         # warned about is not repeated for each transaction naming it

@@ -32,6 +32,9 @@
         try {
             const res = await fetch(AUTH_STATUS_URL, {
                 credentials: "same-origin",
+                // the sign-in screen's own check: only it is told why a
+                // sign-in ended, once (W-255)
+                headers: { "X-PraxeumBooks-Sign-In-Screen": "1" },
             });
             if (!res.ok) return { authenticated: false, setup_needed: false };
             return await res.json();
@@ -85,6 +88,25 @@
         root.innerHTML = innerHTML;
         return root;
     }
+
+    // The overlay covers the whole window, so Tab stays on it. It used to go
+    // on from its last control to what it covers: the splash under first-run
+    // Setup, the page under sign-in (2.33.3 round 2, P2-1).
+    document.addEventListener("keydown", function (e) {
+        if (e.key !== "Tab") return;
+        const overlay = document.getElementById(OVERLAY_ID);
+        if (!overlay) return;
+        const stops = Array.prototype.filter.call(
+            overlay.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]"),
+            function (el) { return !el.disabled && el.tabIndex >= 0 && el.getClientRects().length; }
+        );
+        if (!stops.length) return;
+        const first = stops[0], last = stops[stops.length - 1];
+        const at = document.activeElement;
+        if (!overlay.contains(at)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+        else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
+    });
 
     function inputStyle() {
         return (
@@ -198,6 +220,9 @@
     let usernames = [];
     // Several companies on one server (#358): the sign-in screen asks which.
     let companies = [];
+    // The company's own logo (2.32.0), from /api/auth/status: there only
+    // when the company turned "Show the company logo in PraxeumBooks" on.
+    let companyLogo = "";
 
     function rememberedUsername() {
         try { return sessionStorage.getItem(SWITCH_USERNAME_KEY) || ""; } catch (e) { return ""; }
@@ -312,6 +337,20 @@
         );
     }
 
+    // The logo of the company this screen signs in to, above its name: an
+    // <img> of the address the status gave (the server's own route, which
+    // serves nothing but that image), never the image's markup. None when
+    // the status gave none: not opted in, no logo, or a company that
+    // cannot be opened now. Put away if it fails to load (wireLogin).
+    function companyLogoHTML() {
+        if (!/^\/api\/auth\/company-logo\?[A-Za-z0-9=&._%-]+$/.test(companyLogo)) return "";
+        return (
+            '<img id="auth-company-logo" src="' + escapeText(companyLogo) + '" alt="' +
+            escapeText(existingCompany.name || "Company logo") + '" ' +
+            'style="display:block;width:200px;max-width:100%;height:64px;object-fit:contain;object-position:left center;margin:0 0 12px;">'
+        );
+    }
+
     function loginViewHTML() {
         // Name the books: with several companies on one machine, "Unlock
         // PraxeumBooks" did not say whose password it wanted (explore 2.17.3,
@@ -322,6 +361,7 @@
             'style="background:#fff;color:#111;padding:calc(32px / var(--ui-scale, 1)) 28px;border-radius:8px;' +
             'min-width:340px;max-width:400px;width:100%;' +
             'box-shadow:0 20px 60px rgba(0,0,0,0.4);">' +
+            companyLogoHTML() +
             '<h2 id="auth-title" style="margin:0 0 6px;font-size:20px;">' +
             (name ? "Unlock " + escapeText(name) : "Unlock PraxeumBooks") +
             "</h2>" +
@@ -675,6 +715,8 @@
         const btn = overlay.querySelector("#auth-submit");
         wireCompanySelect(overlay, onSuccess);
         wireForgot(overlay, onSuccess);
+        const logo = overlay.querySelector("#auth-company-logo");
+        if (logo) logo.addEventListener("error", function () { logo.remove(); });
         (rememberedUsername() && userInput ? input : (userInput || input)).focus();
 
         form.addEventListener("submit", async function (e) {
@@ -726,7 +768,12 @@
             '<form id="auth-form" ' +
             'style="background:#fff;color:#111;padding:28px 28px 24px;border-radius:8px;' +
             'min-width:380px;max-width:440px;width:100%;' +
+            // Never taller than the window: the fields scroll above the
+            // button, which stays in view (#1704). The recovery key, which
+            // takes this form's place, scrolls in the form itself.
+            'box-sizing:border-box;max-height:100%;overflow-y:auto;display:flex;flex-direction:column;' +
             'box-shadow:0 20px 60px rgba(0,0,0,0.4);">' +
+            '<div id="auth-setup-fields" style="flex:0 1 auto;min-height:120px;overflow-y:auto;margin:0 -28px;padding:0 28px;">' +
             // The setup's teaching lines sit behind one tortoise beside its
             // heading (#977): the lead, the Settings line and Legal entity.
             '<div style="display:flex;align-items:center;gap:4px;margin:0 0 8px;">' +
@@ -743,7 +790,8 @@
                     id: "entity_choice-hint",
                     text:
                         "Picks the tax return and the equity accounts (owner's equity and draw; partner capital; " +
-                        "common stock and shareholder distributions). You can change it in Settings.",
+                        "common stock and shareholder distributions). You can change it in Settings. " +
+                        "Nonprofit corporation also makes this a nonprofit company, with the net-asset accounts and donor words.",
                 },
             ]) +
             "</div>" +
@@ -800,8 +848,8 @@
                   'and a recovery key shown once opens them if every password is lost. Recommended where the customer list is private ' +
                   '(a clinic, a law office).</span></label>'
                 : '') +
-            '<div style="height:18px"></div>' +
-            '<button type="submit" id="auth-submit" style="' +
+            '</div>' +
+            '<button type="submit" id="auth-submit" style="flex:none;margin-top:18px;' +
             primaryButtonStyle() +
             '">Set up & continue</button>' +
             '<div id="auth-error" style="' +
@@ -827,15 +875,19 @@
         ["llp", "Limited liability partnership"],
         ["s_corp", "S corporation"],
         ["c_corp", "C corporation"],
+        ["nonprofit_corp", "Nonprofit corporation"],
     ];
 
+    // A short fixed list of kinds, not names: it stays the system's own
+    // dropdown. Type-ahead took it for a payee picker ("entity"), and its
+    // list opened behind this screen.
     function entityField() {
         var options = ENTITY_CHOICES.map(function (pair) {
             return '<option value="' + pair[0] + '">' + pair[1] + "</option>";
         }).join("");
         return (
             '<label for="entity_choice" style="' + labelStyle() + '">Legal entity</label>' +
-            '<select id="entity_choice" name="entity_choice" aria-describedby="entity_choice-hint" style="' + inputStyle() + '">' +
+            '<select id="entity_choice" name="entity_choice" data-no-search aria-describedby="entity_choice-hint" style="' + inputStyle() + '">' +
             options +
             "</select>"
         );
@@ -1055,8 +1107,12 @@
                 // start looking for the window's bridge now, so "Forgot your
                 // password?" has its answer by the time it is pressed
                 if (forgotOffersReset()) windowCanReset();
+                companyLogo = typeof status.company_logo_url === "string" ? status.company_logo_url : "";
+                if (window.PraxeumBooksAppIcon) window.PraxeumBooksAppIcon(status.app_manifest_url, status.app_touch_icon_url);
                 existingCompany = {
-                    name: status.company_name || "",
+                    // on sign-in, as the company list names it: a restored
+                    // copy's books still carry the original's name (#1705)
+                    name: (!status.setup_needed && status.company_listed_name) || status.company_name || "",
                     hasData: status.has_data === true,
                 };
                 if (status.authenticated) return false;
@@ -1066,6 +1122,11 @@
                     // the sentence, with the other companies still offered
                     const box = document.querySelector("#" + OVERLAY_ID + " #auth-error");
                     if (box) box.textContent = status.company_unavailable;
+                } else if (typeof status.signed_out === "string" && status.signed_out) {
+                    // why this sign-in ended: its company was restored from
+                    // a backup (W-255); the server tells it once
+                    const box = document.querySelector("#" + OVERLAY_ID + " #auth-error");
+                    if (box) box.textContent = status.signed_out;
                 }
                 return true;
             } finally {
