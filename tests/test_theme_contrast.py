@@ -1,6 +1,6 @@
 """Text on every page meets WCAG AA contrast, in both themes.
 
-The macOS gate measures this off a live window (PraxeumBooks-Pro-Testing,
+The macOS gate measures this off a live window (SlowBooks-Pro-Testing,
 mac/macgate/check_css_regressions.py). It sweeps every visible element with
 its own short text, works out the ground the text actually sits on, and
 scores the pair. Its one standing FAIL at 2.18.0 was that list: 17 rules

@@ -24,7 +24,7 @@ UNREADABLE_TEXT = (
 EMPTY_TEXT = "The file is empty — there is nothing to import."
 
 # What ofxparse raises on a file that isn't OFX, found by feeding it junk,
-# truncations and corrupted statements (PraxeumBooks-Pro-Testing#101): its own
+# truncations and corrupted statements (SlowBooks-Pro-Testing#101): its own
 # OfxParserException, ValueError (a header line without a colon; also
 # UnicodeDecodeError), IndexError / LookupError (a cut-off header, an
 # unknown CHARSET), TypeError and AttributeError (missing aggregates), and

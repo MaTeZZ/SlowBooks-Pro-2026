@@ -1,7 +1,7 @@
 # PraxeumBooks outgoing-email OAuth service for SMTP XOAUTH2.
 #
 # What it does: signs an administrator in with Google or Microsoft so PraxeumBooks
-# Pro can send mail through the provider's SMTP server with XOAUTH2, keeps the
+# can send mail through the provider's SMTP server with XOAUTH2, keeps the
 # sign-in alive, and reports status to the Settings, Email screen.
 #
 # Flows (a hand-written OAuth client; no msal, no google-auth, no authlib):

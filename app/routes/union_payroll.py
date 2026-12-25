@@ -544,8 +544,8 @@ class FundReportBillIn(StrictModel):
 
 _TOKEN_FULL_SSN_REFUSAL = (
     "An API token cannot print or export full Social Security numbers: a "
-    "report carries them only for an administrator signed in to PraxeumBooks "
-    "Pro. Leave full_ssn off for the last four."
+    "report carries them only for an administrator signed in to PraxeumBooks. "
+    "Leave full_ssn off for the last four."
 )
 
 

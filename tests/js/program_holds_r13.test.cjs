@@ -1,7 +1,7 @@
 // Round 13 on the holds from the paperwork (#1569).
 //
-// NEW-307: a hold PraxeumBooks placed is stored with "Placed by PraxeumBooks
-// Pro:" in front of its reason. The bill's own sentence and the Pay Bills
+// NEW-307: a hold PraxeumBooks placed is stored with "Placed by PraxeumBooks:
+// " in front of its reason. The bill's own sentence and the Pay Bills
 // row's note both take it off, and neither ends with two full stops.
 //
 // Lien papers: each row's Open and Delete buttons are named for the paper

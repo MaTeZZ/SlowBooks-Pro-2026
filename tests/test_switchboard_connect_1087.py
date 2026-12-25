@@ -332,7 +332,7 @@ def _in_process_transport(entry):
         hdrs = {
             k: v
             for k, v in (headers or {}).items()
-            if k.lower() != "x-slowbooks-company"
+            if k.lower() != "x-praxeumbooks-company"
         }
         hdrs["Authorization"] = f"Bearer {entry['token']}"
         hdrs.update(_link_itself())

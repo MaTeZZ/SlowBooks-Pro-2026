@@ -58,7 +58,7 @@ role, every change it makes is attributed to `token:<label>` in the audit
 log, and it works in the company it was made in only: on a server with
 several companies its requests name the company with `X-PraxeumBooks-Company`,
 set to the value Settings, API Tokens shows, or they are refused. An agent such as Claude works the books through
-[PraxeumBooks Switchboard](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/blob/main/docs/GUIDE.md) (`sbplive`, [download](https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard/releases)),
+[PraxeumBooks Switchboard](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/GUIDE.md) (`sbplive`, [download](https://github.com/VonHoltenCodes/SlowBooks-Switchboard/releases)),
 whose `sbplive setup` takes the token. Details in [server-edition.md](server-edition.md),
 "API tokens". An accountant's sign-in or token reads your estimates without
 their cost side (each line's unit cost and markup, the packages' cost, the

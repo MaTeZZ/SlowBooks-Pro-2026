@@ -1,7 +1,7 @@
 # Community tools
 
-Scripts and small programs written and published by people who use PraxeumBooks
-Pro. Each one lives in its author's own repository and is kept up by its
+Scripts and small programs written and published by people who use PraxeumBooks.
+Each one lives in its author's own repository and is kept up by its
 author.
 
 **These are not part of PraxeumBooks.** They are not written, tested or
@@ -19,7 +19,7 @@ questions about it to its author.
 
 Open a pull request that adds a row to the list above: the tool's name linked
 to its repository, one line on what it does, who keeps it up, and the PraxeumBooks
-Pro version it was last checked with. A tool is listed when:
+version it was last checked with. A tool is listed when:
 
 - **It works from outside the app.** It signs in with an API token (Settings →
   Users and security → API Tokens, with only the access it needs) or reads the

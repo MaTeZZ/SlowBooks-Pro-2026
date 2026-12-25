@@ -10,7 +10,7 @@
 #   APPLIED_2027        the one 2026 figure it replaces, and its name on the run
 #   RECORDED_ONLY_2027  why it replaces nothing
 # Nothing is worked out from a figure. One that depends on something PraxeumBooks
-# Pro does not know is recorded only. An item that starts in 2027 is figured
+# does not know is recorded only. An item that starts in 2027 is figured
 # when the state has published the whole of it (Maryland's FAMLI), as a new
 # item beside the 2026 ones. tests/test_payroll_published_2027_figures_1392.py fails for a
 # figure in neither list.

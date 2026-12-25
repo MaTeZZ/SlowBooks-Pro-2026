@@ -156,5 +156,5 @@ disk encryption, or the volume it sits on), and the page says so.
 Covered: the company file on disk, its WAL and sidecars, every backup of
 it. Not covered: a report or export you saved (a PDF, a CSV, an IIF file)
 is a plain file where you put it, and the books in a running PraxeumBooks
-Pro are readable by whoever is signed in. The technical notes are in
+are readable by whoever is signed in. The technical notes are in
 [security-hardening.md](security-hardening.md).

@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "app/static/js/settings.js").read_text(encoding="utf-8")
 
-REPO = "https://github.com/VonHoltenCodes/PraxeumBooks-Switchboard"
+REPO = "https://github.com/VonHoltenCodes/SlowBooks-Switchboard"
 RELEASES = REPO + "/releases"
 GUIDE = REPO + "/blob/main/docs/GUIDE.md"
 REMOTE = REPO + "/blob/main/docs/REMOTE.md"

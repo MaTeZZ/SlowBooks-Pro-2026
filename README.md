@@ -84,8 +84,8 @@ lists the cost codes the job uses, with Add a code (#1413). Federal
 withholding for 2027 pay dates follows Publication 15-T (2027), in the
 17 states that have their 2027 tables so far. A document line goes in above
 or below any line, with Alt+Enter and Alt+Shift+Enter (#1411); Pay Bills
-opens on a default pay-from account (#1423); an amount box shows PraxeumBooks
-Pro's own sentence when a figure is refused (#1442); and renaming an account
+opens on a default pay-from account (#1423); an amount box shows PraxeumBooks's
+own sentence when a figure is refused (#1442); and renaming an account
 the app posts to on its own no longer splits it in two (#1432). The
 Financial Statements Pack takes an accountant's choices: the Statement of
 Cash Flows, a cover page, a legend on each page and a preparation legend or

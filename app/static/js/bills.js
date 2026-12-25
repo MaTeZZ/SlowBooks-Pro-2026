@@ -1585,8 +1585,8 @@ const BillsPage = {
     },
 
     // A hold's reason as a person reads it (NEW-307): a hold PraxeumBooks
-    // placed from the paperwork (#1569) is stored with "Placed by PraxeumBooks
-    // Pro:" in front, which every sentence that tells it says in its own
+    // placed from the paperwork (#1569) is stored with "Placed by PraxeumBooks:
+    // " in front, which every sentence that tells it says in its own
     // words; the server phrases it the same way (bill_holds.shown_reason).
     holdReason(b) {
         let reason = (b && b.hold_reason) ? String(b.hold_reason).trim() : '';

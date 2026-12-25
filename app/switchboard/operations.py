@@ -61,7 +61,7 @@ _OWN_HEADERS = {
     "host",
     "content-type",
     "accept",
-    "x-slowbooks-company",
+    "x-praxeumbooks-company",
 }
 _DESCRIPTION_CHARS = 1500
 _MAX_SCHEMAS = 60

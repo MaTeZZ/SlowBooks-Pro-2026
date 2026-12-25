@@ -5,7 +5,7 @@
 # A worksheet is one of Schedule C, Form 1065, Form 1120, Form 1120-S (the
 # returns the entity type picks, #488) or the company's own lines. Until a
 # company changes one, a worksheet is its starting set exactly as PraxeumBooks
-# Pro ships it, read from the tables below and never written by a read
+# ships it, read from the tables below and never written by a read
 # (#662): the same lines, the same defaults by account number and type, and
 # the mappings saved before 2.33.0 (tax_category_mappings) read as they always
 # were. The first change saves the worksheet (tax_worksheets, tax_lines,

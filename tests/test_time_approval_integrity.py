@@ -1,4 +1,4 @@
-"""Time-approval integrity (PraxeumBooks-Pro-Testing issue 100).
+"""Time-approval integrity (SlowBooks-Pro-Testing issue 100).
 
 Three ways the approval workflow could be bypassed or misattributed:
 

@@ -1,5 +1,5 @@
 """lien waivers received, lien notices received, and payment holds PraxeumBooks
-Pro places from the paperwork (#1569)
+places from the paperwork (#1569)
 
 - incoming_lien_waivers — a waiver a sub or supplier gave the contractor:
   the vendor, the job, the bill and the purchase order it names, the kind

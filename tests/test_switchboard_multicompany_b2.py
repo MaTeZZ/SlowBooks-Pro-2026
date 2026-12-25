@@ -677,7 +677,7 @@ def test_each_token_travels_only_with_its_own_company(three, relay, monkeypatch)
     assert sent
     for company_file, token, headers in sent:
         assert tokens[company_file] == token
-        named = [v for k, v in headers.items() if k.lower() == "x-slowbooks-company"]
+        named = [v for k, v in headers.items() if k.lower() == "x-praxeumbooks-company"]
         assert named == [company_file]
     # with no books named, context lists them and nothing is sent
     count = len(sent)

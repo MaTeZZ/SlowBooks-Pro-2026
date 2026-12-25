@@ -350,8 +350,8 @@ def _server_failed(status: int, detail: str) -> str:
     return (
         f"PraxeumBooks failed while doing this (HTTP {status}){said} If this "
         "was a change, whether it was made is not known: check with search or "
-        "list_records before trying again. If it keeps happening, PraxeumBooks "
-        "Pro's own log has the cause; check that it is up to date and running."
+        "list_records before trying again. If it keeps happening, PraxeumBooks's "
+        "own log has the cause; check that it is up to date and running."
     )
 
 

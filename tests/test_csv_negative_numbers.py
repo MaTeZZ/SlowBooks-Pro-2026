@@ -1,4 +1,4 @@
-"""PraxeumBooks-Pro-Testing#101: the CSV formula guard took a loss (-1234.56)
+"""SlowBooks-Pro-Testing#101: the CSV formula guard took a loss (-1234.56)
 for a formula and wrote it as text ('-1234.56), so it would not sum. A cell
 that is only a signed number is written as is; anything else starting with
 = + - @ TAB CR still gets the apostrophe."""
