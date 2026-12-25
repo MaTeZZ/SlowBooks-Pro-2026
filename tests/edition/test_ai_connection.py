@@ -40,11 +40,7 @@ def test_starting_the_app_starts_no_relay_thread(monkeypatch):
     switchboard_link.start_in_background()
 
 
-def test_settings_offers_ai_insights_and_no_relay():
-    js = (ROOT / "app/static/js/settings.js").read_text(encoding="utf-8")
-    assert 'id="settings-ai"' in js
-    for gone in ('id="settings-switchboard"', 'id="switchboard-relay"', "sbplive"):
-        assert gone not in js
+def test_what_is_new_does_not_offer_the_relay():
     news = (ROOT / "app/static/whats-new.json").read_text(encoding="utf-8")
     assert "Connect to AI assistant" not in news
 

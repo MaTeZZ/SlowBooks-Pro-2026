@@ -27,8 +27,8 @@ UPSTREAM = "https://github.com/VonHoltenCodes/SlowBooks-Pro-2026"
 BRANCH = "upstream-renamed"
 # What this edition may change in upstream's own files (release check 2). Raise
 # it only on purpose: every line here is one a future update can collide with.
-MAX_FILES = 60
-MAX_LINES = 1200
+MAX_FILES = 25
+MAX_LINES = 600
 # Folders that are ours alone.
 OURS = ("app/edition/", "app/static/edition/", "tests/edition/", "scripts/edition/", "docs/edition/")
 

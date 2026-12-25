@@ -883,7 +883,7 @@ const SettingsPage = {
             SettingsPage.loadSignInPref();
             SettingsPage.loadAppUpdatePref();
             SettingsPage.loadOcrStatus();
-            SettingsPage.loadClaudeCode();
+            SettingsPage.loadSwitchboard();
             SettingsPage.loadBankFeeds();
             SettingsPage.loadOcrEnginePref();
             SettingsPage.loadPostSoundPref();
@@ -1450,30 +1450,57 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <!-- The person's own AI (the Beeon.net edition): Claude Code on this
-                     computer, straight to /api/mcp with a token made here. -->
-                <div class="settings-section" data-group="connections" id="settings-claude-code" data-admin hidden role="group" aria-labelledby="settings-h-claude-code">
-                    <div class="settings-h-row"><h3 id="settings-h-claude-code">AI assistant (Claude Code)</h3>${hintList('AI assistant (Claude Code)', [
-                        { id: 'settings-claude-code-help', text: `Lets Claude Code on this computer work this company's books, signed in with your own Claude plan.
-                        It connects straight to PraxeumBooks: no service in between, and no port is opened to the internet.
-                        PraxeumBooks makes an <strong>API token</strong> for it. Claude can do only what that token's role allows,
-                        never settings, users or backups, and every change is in the audit log as <code>token:AI assistant (Claude Code)</code>.
-                        If it may make changes, Claude Code asks you before each one, and a yes there posts at once.
-                        Tax IDs, Social Security numbers and bank account numbers in the app's fields are hidden from it.
-                        What Claude reads from the books goes to Anthropic, under your own agreement with them.` },
-                        { id: 'settings-claude-code-how', text: `Install Claude Code and sign in once. Press Connect, copy the command, paste it into a terminal
-                        (PowerShell on Windows) and press Enter. Then start <code>claude</code> and ask, for example,
-                        "Which invoices are overdue?" PraxeumBooks must be open. The connection works in this company only;
-                        for a second company, connect there too and put another name in place of <code>praxeumbooks</code> in its command.` },
+                <!-- PraxeumBooks Switchboard (#829) and Connect to AI assistant (#1087): the
+                     line to the PraxeumBooks relay is held by PraxeumBooks itself
+                     (app/services/switchboard_link.py); loadSwitchboard draws its
+                     state and an administrator's buttons into #switchboard-relay.
+                     The local program (PraxeumBooks Switchboard, for Claude Desktop and
+                     Claude Code with no relay) is behind the section's note, with
+                     its download and guide: the section is about one button. -->
+                <div class="settings-section" data-group="connections" id="settings-switchboard" role="group" aria-labelledby="settings-h-claude-agents">
+                    <div class="settings-h-row"><h3 id="settings-h-claude-agents">AI assistants</h3>${hintList('AI assistants', [
+                        { id: 'settings-claude-relay-help', text: `Connect to AI assistant lets an AI assistant, such as Claude on the web, the desktop or a phone, or Grok,
+                        work this company's books through the PraxeumBooks relay, with nothing else to install. PraxeumBooks
+                        makes a <strong>bookkeeper API token</strong> for the connection and dials out to the relay itself:
+                        no port is opened, and there is no account, email or password. Add the address below as a connector
+                        in Claude, Grok or Muse, and type a sign-in code from here when it asks, so only someone at the books can
+                        approve a connection. The assistant can do only what the token's role allows, and every change it
+                        makes is in the audit log as <code>token:&lt;label&gt;</code>. Before it creates a ${T('customer')}, vendor, item,
+                        employee, account or document with little on it, the assistant is told to ask you for what is missing
+                        (it may not make anything up), and after a create it is told what was left blank. On the desktop the
+                        connection is up only while PraxeumBooks is open. Disconnect ends it, revokes each company's token and has the
+                        relay delete its record of these books. The <strong>relay name</strong> shown while connected is how
+                        that record is known: if Disconnect cannot reach the relay, PraxeumBooks will keep trying to remove
+                        the record itself, and the name stays here in case you ever need to ask support@slowbookspro.com about it.
+                        The connection is made in one company. An administrator of each other company adds it there, and the
+                        assistant names which company's books it works in on every call. On a server, adding a company,
+                        showing a sign-in code and Disconnect take someone who is an administrator of every company on the
+                        connection; an administrator of this company alone sees only this company and can take it off.
+                        A company's access ends when the administrator who added it is no longer one there. The connection
+                        holds a key to each company's books on this computer, so treat its sign-in codes like a master key.` },
+                        { id: 'settings-switchboard-help', text: `<strong>Without the relay: PraxeumBooks Switchboard.</strong> PraxeumBooks Switchboard lets Claude Desktop, Claude Code and other agents that speak the
+                        Model Context Protocol work this company's books. It is a free program of its own,
+                        <code>sbplive</code>, that runs on this computer and reaches PraxeumBooks through its API
+                        with a <strong>bookkeeper API token</strong> you make under Users and security, API Tokens
+                        (read-only for an agent that only reports). It does only what that token's role allows,
+                        and every change it makes is in the audit log as <code>token:&lt;label&gt;</code>.
+                        Run <code>sbplive setup</code>: it asks for the token and connects Claude Desktop and Claude Code.
+                        <a href="https://github.com/VonHoltenCodes/SlowBooks-Switchboard/releases" target="_blank" rel="noopener">Download PraxeumBooks Switchboard</a>
+                        &middot;
+                        <a href="https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/GUIDE.md" target="_blank" rel="noopener">The guide</a>` },
+                        { id: 'settings-switchboard-privacy', text: `The token stays on this computer, and Switchboard sends nothing anywhere but this
+                        PraxeumBooks. For Claude on the web it has a self-hosted door, <code>sbplive serve-http</code>,
+                        behind your own Cloudflare Tunnel; nothing of the books can be reached from outside this
+                        computer unless you set that door up. What Claude reads from the books goes to Claude,
+                        as with any agent.
+                        <a href="https://github.com/VonHoltenCodes/SlowBooks-Switchboard/blob/main/docs/REMOTE.md" target="_blank" rel="noopener">Claude on the web: the self-hosted door</a>` },
                     ])}</div>
-                    <div id="claude-code-state" aria-live="polite" style="font-size:12px;"></div>
-                    <div id="claude-code-reveal" hidden style="margin-top:10px; padding:10px; border:1px solid var(--qb-gold); border-radius:4px; background:rgba(224,158,36,0.08); font-size:12px;">
-                        <strong>Paste this into a terminal now. It holds the token and is shown only once:</strong>
-                        <div style="display:flex; align-items:center; gap:8px; margin-top:6px;">
-                            <div style="font-family:var(--font-mono); word-break:break-all; flex:1;" id="claude-code-command"></div>
-                            <button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.copyClaudeCodeCommand()">Copy</button>
-                        </div>
-                    </div>
+                    <div id="switchboard-relay" aria-live="polite" style="font-size:12px;">Checking…</div>
+                    <p id="switchboard-relay-caution" style="font-size:11px; margin:8px 0;">The relay is free and comes with no guarantee: it may be slow, change, or stop, and it may not stay free without donations. Use it at your own risk.
+                        <a href="https://www.slowbookspro.com/terms/" target="_blank" rel="noopener">Terms</a>
+                        &middot;
+                        <a href="https://www.slowbookspro.com/privacy/" target="_blank" rel="noopener">Privacy</a></p>
+                    <p id="switchboard-relay-ask" style="font-size:11px; margin:8px 0;">An assistant asks before it creates a record with little on it, and says what it left blank.</p>
                 </div>
 
                 <div class="settings-section" data-group="connections" id="settings-ocr" role="group" aria-labelledby="settings-h-receipt-scanning">
@@ -1926,8 +1953,10 @@ const SettingsPage = {
                         benefits, deductions, and employees added and edited, never
                         deleted, with no portal logins, bank accounts or documents)
                         or <em>import</em> (the migration imports). A revoked token
-                        stays revoked: make a new one instead. Make a
-                        read-only one for a program that only reports.
+                        stays revoked: make a new one instead. A bookkeeper token is
+                        what <code>sbplive setup</code> asks for, to let Claude work
+                        the books through PraxeumBooks Switchboard (Connections, AI
+                        assistants); make a read-only one for an agent that only reports.
                         A token whose name starts with "AI assistant" stops working
                         when the administrator who made it is no longer one here.` },
                     ])}</div>
@@ -2677,86 +2706,6 @@ const SettingsPage = {
     copyApiTokenSecret() {
         const el = $('#api-token-secret');
         return copyToClipboard(el ? el.textContent : '', 'Token', el);
-    },
-
-    // ----- AI assistant (Claude Code) ------------------------------------
-
-    CLAUDE_CODE_LABEL: 'AI assistant (Claude Code)',
-
-    async loadClaudeCode() {
-        const section = $('#settings-claude-code');
-        if (!section) return;
-        try {
-            // the list is an administrator's: anyone else is refused here
-            const tokens = await API.get('/tokens');
-            $('#claude-code-state').innerHTML = SettingsPage.claudeCodeHtml(tokens);
-            SettingsPage._showSection(section, true);
-        } catch (e) { /* not an administrator: the section stays hidden */ }
-    },
-
-    claudeCodeHtml(tokens) {
-        const live = tokens.filter(t => t.is_active && t.label.startsWith(SettingsPage.CLAUDE_CODE_LABEL));
-        const rows = live.map(t => {
-            const can = t.role === 'readonly' ? 'can only read' : 'can read and make changes';
-            const used = t.last_used_at ? `last used ${formatDate(t.last_used_at)}` : 'not used yet';
-            const gone = t.maker_gone
-                ? ' It no longer works: the administrator who made it is no longer an administrator of this company.' : '';
-            return `<p style="margin:0 0 8px;"><strong>${escapeHtml(t.label)}</strong> is connected: it ${can}, ${used}.${gone}
-                <button type="button" class="btn btn-sm btn-secondary" aria-label="Disconnect ${escapeHtml(t.label)}" onclick="SettingsPage.disconnectClaudeCode(${t.id})">Disconnect</button></p>`;
-        }).join('');
-        return `${rows}
-            <label for="claude-code-role">Claude may</label>
-            <select id="claude-code-role" aria-describedby="settings-claude-code-help">
-                <option value="readonly">only read (reports and lookups)</option>
-                <option value="bookkeeper">read and make changes (bookkeeper)</option>
-            </select>
-            <button type="button" class="btn btn-primary" onclick="SettingsPage.connectClaudeCode()">${live.length ? 'Connect again' : 'Connect Claude Code'}</button>`;
-    },
-
-    // The command Claude Code takes: this page's own address, the token, and,
-    // on a server that keeps several companies, the company it is for.
-    claudeCodeCommand(origin, token, companyFile) {
-        const company = companyFile ? ` --header "X-PraxeumBooks-Company: ${companyFile}"` : '';
-        return `claude mcp add --scope user --transport http praxeumbooks ${origin}/api/mcp --header "Authorization: Bearer ${token}"${company}`;
-    },
-
-    async _claudeCodeCompany() {
-        const status = await API.get('/auth/status');
-        if (!Array.isArray(status.companies) || status.companies.length < 2) return '';
-        const me = await API.get('/whoami');
-        return String((me && me.company_file) || '');
-    },
-
-    async connectClaudeCode() {
-        const role = $('#claude-code-role').value;
-        try {
-            // a name is used once for good, revoked tokens included
-            const taken = new Set((await API.get('/tokens')).map(t => t.label));
-            let label = SettingsPage.CLAUDE_CODE_LABEL;
-            for (let n = 2; taken.has(label); n += 1) label = `${SettingsPage.CLAUDE_CODE_LABEL} ${n}`;
-            const company = await SettingsPage._claudeCodeCompany();
-            const made = await API.post('/tokens', { label, role });
-            $('#claude-code-command').textContent = SettingsPage.claudeCodeCommand(window.location.origin, made.token, company);
-            $('#claude-code-reveal').hidden = false;
-            SettingsPage.loadClaudeCode();
-            SettingsPage.loadApiTokens();
-        } catch (err) { toast(err.message, 'error'); }
-    },
-
-    copyClaudeCodeCommand() {
-        const el = $('#claude-code-command');
-        return copyToClipboard(el ? el.textContent : '', 'Command', el);
-    },
-
-    async disconnectClaudeCode(id) {
-        if (!confirm('Disconnect Claude Code? Its token stops working at once.')) return;
-        try {
-            await API.put(`/tokens/${id}`, { is_active: false });
-            $('#claude-code-reveal').hidden = true;
-            toast('Disconnected. To remove it from Claude Code too, run: claude mcp remove --scope user praxeumbooks');
-            SettingsPage.loadClaudeCode();
-            SettingsPage.loadApiTokens();
-        } catch (err) { toast(err.message, 'error'); }
     },
 
     async updateApiToken(id, patch) {

@@ -41,7 +41,12 @@ def test_connect_shows_the_command_once_and_disconnect_revokes(browser):
         page.wait_for_function(
             "() => !document.getElementById('settings-claude-code').hidden"
         )
-        page.evaluate("SettingsPage.connectClaudeCode()")
+        # upstream's relay is nowhere on the page, and AI Insights is
+        shown = page.inner_html("#page-content")
+        for gone in ("settings-switchboard", "switchboard-relay", "sbplive"):
+            assert gone not in shown, gone
+        assert 'id="settings-ai"' in shown
+        page.evaluate("EditionAI.connect()")
         page.wait_for_function(
             "() => !document.getElementById('claude-code-reveal').hidden"
         )

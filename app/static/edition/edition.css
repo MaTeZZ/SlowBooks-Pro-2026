@@ -1,0 +1,39 @@
+/* The Beeon.net edition's own styles. Colours and sizes come from style.css. */
+
+/* The thanks to the project this edition is built on: one line that gives
+   way first, so the bar's own facts always keep their room. */
+#statusbar .status-section {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+.status-credit {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
+}
+@media (max-width: 700px) {
+    .status-credit { display: none; }
+}
+
+/* Settings, AI assistant: the command to copy, shown once */
+.edition-once {
+    margin-top: 10px;
+    padding: 10px;
+    border: 1px solid var(--qb-gold);
+    border-radius: 4px;
+    background: rgba(224, 158, 36, 0.08);
+    font-size: 12px;
+}
+.edition-once > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+}
+.edition-once code {
+    flex: 1;
+    word-break: break-all;
+}

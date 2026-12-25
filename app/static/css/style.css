@@ -1094,24 +1094,6 @@ body.sidebar-hidden #sidebar { display: none; }
     margin-left: auto;
 }
 
-/* The thanks to the project this edition is built on: one line that gives
-   way first, so the bar's own facts always keep their room. */
-#statusbar .status-section {
-    flex-shrink: 0;
-    white-space: nowrap;
-}
-.status-credit {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: center;
-}
-@media (max-width: 700px) {
-    .status-credit { display: none; }
-}
-
 /* ========================================================================
  * PAGE HEADERS — QuickBooks used a colored bar at the top of each view
  * ======================================================================== */

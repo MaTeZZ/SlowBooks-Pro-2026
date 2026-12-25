@@ -1,6 +1,8 @@
 """The edition's hooks in upstream's files. An update that loses one stops here
 (release check 3): each is proven by what the running app does, not by a line."""
 
+from pathlib import Path
+
 from starlette.middleware.gzip import GZipMiddleware
 
 from app.edition.masking import HideFromAI
@@ -17,3 +19,12 @@ def test_h3_the_ai_door_opens_for_every_role():
     for role in ("readonly", "bookkeeper", "accountant"):
         assert _role_allows(role, "POST", "/api/mcp")
     assert not _role_allows("readonly", "POST", "/api/vendors")
+
+
+def test_h4_the_page_loads_the_editions_script():
+    """After app.js, whose routes it adds to, and before bootstrap.js, which starts the app.
+    What it does there: tests/edition/test_browser_claude_code.py."""
+    page = (Path(__file__).resolve().parents[2] / "index.html").read_text(encoding="utf-8")
+    at = [page.index(f'src="/static/{name}"') for name in ("js/app.js", "edition/edition.js", "js/bootstrap.js")]
+    assert at == sorted(at)
+    assert 'href="/static/edition/edition.css"' in page
