@@ -40,6 +40,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import DataError
 
+from app import edition
 from app.services.control_accounts import MissingControlAccount
 from app.services.dimensions import class_ids_checked
 from app.services.rate_limit import limiter
@@ -87,7 +88,6 @@ from app.routes import accountants_copy as accountants_copy_routes
 from app.routes import reclassify as reclassify_routes
 from app.routes import users as users_routes
 from app.routes import api_tokens as api_tokens_routes
-from app.routes import mcp_door as mcp_door_routes
 from app.routes import switchboard as switchboard_routes
 from app.routes import whoami as whoami_routes
 from app.routes import classes as classes_routes
@@ -2054,6 +2054,7 @@ def _request_company(scope, session):
 #     company and before any route runs.
 #   - gzip innermost: it only needs to compress route payloads; the gate's
 #     short refusals are tiny and need no compression.
+edition.install(app)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.add_middleware(BaseHTTPMiddleware, dispatch=require_session)
 app.add_middleware(ActingUserContextMiddleware)
@@ -2153,7 +2154,6 @@ app.include_router(mercury.router)
 app.include_router(users_routes.router)
 app.include_router(api_tokens_routes.router)
 app.include_router(switchboard_routes.router)
-app.include_router(mcp_door_routes.router)
 app.include_router(whoami_routes.router)
 app.include_router(tax.router)
 app.include_router(backups.router)

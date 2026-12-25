@@ -10,7 +10,7 @@ import pytest
 from app.main import app
 from app.services import ai_service, switchboard_link
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
@@ -123,7 +123,7 @@ def test_waiting_calls_leave_the_servers_own_threads_free():
     call waits: the calls must never be taken from the same workers."""
     import inspect
 
-    from app.routes import mcp_door
+    from app.edition import mcp_door
 
     src = inspect.getsource(mcp_door._serve)
     assert "limiter=_limiter" in src
@@ -131,7 +131,7 @@ def test_waiting_calls_leave_the_servers_own_threads_free():
 
 
 def test_tax_and_bank_numbers_are_hidden_from_an_ai():
-    from app.routes.mcp_door import HIDDEN, hide
+    from app.edition.masking import HIDDEN, hide
 
     got = hide(
         {
@@ -157,13 +157,14 @@ def test_tax_and_bank_numbers_are_hidden_from_an_ai():
 
 
 def test_the_stand_in_is_never_written_back():
-    from app.routes.mcp_door import HIDDEN, _hiding
+    from app.edition.masking import HIDDEN
+    from app.edition.mcp_door import _never_sends_back
 
     sent = []
-    transport = _hiding(lambda *a: sent.append(a) or (200, {"tax_id": "1"}, {}))
+    transport = _never_sends_back(lambda *a: sent.append(a) or (200, {}, {}))
     status, answer, _ = transport("PUT", "/api/vendors/1", {}, {"tax_id": HIDDEN}, None)
     assert status == 400 and "Leave that field out" in answer["detail"] and not sent
-    assert transport("GET", "/api/vendors/1", {}, None, None)[1] == {"tax_id": HIDDEN}
+    assert transport("GET", "/api/vendors/1", {}, None, None)[0] == 200
 
 
 def test_every_tool_that_changes_the_books_asks_the_person_first(

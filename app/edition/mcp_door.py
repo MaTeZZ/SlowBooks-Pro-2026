@@ -20,7 +20,6 @@
 
 import hashlib
 import json
-import re
 import threading
 from collections import OrderedDict
 
@@ -28,6 +27,7 @@ import anyio
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app import __version__
+from app.edition.masking import HIDDEN, HIDDEN_SENT
 from app.switchboard import remote
 from app.switchboard.client import ApiClient, urllib_transport
 from app.switchboard.config import Config
@@ -43,52 +43,20 @@ MAX_DOORS = 16  # tokens remembered at once, each with its open sessions
 # threads of their own, this many at a time; the rest wait without a thread.
 MAX_CALLS = 8
 
-HIDDEN = "[hidden from AI]"
-HIDDEN_SENT = (
-    f"A value reading {HIDDEN} is a tax ID or bank number this connection does "
-    "not see. Leave that field out, and it stays as it is. Nothing was changed."
-)
-# Never shown to an AI, whatever the token's role. `account_number` alone is
-# the chart of accounts' own number (1000 Checking), so it counts as a bank's
-# only beside a routing number or when it is as long as one.
-_SECRET_FIELD = re.compile(
-    r"(^|_)(ssn|itin|ein|tax_id|routing_number|fractional_routing|iban)(_|$)", re.I
-)
-_BANK_NUMBER = re.compile(r"^\s*\d[\d -]{6,}\d\s*$")
-_IN_TEXT = re.compile(r"(?<![\d-])(?:\d{3}-\d{2}-\d{4}|\d{2}-\d{7})(?![\d-])")
-
 _doors: OrderedDict = OrderedDict()
 _doors_lock = threading.Lock()
 _limiter: anyio.CapacityLimiter | None = None
 
 
-def hide(value, key: str = "", beside_routing: bool = False):
-    """The app's answer with tax IDs and bank numbers taken out."""
-    if isinstance(value, dict):
-        routing = any("routing_number" in str(k).lower() for k in value)
-        return {k: hide(v, str(k), routing) for k, v in value.items()}
-    if isinstance(value, list):
-        return [hide(v, key, beside_routing) for v in value]
-    if isinstance(value, bool) or value in (None, ""):
-        return value
-    if _SECRET_FIELD.search(key):
-        return HIDDEN
-    if "account_number" in key.lower() and (
-        beside_routing or _BANK_NUMBER.match(str(value))
-    ):
-        return HIDDEN
-    return _IN_TEXT.sub(HIDDEN, value) if isinstance(value, str) else value
-
-
-def _hiding(send):
-    """A transport whose answers hide those numbers, and which never sends
-    the stand-in back: it would overwrite the real one."""
+def _never_sends_back(send):
+    """A transport that never sends the stand-in for a hidden number back: it
+    would overwrite the real one. (The answers come with them hidden already:
+    app.edition.masking.)"""
 
     def transport(method, path, params, body, headers):
         if body is not None and HIDDEN in json.dumps(body, default=str):
             return 400, {"detail": HIDDEN_SENT}, None
-        answer = send(method, path, params, body, headers)
-        return (answer[0], hide(answer[1]), *answer[2:])
+        return send(method, path, params, body, headers)
 
     return transport
 
@@ -120,7 +88,7 @@ def _door(token: str, company: str) -> Mcp:
         found = _doors.pop(key, None)
         if found is None:
             client = ApiClient(
-                _hiding(urllib_transport(Config(base, token, API_TIMEOUT))),
+                _never_sends_back(urllib_transport(Config(base, token, API_TIMEOUT))),
                 company=company or None,
                 expect_served=company,
             )
