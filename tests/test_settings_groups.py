@@ -63,7 +63,7 @@ EXPECTED = {
         "settings-h-bill-payments",
         "settings-h-online-payments",
         "settings-h-ai-insights",
-        "settings-h-claude-agents",  # PraxeumBooks Switchboard (#829)
+        "settings-h-claude-code",  # the Beeon.net edition: the person's own AI
         "settings-h-receipt-scanning",
         # bank feed setup, moved here from Banking (#1322)
         "settings-h-bank-feeds",

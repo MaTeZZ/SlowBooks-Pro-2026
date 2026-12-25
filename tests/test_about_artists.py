@@ -1,9 +1,10 @@
 """The About dialog credits the artists (#635).
 
 The community art repo promises every contributing artist a credit in the
-app. Under the credits (or alone while there are none) the box asks for a
-donation, linking the project's Ko-fi page (NEW-268: it linked the art
-repository by its lower-case-b name). The credits are data,
+app. Under the credits (or alone while there are none) the box carries the
+acknowledgement the license requires (LICENSE, section 4(c)). The Beeon.net
+edition asks for no donation: upstream's link paid its own author under this
+app's name. The credits are data,
 /static/artists.json, so a new artist is a line in that file and not a code
 change. These pin the file's shape, the wiring that reads and renders it
 (the list, and the note with the repo link while the list is empty), and
@@ -15,8 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTISTS = ROOT / "app" / "static" / "artists.json"
-# the donation page the README and slowbookspro.com's Donate link use
-DONATE = "https://ko-fi.com/Y7G628VSJ3"
+# LICENSE, section 4(c): kept in the About screen, word for word
+ACKNOWLEDGEMENT = "SlowBooks Pro 2026 — originally created by Trent Von Holten"
 
 
 def _credits():
@@ -26,9 +27,9 @@ def _credits():
 def test_the_credits_file_has_the_shape_the_dialog_reads():
     data = _credits()
     assert isinstance(data["artists"], list)
-    # the request to donate, and the project's donation page
-    assert isinstance(data["note"], str) and "donation" in data["note"]
-    assert data["donate"] == DONATE
+    assert ACKNOWLEDGEMENT in data["note"]
+    assert ACKNOWLEDGEMENT in (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert "donate" not in data and "ko-fi" not in json.dumps(data).lower()
     assert "repo" not in data
     for artist in data["artists"]:
         assert isinstance(artist["name"], str) and artist["name"].strip()
@@ -78,11 +79,19 @@ def test_the_about_dialog_reads_and_renders_the_credits():
     assert "title.hidden = !artists.length" in render
 
 
+def test_the_footer_thanks_the_project_this_edition_is_built_on():
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    bar = html[html.index('<div id="statusbar">') :]
+    bar = bar[: bar.index("</div>")]
+    assert "a heavily modified version of SlowBooks Pro" in bar
+    assert 'id="status-credit"' in bar
+
+
 def test_the_credits_are_served_without_a_sign_in(unauthed_client):
     r = unauthed_client.get("/static/artists.json")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("application/json")
-    assert r.json()["donate"] == DONATE
+    assert ACKNOWLEDGEMENT in r.json()["note"]
     # as every response: revalidated, never served stale after an update
     assert r.headers.get("cache-control") == "no-cache"
 

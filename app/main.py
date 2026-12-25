@@ -87,6 +87,7 @@ from app.routes import accountants_copy as accountants_copy_routes
 from app.routes import reclassify as reclassify_routes
 from app.routes import users as users_routes
 from app.routes import api_tokens as api_tokens_routes
+from app.routes import mcp_door as mcp_door_routes
 from app.routes import switchboard as switchboard_routes
 from app.routes import whoami as whoami_routes
 from app.routes import classes as classes_routes
@@ -1414,6 +1415,7 @@ _ADMIN_ONLY_EMPLOYEE_RE = _re.compile(
 )
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 _PRINT_TOKENS_PATH = "/api/print-tokens"
+_MCP_PATH = "/api/mcp"
 # An outside accountant's sign-in (#340) writes journal entries only: it
 # posts them, voids its own (the journal router checks whose), and attaches
 # the support behind one. Everything else it reads, the audit log included:
@@ -1454,6 +1456,11 @@ def _role_allows(role: str, method: str, path: str) -> bool:
     # method: the sheet is drawn under the caller's own role, so a read-only
     # or accountant sign-in prints what it can read and nothing more.
     if method == "POST" and path == _PRINT_TOKENS_PATH:
+        return True
+    # The person's own AI speaks the Model Context Protocol by POST, whatever
+    # it asks for. The door does nothing itself: each tool's own request comes
+    # back through this gate with the same token and is judged there.
+    if path == _MCP_PATH:
         return True
     if _is_hr_sensitive(path):
         return False
@@ -2146,6 +2153,7 @@ app.include_router(mercury.router)
 app.include_router(users_routes.router)
 app.include_router(api_tokens_routes.router)
 app.include_router(switchboard_routes.router)
+app.include_router(mcp_door_routes.router)
 app.include_router(whoami_routes.router)
 app.include_router(tax.router)
 app.include_router(backups.router)

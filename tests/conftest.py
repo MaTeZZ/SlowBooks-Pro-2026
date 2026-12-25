@@ -844,3 +844,14 @@ def books_fixture(client, seed_accounts, db_session):
     r = client.put("/api/settings", json={"feature_union_payroll": "true"})
     assert r.status_code == 200, r.text
     return books
+
+
+@pytest.fixture(autouse=True)
+def _relay_available_for_its_own_tests(request, monkeypatch):
+    """The Beeon.net edition ships with the relay connection off
+    (switchboard_link.RELAY_AVAILABLE). The upstream tests of the connection
+    itself still run, with it on."""
+    if request.module.__name__.rsplit(".", 1)[-1].startswith("test_switchboard_"):
+        from app.services import switchboard_link
+
+        monkeypatch.setattr(switchboard_link, "RELAY_AVAILABLE", True)

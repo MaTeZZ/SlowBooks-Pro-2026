@@ -313,6 +313,12 @@ MAX_ANSWER = 64 * 1024
 # turn waited 40 s on a name with four (NEW-270). The background line is not
 # on this path: it keeps its own backoff (1 s doubling to 60 s).
 PRESS_TIMEOUT = 10.0
+# The Beeon.net edition leaves the connection out: the relay is the upstream
+# project's own service. AI Insights, with the person's own provider and key,
+# is this edition's AI. While this is False the app never contacts the relay:
+# no line and no retry at start, and every /api/switchboard route answers 404.
+# The upstream tests of the connection turn it on (tests/conftest.py).
+RELAY_AVAILABLE = False
 DAMAGED = (
     "The AI assistant connection kept in the data folder cannot be read. "
     "Disconnect, then connect again."
@@ -2371,6 +2377,8 @@ def start_in_background() -> None:
     it is open here, open the line (or wait for it, when another window
     holds it), then turn off the leftover tokens of the companies open here.
     Returns at once; nothing here can fail the start."""
+    if not RELAY_AVAILABLE:
+        return
 
     def begin():
         _release_held()

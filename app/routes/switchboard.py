@@ -38,7 +38,18 @@ from app.models.users import ROLE_ADMIN
 from app.schemas.common import StrictModel
 from app.services import switchboard_link as link
 
-router = APIRouter(prefix="/api/switchboard", tags=["switchboard"])
+
+def _require_available() -> None:
+    if not link.RELAY_AVAILABLE:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+router = APIRouter(
+    prefix="/api/switchboard",
+    tags=["switchboard"],
+    dependencies=[Depends(_require_available)],
+    include_in_schema=link.RELAY_AVAILABLE,
+)
 
 
 def _is_admin(request: Request) -> bool:

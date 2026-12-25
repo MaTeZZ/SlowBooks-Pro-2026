@@ -127,8 +127,6 @@
       "An invoice can be kept off online payment: tick No online payment (no pay link) on the invoice form for an invoice paid by check or another way, and it has no pay page, no Pay Online link in its emails and no Copy Payment Link; a payment you enter still applies to it as usual.",
       "Pre-printed deposit slips can print an office copy of every figure on the same sheet, at an offset you set, and the slip's layout can be saved to a file and loaded back, under Settings → Check Printing → Deposit slips.",
       "Profit & Loss by week: the Columns choice has Week (Sunday–Saturday) beside Month and Quarter, a column per week named by its own dates, with the Total column, drill-down, saved reports, the PDF and the CSV.",
-      "Connect to AI assistant works with Muse, Meta's assistant, alongside Claude and Grok.",
-      "On the desktop, Switch company waits up to 30 seconds for an AI assistant's request in progress to finish before it closes the company, and the company list says so while it waits.",
       "A report window scrolls to its last row: on a short screen, a wheel or a swipe over the grid of Profit & Loss by month or by quarter, P&L by Class or P&L by Job scrolls the window on to Net Income."
     ]
   },
@@ -140,12 +138,11 @@
     ]
   },
   "2.32.3": {
-    "title": "A document with an empty tax rate opens, a job's page keeps up with its tabs, a phone-width window fits, and every AI assistant tool states its types",
+    "title": "A document with an empty tax rate opens, a job's page keeps up with its tabs, and a phone-width window fits",
     "items": [
       "An invoice, estimate, credit memo, bill, vendor credit, purchase order or recurring invoice whose tax rate, total or balance was stored empty lists and opens; the empty value reads as 0.",
       "A job's page reads its figures again when you move from one tab to another, so Overview shows a change order just approved or a pay app just billed.",
-      "On a phone-width window the sidebar starts hidden and can be opened with the ☰ button in the top bar or the [ key, and the top bar fits the screen.",
-      "Connect to AI assistant: the two general tools that create and update through the API say that their request body is an object or a list, which an assistant's directory checks for."
+      "On a phone-width window the sidebar starts hidden and can be opened with the ☰ button in the top bar or the [ key, and the top bar fits the screen."
     ]
   },
   "2.32.2": {
@@ -174,10 +171,8 @@
     ]
   },
   "2.32.0": {
-    "title": "Connect to AI assistant for every company, the Fast Rack, Books Check, Activity on every document, tax-exempt jobs, and deposits that hold every line",
+    "title": "The Fast Rack, Books Check, Activity on every document, tax-exempt jobs, and deposits that hold every line",
     "items": [
-      "Connect to AI assistant, under Settings → Connections: one button connects Claude, Grok or another assistant through the free PraxeumBooks relay, with nothing to install and no account, email or password; the assistant asks before it makes a record with little on it, never invents values, and Disconnect removes it; when the relay is away, busy or answers oddly a press waits ten seconds at most, says so in a sentence and leaves nothing half-made, Disconnect revokes the connection's tokens even when the connection file is damaged (a busy relay undoes nothing, so press Disconnect again), and on a Mac it now reaches the relay.",
-      "One AI assistant connection reaches every company you add to it: connect once, then an administrator of each other company presses Add <company> to the AI connection in its Settings → Connections → AI assistants; each company gets a bookkeeper token of its own, so every change the assistant makes is in that company's audit log, and the assistant names which company's books it works in on every call. A client company's own administrator can take it off the connection without touching the others, and its access ends at once when the administrator who added it is deactivated or demoted there.",
       "The Fast Rack: choose and order up to eight buttons for the top bar, from every page and every new-document form, under Settings → My Preferences → Fast Rack or More → Customize Fast Rack…; it follows your sign-in to any computer, and it starts as the bar you know.",
       "Books Check, a new report: every subledger tied to its control account (the agings and balances to A/R and A/P, Undeposited Funds, Inventory, payroll liabilities, sales tax, retainage) plus the journal's own checks, PASS or the difference with the documents behind it, and a dashboard card that says whether the books agree.",
       "Activity on every document, job, customer and vendor: what was made, edited field by field (a line that keeps its description or its amount is that line edited, a reorder alone says nothing, lines are named in words and never by an id, a corrected copy says so once with what changed, and an entry never changes after it is shown), voided, emailed, printed, attached or applied, who did it and when, readable by every sign-in.",

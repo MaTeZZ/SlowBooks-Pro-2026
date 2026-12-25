@@ -106,9 +106,7 @@ confirm it (#1277). A printed invoice shows its discount on a row of its own
 payment with **No online payment (no pay link)** (#1295). Pre-printed
 deposit slips can print an office copy, and the slip's layout saves to a
 file and loads back (#1010). Profit & Loss has a column per week (#1341),
-companies are listed by name (#1384), Connect to AI assistant works with
-Muse, Meta's assistant, alongside Claude and Grok, and on the desktop Switch
-company waits for an AI assistant's request in progress to finish (#1401).
+and companies are listed by name (#1384).
 
 Patch releases and everything before 2.33 are in [CHANGELOG.md](CHANGELOG.md).
 
@@ -125,15 +123,9 @@ against any of eight providers (Anthropic Claude and xAI Grok first, then
 Groq, Cloudflare Workers AI, OpenAI, Google Gemini, a Cloudflare Worker you
 host yourself, or any OpenAI-compatible endpoint you name) — keys encrypted at rest with versioned, rotatable ciphertext.
 And the whole app is agent-operable: every install serves a
-self-documenting local REST API (1060 operations) — built for Claude
+self-documenting local REST API (1053 operations) — built for Claude
 Code and Grok first, and any agentic CLI works; the
 [AI setup guide](https://www.slowbookspro.com/ai/) has the paste-prompt.
-Settings → Connections → **Connect to AI assistant** connects Claude or
-Grok to the books through the free PraxeumBooks relay with one button: no
-second program, no account, email or password, and a one-time sign-in code
-so only someone at the books can approve it; one connection reaches every
-company you add to it, and what the assistant reads passes through the
-relay to the assistant's provider.
 What stays on your machine is the company file and the API. A cloud-backed
 CLI's model does not: what the agent reads from your books goes to its
 provider under that provider's terms, and only a model you run locally, and

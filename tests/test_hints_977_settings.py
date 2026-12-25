@@ -305,14 +305,6 @@ MOVED = {
         "business",
         "Point PraxeumBooks at any OpenAI-compatible chat API on the public internet",
     ),
-    84: (
-        "business",
-        "PraxeumBooks Switchboard lets Claude Desktop, Claude Code and other agents",
-    ),
-    85: (
-        "business",
-        "The token stays on this computer, and Switchboard sends nothing anywhere",
-    ),
     86: (
         "business",
         "Everything runs on this computer — no cloud, no data leaves the machine.",

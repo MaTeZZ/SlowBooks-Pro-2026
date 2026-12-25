@@ -1,8 +1,7 @@
 """One logo, in the sidebar (#978).
 
-The brand is once in the app: the designer's lockup (the turtle and
-"PraxeumBooks", white lettering, the turtle as the designer drew it, for the
-dark ground) in the sidebar's brand block, with the version line under it
+The brand is once in the app: the Beeon.net edition's lockup (the gold ledger
+and "PraxeumBooks", for the dark ground) in the sidebar's brand block, with the version line under it
 as it was. The top bar's left end no longer repeats the name; it keeps the
 Hide sidebar control and Back, and leaves the room to the Fast Rack (#912).
 The browser half is in tests/test_sidebar_fold_browser.py.
@@ -41,12 +40,11 @@ def test_the_sidebar_brand_is_the_logo_with_its_name():
     assert 'focusable="false"' in svg
     assert re.search(r'viewBox="[\d. ]+"', svg)
     assert 'width="160"' in svg and 'height="46"' in svg
-    # the designer's colours, on the sidebar's dark ground: green and gold
-    # turtle, white lettering, no navy lettering, and no outline round the
-    # turtle (the owner's call: the outline is gone, contrast or no)
-    assert "evenodd" not in svg
+    # the Beeon.net edition's own mark: the gold ledger on its dark tile, and
+    # the name in white and gold, with nothing of the upstream project's
     fills = set(re.findall(r'fill="(#[0-9a-f]+)"', svg))
-    assert fills == {"#257321", "#c93", "#fff"}, fills
+    assert fills == {"#080f1b", "#f2b705", "#c99700", "#fff"}, fills
+    assert re.sub(r"<[^>]+>", "", svg) == "PraxeumBooks"
 
 
 def test_the_logo_is_inert_markup():
