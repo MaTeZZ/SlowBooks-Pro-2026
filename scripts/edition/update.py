@@ -159,8 +159,9 @@ def check() -> int:
     page = git("show", "HEAD:index.html")
     verdict("2026 Trent Von Holten" in page and "originally created by Trent Von Holten" in git("show", "HEAD:app/static/artists.json"),
             "6  the author's copyright line and credit are shown")
-    packed = git("grep", "-l", "LICENSE", "HEAD", "--", "packaging/windows", ok=(0, 1))
-    verdict(".iss" in packed and ".spec" in packed, "6  the license is in the installer and in the program folder")
+    installer = git("show", "HEAD:packaging/windows/PraxeumBooks.iss")
+    verdict("LicenseFile=..\\..\\LICENSE" in installer and 'DestName: "LICENSE.txt"' in installer,
+            "6  the installer shows the license and puts it beside the program")
     return 1 if bad else 0
 
 
