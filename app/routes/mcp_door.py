@@ -20,6 +20,7 @@
 
 import hashlib
 import json
+import re
 import threading
 from collections import OrderedDict
 
@@ -42,9 +43,71 @@ MAX_DOORS = 16  # tokens remembered at once, each with its open sessions
 # threads of their own, this many at a time; the rest wait without a thread.
 MAX_CALLS = 8
 
+HIDDEN = "[hidden from AI]"
+HIDDEN_SENT = (
+    f"A value reading {HIDDEN} is a tax ID or bank number this connection does "
+    "not see. Leave that field out, and it stays as it is. Nothing was changed."
+)
+# Never shown to an AI, whatever the token's role. `account_number` alone is
+# the chart of accounts' own number (1000 Checking), so it counts as a bank's
+# only beside a routing number or when it is as long as one.
+_SECRET_FIELD = re.compile(
+    r"(^|_)(ssn|itin|ein|tax_id|routing_number|fractional_routing|iban)(_|$)", re.I
+)
+_BANK_NUMBER = re.compile(r"^\s*\d[\d -]{6,}\d\s*$")
+_IN_TEXT = re.compile(r"(?<![\d-])(?:\d{3}-\d{2}-\d{4}|\d{2}-\d{7})(?![\d-])")
+
 _doors: OrderedDict = OrderedDict()
 _doors_lock = threading.Lock()
 _limiter: anyio.CapacityLimiter | None = None
+
+
+def hide(value, key: str = "", beside_routing: bool = False):
+    """The app's answer with tax IDs and bank numbers taken out."""
+    if isinstance(value, dict):
+        routing = any("routing_number" in str(k).lower() for k in value)
+        return {k: hide(v, str(k), routing) for k, v in value.items()}
+    if isinstance(value, list):
+        return [hide(v, key, beside_routing) for v in value]
+    if isinstance(value, bool) or value in (None, ""):
+        return value
+    if _SECRET_FIELD.search(key):
+        return HIDDEN
+    if "account_number" in key.lower() and (
+        beside_routing or _BANK_NUMBER.match(str(value))
+    ):
+        return HIDDEN
+    return _IN_TEXT.sub(HIDDEN, value) if isinstance(value, str) else value
+
+
+def _hiding(send):
+    """A transport whose answers hide those numbers, and which never sends
+    the stand-in back: it would overwrite the real one."""
+
+    def transport(method, path, params, body, headers):
+        if body is not None and HIDDEN in json.dumps(body, default=str):
+            return 400, {"detail": HIDDEN_SENT}, None
+        answer = send(method, path, params, body, headers)
+        return (answer[0], hide(answer[1]), *answer[2:])
+
+    return transport
+
+
+def _asks_first(registry):
+    """Every tool that can change the books is marked so Claude Code asks the
+    person each time, whatever its permission mode. (Only Claude Code reads
+    the mark; the token's role is the rule that holds for every program.)"""
+    plain = registry.definitions
+
+    def definitions():
+        found = plain()
+        for tool in found:
+            if not tool["annotations"].get("readOnlyHint"):
+                tool["_meta"] = {"anthropic/requiresUserInteraction": True}
+        return found
+
+    registry.definitions = definitions
+    return registry
 
 
 def _door(token: str, company: str) -> Mcp:
@@ -57,11 +120,11 @@ def _door(token: str, company: str) -> Mcp:
         found = _doors.pop(key, None)
         if found is None:
             client = ApiClient(
-                urllib_transport(Config(base, token, API_TIMEOUT)),
+                _hiding(urllib_transport(Config(base, token, API_TIMEOUT))),
                 company=company or None,
                 expect_served=company,
             )
-            found = Mcp(build_registry(client), INSTRUCTIONS)
+            found = Mcp(_asks_first(build_registry(client)), INSTRUCTIONS)
             # this app's own name, not the vendored server's and its website
             found.server_info.pop("websiteUrl", None)
             found.server_info.update(name="praxeumbooks", version=__version__)

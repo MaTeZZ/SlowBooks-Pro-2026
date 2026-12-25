@@ -128,3 +128,57 @@ def test_waiting_calls_leave_the_servers_own_threads_free():
     src = inspect.getsource(mcp_door._serve)
     assert "limiter=_limiter" in src
     assert "run_in_threadpool" not in inspect.getsource(mcp_door)
+
+
+def test_tax_and_bank_numbers_are_hidden_from_an_ai():
+    from app.routes.mcp_door import HIDDEN, hide
+
+    got = hide(
+        {
+            "name": "Acme",
+            "tax_id": "12-3456789",
+            "ssn_last_four": "6789",
+            "notes": "W-9 says 12-3456789 and 123-45-6789; call 555-0100",
+            "accounts": [{"account_number": "1000", "name": "Checking"}],
+            "bank": {"routing_number": "021000021", "account_number": "4321"},
+            "external": {"account_number": "000123456789"},
+            "invoice_number": "INV-2026-0001",
+            "has_tax_id": True,
+            "empty": {"tax_id": None},
+        }
+    )
+    assert got["tax_id"] == got["ssn_last_four"] == HIDDEN
+    assert got["notes"] == f"W-9 says {HIDDEN} and {HIDDEN}; call 555-0100"
+    assert got["accounts"] == [{"account_number": "1000", "name": "Checking"}]
+    assert got["bank"] == {"routing_number": HIDDEN, "account_number": HIDDEN}
+    assert got["external"]["account_number"] == HIDDEN
+    assert got["invoice_number"] == "INV-2026-0001" and got["has_tax_id"] is True
+    assert got["empty"] == {"tax_id": None}
+
+
+def test_the_stand_in_is_never_written_back():
+    from app.routes.mcp_door import HIDDEN, _hiding
+
+    sent = []
+    transport = _hiding(lambda *a: sent.append(a) or (200, {"tax_id": "1"}, {}))
+    status, answer, _ = transport("PUT", "/api/vendors/1", {}, {"tax_id": HIDDEN}, None)
+    assert status == 400 and "Leave that field out" in answer["detail"] and not sent
+    assert transport("GET", "/api/vendors/1", {}, None, None)[1] == {"tax_id": HIDDEN}
+
+
+def test_every_tool_that_changes_the_books_asks_the_person_first(
+    client, unauthed_client
+):
+    token = _token(client)
+    sid = _rpc(unauthed_client, token, "initialize", _HELLO).headers["mcp-session-id"]
+    tools = _rpc(unauthed_client, token, "tools/list", sid=sid).json()["result"][
+        "tools"
+    ]
+    asks = {
+        t["name"]
+        for t in tools
+        if t.get("_meta", {}).get("anthropic/requiresUserInteraction") is True
+    }
+    reads = {t["name"] for t in tools if t["annotations"].get("readOnlyHint") is True}
+    assert {"create_invoice", "record_payment", "void_record", "post_operation"} <= asks
+    assert asks | reads == {t["name"] for t in tools} and not asks & reads

@@ -1458,6 +1458,8 @@ const SettingsPage = {
                         It connects straight to PraxeumBooks: no service in between, and no port is opened to the internet.
                         PraxeumBooks makes an <strong>API token</strong> for it. Claude can do only what that token's role allows,
                         never settings, users or backups, and every change is in the audit log as <code>token:AI assistant (Claude Code)</code>.
+                        If it may make changes, Claude Code asks you before each one, and a yes there posts at once.
+                        Tax IDs, Social Security numbers and bank account numbers in the app's fields are hidden from it.
                         What Claude reads from the books goes to Anthropic, under your own agreement with them.` },
                         { id: 'settings-claude-code-how', text: `Install Claude Code and sign in once. Press Connect, copy the command, paste it into a terminal
                         (PowerShell on Windows) and press Enter. Then start <code>claude</code> and ask, for example,
@@ -2705,8 +2707,8 @@ const SettingsPage = {
         return `${rows}
             <label for="claude-code-role">Claude may</label>
             <select id="claude-code-role" aria-describedby="settings-claude-code-help">
-                <option value="bookkeeper">read and make changes (bookkeeper)</option>
                 <option value="readonly">only read (reports and lookups)</option>
+                <option value="bookkeeper">read and make changes (bookkeeper)</option>
             </select>
             <button type="button" class="btn btn-primary" onclick="SettingsPage.connectClaudeCode()">${live.length ? 'Connect again' : 'Connect Claude Code'}</button>`;
     },

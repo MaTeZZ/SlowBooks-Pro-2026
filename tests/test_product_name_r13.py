@@ -53,6 +53,10 @@ def test_the_window_itself_never_says_bare_slowbooks():
         line.strip()
         for line in html.splitlines()
         if BARE.search(line) and short_name not in line
+        # the thanks and the copyright line of the project this edition is
+        # built on, which the license keeps
+        and 'id="status-credit"' not in line
+        and "&copy; 2026 Trent Von Holten" not in line
     ] == []
 
 

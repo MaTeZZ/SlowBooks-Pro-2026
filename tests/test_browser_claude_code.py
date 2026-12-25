@@ -61,7 +61,7 @@ def test_connect_shows_the_command_once_and_disconnect_revokes(browser):
                 "document.getElementById('settings-claude-code').scrollIntoView()"
             )
             page.screenshot(path=os.environ["CLAUDE_CODE_SHOT"])
-        assert made == [{"label": "AI assistant (Claude Code)", "role": "bookkeeper"}]
+        assert made == [{"label": "AI assistant (Claude Code)", "role": "readonly"}]
         page.evaluate(
             "() => document.querySelector('#claude-code-state button.btn-secondary').click()"
         )

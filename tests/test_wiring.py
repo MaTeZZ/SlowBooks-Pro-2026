@@ -284,6 +284,14 @@ _INTENTIONAL_BACKEND_ONLY: set[tuple[str, str]] = {
     # public /pay/{token} page (a Jinja template, outside the JS scan).
     ("POST", "/api/payments/{provider_name}/webhook"),
     ("POST", "/api/payments/{provider_name}/create-checkout-session"),
+    # The person's own AI (tests/test_beeon_ai_edition.py): Claude Code calls
+    # these with a token; the page only shows the command that connects it.
+    ("POST", "/api/mcp"),
+    ("DELETE", "/api/mcp"),
+    # Contact support opens the Beeon.net page; these stay for API clients
+    # and for a server's own operator.
+    ("GET", "/api/support/diagnostics"),
+    ("POST", "/api/support/reveal-log"),
     # The logo image. Its address IS the company_logo_path setting, which
     # the Settings page and the invoice view put in an <img src> as a value,
     # not a literal the JS scan can see.
