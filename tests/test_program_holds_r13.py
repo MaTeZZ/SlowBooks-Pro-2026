@@ -1,7 +1,7 @@
 """Round 13 on the holds from the paperwork (#1569).
 
-NEW-307: a hold PraxeumBooks placed is stored with "Placed by PraxeumBooks
-Pro:" in front of its reason. No sentence a person reads shows that lead:
+NEW-307: a hold PraxeumBooks placed is stored with "Placed by PraxeumBooks:
+" in front of its reason. No sentence a person reads shows that lead:
 the refusal to pay the bill, the bill's Activity, Pay Bills. None ends with
 two full stops, whatever the stored reason ends with. The stored value is
 as it was.

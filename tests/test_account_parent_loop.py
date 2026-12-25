@@ -1,5 +1,5 @@
 """An account can't become a sub-account of its own sub-account
-(PraxeumBooks-Pro-Testing #101, found in PNWImport's fork). Only an account
+(SlowBooks-Pro-Testing #101, found in PNWImport's fork). Only an account
 named as its own parent was refused; A under B, then B under A, was saved,
 and every walk up the tree (the report rows' paths, the IIF export's full
 names) went round forever."""

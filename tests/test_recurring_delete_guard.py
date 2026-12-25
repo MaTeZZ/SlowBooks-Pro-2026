@@ -1,7 +1,7 @@
 """A recurring template that has made invoices cannot be deleted.
 
 Deleting one answered 200 and left its invoices pointing at a template that
-no longer existed (found in PNWImport's fork, PraxeumBooks-Pro-Testing#101).
+no longer existed (found in PNWImport's fork, SlowBooks-Pro-Testing#101).
 Nothing ends on the delete: it is a 409 and the schedule keeps billing until
 the user sets an End Date (stop) or clears Active (pause).
 """

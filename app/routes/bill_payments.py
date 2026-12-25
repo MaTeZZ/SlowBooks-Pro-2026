@@ -182,7 +182,7 @@ def create_bill_payment(
     require_dimensions(db, data.class_id)
 
     # A bill a paperwork fact stands for, in a company that lets PraxeumBooks
-    # Pro hold bills (#1569), is held now rather than paid: a certificate of
+    # hold bills (#1569), is held now rather than paid: a certificate of
     # insurance expires by the date alone. The hold is kept, the payment is
     # not made, and the answer is the held bill's sentence. (A payment from
     # the bank feed or a replaced payment meets holds already placed.)

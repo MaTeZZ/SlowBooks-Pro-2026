@@ -151,7 +151,7 @@ class _NoticeChecks(StrictModel):
 class LienNoticeCreate(_NoticeChecks):
     """A lien notice received on a job: who sent it (a vendor, or a name),
     the kind, the date on it and the day it came in, as typed. PraxeumBooks
-    Pro works out no deadline from them."""
+    works out no deadline from them."""
 
     job_id: int = Field(ge=1)
     vendor_id: Optional[int] = Field(None, ge=1)

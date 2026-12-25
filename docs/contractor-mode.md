@@ -1510,7 +1510,7 @@ note opens the hold dialog with the reason filled in. Nothing is held.
 
 **On:** Settings → Connections → Bill Payments → **Hold bills for missing
 paperwork** (construction only; `program_payment_holds` = `"true"`). PraxeumBooks
-Pro puts such a bill on hold itself: when the setting is turned on, when a bill
+puts such a bill on hold itself: when the setting is turned on, when a bill
 is entered or edited, when a Sub is paid (their other open bills on the job),
 when a Sub's paperwork is saved, when a waiver is edited or deleted, when Pay
 Bills opens (`POST /api/bills/apply-program-holds`) and when a payment is made

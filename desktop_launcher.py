@@ -18,7 +18,7 @@ anywhere Python does). What it does, in order:
 
 To switch companies: close the window and relaunch — the picker appears
 again. One window at a time per data folder: a second copy says PraxeumBooks
-Pro is already running and exits. Flags:
+is already running and exits. Flags:
   --no-window   start the server and print the URL (no native window)
   --serve-lan   Server Edition mode: serve the LAN, no window (binds
                 0.0.0.0, or --bind IP for one interface). Plain HTTP —

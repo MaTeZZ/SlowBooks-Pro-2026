@@ -648,7 +648,7 @@ sentence naming the figure, and nothing is saved. `GET
 the stock is pre-printed.
 
 The layout file is JSON with exactly these keys: `format` (always `"PraxeumBooks
-Pro deposit slip layout"`), `version` (`1`), `layout` (the setting's object:
+deposit slip layout"`), `version` (`1`), `layout` (the setting's object:
 every figure written out, or only what differs from the defaults) and,
 optionally, `nudge_x_in` and `nudge_y_in` (left out, 0):
 
