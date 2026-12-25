@@ -18,7 +18,7 @@ import re
 import sys
 from urllib.parse import quote
 
-SUPPORT_EMAIL = "support@slowbookspro.com"
+SUPPORT_URL = "https://beeon.net/craft/"
 
 # The mailto body is kept under this many characters AFTER URL-encoding:
 # encodeURIComponent inflates log text (~1.4x), and ShellExecute / Outlook

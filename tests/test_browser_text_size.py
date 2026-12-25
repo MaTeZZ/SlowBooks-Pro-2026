@@ -571,8 +571,11 @@ def test_more_opens_what_the_bar_folded_away(browser, company, books):
         assert (
             got["left"] >= 0 and got["right"] <= got["w"] and got["bottom"] <= got["h"]
         )
+        page.evaluate(
+            "() => { window.open = (url) => { window.__opened = url; return null; }; }"
+        )
         page.click("#topbar-more-menu >> text=Contact support")
-        page.wait_for_selector("#support-form")
+        assert page.evaluate("window.__opened") == "https://beeon.net/craft/"
         assert page.evaluate("document.getElementById('topbar-more-menu').hidden")
     finally:
         page.close()

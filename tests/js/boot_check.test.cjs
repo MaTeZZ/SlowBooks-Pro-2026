@@ -143,7 +143,7 @@ test('a syntax error while the scripts load shows the message at once', () => {
     const text = box.textContent;
     assert.ok(text.startsWith(HEADING), text);
     assert.ok(text.includes(WEBVIEW2), text);
-    assert.ok(text.includes('If that does not help, write to support@slowbookspro.com and include the error below.'), text);
+    assert.ok(text.includes('If that does not help, contact Beeon.net support at https://beeon.net/craft/ and include the error below.'), text);
     assert.ok(text.includes("Error: Uncaught SyntaxError: Unexpected token '=' (/static/js/benefits.js, line 486)"), text);
     // it covers the page, above the sign-in overlay (z-index 99999), and takes focus
     assert.match(box.getAttribute('style'), /position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;/);
@@ -151,7 +151,7 @@ test('a syntax error while the scripts load shows the message at once', () => {
     // the download page opens in the system browser, not in this window
     const link = box.find((n) => n.tagName === 'A' && n.getAttribute('href') === 'https://developer.microsoft.com/microsoft-edge/webview2/');
     assert.ok(link && link.getAttribute('target') === '_blank', 'the WebView2 link');
-    assert.ok(box.find((n) => n.tagName === 'A' && n.getAttribute('href') === 'mailto:support@slowbookspro.com'));
+    assert.ok(box.find((n) => n.tagName === 'A' && n.getAttribute('href') === 'https://beeon.net/craft/'));
 });
 
 test('after a load error the app does not start over the message', () => {
@@ -209,7 +209,7 @@ test('an uncleared watchdog shows the message after its time, not before', () =>
     const text = page.message().textContent;
     assert.ok(text.startsWith(HEADING) && text.includes(WEBVIEW2), text);
     // nothing was recorded, so there is no error to quote
-    assert.ok(text.endsWith('If that does not help, write to support@slowbookspro.com.'), text);
+    assert.ok(text.endsWith('If that does not help, contact Beeon.net support at https://beeon.net/craft/.'), text);
 });
 
 test('the watchdog leaves a slow machine room to open a big company', () => {
@@ -260,7 +260,7 @@ test('outside WebView2 the message does not talk about WebView2', () => {
     const text = page.message().textContent;
     assert.ok(text.startsWith(HEADING), text);
     assert.ok(!text.includes('WebView2'), text);
-    assert.ok(text.includes('Write to support@slowbookspro.com and include the error below.'), text);
+    assert.ok(text.includes('Contact Beeon.net support at https://beeon.net/craft/ and include the error below.'), text);
 });
 
 test('the message is built from text, never from markup', () => {

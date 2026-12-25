@@ -124,7 +124,7 @@
     const about = document.getElementById('about-btn');
     if (about) about.addEventListener('click', () => window.App && App.showAbout && App.showAbout());
 
-    // Contact support — the mailto form (support.js). Beside About in the top
+    // Contact support — the Beeon.net page (support.js). Beside About in the top
     // bar, and a line on the About/splash dialog.
     const support = document.getElementById('support-btn');
     if (support) support.addEventListener('click', () => window.SupportPage && SupportPage.open());

@@ -1408,8 +1408,7 @@ All read endpoints accept `?period=month|quarter|year` (or `mtd/qtd/ytd`; `year`
   labeled icon buttons, live-region toasts, dialog focus management, AA
   contrast, and tagged (PDF/UA-1) PDFs. See docs/accessibility.md.
 - **Contact support** from inside the app (top bar, About dialog, and the
-  launcher's error dialog): Send opens your own mail program with the message,
-  the environment block and a redacted log tail written for you. The app
+  launcher's error dialog): opens the Beeon.net page in your browser. The app
   sends nothing itself. See [docs/support.md](support.md).
 
 ## Platforms and install

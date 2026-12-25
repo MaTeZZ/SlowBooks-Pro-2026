@@ -3129,7 +3129,7 @@ def run_in_browser(port: int, log_fh=None) -> int:
 
 def _show_error_box(
     message: str,
-    mailto: str | None = None,
+    support_url: str | None = None,
     title: str = PRODUCT_NAME,
     error: bool = True,
 ) -> None:
@@ -3137,14 +3137,16 @@ def _show_error_box(
     where there's no visible console to print to. No-op on unsupported
     platforms, or if it fails for any reason.
 
-    When ``mailto`` is given the dialog offers an "Email support" choice that
-    opens the user's mail program with the error already written (the same
-    in-app Contact support feature, from the one place the app never started).
+    When ``support_url`` is given the dialog offers a "Contact support" choice
+    that opens that page in the browser (where the in-app Contact support
+    button goes, from the one place the app never started).
     ``error=False`` is for something to know that is not a fault."""
     try:
         if sys.platform == "darwin":
             buttons = (
-                ' buttons {"Email support", "OK"} default button "OK"' if mailto else ""
+                ' buttons {"Contact support", "OK"} default button "OK"'
+                if support_url
+                else ""
             )
             result = subprocess.run(
                 [
@@ -3165,24 +3167,24 @@ def _show_error_box(
                 text=True,
                 timeout=120,
             )
-            if mailto and "Email support" in (result.stdout or ""):
-                subprocess.run(["open", mailto], check=False, timeout=15)
+            if support_url and "Contact support" in (result.stdout or ""):
+                subprocess.run(["open", support_url], check=False, timeout=15)
             return
         if sys.platform == "win32":
             import ctypes
 
-            if mailto:
+            if support_url:
                 MB_YESNO = 0x4
                 MB_ICONERROR = 0x10
                 IDYES = 6
                 clicked = ctypes.windll.user32.MessageBoxW(
                     0,
-                    message + "\n\nEmail support about this now?",
+                    message + "\n\nOpen the support page in your browser now?",
                     title,
                     MB_YESNO | MB_ICONERROR,
                 )
                 if clicked == IDYES:
-                    os.startfile(mailto)  # noqa: S606 — a mailto we built
+                    os.startfile(support_url)  # noqa: S606 — our own https address
                 return
             MB_ICONERROR, MB_ICONINFORMATION = 0x10, 0x40
             ctypes.windll.user32.MessageBoxW(
@@ -3192,40 +3194,13 @@ def _show_error_box(
         pass
 
 
-def _support_mailto(log_path, deployment="native") -> str | None:
-    """A mailto: to support for the fatal-error dialog, built with the same
-    subject/body as the in-app form. No DB is open (the app never started), so
-    the log tail is redacted with no name list. Best-effort: None on failure.
-
-    ``deployment`` is passed EXPLICITLY: sd.detect_deployment() reads
-    SLOWBOOKS_DESKTOP / SLOWBOOKS_SERVER_MODE, which this launcher only ever
-    sets in the SERVER CHILD's env (see _server_env), never its own — so
-    detecting it here would mislabel every crashed native install as
-    self-managed."""
+def _support_url() -> str | None:
+    """The support page the fatal-error dialog offers. Nothing about the
+    failure is sent: the dialog says where the log is. None on failure."""
     try:
-        from urllib.parse import quote
-
-        from app import __version__
         from app.services import support_diagnostics as sd
 
-        platform_name = sd.detect_platform()
-        env = sd.environment_block(
-            __version__, sd.app_commit(), platform_name, sd.python_version(), deployment
-        )
-        tail, available = sd.read_log_tail(log_path) if log_path else ("", False)
-        tail = sd.redact(tail, []) if available else ""
-        subject = sd.build_subject(
-            __version__, platform_name, deployment, "App failed to start"
-        )
-        body = sd.build_body(
-            "PraxeumBooks could not start.",
-            "The app to open normally.",
-            "",
-            env,
-            tail,
-            log_available=available,
-        )
-        return f"mailto:{sd.SUPPORT_EMAIL}?subject={quote(subject)}&body={quote(body)}"
+        return sd.SUPPORT_URL
     except Exception:
         return None
 
@@ -3804,6 +3779,7 @@ def _track_window_geometry(window, tracker: WindowGeometryTracker, path: Path):
     events.minimized += lambda: tracker.on_minimized()
     events.restored += lambda: tracker.on_restored()
     events.closing += lambda: (save_window_geometry(tracker.geometry(), path), None)[1]
+
 
 WINDOW_LOAD_TIMEOUT = 30  # seconds
 
@@ -5207,12 +5183,10 @@ def main() -> int:
         tb = traceback.format_exc()
         if log_fh:
             log_fh.write(tb + "\n")
-        # --serve-lan is Server Edition; every other path is the native app.
-        deployment = "Server Edition" if args.serve_lan else "native"
         _show_error_box(
             "PraxeumBooks hit an unexpected error and could not start.\n\n"
             f"Details were written to:\n{log_path}",
-            mailto=_support_mailto(log_path, deployment),
+            support_url=_support_url(),
         )
         return 1
     finally:

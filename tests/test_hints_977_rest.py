@@ -162,11 +162,6 @@ MOVED = [
         "'Audit Log'",
     ),
     (
-        "support.js",
-        "Send opens your own mail program with the message written for you",
-        "'Contact support'",
-    ),
-    (
         "ocr_canvas.js",
         "Drag a box around a value, then tap what it is below — or tap a field first, then drag.",
         "'Review scan'",
@@ -203,16 +198,6 @@ STAY = [
     ),
     ("nonprofit.js", "Pick a rule to preview what would move."),
     ("dashboard.js", "Nothing waiting. Scan a receipt from a Bill or Expense form."),
-    (
-        "support.js",
-        "Support emails, including any logs you attach, are stored in our private project tracker (Basecamp).",
-    ),
-    ("support.js", "Found a security issue? Report it through"),
-    # a caution, not teaching: read the message before it leaves
-    (
-        "support.js",
-        "Redaction is best-effort — please read the message before you send it.",
-    ),
     ("ocr_canvas.js", "Drag a box, then tap a field:"),
     ("utils.js", "Enter or = puts it in"),
 ]
@@ -236,7 +221,6 @@ TORTOISES = {
     "nonprofit.js": (4, 0),
     "dashboard.js": (1, 0),
     "audit.js": (1, 0),
-    "support.js": (1, 0),
     "ocr_canvas.js": (1, 0),
 }
 

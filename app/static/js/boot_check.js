@@ -42,7 +42,7 @@
     // waiting for this.
     var WATCHDOG_MS = 45000;
     var WEBVIEW2_URL = 'https://developer.microsoft.com/microsoft-edge/webview2/';
-    var SUPPORT_EMAIL = 'support@slowbookspro.com';
+    var SUPPORT_URL = 'https://beeon.net/craft/';
     var BOX_ID = 'boot-check';
 
     var origin = window.location.origin || (window.location.protocol + '//' + window.location.host);
@@ -114,12 +114,12 @@
             addLink(runtime, WEBVIEW2_URL, WEBVIEW2_URL);
             addText(runtime, ' and open PraxeumBooks again.');
             help = add(wrap, 'p', 'margin:0 0 12px;');
-            addText(help, 'If that does not help, write to ');
+            addText(help, 'If that does not help, contact Beeon.net support at ');
         } else {
             help = add(wrap, 'p', 'margin:0 0 12px;');
-            addText(help, 'Write to ');
+            addText(help, 'Contact Beeon.net support at ');
         }
-        addLink(help, 'mailto:' + SUPPORT_EMAIL, SUPPORT_EMAIL);
+        addLink(help, SUPPORT_URL, SUPPORT_URL);
         var error = firstError || firstRejection;
         addText(help, error ? ' and include the error below.' : '.');
         if (error) {

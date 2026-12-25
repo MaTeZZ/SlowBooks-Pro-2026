@@ -50,7 +50,7 @@ The folder is used only when it exists. `SLOWBOOKS_LOCAL_TEMPLATES_DIR` in the
 desktop app's `.env` (beside the data folder) takes its place if you set one.
 
 **Checking it.** At startup the server log says whether local templates are on
-and which built-in templates they replace. Contact support (beside About) shows a line
+and which built-in templates they replace. `GET /api/support/diagnostics` shows a line
 such as `Local templates: on (environment); replaces: invoice_pdf.html,
 statement_pdf.html; added files: 3` in the environment block, so support can
 see what is replaced. A setting that names a folder that does not exist, or

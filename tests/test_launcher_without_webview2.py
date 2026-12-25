@@ -199,28 +199,23 @@ def test_the_question_only_gets_asked_on_windows(monkeypatch):
     assert dl._ask_yes_no("anything") is False
 
 
-# ---------------------------------------------------------------------------
-# The fatal-error dialog's "Email support" mailto (contact-support feature).
-# The launcher process never sets SLOWBOOKS_DESKTOP / SLOWBOOKS_SERVER_MODE
-# (those go only into the server child's env), so the deployment must be
-# passed in — otherwise a crashed native install would mail "Deployment:
-# self-managed".
-# ---------------------------------------------------------------------------
+def test_the_fatal_error_dialog_offers_the_beeon_support_page(monkeypatch):
+    import ctypes
 
+    assert dl._support_url() == "https://beeon.net/craft/"
+    asked, opened = [], []
+    box = types.SimpleNamespace(
+        MessageBoxW=lambda _h, text, _t, _f: asked.append(text) or 6
+    )
+    monkeypatch.setattr(dl.sys, "platform", "win32")
+    monkeypatch.setattr(
+        ctypes, "windll", types.SimpleNamespace(user32=box), raising=False
+    )
+    monkeypatch.setattr(dl.os, "startfile", opened.append, raising=False)
+    dl._show_error_box("could not start", support_url=dl._support_url())
+    assert "Open the support page in your browser now?" in asked[0]
+    assert opened == ["https://beeon.net/craft/"]
 
-def test_support_mailto_labels_a_native_crash_native(monkeypatch):
-    monkeypatch.delenv("SLOWBOOKS_DESKTOP", raising=False)
-    monkeypatch.delenv("SLOWBOOKS_SERVER_MODE", raising=False)
-    mailto = dl._support_mailto(None, "native")
-    assert mailto and mailto.startswith("mailto:support@slowbookspro.com")
-    assert "native" in mailto and "self-managed" not in mailto
-
-
-def test_support_mailto_labels_a_serve_lan_crash_server_edition(monkeypatch):
-    monkeypatch.delenv("SLOWBOOKS_DESKTOP", raising=False)
-    monkeypatch.delenv("SLOWBOOKS_SERVER_MODE", raising=False)
-    mailto = dl._support_mailto(None, "Server Edition")
-    assert mailto and "Server%20Edition" in mailto and "self-managed" not in mailto
 
 # A window that never loads: the watchdog (observed on a customer machine, the
 # app left one idle background process and an empty log).
@@ -254,7 +249,9 @@ def test_watchdog_logs_the_stacks_and_asks_when_the_window_never_loads(
     log.flush()
     log.seek(0)
     text = log.read()
-    assert "did not load within" in capsys.readouterr().out  # stdout is the log when frozen
+    assert (
+        "did not load within" in capsys.readouterr().out
+    )  # stdout is the log when frozen
     assert "thread 0x" in text.lower()  # faulthandler's stacks, written to the log file
     assert asked and "web browser" in asked[0]
 
