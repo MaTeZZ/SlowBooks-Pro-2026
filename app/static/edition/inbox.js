@@ -1,6 +1,6 @@
-/* The Inbox: what an assistant or a schedule prepared, and the person's yes
-   to it. Two groups, Ready and Needs you; one dialog per item, which holds
-   every decision. Nothing here posts by itself: each yes is a request the
+/* The Inbox: what an assistant, a schedule or a paper prepared, and the
+   person's yes to it. Two groups, Ready and Needs you; one dialog per item,
+   which holds every decision. Nothing here posts by itself: each yes is a request the
    server checks again (app/edition/routes.py). */
 
 const EditionInbox = {
@@ -10,6 +10,13 @@ const EditionInbox = {
     // what the person took the tick from, kept while the list is drawn again
     _left: new Set(),
     _item: null,
+    _order: [],     // the items with a paper, as the list shows them
+    _seen: '',      // what the list on the page was drawn from
+    _stale: false,  // decided in the dialog, and the list under it not drawn again yet
+    _last: null,    // the yes before this one, said in the dialog of the next
+    _paper: null,   // the paper beside the open item
+    _shownAt: 0,
+    TOO_SOON: 700,  // nobody has looked at a paper in less, in milliseconds
 
     STATES: {
         applied: ['Done', 'badge-paid'],
@@ -30,6 +37,7 @@ const EditionInbox = {
         'bill-payments': ['bill_payments', '#/bill-payments', () => 'bill payment'],
         vendors: ['vendors', '#/vendors', () => 'vendor'],
         customers: ['customers', '#/customers', () => T('customer')],
+        'vendor-credits': ['vendor_credits', '#/vendor-credits', () => 'vendor credit'],
     },
 
     // ------------------------------------------------------------ the page
@@ -41,6 +49,7 @@ const EditionInbox = {
             EditionAsk.load(),
         ]);
         EditionInbox._limits = data;
+        EditionInbox._stale = false;
         const tab = (href, label, on) => `<a href="${href}"${on ? ' aria-current="page"' : ''}>${label}</a>`;
         return `<div class="page-header page-header--filters">
                 <h2>Inbox</h2>
@@ -49,21 +58,25 @@ const EditionInbox = {
                     <button type="button" class="btn btn-secondary" data-write data-admin onclick="EditionInbox.showLimits()">Limits</button>
                 </div>
             </div>
-            ${done ? '' : EditionAsk.html()}
+            ${done ? '' : EditionDrop.html(data) + EditionAsk.html()}
             <nav class="ed-tabs" aria-label="Inbox">${tab('#/inbox', 'Waiting', !done)}${tab('#/inbox?show=done', 'Done', done)}</nav>
             ${App.isLocked() ? '<p class="hint hint--locked ed-note">You can look at the Inbox. An administrator or a bookkeeper decides what is in it.</p>' : ''}
             <p id="ed-paused" class="note--caution ed-note" role="status"${data.paused ? '' : ' hidden'}>Automation is paused: no recurring ${T('invoice')} is prepared or sent by itself, and no assistant can add anything. What is here already can still be decided.</p>
-            ${done ? EditionInbox._doneHtml(data) : EditionInbox._openHtml(data.items)}`;
+            ${done ? EditionInbox._doneHtml(data) : EditionInbox._openHtml(data)}`;
     },
 
-    _openHtml(items) {
+    _openHtml(data) {
+        const { items } = data;
+        // papers with no entry yet: the ones being read are in the line above
+        const papers = (data.documents || []).filter(EditionDocuments.needs);
         const ready = items.filter(i => i.state === 'ready');
         const look = items.filter(i => i.state !== 'ready');
-        const page = html => `<div id="ed-open" data-waiting="${items.filter(i => i.state !== 'applying').length}">
+        EditionInbox._keep(data);
+        const page = html => `<div id="ed-open" data-waiting="${items.filter(i => i.state !== 'applying').length + papers.length}">
             <p id="ed-news" class="ed-note note--plain" role="status" hidden></p>${html}</div>`;
-        if (!items.length) {
+        if (!items.length && !papers.length) {
             return page(`<div class="empty-state"><p>Nothing is waiting for you.</p>
-                <p>What <a href="#/settings" onclick="EditionInbox.toAssistant()">Claude Code</a> prepares, and the <a href="#/memorized">recurring ${T('invoices')}</a> you want to be asked about, wait here until you say yes.</p></div>`);
+                <p>What you drop here, what <a href="#/settings" onclick="EditionInbox.toAssistant()">Claude Code</a> prepares, and the <a href="#/memorized">recurring ${T('invoices')}</a> you want to be asked about, wait here until you say yes.</p></div>`);
         }
         const picked = EditionInbox._firstPick(ready);
         return page(`${ready.length ? `<section class="ed-group" aria-labelledby="ed-h-ready">
@@ -75,10 +88,43 @@ const EditionInbox = {
                     <button type="button" id="ed-yes" class="btn btn-primary" onclick="EditionInbox.yesToAll()">Yes to all</button>
                 </div>
                 <ul class="ed-cards">${ready.map(i => EditionInbox._cardHtml(i, picked.has(i.ref))).join('')}</ul></section>` : ''}
-            ${look.length ? `<section class="ed-group" aria-labelledby="ed-h-look">
-                <h3 id="ed-h-look">Needs you (${look.length})</h3>
+            ${look.length || papers.length ? `<section class="ed-group" aria-labelledby="ed-h-look">
+                <h3 id="ed-h-look">Needs you (${look.length + papers.length})</h3>
                 <p class="ed-lead">Look at these one at a time. Each says why.</p>
-                <ul class="ed-cards">${look.map(i => EditionInbox._cardHtml(i)).join('')}</ul></section>` : ''}`);
+                <ul class="ed-cards">${look.map(i => EditionInbox._cardHtml(i)).join('')}${papers.map(EditionDocuments.cardHtml).join('')}</ul></section>` : ''}`);
+    },
+
+    // What the page and the dialogs know of the list, drawn or not.
+    _keep(data) {
+        EditionInbox._seen = EditionInbox._mark(data);
+        const papers = data.items.filter(i => i.document && i.state !== 'applying');
+        EditionInbox._order = [...papers.filter(i => i.state === 'ready'), ...papers.filter(i => i.state !== 'ready')].map(i => i.ref);
+    },
+
+    _mark(data) {
+        return [...data.items.map(i => `${i.ref} ${i.content_hash} ${i.state}`), ...(data.documents || []).filter(EditionDocuments.needs).map(d => `${d.ref} ${d.why || ''}`)].join();
+    },
+
+    // The list as it is now, in its place: the rest of the page, what is
+    // typed in the question box and the scroll stay.
+    _drawList(data) {
+        EditionInbox._limits = data;
+        EditionInbox._stale = false;
+        $('#ed-open').outerHTML = EditionInbox._openHtml(data);
+        EditionInbox._sum();
+    },
+
+    // While papers are read, the list follows: drawn when nobody is at it,
+    // so no button moves from under the pointer, and said when somebody is.
+    arrived(data) {
+        const list = $('#ed-open');
+        if (!list || EditionInbox._busy || EditionInbox._mark(data) === EditionInbox._seen) return;
+        if (App.dialogOpen() || list.matches(':hover') || list.contains(document.activeElement)) {
+            if (App.dialogOpen()) EditionInbox._stale = true;
+            EditionInbox._news(-1);
+            return;
+        }
+        EditionInbox._drawList(data);
     },
 
     _cardHtml(i, picked) {
@@ -103,6 +149,7 @@ const EditionInbox = {
     },
 
     _from(i) {
+        if (i.origin === 'document') return `Read from your paper, ${EditionInbox._when(i.made_at)}.`;
         const who = i.origin === 'schedule' ? `your recurring ${T('invoices')}` : escapeHtml(i.proposer || 'an assistant');
         return `Prepared by ${who}, ${EditionInbox._when(i.made_at)}.`;
     },
@@ -273,7 +320,14 @@ const EditionInbox = {
         if (!$('#page-content .ed-tabs') || App.dialogOpen()) return;
         const links = () => $$('#page-content .ed-title');
         const at = links().findIndex(a => a.closest('[data-ref]').dataset.ref === ref);
-        await App.navigate(location.hash);
+        if ($('#ed-open')) {
+            try {
+                const data = await API.get('/edition/inbox?group=open');
+                // another page, or a form, came in its place meanwhile
+                if (!$('#ed-open') || App.dialogOpen()) return;
+                EditionInbox._drawList(data);
+            } catch (err) { toast(err.message, 'error'); return; }
+        } else await App.navigate(location.hash);
         const now = links();
         const to = now.find(a => a.closest('[data-ref]').dataset.ref === ref) || now[Math.min(Math.max(at, 0), now.length - 1)] || $('#page-content h2');
         if (!to) return;
@@ -305,6 +359,14 @@ const EditionInbox = {
             else toast(`Undone: ${what}`);
         });
         if (!asked) return;
+        // the next paper is open already when the one before it is undone
+        if (App.dialogOpen() && EditionInbox._item && !refs.includes(EditionInbox._item.ref)) {
+            EditionInbox._last = null;
+            EditionInbox._stale = true;
+            const said = $('#ed-last');
+            if (said) said.textContent = 'Undone.';
+            return;
+        }
         EditionInbox._close();
         await EditionInbox._again(refs[0]);
     },
@@ -313,7 +375,35 @@ const EditionInbox = {
 
     async view(ref) {
         const i = await API.get(`/edition/proposals/${encodeURIComponent(ref)}`);
+        if (i.kind === 'statement') return EditionStatements.view(i);
+        let paper = null;
+        let missing = '';
+        if (i.document) paper = await EditionPaper.load(i.document).catch(err => { missing = err.message; });
+        const lists = paper && EditionInbox._open(i) ? await EditionInbox._lists(i) : null;
         EditionInbox._item = i;
+        EditionInbox._paper = paper;
+        const form = `<form id="ed-item" class="ed-item" data-ref="${escapeHtml(i.ref)}"${paper ? ' data-enter-submits' : ''} onsubmit="EditionInbox.submit(event)">
+            ${missing ? `<p class="note--caution ed-note">The paper cannot be shown here. ${escapeHtml(missing)}</p>` : ''}${EditionInbox._itemHtml(i, paper, lists)}</form>`;
+        EditionInbox._show(i.title, paper ? `<div class="ed-beside">${EditionPaper.html(paper)}${form}</div>` : form, !!paper);
+        if (!paper) return undefined;
+        EditionPaper.draw();
+        const box = $('.ed-beside');
+        box.addEventListener('focusin', e => EditionInbox._pointAt(e.target));
+        for (const type of ['input', 'change']) box.addEventListener(type, () => EditionInbox._touched());
+        // where there is room for both, the work starts at the entry
+        if (!$('.ed-paper__fold').offsetParent) setTimeout(() => focusFor($('#ed-item input:not([type="hidden"]), #ed-item select, #ed-item button'), _byKeyboard()), 0);
+        return undefined;
+    },
+
+    _show(title, html, wide) {
+        openModal(title, html, { wide, onClose: () => { if (EditionInbox._stale) setTimeout(() => EditionInbox._again(EditionInbox._item && EditionInbox._item.ref), 0); } });
+        EditionInbox._shownAt = Date.now();
+    },
+
+    // a yes, a change or a "not this" is still to be said
+    _open(i) { return ['ready', 'needs_you', 'failed'].includes(i.state) && !i.steps.some(s => s.state === 'undone'); },
+
+    _itemHtml(i, paper, lists) {
         const part = (title, html) => (html ? `<section class="ed-part"><h3>${title}</h3>${html}</section>` : '');
         const list = (rows, cls = '') => (rows && rows.length ? `<ul class="${cls}">${rows.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>` : '');
         const card = i.card;
@@ -323,22 +413,128 @@ const EditionInbox = {
                 const word = kept && { applied: 'done', failed: 'did not go through', unclear: 'not known', undone: 'undone' }[kept.state];
                 return `<li>${escapeHtml(s.title)}${word ? ` <strong>(${word})</strong>` : ''}</li>`;
             }).join('')}</ol>` : '';
-        openModal(i.title, `<form id="ed-item" class="ed-item" data-ref="${escapeHtml(i.ref)}" onsubmit="EditionInbox.submit(event)">
-            ${EditionInbox._stateHtml(i)}
+        const does = part('What it does to your books', list(card.lines) + list(card.notes, 'ed-notes'));
+        const checks = part('What was checked', EditionInbox._checksHtml(i.checks));
+        const order = part('In this order', steps);
+        // beside its paper the entry is open to change, and what was checked
+        // stands right under the fields
+        return `${EditionInbox._lastHtml()}${EditionInbox._stateHtml(i)}
             ${i.note && i.origin === 'schedule' ? `<p class="note--caution ed-note">${escapeHtml(i.note)}</p>` : ''}
-            ${part('What it does to your books', list(card.lines) + list(card.notes, 'ed-notes'))}
-            ${part('In this order', steps)}
-            ${part('What was checked', EditionInbox._checksHtml(i.checks))}
-            ${card.rows && card.rows.length ? `<details class="ed-part"${['ready', 'needs_you', 'failed'].includes(i.state) ? ' open' : ''}><summary>Everything in it</summary>
+            ${lists ? EditionInbox._fieldsHtml(i, paper, lists) + checks + does + order : does + order + checks}
+            ${card.rows && card.rows.length ? `<details class="ed-part"${!lists && ['ready', 'needs_you', 'failed'].includes(i.state) ? ' open' : ''}><summary>Everything in it</summary>
                 <dl class="ed-facts">${card.rows.map(r => `<dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd>`).join('')}</dl></details>` : ''}
             <p class="ed-part">${EditionInbox._from(i)}${i.note && i.origin !== 'schedule' ? ` It wrote: <q>${escapeHtml(i.note)}</q>` : ''}</p>
-            <details class="ed-part"><summary>History</summary><ul>${i.history.map(EditionInbox._eventHtml).join('')}</ul></details>
+            ${EditionInbox._endHtml(i)}`;
+    },
+
+    // the end of every item's form: its history, the password and the buttons
+    _endHtml(i) {
+        return `<details class="ed-part"><summary>History</summary><ul>${i.history.map(EditionInbox._eventHtml).join('')}</ul></details>
             <div id="ed-password" class="form-group ed-part" hidden><label for="ed-password-field">Your password</label>
                 <input type="password" id="ed-password-field" autocomplete="current-password" aria-describedby="ed-password-help">
                 <span id="ed-password-help" class="ed-meta">Payments, voids and journal entries ask for it. You are not asked again for 15 minutes.</span></div>
             <p id="ed-error" class="ed-error" role="alert"></p>
-            <div class="form-actions ed-actions">${EditionInbox._actionsHtml(i)}</div>
-        </form>`);
+            <div class="form-actions ed-actions">${EditionInbox._actionsHtml(i)}</div>`;
+    },
+
+    // ------------------------------------------- an entry beside its paper
+
+    // What is empty and may stay so is one click away: a new vendor alone
+    // has ten such fields.
+    _fieldsHtml(i, paper, lists) {
+        const rows = i.card.fields.map((f, n) => [f, EditionInbox._fieldHtml(f, n, lists[f.type], i.checks, paper)]);
+        // "a vendor you have already" belongs beside the new one's name
+        const known = rows.findIndex(([f]) => f.key === 'paper.vendor_id');
+        if (known > 1) rows.splice(1, 0, ...rows.splice(known, 1));
+        const first = ([f]) => f.required || f.key.startsWith('paper.') || EditionInbox._was(f) !== '' || EditionInbox._wrong(f, i.checks);
+        const more = rows.filter(r => !first(r));
+        return `<div class="ed-part"><div class="form-grid" data-amount-form>${rows.filter(first).map(r => r[1]).join('')}</div>
+            ${more.length ? `<details class="ed-more-fields"><summary>More to fill in</summary><div class="form-grid" data-amount-form>${more.map(r => r[1]).join('')}</div></details>` : ''}</div>`;
+    },
+
+    _pointAt(el) {
+        const group = el.closest('[data-field]');
+        if (!group) return;
+        const f = EditionInbox._item.card.fields[Number(group.dataset.field)];
+        EditionPaper.mark(EditionPaper.said(EditionInbox._paper, f, !!EditionInbox._wrong(f, EditionInbox._item.checks)));
+    },
+
+    // A field that says something else than the item: the main button saves
+    // first, and the yes is asked for what is then shown.
+    _touched() {
+        const button = $('#ed-item [type="submit"]');
+        const i = EditionInbox._item;
+        if (!button || EditionInbox._busy) return;
+        const changed = Object.keys(EditionInbox._changes(i)).length > 0;
+        const text = changed ? 'Save the change' : EditionInbox._yesText(i);
+        if (button.textContent === text) return;
+        button.textContent = text;
+        button.disabled = !changed && i.checks.some(c => c.level === 'stop');
+        button.title = '';
+        SaveKeys.label($('#modal-body'));
+    },
+
+    async _saveBeside(button, fields) {
+        const i = EditionInbox._item;
+        await EditionInbox._doing(button, async () => {
+            $('#ed-error').textContent = '';
+            try {
+                await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/change`, { content_hash: i.content_hash, fields });
+            } catch (err) { $('#ed-error').textContent = err.message; return; }
+            EditionInbox._stale = true;
+            const now = await API.get(`/edition/proposals/${encodeURIComponent(i.ref)}`);
+            const lists = await EditionInbox._lists(now);
+            EditionInbox._item = now;
+            EditionInbox._last = null;
+            // the paper stays as it is: its page, its size, how it is turned
+            $('#modal-title').textContent = now.title;
+            $('#ed-item').innerHTML = EditionInbox._itemHtml(now, EditionInbox._paper, lists);
+            SaveKeys.label($('#modal-body'));
+            EditionInbox._shownAt = Date.now();
+            toast('Changed. Look at it again, then say yes.');
+            const yes = $('#ed-item [type="submit"]');
+            focusFor(yes.disabled ? $('#ed-item [aria-describedby*="-why"]') || $('#ed-item input') : yes, _byKeyboard());
+        });
+    },
+
+    // The next one with a paper, as the list has them; none after the last.
+    _next(ref) {
+        const at = EditionInbox._order.indexOf(ref);
+        return at < 0 ? null : EditionInbox._order[at + 1] || null;
+    },
+
+    _yesText(i) {
+        if (i.state === 'failed') return 'Try again';
+        if (i.kind === 'statement') return EditionStatements.yesText();
+        return i.document && EditionInbox._next(i.ref) ? 'Yes and next' : 'Yes';
+    },
+
+    // The dialog stays and holds the next one; the list under it is drawn
+    // again when the dialog closes.
+    async _goOn(ref) {
+        const next = EditionInbox._next(ref);
+        if (!next) {
+            EditionInbox._close();
+            await EditionInbox._again(ref);
+            return;
+        }
+        try {
+            await EditionInbox.view(next);
+            App.documentAddress(`#/inbox/${next}`);
+        } catch (err) {
+            EditionInbox._close();
+            toast(err.message, 'error');
+            await EditionInbox._again(ref);
+        }
+    },
+
+    later() { return EditionInbox._goOn(EditionInbox._item.ref); },
+
+    _lastHtml() {
+        const last = EditionInbox._last;
+        EditionInbox._last = null;
+        return last ? `<p id="ed-last" class="note--ok ed-note" role="status">${escapeHtml(last.text)}${last.refs.length
+            ? ` <button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionInbox.undo(['${last.refs[0]}'])">Undo</button>` : ''}</p>` : '';
     },
 
     _stateHtml(i) {
@@ -422,17 +618,23 @@ const EditionInbox = {
         if (!['ready', 'needs_you', 'failed'].includes(i.state)) return close;
         const stop = i.checks.find(c => c.level === 'stop');
         const takenBack = i.steps.some(s => s.state === 'undone');
-        const change = !takenBack && (i.card.fields || []).length;
-        return close + (i.can_undo ? act('Undo what was done', 'EditionInbox.undo([EditionInbox._item.ref])') : '')
+        // beside its paper the entry's fields are open as they are, and a statement's lines are
+        const change = !takenBack && !EditionInbox._paper && i.kind !== 'statement' && (i.card.fields || []).length;
+        return close + (i.document && EditionInbox._next(i.ref) ? act('Decide later', 'EditionInbox.later()') : '')
+            + (i.can_undo ? act('Undo what was done', 'EditionInbox.undo([EditionInbox._item.ref])') : '')
             + act('Not this', 'EditionInbox.reject(this)')
             + (EditionInbox._makes(i) ? act('Skip this one', 'EditionInbox.skip(this)') : '')
             + (change ? act('Change', 'EditionInbox.change()', stop ? 'btn-primary' : 'btn-secondary') : '')
             // once a part was taken back, going on would enter that part again
             + (takenBack ? ''
-                : `<button type="submit" class="btn btn-primary" data-write${stop ? ` disabled title="${escapeHtml(stop.text)}"` : ''}>${i.state === 'failed' ? 'Try again' : 'Yes'}</button>`);
+                : `<button type="submit" class="btn btn-primary" data-write${stop ? ` disabled title="${escapeHtml(stop.text)}"` : ''}>${EditionInbox._yesText(i)}</button>`);
     },
 
-    _close() { if (App.dialogOpen() && $('#ed-item')) closeModal(); },
+    // the list is drawn again by whoever closes it
+    _close() {
+        EditionInbox._stale = false;
+        if (App.dialogOpen() && $('#ed-item')) closeModal();
+    },
 
     // A decision made in the dialog: done, it closes and the list goes on
     // with the next one; not done, it says why and shows the item as it is.
@@ -444,6 +646,13 @@ const EditionInbox = {
             if (said.state !== done) {
                 await App.refresh();
                 toast(said.reason || 'It did not go through.', 'error');
+                return;
+            }
+            if (done === 'applied' && i.document && EditionInbox._next(i.ref)) {
+                // said in the next one's dialog: a message in the corner would lie over its buttons
+                EditionInbox._last = { text: `Done: ${i.title}.`, refs: EditionInbox.FOR_GOOD.includes(i.kind) ? [] : [i.ref] };
+                await EditionInbox._goOn(i.ref);
+                EditionInbox._stale = true;
                 return;
             }
             EditionInbox._close();
@@ -467,7 +676,15 @@ const EditionInbox = {
     submit(e) {
         e.preventDefault();
         const field = $('#ed-password-field');
-        return EditionInbox._decide(e.target.querySelector('[type="submit"]'), async (ref, i) => {
+        const button = e.target.querySelector('[type="submit"]');
+        if (EditionInbox._paper) {
+            const fields = EditionInbox._changes(EditionInbox._item);
+            if (Object.keys(fields).length) return EditionInbox._saveBeside(button, fields);
+        }
+        // The second press of a double click, or Enter held down, lands on
+        // the next paper's yes before anybody has seen that paper.
+        if (EditionInbox._item.document && Date.now() - EditionInbox._shownAt < EditionInbox.TOO_SOON) return null;
+        return EditionInbox._decide(button, async (ref, i) => {
             try {
                 return await API.post(`/edition/proposals/${ref}/approve`, { content_hash: i.content_hash, password: field.value || null });
             } catch (err) {
@@ -508,6 +725,13 @@ const EditionInbox = {
 
     // --------------------------------------------------------- Change
 
+    async _lists(i) {
+        const lists = {};
+        await Promise.all(Object.entries(EditionInbox.PICK).filter(([type]) => i.card.fields.some(f => f.type === type))
+            .map(async ([type, [path, name]]) => { lists[type] = (await API.get(path)).map(r => [String(r.id), name(r)]); }));
+        return lists;
+    },
+
     PICK: {
         account: ['/accounts', a => accountWords(a)],
         vendor: ['/vendors?active_only=true', v => v.name],
@@ -517,11 +741,8 @@ const EditionInbox = {
 
     async change() {
         const i = EditionInbox._item;
-        const lists = {};
-        try {
-            await Promise.all(Object.entries(EditionInbox.PICK).filter(([type]) => i.card.fields.some(f => f.type === type))
-                .map(async ([type, [path, name]]) => { lists[type] = (await API.get(path)).map(r => [String(r.id), name(r)]); }));
-        } catch (err) { toast(err.message, 'error'); return; }
+        let lists;
+        try { lists = await EditionInbox._lists(i); } catch (err) { toast(err.message, 'error'); return; }
         openModal(`Change: ${i.title}`, `<form id="ed-change" onsubmit="EditionInbox.saveChange(event)" data-amount-form>
             <div class="form-grid">${i.card.fields.map((f, n) => EditionInbox._fieldHtml(f, n, lists[f.type], i.checks)).join('')}</div>
             <p id="ed-error" class="ed-error" role="alert"></p>
@@ -538,11 +759,16 @@ const EditionInbox = {
         return f.type === 'yesno' && value ? String(/^(true|t|1|yes|y|on)$/i.test(value)) : value;
     },
 
-    _fieldHtml(f, n, list, checks) {
+    _wrong(f, checks) { return checks.find(c => c.field === f.key && c.level !== 'ok'); },
+
+    _fieldHtml(f, n, list, checks, paper = null) {
         const id = `ed-field-${n}`;
         const value = EditionInbox._was(f);
-        const said = checks.find(c => c.field === f.key && c.level !== 'ok');
-        const attrs = `id="${id}"${f.required ? ' required' : ''}${said ? ` aria-describedby="${id}-why"` : ''}`;
+        const said = EditionInbox._wrong(f, checks);
+        const printed = paper && EditionPaper.said(paper, f, !!said);
+        const text = printed && printed.printed;
+        const told = [said && `${id}-why`, text && `${id}-paper`].filter(Boolean).join(' ');
+        const attrs = `id="${id}"${f.required ? ' required' : ''}${told ? ` aria-describedby="${told}"` : ''}`;
         let field;
         if (list) {
             const there = list.some(([v]) => v === value);
@@ -558,22 +784,31 @@ const EditionInbox = {
             const kind = { date: 'type="date"', money: 'type="number" step="any" class="money"' }[f.type] || 'type="text"';
             field = `<input ${kind} ${attrs} value="${escapeHtml(value)}">`;
         }
-        return `<div class="form-group${f.type === 'longtext' ? ' full-width' : ''}"><label for="${id}">${escapeHtml(f.label)}${f.required ? ' *' : ''}</label>${field}
-            ${said ? `<span id="${id}-why" class="ed-why">${escapeHtml(said.text)}</span>` : ''}</div>`;
+        return `<div class="form-group${f.type === 'longtext' ? ' full-width' : ''}" data-field="${n}"><label for="${id}">${escapeHtml(f.label)}${f.required ? ' *' : ''}</label>${field}
+            ${said ? `<span id="${id}-why" class="ed-why">${escapeHtml(said.text)}</span>` : ''}
+            ${text ? `<span id="${id}-paper" class="ed-meta">On the paper: ${escapeHtml(text)}</span>` : ''}</div>`;
+    },
+
+    // what the fields on the page say that the item does not
+    _changes(i) {
+        const fields = {};
+        i.card.fields.forEach((f, n) => {
+            const el = $(`#ed-field-${n}`);
+            const was = EditionInbox._was(f);
+            const now = el ? el.value : was;
+            // 86.6 and 86.60 are one amount
+            if (now === was || (f.type === 'money' && now && was && Number(now) === Number(was))) return;
+            if (f.type === 'yesno') fields[f.key] = now === 'true';
+            else if (now === '') fields[f.key] = null;
+            else fields[f.key] = EditionInbox.PICK[f.type] ? Number(now) : now;
+        });
+        return fields;
     },
 
     async saveChange(e) {
         e.preventDefault();
         const i = EditionInbox._item;
-        const fields = {};
-        i.card.fields.forEach((f, n) => {
-            const el = $(`#ed-field-${n}`);
-            const now = el.value;
-            if (now === EditionInbox._was(f)) return;
-            if (f.type === 'yesno') fields[f.key] = now === 'true';
-            else if (now === '') fields[f.key] = null;
-            else fields[f.key] = EditionInbox.PICK[f.type] ? Number(now) : now;
-        });
+        const fields = EditionInbox._changes(i);
         if (!Object.keys(fields).length) { App.refresh(); return; }
         await EditionInbox._doing(e.target.querySelector('[type="submit"]'), async () => {
             try {
@@ -646,9 +881,9 @@ const EditionInbox = {
 
     // Hidden by the sidebar's own mark, so no other pass shows it.
     _offer() {
-        const li = $('#sidebar .nav-link[data-page="inbox"]')?.closest('li');
-        if (!li || !li.dataset.hiddenKind) return;
-        li.dataset.hiddenKind = '';
+        const hidden = ['inbox', 'documents'].map(p => $(`#sidebar .nav-link[data-page="${p}"]`)?.closest('li')).filter(li => li && li.dataset.hiddenKind);
+        if (!hidden.length) return;
+        for (const li of hidden) li.dataset.hiddenKind = '';
         App.syncSidebarHidden();
     },
 
