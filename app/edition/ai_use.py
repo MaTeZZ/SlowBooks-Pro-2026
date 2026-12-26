@@ -44,15 +44,18 @@ NO_CONSENT = (
 )
 
 
-def _sentence(words: str) -> ai_service.AIProviderError:
-    return ai_service.AIProviderError(words)
+def _sentence(words: str, code: str = "lost", status: int | None = None) -> ai_service.AIProviderError:
+    """`code` is for who asks for a page (page_ai.Unread says what they mean)."""
+    out = ai_service.AIProviderError(words)
+    out.code, out.status = code, status
+    return out
 
 
 # -- may it go -----------------------------------------------------------------
 
 
 def _choices() -> dict:
-    return store.settings("ai_off", "ai_books", "ai_consent", "ai_month_limit", "ai_restored")
+    return store.settings("ai_off", "ai_books", "ai_consent", "ai_month_limit", "ai_restored", "ai_pages", "ai_assistant_photos")
 
 
 def limit_of(text: str | None) -> Decimal:
@@ -105,7 +108,7 @@ def _may_go(provider: str, free: bool) -> None:
             total, _, guessed = spent()
             why = _over(limit_of(chosen["ai_month_limit"]), total, guessed)
     if why:
-        raise _sentence(why)
+        raise _sentence(why, "off")
 
 
 # -- what it costs -------------------------------------------------------------
@@ -139,6 +142,20 @@ def price(provider: str, model: str) -> tuple:
     p = one.get("unknown_small") if _SMALL.search(name) else None
     p = p or one["unknown"]
     return Decimal(p["in"]), Decimal(p["out"]), False
+
+
+def page_cost(provider: str, model: str) -> str:
+    """About what one page costs, in words, before any is sent: the picture,
+    2,700 tokens of words beside it, and 1,300 of thinking and answer."""
+    if provider not in ai_service.PROVIDERS or not model:
+        return ""
+    if provider == ai_local.KEY:
+        return "It costs nothing: the AI is your own."
+    picture = {"anthropic": 3250, "gemini": 1120}.get(provider, 4250)
+    dear_in, dear_out, known = price(provider, model)
+    cents = ((picture + 2700) * dear_in + 1300 * dear_out) / _MILLION * 100
+    said = "less than a cent" if cents < 1 else "about a cent" if cents < Decimal("1.5") else f"about {cents:.0f} cents"
+    return f"A page costs {said}." if known else f"A page costs at most {said}, by PraxeumBooks' estimate."
 
 
 def _month() -> str:
@@ -271,7 +288,7 @@ class Client:
         listing = method == "GET"  # a list of models: free, and nothing of the books in it
         _may_go(provider, free=listing)
         model, body = _model_in(url, json), _with_real_json(json)
-        asked = len(_dumped(body))
+        asked = _weight(body)
         try:
             if provider == ai_local.KEY:
                 answer = ai_local.send(method, url, headers, body)
@@ -281,12 +298,15 @@ class Client:
             if not listing and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
                 # it was sent, and is paid for: all the room may be used up
                 _note(provider, model, None, asked, 0 if provider == ai_local.KEY else 4 * _room(body))
-            raise _sentence(_no_answer(provider, name, exc)) from None
+            not_there = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+            raise _sentence(_no_answer(provider, name, exc), "busy" if not_there else "lost") from None
         except (httpx.InvalidURL, UnicodeError, ValueError):
             # a key or a model name with a character no address or header takes
-            raise _sentence(f"The key or the model name has a character that cannot be sent. Enter it again under {_WHERE}.") from None
+            raise _sentence(f"The key or the model name has a character that cannot be sent. Enter it again under {_WHERE}.", "off") from None
         if not 200 <= answer.status_code < 300:
-            raise _sentence(_said_no(provider, name, model, answer, _secrets(url, headers)))
+            status = answer.status_code
+            again = status in (402, 408, 409, 425, 429) or status >= 500
+            raise _sentence(_said_no(provider, name, model, answer, _secrets(url, headers)), "busy" if again else "off", status)
         try:
             got = answer.json()
         except (ValueError, RecursionError):
@@ -303,6 +323,22 @@ class Client:
         # half a character, or a number that is none, would stop the page later
         clean = _dumped(got).encode("utf-8", "replace")
         return httpx.Response(answer.status_code, content=clean, request=answer.request)
+
+
+_PICTURE = re.compile(r"data:image/\w+;base64,[A-Za-z0-9+/]+={0,2}|[A-Za-z0-9+/]{8000,}={0,2}")
+_PICTURE_WEIGHS = 4 * 5000  # characters: as many tokens as the dearest picture
+
+
+def _weight(body) -> int:
+    """How long a request is, in characters, for when the answer does not say
+    what it used. 300 KB of a picture's base64 are not 100,000 tokens."""
+    if isinstance(body, dict):
+        return sum(len(str(k)) + _weight(v) for k, v in body.items())
+    if isinstance(body, list):
+        return sum(map(_weight, body))
+    if isinstance(body, str):
+        return _PICTURE_WEIGHS if _PICTURE.fullmatch(body) else len(body)
+    return 0 if body is None else 4
 
 
 def _dumped(body) -> str:
@@ -434,9 +470,9 @@ def _must_answer(provider: str, name: str, body: dict) -> None:
     if ai_service.parse_response(provider, body) or ai_service._extract_tool_calls(wire, body):
         return
     if ai_service._ran_out_of_tokens(body):
-        raise _sentence(f"{name} used up its room thinking and did not get to the answer. Try again, or choose another model.")
-    if ai_service._refused(body):
-        raise _sentence(f"{name} declined to answer.")
+        raise _sentence(f"{name} used up its room thinking and did not get to the answer. Try again, or choose another model.", "cut")
+    if ai_service._refused(body) or any(c["message"].get("refusal") for c in body.get("choices") or []):
+        raise _sentence(f"{name} declined to answer.", "refused")
     raise _sentence(f"{name} sent an empty answer. Try again, or choose another model.")
 
 
@@ -525,6 +561,9 @@ def state() -> dict:
         "label": label,
         "where": where,
         "where_text": goes,
+        "pages": chosen["ai_pages"] == "1",  # it may read papers PraxeumBooks cannot read itself
+        "page_cost": page_cost(provider, model),
+        "assistant_photos": chosen["ai_assistant_photos"] == "1",  # page_ai.for_assistant
         "month": {"spent": f"{total:.2f}", "limit": f"{limit:.2f}", "requests": requests, "estimated": guessed},
         "ready": why is None,
         "why": why or "",

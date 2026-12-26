@@ -26,6 +26,8 @@ class Choices(StrictModel):
     off: bool | None = None
     books: Literal["own", "client", ""] | None = None
     consent: Consent | None = None  # null takes it back
+    pages: bool | None = None  # an AI may read papers PraxeumBooks cannot read itself
+    assistant_photos: bool | None = None  # Claude Code may see pages with no words found on them
     month_limit: Decimal | None = Field(None, ge=0, le=Decimal(100000), decimal_places=2)  # null: the usual one
     local_url: str | None = Field(None, max_length=300)  # "" or null forgets it
     local_scope: Literal["computer", "network"] | None = None
@@ -79,6 +81,14 @@ def choose(body: Choices, request: Request):
         if body.consent and body.consent.date > date.today():
             raise HTTPException(422, "The day the client agreed cannot be in the future.")
         new["ai_consent"] = body.consent and json.dumps({"who": body.consent.who.strip(), "date": body.consent.date.isoformat()})
+    if body.pages:
+        now = ai_use.state()
+        if now["provider"] == ai_local.KEY and now["model"] and ai_local.sees(now["model"]) is False:
+            raise HTTPException(422, ai_local.BLIND)
+    if "pages" in given:
+        new["ai_pages"] = "1" if body.pages else "0"
+    if "assistant_photos" in given:
+        new["ai_assistant_photos"] = "1" if body.assistant_photos else "0"
     if "month_limit" in given:
         new["ai_month_limit"] = "" if body.month_limit is None else str(body.month_limit)
     if "local_on_server" in given:

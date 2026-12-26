@@ -47,10 +47,11 @@ def good_model(body: dict) -> dict:
 
 class LocalAI:
     """`answer(body)` gives a dict (sent as JSON), bytes (sent as they are),
-    or (status, dict or bytes[, headers])."""
+    or (status, dict or bytes[, headers]). `own` are the program's addresses
+    beside /v1: {"/api/chat": an answer(body), or what is sent}."""
 
-    def __init__(self, answer=good_model, models=("qwen3:14b", "gpt-oss:120b-cloud", "nomic-embed-text"), strict=True, version="0.12.3"):
-        self.answer, self.models, self.strict, self.version = answer, models, strict, version
+    def __init__(self, answer=good_model, models=("qwen3:14b", "gpt-oss:120b-cloud", "nomic-embed-text"), strict=True, version="0.12.3", own=None):
+        self.answer, self.models, self.strict, self.version, self.own = answer, models, strict, version, own or {}
         self.seen: list = []  # (method, path, headers, body)
         outer = self
 
@@ -62,6 +63,8 @@ class LocalAI:
                 outer.seen.append(("GET", self.path, dict(self.headers), None))
                 if self.path == "/v1/models":
                     return self._send({"object": "list", "data": [{"id": m, "object": "model", "created": 1, "owned_by": "library"} for m in outer.models]})
+                if self.path in outer.own:
+                    return self._send(outer.own[self.path])
                 if self.path == "/api/version" and outer.version:
                     return self._send({"version": outer.version})
                 self._send((404, {"error": "not found"}))
@@ -69,6 +72,9 @@ class LocalAI:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.seen.append(("POST", self.path, dict(self.headers), body))
+                if self.path in outer.own:
+                    what = outer.own[self.path]
+                    return self._send(what(body) if callable(what) else what)
                 if self.path != "/v1/chat/completions":
                     return self._send((404, {"error": {"message": "404 page not found"}}))
                 if outer.strict:  # as Ollama reads a tool call that is handed back

@@ -569,7 +569,7 @@ def test_find_and_try_from_the_page(client, monkeypatch):
         found = client.get("/api/edition/ai/local/find").json()
         assert found == [{"name": "LM Studio", "url": server.url, "models": ["qwen3:14b"], "version": None}]
         tried = client.post("/api/edition/ai/local/test", json={"url": found[0]["url"], "model": "qwen3:14b"}).json()
-        assert tried["ask"] and tried["insights"] and set(tried) == {"insights", "ask", "seconds", "sentence"}
+        assert tried["ask"] and tried["insights"] and set(tried) == {"insights", "ask", "pages", "seconds", "sentence"}
         assert client.post("/api/edition/ai/local/test", json={"url": "http://169.254.169.254", "model": "m"}).status_code == 422
         assert server.answer is good_model
         put(client, off=True)
@@ -632,3 +632,63 @@ def test_no_key_in_the_log(client, far, caplog):
     caplog.clear()
     assert ask(client).status_code == 200
     assert KEY not in caplog.text
+
+
+# -- papers --------------------------------------------------------------------
+
+
+def test_the_choice_that_an_ai_reads_papers(client, unauthed_client, local):
+    shown = client.get("/api/edition/ai").json()
+    assert shown["pages"] is False and shown["page_cost"] == "" and shown["assistant_photos"] is False
+    assert client.put("/api/edition/ai", json={"pages": True}).json()["pages"] is True
+    assert ai_use.state()["pages"] and store.setting("ai_pages") == "1"
+    assert client.put("/api/edition/ai", json={"month_limit": "5"}).json()["pages"] is True, "another choice leaves it"
+    assert client.put("/api/edition/ai", json={"pages": False}).json()["pages"] is False
+    assert unauthed_client.put("/api/edition/ai", json={"pages": True}).status_code == 401
+
+
+def test_a_model_that_cannot_see_is_not_chosen_to_read_papers(client, local, monkeypatch):
+    monkeypatch.setattr(ai_local, "_known", {})
+    local.own["/api/show"] = {"capabilities": ["completion"]}
+    use(client, "local", "qwen3:14b")
+    refused = client.put("/api/edition/ai", json={"pages": True})
+    assert refused.status_code == 422 and refused.json()["detail"] == ai_local.BLIND and not ai_use.state()["pages"]
+    monkeypatch.setattr(ai_local, "_known", {})
+    local.own["/api/show"] = {"capabilities": ["completion", "vision"]}
+    assert client.put("/api/edition/ai", json={"pages": True}).status_code == 200
+
+
+@pytest.mark.parametrize("provider, model, words", [
+    ("anthropic", "claude-haiku-4-5", "A page costs about a cent."),
+    ("anthropic", "claude-haiku-5-5", "A page costs less than a cent."),
+    ("anthropic", "claude-sonnet-5-6", "A page costs about 2 cents."),
+    ("anthropic", "claude-opus-5-6", "A page costs about 5 cents."),
+    ("anthropic", "claude-new-9", "A page costs at most about 19 cents, by PraxeumBooks' estimate."),
+    ("local", "qwen3-vl:8b", "It costs nothing: the AI is your own."),
+    ("", "", ""),
+    ("anthropic", "", ""),
+])  # fmt: skip
+def test_what_a_page_costs(provider, model, words):
+    assert ai_use.page_cost(provider, model) == words
+
+
+def test_a_picture_is_not_counted_by_its_letters(client, far):
+    """An answer that does not say what it used, or none at all."""
+    picture = "data:image/jpeg;base64," + "Ab3+" * 100_000
+    body = {"model": "m-1", "messages": [{"role": "user", "content": [{"type": "text", "text": "word " * 800}, {"type": "image_url", "image_url": {"url": picture}}]}]}
+    for answer in (httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}), httpx.ReadTimeout("slow")):
+
+        def send(_request, answer=answer):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        far.answer = send
+        with ai_service._hardened_client(5) as c:
+            try:
+                c.request("POST", "https://api.openai.com/v1/chat/completions", headers={}, json=body)
+            except AIProviderError:
+                pass
+    [(_, _, _, into, _, requests, unknown)] = spend_rows()
+    assert requests == unknown == 2 and 2 * 6000 <= into < 2 * 6200, into
+    assert ai_use._weight("word " * 1000) == 5000, "words are counted by their letters"
