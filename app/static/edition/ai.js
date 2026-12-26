@@ -210,7 +210,7 @@ const EditionAIPage = {
         if (local.scope === 'network') fill('#ed-ai-url', local.url || '');
         const m = s.month || {};
         fill('#ed-ai-limit', m.limit ?? '');
-        $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}. AI was asked ${Number(m.requests) || 0} time${Number(m.requests) === 1 ? '' : 's'}.`
+        $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}. A paid AI was asked ${Number(m.requests) || 0} time${Number(m.requests) === 1 ? '' : 's'}.`
             + `${m.estimated ? ' Some prices are not known, so this is estimated high.' : ''} The AI company's own bill is what counts.`;
         const off = $('#ed-ai-off');
         off.checked = s.off;

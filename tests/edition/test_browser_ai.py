@@ -203,7 +203,7 @@ def test_a_clients_books_need_the_clients_yes(settings):
 def test_the_month_is_told_and_its_limit_set(settings):
     ai = AI("openai", "gpt-x")
     page = settings(ai)
-    assert _text(page, "#ed-ai-month").startswith("This month: about $1.24 of $25.00. AI was asked 14 times.")
+    assert _text(page, "#ed-ai-month").startswith("This month: about $1.24 of $25.00. A paid AI was asked 14 times.")
     page.fill("#ed-ai-limit", "40.50")
     page.press("#ed-ai-limit", "Enter")
     page.wait_for_function("() => document.getElementById('ed-ai-month').textContent.includes('of $40.50')")
