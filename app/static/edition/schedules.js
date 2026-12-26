@@ -23,7 +23,7 @@ const EditionSchedules = {
     buttonHtml(id, name) {
         const rule = EditionSchedules._rule(id);
         const label = EditionSchedules.MODES[rule.mode][0];
-        const held = rule.suspended ? (rule.off ? 'Stopped: nothing happens by itself on this server' : 'Stopped: it asks you for now')
+        const held = rule.suspended ? (rule.off ? 'Stopped: nothing happens by itself now' : 'Stopped: it asks you for now')
             : rule.waiting_for_sign_in ? 'Waiting for someone to sign in' : escapeHtml(rule.note || '');
         const note = held ? `<div class="ed-why">${held}</div>` : '';
         if (App.isLocked()) return label + note;
@@ -65,10 +65,14 @@ const EditionSchedules = {
                 ${Object.entries(EditionSchedules.MODES).map(([mode, [label, text]]) => `<label class="ed-mode"><input type="radio" name="mode" value="${mode}"${mode === rule.mode ? ' checked' : ''} onchange="EditionSchedules.chosen()">
                     <span><strong>${label}</strong><br>${text()}</span></label>`).join('')}
             </fieldset>
+            <fieldset id="ed-where" class="ed-part" disabled hidden><legend>Where it goes</legend>
+                <div class="form-grid">
+                    ${field('to', 'Email it to', 'email', rule.recipient || own.to, address('to'), '<p class="ed-meta" id="ed-own-to"></p>')}
+                    ${field('cc', 'Copy to', 'text', rule.cc ?? rule.sends_cc, address('cc'), '<p class="ed-meta" id="ed-own-cc"></p>')}
+                </div>
+            </fieldset>
             <fieldset id="ed-auto" class="ed-part" disabled hidden><legend>How far it may go</legend>
                 <div class="form-grid">
-                    ${field('to', 'Email it to *', 'email', rule.recipient || own.to, `required ${address('to')}`, '<p class="ed-meta" id="ed-own-to"></p>')}
-                    ${field('cc', 'Copy to', 'text', rule.cc ?? rule.sends_cc, address('cc'), '<p class="ed-meta" id="ed-own-cc"></p>')}
                     ${field('max', 'Never more than *', 'number', rule.max_amount || amount, 'class="money" data-field="max_amount" step="any" required')}
                     ${field('until', 'Ask me again after *', 'date', rule.ends_on || r.end_date || year, 'required')}
                     ${field('password', 'Your password *', 'password', '', 'required autocomplete="current-password"')}
@@ -94,7 +98,7 @@ const EditionSchedules = {
         const to = typed('to');
         const copies = s => list(s).filter(a => a !== to.toLowerCase()).sort().join();
         return {
-            recipient: to.toLowerCase() === own.to.toLowerCase() ? null : to,
+            recipient: !to || to.toLowerCase() === own.to.toLowerCase() ? null : to,
             cc: copies(typed('cc')) === copies(own.cc) ? null : typed('cc'),
         };
     },
@@ -112,8 +116,13 @@ const EditionSchedules = {
 
     // a disabled group's fields are neither required nor sent
     chosen() {
-        const group = $('#ed-auto');
-        group.hidden = group.disabled = $('#ed-schedule').mode.value !== 'auto';
+        const mode = $('#ed-schedule').mode.value;
+        const group = (id, off) => { $(id).hidden = $(id).disabled = off; };
+        group('#ed-where', mode === 'press');
+        group('#ed-auto', mode !== 'auto');
+        // asked first, an invoice may also be made without an email
+        $('#ed-auto-to').required = mode === 'auto';
+        $('label[for="ed-auto-to"]').textContent = mode === 'auto' ? 'Email it to *' : 'Email it to';
     },
 
     async save(e) {
@@ -124,7 +133,7 @@ const EditionSchedules = {
         const value = n => $(`#ed-auto-${n}`).value.trim();
         const body = mode === 'auto'
             ? { mode, max_amount: value('max'), ends_on: value('until'), ...EditionSchedules._addresses(), password: $('#ed-auto-password').value }
-            : { mode };
+            : { mode, ...(mode === 'ask' ? EditionSchedules._addresses() : {}) };
         button.disabled = true;
         try {
             await API.put(`/edition/schedules/${Number(id)}`, body);

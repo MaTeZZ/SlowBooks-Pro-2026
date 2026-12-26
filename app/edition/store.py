@@ -196,6 +196,8 @@ def _bring_up_to_date(c) -> None:
         if _get(c, "schema") is None:
             _set(c, "schema", str(SCHEMA))
             _set(c, "restore_mark", _restore_mark(c))
+            if _restore_mark(c):  # what went out before the restore is not known here
+                _set(c, "restored_at", now())
         return
     found = int(_get(c, "schema", "0") or 0)
     if found > SCHEMA:
@@ -212,6 +214,7 @@ def _bring_up_to_date(c) -> None:
 
 
 RESTORED = "The books were restored from a backup since this was prepared."
+MAY_HAVE_IT = "The books were restored from a backup since. The customer may have this invoice already."
 
 
 def _notice_a_restore(c) -> None:
@@ -230,6 +233,14 @@ def _notice_a_restore(c) -> None:
         sa.update(proposals)
         .where(proposals.c.state == "ready")
         .values(state="needs_you", reason=RESTORED)
+    )
+    # said on every card of an invoice that a yes would send, whatever else it
+    # waits for: the yes may have been given after the backup was made
+    said = sa.func.coalesce(proposals.c.note, "")
+    c.execute(
+        sa.update(proposals)
+        .where(proposals.c.origin == "schedule", proposals.c.state.in_(("ready", "needs_you", "failed")), ~said.contains(MAY_HAVE_IT))
+        .values(tier="single", note=sa.func.trim(said + " " + MAY_HAVE_IT))
     )
     c.execute(
         sa.update(schedule_rules)
@@ -306,6 +317,10 @@ def save_setting(key: str, value, actor: str) -> None:
     with write() as c:
         _set(c, f"set.{key}", None if value is None else str(value))
         note(c, "setting", None, actor, key=key, value=value)
+    if key == "paused":  # what waited for the end of the pause goes on at once
+        from app.edition import daily
+
+        daily.wake()
 
 
 def forget_in_copy(cur) -> None:

@@ -688,7 +688,9 @@ class Books:
         if kind in ("vendor", "customer", "item"):
             return [f"Adds {body.get('name')} to your {kind}s.{still}"]
         if kind == "invoice_email":
-            return [f"Sends {self.called(self.target(step))} by email to {self.email_to(step)[0] or 'nobody: there is no address'}"]
+            to, copies = self.email_to(step)
+            copy = f", with a copy to {', '.join(copies)}" if copies else ""
+            return [f"Sends {self.called(self.target(step))} by email to {to or 'nobody: there is no address'}{copy}"]
         if kind == "invoice_mark_sent":
             return [f"Marks {self.called(self.target(step))} as sent.{still}"]
         moved: dict = {}
@@ -730,11 +732,9 @@ class Books:
         if kind != "invoice_email":
             return self.priced(step).notes
         out = ["An email cannot be taken back."]
-        to, copies = self.email_to(step)
+        to = self.email_to(step)[0]
         if to and not (body.get("recipient") or "").strip():
             out.append(f"No address was given, so it goes to {to}, the address you have on file.")
-        if copies and "cc" not in body:
-            out.append(f"A copy goes to {', '.join(copies)}.")
         return out
 
     def rows(self, step) -> list:

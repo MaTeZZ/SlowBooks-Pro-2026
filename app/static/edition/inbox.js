@@ -358,8 +358,10 @@ const EditionInbox = {
     _mailUnclear(s) { return s.state === 'unclear' && s.path.endsWith('/email'); },
 
     // The date a schedule's card would make an invoice for. A card that only
-    // sends the email of one already made has none to skip.
+    // sends the email of one already made has none to skip, nor has one the
+    // schedule does not stand at: the server skips its next date only.
     _makes(i) {
+        if (i.checks.some(c => ['later', 'not_next', 'ended', 'paused'].includes(c.code))) return null;
         if (i.origin !== 'schedule' || !i.steps.some(s => s.path.endsWith('/generate') && s.state !== 'applied' && s.state !== 'undone')) return null;
         return String(i.subject || '').split(':')[2] || null;
     },
@@ -452,7 +454,9 @@ const EditionInbox = {
     // behind a date nobody sees any more.
     _saidNo(i) {
         const date = EditionInbox._makes(i);
-        const text = `Not this: ${i.title}.${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`;
+        // "not_next": its invoice was made in another way, and is in the books
+        const entered = i.steps.some(s => s.state === 'applied') || i.checks.some(c => c.code === 'not_next');
+        const text = `Not this: ${i.title}.${entered ? '' : ' Nothing was entered.'}`;
         if (!date) toast(text);
         else toastAction(`${text} The schedule waits at ${formatDate(date)} until this one is skipped.`, 'Skip it', () => EditionInbox.skip({}, i), 15000);
     },

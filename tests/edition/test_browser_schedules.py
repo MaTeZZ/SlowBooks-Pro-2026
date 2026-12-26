@@ -89,8 +89,33 @@ def test_prepare_and_ask_me(open_page):
     dialog.get_by_label("Prepare and ask me").check()
     dialog.get_by_role("button", name="Save").click()
     page.wait_for_function("() => document.querySelector('button[data-schedule=\"3\"]').innerText === 'Prepare and ask me'")
-    assert fake.calls == [("PUT", "/schedules/3", {"mode": "ask"})]
+    assert fake.calls == [("PUT", "/schedules/3", {"mode": "ask", "recipient": None, "cc": None})]
     page.wait_for_function("() => document.activeElement.dataset.schedule === '3'")
+
+
+def test_the_typed_addresses_are_shown_and_kept_when_it_asks_first(open_page):
+    fake = Inbox()
+    fake.rules = {"4": {**AUTO, "recipient": "accounts@tide.test", "cc": "", "sends_cc": "", "own_to": "ap@tide.test", "own_cc": "boss@tide.test"}}
+    page = open_page("#/recurring", fake)
+    dialog = _dialog(page, 4)
+    dialog.get_by_label("Prepare and ask me").check()
+    assert page.is_hidden("#ed-auto") and page.input_value("#ed-auto-to") == "accounts@tide.test"
+    assert "Not the customer's own address, which is ap@tide.test." in dialog.inner_text() and "Nobody gets a copy." in dialog.inner_text()
+    dialog.get_by_label("Only when I press").check()
+    assert page.is_hidden("#ed-where")
+    dialog.get_by_label("Prepare and ask me").check()
+    dialog.get_by_role("button", name="Save").click()
+    page.wait_for_selector("#modal-overlay.hidden", state="attached")
+    assert fake.calls == [("PUT", "/schedules/4", {"mode": "ask", "recipient": "accounts@tide.test", "cc": ""})]
+    fake.rules["4"].update(sends_cc="", own_to="ap@tide.test", own_cc="boss@tide.test")
+    page.evaluate("() => App.navigate(location.hash)")
+    page.wait_for_function("() => EditionSchedules._rule(4).own_to === 'ap@tide.test'")
+    _dialog(page, 4)
+    page.fill("#ed-auto-to", "")  # emptied: the customer's own again
+    assert page.inner_text("#ed-own-to").startswith("The customer's own address.")
+    page.click("#ed-schedule [type=submit]")
+    page.wait_for_selector("#modal-overlay.hidden", state="attached")
+    assert fake.calls[-1][2]["recipient"] is None
 
 
 def test_without_asking_needs_a_maximum_an_end_an_address_and_the_password(open_page):
@@ -159,7 +184,7 @@ def test_what_the_server_says_is_shown(open_page):
     fake.rules = {"3": {"mode": "ask", "suspended": "PraxeumBooks does nothing by itself on this server.", "off": True},
                   "4": {**AUTO, "suspended": None, "note": "The mail server refused a copy to: gone@tide.test."}}
     page = open_page("#/recurring", fake)
-    assert "nothing happens by itself on this server" in page.locator("tr", has=_schedule(page, 3)).inner_text()
+    assert "Stopped: nothing happens by itself now" in page.locator("tr", has=_schedule(page, 3)).inner_text()
     assert "refused a copy to: gone@tide.test" in page.locator("tr", has=_schedule(page, 4)).inner_text()
     dialog = _dialog(page, 3)
     assert "PraxeumBooks does nothing by itself on this server." in dialog.inner_text() and "asks you for now" not in dialog.inner_text()

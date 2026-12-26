@@ -183,6 +183,8 @@ def test_not_this_to_one_says_so_on_the_ones_that_wait_for_it(books, smtp):
     schedules.run()
     first, second = inbox(books)[::-1][:2]
     assert second["state"] == "ready"
+    codes = [{c["code"] for c in books.get(f"/api/edition/proposals/{i['ref']}").json()["checks"]} for i in (first, second)]
+    assert "later" not in codes[0] and "later" in codes[1], "the page offers to skip the first only"
     assert books.post(f"/api/edition/proposals/{first['ref']}/reject", json={"content_hash": first["content_hash"]}).status_code == 200
     left = inbox(books)
     assert len(left) == 3 and {c["state"] for c in left} == {"needs_you"}
@@ -264,6 +266,27 @@ def test_without_an_address_the_card_makes_the_invoice_and_says_so(books, smtp):
     assert smtp.mail == [] and ledger()[0]["state"] == "made"
     schedules.run()
     assert inbox(books) == [], "nobody asked for an email"
+
+
+def test_a_card_made_without_an_email_is_made_anew_when_it_can_be_sent(books, smtp):
+    """Both reasons, one after the other: the card always says the present one."""
+    (host,), = sql("SELECT value FROM settings WHERE key = 'smtp_host'")
+    sql("DELETE FROM settings WHERE key = 'smtp_host'")
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    assert inbox(books)[0]["note"].startswith("Email is not set up yet")
+    sql("UPDATE customers SET email = NULL")
+    schedules.run()
+    schedules.run()
+    (card,) = inbox(books)
+    assert card["note"].startswith("There is no email address") and len(rows(sa.select(store.proposals))) == 2
+    sql("INSERT INTO settings (key, value) VALUES ('smtp_host', :h)", h=host)
+    sql("UPDATE customers SET email = 'now@acme.test'")
+    schedules.run()
+    (card,) = inbox(books)
+    assert (card["state"], card["note"]) == ("ready", None)
+    assert approve(books, card).json()["state"] == "applied" and [to for to, _ in smtp.mail] == [["now@acme.test"]]
 
 
 def test_an_email_that_fails_is_tried_again_on_the_same_invoice(books, smtp):
@@ -357,6 +380,25 @@ def test_a_waiting_card_says_when_its_address_is_no_longer_the_customers(books, 
     assert old["state"] == "needs_you" and "ap@acme.test is not an address you have on file" in old["reason"]
     assert kept["state"] == "ready", "typed with the choice, so it is known"
     assert approve(books, kept).json()["state"] == "applied" and [to for to, _ in smtp.mail] == [["typed@acme.test"]]
+
+
+def test_a_waiting_card_names_its_copy_and_says_when_it_is_not_wanted_any_more(books, smtp):
+    rid, typed = schedule(books), schedule(books)
+    customer = books.get(f"/api/recurring/{rid}").json()["customer_id"]
+    contact = books.post(f"/api/customers/{customer}/contacts", json={"first_name": "Ex", "email": "ex@acme.test", "receives_invoices": True}).json()
+    choose(books, rid, "ask")
+    choose(books, typed, "ask", cc="boss@acme.test")
+    schedules.run()
+    found = {c["subject"].split(":")[1]: c for c in inbox(books)}
+    assert "Sends the new invoice by email to ap@acme.test, with a copy to ex@acme.test" in found[str(rid)]["lines"]
+    assert {c["state"] for c in found.values()} == {"ready"}
+    assert books.put(f"/api/customers/{customer}/contacts/{contact['id']}", json={"receives_invoices": False}).status_code == 200
+    items = [{"ref": c["ref"], "content_hash": c["content_hash"]} for c in found.values()]
+    assert books.post("/api/edition/proposals/approve-batch", json={"items": items, "shown_total": "200"}).status_code == 409
+    found = {c["subject"].split(":")[1]: c for c in inbox(books)}
+    assert found[str(typed)]["state"] == "ready", "typed with the choice"
+    assert found[str(rid)]["state"] == "needs_you" and "ex@acme.test is on file, but does not get this customer's invoices" in found[str(rid)]["reason"]
+    assert smtp.mail == []
 
 
 def test_an_earlier_versions_records_are_brought_up_to_date(books):
