@@ -21,7 +21,7 @@ from fastapi.routing import iter_route_contexts
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
-from app.edition import masking, policy, store
+from app.edition import ai_use, masking, policy, store
 
 log = logging.getLogger("praxeumbooks.edition")
 
@@ -167,10 +167,15 @@ async def _judge(request, principal):
     from app.services import accountants_copy, auth
 
     method, path = request.method, request.scope["path"]
-    if path == "/api/mcp":
-        return None
     if await run_in_threadpool(auth.restore_under_way):
         return refuse(RESTORING, 503)
+    # "Turn off all AI" is for the person's own assistant too, at the MCP door
+    # and at every other address, and so is a client who has not agreed.
+    closed = await run_in_threadpool(ai_use.closed_to_assistants)
+    if closed:
+        return refuse(closed)
+    if path == "/api/mcp":
+        return None
     if method in ("GET", "HEAD", "OPTIONS"):
         why = never(request.app, method, path)
         return refuse(why) if why else None
