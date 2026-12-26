@@ -29,11 +29,15 @@ def _refused(exc: proposals.Refused) -> HTTPException:
     return HTTPException(exc.status, str(exc), headers=exc.headers or None)
 
 
+def _is_a_token(request: Request) -> bool:
+    return getattr(request.state, "token_principal", None) is not None
+
+
 def _approver(request: Request, admin: bool = False) -> str:
     """The signed-in person's username. The gate has checked the sign-in
     itself; a cookie that names no user is not a person."""
     session = request.session
-    if getattr(request.state, "token_principal", None) is not None:
+    if _is_a_token(request):
         raise HTTPException(403, "Only a person signed in to PraxeumBooks can decide this.")
     if session.get("authenticated") is not True or not session.get("user_id"):
         raise HTTPException(401, "Sign in again to decide what is in the Inbox.")
@@ -81,22 +85,27 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
     if group != "done":
         proposals.settle()
     rows = proposals.listed(states, 100 if group == "done" else 500, before)
+    last = rows[-1]["id"] if group == "done" and len(rows) == 100 else None
+    if _is_a_token(request):  # a bank statement is for the person alone
+        rows = [r for r in rows if r["kind"] != "statement"]
     return {
         "items": [_short(r) for r in rows],
         "documents": documents.without_an_item() if group in ("open", "needs_you") else [],
         "paused": store.setting("paused") == "1",
         "batch_most": proposals.MAX_BATCH,
         "batch_total": str(_batch_total()),
-        "next": rows[-1]["id"] if group == "done" and len(rows) == 100 else None,
+        "next": last,
     }
 
 
 @router.get("/proposals/{ref}")
-def one(ref: str):
+def one(ref: str, request: Request):
     try:
         item = proposals.look_again(ref)
     except proposals.Refused as exc:
         raise _refused(exc) from None
+    if item["kind"] == "statement" and _is_a_token(request):
+        raise HTTPException(403, "A bank statement is for a person signed in to PraxeumBooks alone.")
     out = _short(item)
     out.update(card=item["card"], checks=item["checks"])
     out["steps"] = [{k: s[k] for k in ("position", "method", "path", "query", "body", "state", "records", "error")} for s in item["steps"]]
@@ -266,6 +275,8 @@ async def change(ref: str, body: Change, request: Request):
     actor = _approver(request)
     try:
         item = await run_in_threadpool(proposals.get, ref)
+        if item["kind"] == "statement":
+            raise HTTPException(409, "Change the lines of a statement on the statement itself.")
         shown = {f["key"]: f["value"] for f in item["card"].get("fields") or []}
         typed = {k: v for k, v in body.fields.items() if str(shown.get(k)) != str(v)}
         # what a person says of the paper itself is no field of the entry

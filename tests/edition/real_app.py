@@ -221,22 +221,29 @@ def at_once(n, do) -> list:
 
 
 def _stop_at(point: str) -> None:
-    """Dies there, the way a power cut would: nothing is tidied up."""
+    """Dies there, the way a power cut would: nothing is tidied up. "started#3"
+    is the third time it gets there."""
     from sqlalchemy import event
     from sqlalchemy.orm import Session
 
     from app.edition import documents, proposals, replay
     from app.edition.layer import REPLAY
 
+    point, _, nth = point.partition("#")
+    left = [int(nth or 1)]
+
     def die(*_a, **_k):
-        os.kill(os.getpid(), signal.SIGKILL)
+        left[0] -= 1
+        if not left[0]:
+            os.kill(os.getpid(), signal.SIGKILL)
 
     def after(module, name):
         real = getattr(module, name)
 
         def then_die(*a, **k):
-            real(*a, **k)
+            answer = real(*a, **k)
             die()
+            return answer
 
         setattr(module, name, then_die)
 
@@ -255,7 +262,13 @@ def _stop_at(point: str) -> None:
     elif point == "in the books":
         in_the_step("after_commit", die)
     elif point == "answered":
-        proposals._record = die
+        record = proposals._record
+
+        def answered(*a):
+            die()
+            return record(*a)
+
+        proposals._record = answered
     elif point == "recorded":
         after(proposals, "_record")
     elif point == "undone in the books":
