@@ -131,3 +131,58 @@
 .ed-modes legend, #ed-where legend, #ed-auto legend { margin-bottom: 4px; font-weight: 700; color: var(--qb-navy); }
 .ed-mode { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
 .ed-mode input { margin-top: 3px; }
+
+/* Settings, AI: one page of choices. What is moved in under a choice was a
+   section of its own; here it is part of this one. */
+#settings-edition-ai { font-size: 12px; line-height: 1.5; }
+#settings-edition-ai h4 { margin: 14px 0 4px; font-size: 12px; font-weight: 700; color: var(--qb-navy); }
+.ed-ai-part { margin: 0 0 16px; padding: 0 0 4px 14px; border-left: 3px solid var(--panel-border); }
+.ed-ai-part[hidden], #ed-ai-client[hidden] { display: none; }
+.ed-ai-part > h4:first-child { margin-top: 0; }
+#settings-edition-ai .ed-ai-part .settings-section { margin: 12px 0 0; padding: 0; border: 0; background: none; }
+/* the page has said already whose settings these are */
+#settings-edition-ai #settings-ai [data-admin-note] { display: none; }
+.ed-ai-books { margin-top: 16px; }
+.ed-ai-books .ed-mode { padding: 3px 0; }
+.ed-ai-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; }
+.ed-ai-row select { min-width: 200px; max-width: 100%; }
+#ed-ai-url { flex: 1 1 200px; max-width: 320px; }
+#ed-ai-limit { width: 90px; }
+.ed-ai-command { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 4px; }
+.ed-ai-command code { padding: 2px 6px; border: 1px solid var(--panel-border); background: var(--gray-50); overflow-wrap: anywhere; }
+#ed-cc-lines { margin: 0 0 8px; padding: 0; list-style: none; }
+#ed-cc-lines li { padding: 3px 0; }
+
+/* Where the words go, beside whatever an AI answers */
+.ed-where {
+    display: inline-block;
+    padding: 0 7px;
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 16px;
+    letter-spacing: 0;
+    text-transform: none;
+}
+.ed-ai-quiet { margin: 2px 0 8px; }
+
+/* The question box on the Inbox, and its answers */
+.ed-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; font-size: 12px; }
+.ed-ask label { font-weight: 700; }
+.ed-ask input { flex: 1 1 240px; min-width: 0; padding: 5px 8px; font-size: 12px; }
+.ed-answer {
+    margin: 0 0 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--panel-border);
+    background: var(--panel-bg);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+#ed-answers { margin-bottom: 14px; }
+#ed-answers:empty { margin: 0; }
+.ed-answer h3 { margin: 0 0 4px; font-size: 12px; color: var(--qb-navy); }
+.ed-answer p { margin: 0 0 4px; }
+.ed-answer ul { margin: 0 0 4px 18px; padding: 0; }

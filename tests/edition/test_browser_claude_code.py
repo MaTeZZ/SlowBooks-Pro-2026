@@ -45,6 +45,7 @@ def _settings(browser, tokens, may, made):
     page.on("dialog", lambda d: d.accept())
     page.evaluate("location.hash = '#/settings'")
     page.wait_for_selector("#settings-claude-code", state="attached")
+    _open_group(page)
     page.wait_for_function("() => !document.getElementById('settings-claude-code').hidden")
     return page
 
@@ -57,7 +58,8 @@ def _says(page, words):
 
 
 def _open_group(page):
-    page.evaluate("SettingsPage.openGroup('connections')")
+    # its place is under the choice "My Claude plan"
+    page.evaluate("SettingsPage.showSetting('settings-claude-code')")
 
 
 def test_connect_shows_the_command_once_and_disconnect_revokes(browser):

@@ -859,6 +859,26 @@ def _relay_available_for_its_own_tests(request, monkeypatch):
         monkeypatch.setattr("app.edition.masking.is_ai", lambda principal: False)
 
 
+@pytest.fixture(autouse=True)
+def _ai_section_as_the_edition_has_it(request, monkeypatch):
+    """Upstream's AI Insights form is under "A pay-per-use key" here, in the
+    first section of Connections. The sweep of what each role is offered opens
+    that choice, so it still judges the form's buttons, and reads its sentence
+    where it now stands: before Bank Feeds'."""
+    swept = request.module
+    if swept.__name__.rsplit(".", 1)[-1] != "test_readonly_browser":
+        return
+    groups = swept._settings_groups
+
+    def with_the_key_form(page):
+        page.evaluate("() => EditionAIPage.choose('key')")
+        return groups(page)
+
+    monkeypatch.setattr(swept, "_settings_groups", with_the_key_form)
+    notes = sorted(swept.KEEPER_NOTES["#/settings"], key=lambda n: (not n.startswith("Company settings"), not n.startswith("AI settings")))
+    monkeypatch.setitem(swept.KEEPER_NOTES, "#/settings", notes)
+
+
 # The edition's own scripts and styles are held to every rule upstream's
 # tests hold app/static/js and app/static/css to: a test that lists
 # js/*.js or css/*.css there is given app/static/edition/ too. At import,

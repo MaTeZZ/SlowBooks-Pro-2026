@@ -105,6 +105,8 @@ class Inbox:
 
     def _answer(self, method, path, query, body):
         parts = path.strip("/").split("/")
+        if parts[0] == "ai":  # an AI's own screens have a stand-in of their own (ai_fake)
+            return 404, {"detail": "Not Found"}
         if path == "/count":
             if self.role_refused:
                 return 403, {"detail": "Your role does not approve entries."}
