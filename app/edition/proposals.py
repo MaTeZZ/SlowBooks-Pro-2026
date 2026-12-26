@@ -198,8 +198,7 @@ def look_again(ref: str) -> dict:
     item = get(ref)
     if item["state"] not in WAITING:
         return item
-    left = [s for s in item["steps"] if s["state"] != "applied"]
-    card, found = looked_at(item["steps"] if len(left) == len(item["steps"]) else left, item["origin"])
+    card, found = looked_at(item["steps"], item["origin"])
     found += [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":

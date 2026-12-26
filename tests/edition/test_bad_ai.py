@@ -718,8 +718,8 @@ def test_an_amount_that_moved_and_was_seen_by_somebody_else(world, ai, monkeypat
     assert world.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": shown}).status_code == 409
 
 
-@pytest.mark.xfail(strict=True, reason="the app's question 'this looks like one you have' cannot be answered in the Inbox, and is shown as '?force=true'")
-def test_a_person_can_answer_a_question_of_the_app(world, ai):
+@pytest.mark.xfail(strict=True, reason="the app's own words for a program ('Pass ?force=true to create anyway') are shown to the person as the reason")
+def test_a_question_of_the_app_is_put_in_words_for_a_person(world, ai):
     ref = ai("propose")("POST", "/api/vendors", json={"name": "Acme Supply Co"}).json()["item"]
     done = world.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": _hash(world, ref)}).json()
     assert done["state"] == "failed" and "similarly-named" in done["reason"]
