@@ -26,7 +26,7 @@ from app.edition.cards import day, money_text, trouble
 from app.models.accounts import Account, AccountType
 from app.models.bank_rules import BankRule
 from app.models.banking import BankTransaction
-from app.models.bills import Bill, BillLine, BillPayment, BillStatus
+from app.models.bills import Bill, BillLine, BillPayment, BillPaymentAllocation, BillStatus
 from app.models.contacts import Contact, Customer, Vendor
 from app.models.credit_memos import CreditMemo, CreditMemoStatus
 from app.models.email_log import EmailLog
@@ -40,27 +40,30 @@ from app.models.purchase_orders import PurchaseOrder
 from app.models.recurring import RecurringInvoice, RecurringInvoiceLine
 from app.models.transactions import Transaction, TransactionLine
 from app.models.vendor_credits import VendorCredit, VendorCreditStatus
-from app.services.possible_duplicates import similar_payees
+from app.services.possible_duplicates import payee_words, similar_payees
 from app.services.voids import voided_transaction_ids
 
 NEAR = timedelta(days=7)
+PAID_LATER = timedelta(days=60)  # how long after its date a bill may have been paid by card or bank
 OLD = timedelta(days=365)
 ZERO = Decimal("0")
 OWED_AGAIN = "owed_again"  # passed only because an earlier step voids the old payment
 MATCHED = ("auto", "manual", "added", "in_books")
+HAVE_ALREADY = "Or a vendor you have already"  # a field of a paper's card (paper.py)
 
 
-def run(steps, origin) -> list:
+def run(steps, origin, paper=None) -> list:
+    """`paper`: the paper.Paper the item was made from, for what a person typed on its card."""
     db = database.SessionLocal()
     try:
-        return _Check(db, steps, origin).all()
+        return _Check(db, steps, origin, paper).all()
     finally:
         db.close()
 
 
 class _Check:
-    def __init__(self, db, steps, origin):
-        self.db, self.origin = db, origin
+    def __init__(self, db, steps, origin, paper=None):
+        self.db, self.origin, self.paper = db, origin, paper
         self.books = cards.Books(db, steps)
         self.found: list = []
         self._earlier: dict = {}
@@ -170,7 +173,21 @@ class _Check:
         if self.books.answered(step, key):
             self.say("look", code, f"{text} You chose to go on anyway.", step, key, links)
         else:
-            self.say("stop", code, f"{text} To go on anyway, change the item and tick \"{cards.label(key.split('.')[1])}\".", step, key, links)
+            tick = f"tick \"{cards.label(key.split('.')[1])}\"."
+            if code == "similar_name" and self.paper and self.books.kind(step) == "vendor":
+                how = f"If it is the same one, change the item and choose it under \"{HAVE_ALREADY}\". If it is another one, {tick}"
+            else:
+                how = f"To go on anyway, change the item and {tick}"
+            self.say("stop", code, f"{text} {how}", step, key, links)
+
+    def vendors(self, step) -> list:
+        """The ids of the vendor it is for. One who is not in the books yet may
+        be there under a name like it."""
+        party = self.books.party(step)
+        if isinstance(party, Vendor) and party.id:
+            return [party.id]
+        name = self.books.party_name(party)
+        return [v.id for v in self.db.query(Vendor.id, Vendor.name).order_by(Vendor.id) if name and similar_payees(name, v.name)]
 
     def bank(self, step, field, account, what) -> None:
         if account is not None and not account.bank_kind:
@@ -210,7 +227,7 @@ class _Check:
             self.say("stop", "zero", "This credit comes to $0.00. Give the amount the vendor owes you.")
         self.short(self.refuses("stock", lambda: warn_or_refuse_oversell(self.db, data.lines, action="credit")))
         name, number = self.books.party_name(self.books.party(step)), plain_number(data.ref_number)
-        for old in self.db.query(VendorCredit).filter(VendorCredit.vendor_id == data.vendor_id, VendorCredit.status != VendorCreditStatus.VOID).order_by(VendorCredit.id):
+        for old in self.db.query(VendorCredit).filter(VendorCredit.vendor_id.in_(self.vendors(step)), VendorCredit.status != VendorCreditStatus.VOID).order_by(VendorCredit.id):
             text, link = f"Vendor credit {old.credit_number} of {day(old.date)}, {money_text(old.total)}", [_link(f"Vendor credit {old.credit_number}", "vendor-credits", old.id)]
             if number and plain_number(old.ref_number) == number:
                 self.say("stop", "same_number", f"{text}, has the number {data.ref_number} already.", step, "body.ref_number", link)
@@ -227,19 +244,24 @@ class _Check:
         if not plain_number(given):
             self.say("look", "no_number", "This bill has no bill number, so PraxeumBooks cannot tell whether it was entered before.", step, "body.bill_number")
             return
-        close = None
-        for bill in self.db.query(Bill).filter(Bill.vendor_id == data.vendor_id).order_by(Bill.id):
+        close, new = None, (self.books.id(data.vendor_id) or 0) <= 0
+        name = self.books.party_name(self.books.party(step))
+        for bill in self.db.query(Bill).filter(Bill.vendor_id.in_(self.vendors(step))).order_by(Bill.id):
             void, link = bill.status == BillStatus.VOID, [_link(f"Bill {bill.bill_number}", "bills", bill.id)]
-            if void and bill.bill_number == given:
+            if void and bill.bill_number == given and not new:
                 self.say("stop", "same_number", f"A void bill already has the number {given}. Give this one another number, such as {given} (2).", step, "body.bill_number", link)
                 return
             if void:
                 continue
             text = f"Bill {bill.bill_number} of {day(bill.date)}, {money_text(bill.total)}"
-            if plain_number(bill.bill_number) == plain_number(given):
+            if new:
+                text = f"{bill.vendor.name}: {text[0].lower()}{text[1:]}"
+            if plain_number(bill.bill_number) == plain_number(given) and new and payee_words(bill.vendor.name) != payee_words(name):
+                close = f"{text}, has the same number. Is this the same bill?", link  # a vendor of a like name has numbers of their own
+            elif plain_number(bill.bill_number) == plain_number(given):
                 self.say("stop", "same_number", f"{text}, is in your books already.", step, "body.bill_number", link)
                 return
-            if plain_number(bill.bill_number).replace(" ", "") == plain_number(given).replace(" ", ""):
+            elif plain_number(bill.bill_number).replace(" ", "") == plain_number(given).replace(" ", ""):
                 close = f"{text}, has almost the same number. Is this the same bill?", link
         if close:
             self.say("look", "same_number", close[0], step, "body.bill_number", close[1])
@@ -550,41 +572,73 @@ class _Check:
         if not name or on is None or not amount:
             return
         near = (on - NEAR, on + NEAR)
+        # a bill is paid weeks after its date, and that payment may be in the books before the bill is
+        span = (on - NEAR, max(on, books.parsed(step).due_date or on) + PAID_LATER) if kind == "bill" else near
         out = (
             db.query(Transaction)
             .join(TransactionLine, TransactionLine.transaction_id == Transaction.id)
             .join(Account, Account.id == TransactionLine.account_id)
-            .filter(Transaction.date.between(*near), TransactionLine.credit == amount, Account.bank_kind.isnot(None))
+            .filter(Transaction.date.between(*span), TransactionLine.credit == amount, Account.bank_kind.isnot(None))
             .filter(~sa.func.coalesce(Transaction.source_type, "").like("%\\_void", escape="\\"))
+            .order_by(Transaction.date, Transaction.id)
             .distinct()
             .all()
         )
-        void = voided_transaction_ids(db, [t.id for t in out])
-        payees = payees_for(db, out)
-        out = [t for t in out if t.id not in void and similar_payees(name, payees[t.id])]
-        links = [{"text": f"{source_word(t.source_type)}, {day(t.date)}", "hash": (source_link(t) or f"/#/journal/{t.id}").removeprefix("/")} for t in out]
-        vendors = [party.id] if isinstance(party, Vendor) else [v.id for v in db.query(Vendor.id, Vendor.name) if similar_payees(name, v.name)]
-        if kind != "bill_payment":
-            bills = db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.status != BillStatus.VOID, Bill.total == amount, Bill.date.between(*near)).all()
-            links += [_link(f"Bill {b.bill_number}, {day(b.date)}", "bills", b.id) for b in bills]
+        gone = voided_transaction_ids(db, [t.id for t in out]) | (self.for_other_bills(out) if kind == "bill" else set())
+        payees, vendors = payees_for(db, out), self.vendors(step)
+        paid = [t for t in out if t.id not in gone and similar_payees(name, payees[t.id])]
+
+        def link(t):
+            return {"text": f"{source_word(t.source_type)}, {day(t.date)}", "hash": (source_link(t) or f"/#/journal/{t.id}").removeprefix("/")}
+
+        bills = db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.status != BillStatus.VOID, Bill.total == amount, Bill.date.between(*near)).order_by(Bill.id).all() if kind != "bill_payment" else []
+        links = [] if kind == "bill" else [link(t) for t in paid]
+        links += [_link(f"Bill {b.bill_number}, {day(b.date)}", "bills", b.id) for b in bills]
         if links:
             self.say("look", "same_amount", f"Your books already have {money_text(amount)} for {name} within a week of {day(on)}. Is this the same one?", links=links[:5])
+        if kind == "bill" and paid:
+            self.say("look", "same_amount", f"You paid {money_text(amount)} to {name} on {day(paid[0].date)}. Was that this bill?", links=[link(t) for t in paid[:5]])
+        elif not paid and (t := next((t for t in out if t.id not in gone and self.in_the_banks_words(t, payees[t.id], name, vendors, near)), None)):
+            self.say("look", "same_amount", f"Your bank page has {money_text(amount)} on {day(t.date)}, \"{payees[t.id]}\", in your books already. Is this the same one?", links=[link(t)])
         if kind == "expense":
             seen = {b.id for b in bills}
             for bill in db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.balance_due == amount, Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL))).order_by(Bill.date.desc(), Bill.id):
                 if bill.id not in seen:
                     self.say("look", "open_bill", f"Bill {bill.bill_number} from {name} is open for the same amount. If this paid it, pay the bill instead.", links=[_link(f"Bill {bill.bill_number}", "bills", bill.id)])
                     break
-        posted = {t.id for t in out}
+        posted = {t.id for t in paid} | gone
         for line in db.query(BankTransaction).filter(
-            BankTransaction.date.between(*near), BankTransaction.amount == -amount, sa.or_(BankTransaction.transaction_id.isnot(None), BankTransaction.match_status.in_(MATCHED))
+            BankTransaction.date.between(*span), BankTransaction.amount == -amount, sa.or_(BankTransaction.transaction_id.isnot(None), BankTransaction.match_status.in_(MATCHED))
         ).order_by(BankTransaction.id):
             if line.transaction_id not in posted and (similar_payees(name, line.payee) or similar_payees(name, line.description)):
                 links = [_link("The entry it belongs to", "journal", line.transaction_id)] if line.transaction_id else None
                 self.say("look", "bank_line", f"The bank line of {day(line.date)} for {money_text(amount)} ({line.payee or line.description}) already belongs to an entry.", links=links)
                 break
         if not any(c["code"] in ("same_amount", "open_bill", "bank_line") for c in self.found):
-            self.say("ok", "same_amount", f"Nothing else for {name} has this amount within a week.")
+            when = f"from {day(span[0])} to {day(span[1])}" if kind == "bill" else "within a week"
+            self.say("ok", "same_amount", f"Nothing else for {name} has this amount {when}.")
+
+    def for_other_bills(self, out) -> set:
+        """Payments that belong to a bill in the books. This one is not there
+        yet, and last month's bill has the same amount."""
+        A, paid = BillPaymentAllocation, {t.source_id: t.id for t in out if t.source_type == "bill_payment"}
+        rows = self.db.query(A.bill_payment_id).join(Bill, Bill.id == A.bill_id).filter(A.bill_payment_id.in_(paid), Bill.status != BillStatus.VOID).distinct()
+        return {paid[i] for (i,) in rows}
+
+    def in_the_banks_words(self, t, payee, name, vendors, near) -> bool:
+        """An entry made from a line of the bank page, whose words hide who it
+        was: "CHECKCARD 1226 SHELL OIL", "AMZN MKTP". One that names another
+        vendor of ours is theirs. Weeks after a bill it has to hold the name."""
+        if t.source_type != "bank_entry" or t.vendor_id and t.vendor_id not in vendors:
+            return False
+        if any(ln.debit > 0 and ln.account.bank_kind for ln in t.lines):  # to another account of their own
+            return False
+        said, words = payee_words(payee), payee_words(name)
+        if words and any(said[n : n + len(words)] == words for n in range(len(said))):
+            return True
+        if not near[0] <= t.date <= near[1]:
+            return False
+        return not any(similar_payees(payee, v.name) for v in self.db.query(Vendor.id, Vendor.name) if v.id not in vendors)
 
     def waiting(self, step):
         """Another item in the Inbox that says the same in other words. One
@@ -661,6 +715,9 @@ class _Check:
             else:
                 used = sorted({books.name(self.db.get(Account, a)) for one in before for a in one})
                 why = f"Your last {times} for {name} went to {' and '.join(used)}." if used else "None of your own entries or rules says so yet."
+                if self.paper and str(self.paper.said.get(place)) == str(account_id):
+                    self.say("ok", "category", f"You chose {account}. {why if used else f'This is your first entry for {name}.'}")
+                    continue
                 who = f"The AI chose the category {account}." if self.origin == "ai" else f"The category {account} is only an idea."
                 self.say("look", "category", f"{who} {why}", step, f"body.{place}")
 

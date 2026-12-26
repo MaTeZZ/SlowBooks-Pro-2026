@@ -285,6 +285,49 @@ def test_an_expense_a_bill_and_a_payment_are_one_purchase(client, known):
     assert found(step("/api/bills", bill(known, lines=[{"account_id": known["6400"], "amount": "55"}])))["same_amount"]["level"] == "look"
 
 
+def test_a_bill_that_was_paid_weeks_after_its_date(client, known):
+    """By card or from the bank page, before the bill itself was dropped."""
+    there = _made(client, "/api/expenses", fuel(known, vendor_id=known["zeta"], amount="100.00", date=ago(3)))
+    late = step("/api/bills", bill(known, date=ago(15)))
+    got = found(late)["same_amount"]
+    assert got["level"] == "look" and got["text"] == f"You paid $100.00 to Zeta Supply on {cards.day(ago(3))}. Was that this bill?"
+    assert got["links"][0]["hash"] == f"#/expenses/{there['id']}"
+    # what was paid before the bill was written, or months later, is something else
+    for on in (ago(-5), ago(90)):
+        got = found(step("/api/bills", bill(known, date=on)))["same_amount"]
+        assert got["level"] == "ok" and " from " in got["text"], on
+    assert found(step("/api/bills", bill(known, date=ago(90), due_date=ago(20))))["same_amount"]["level"] == "look"
+
+
+def test_last_months_payment_is_not_this_months_bill(client, known):
+    old = _made(client, "/api/bills", bill(known, bill_number="NOV", date=ago(33)))
+    _made(client, "/api/bill-payments", {"vendor_id": known["zeta"], "date": ago(2), "amount": "100.00", "allocations": [{"bill_id": old["id"], "amount": "100.00"}]})
+    assert found(step("/api/bills", bill(known, date=ago(3))))["same_amount"]["level"] == "ok"
+    # one that pays no bill in the books may be for this one
+    _made(client, "/api/bill-payments", {"vendor_id": known["zeta"], "date": ago(1), "amount": "100.00"})
+    assert found(step("/api/bills", bill(known, date=ago(3))))["same_amount"]["level"] == "look"
+
+
+@pytest.mark.parametrize("words", ["CHECKCARD 1226 SHELL OIL 57444", "DEBIT CARD PURCHASE SHELL OIL 5744", "AMZN MKTP US"])
+def test_a_purchase_the_bank_page_entered_in_its_own_words(client, known, words):
+    line = {"account_id": known["1000"], "date": ago(1), "amount": "-42.50", "payee": words, "category_account_id": known["fuel"]}
+    _made(client, "/api/banking/transactions", line)
+    got = found(expense_step(known))["same_amount"]
+    assert got["level"] == "look" and got["text"] == f'Your bank page has $42.50 on {cards.day(ago(1))}, "{words}", in your books already. Is this the same one?'
+    assert found(expense_step(known, amount="42.51"))["same_amount"]["level"] == "ok"
+    assert found(expense_step(known, date=ago(20)))["same_amount"]["level"] == "ok"
+    # weeks after a bill, only when the words hold the name
+    owed = step("/api/bills", bill(known, vendor_id=known["shell"], date=ago(25), lines=[{"account_id": known["fuel"], "amount": "42.50"}]))
+    assert found(owed)["same_amount"]["level"] == ("look" if "SHELL" in words else "ok")
+
+
+def test_a_bank_line_of_somebody_else(client, known):
+    line = {"account_id": known["1000"], "date": ago(1), "amount": "-42.50", "category_account_id": known["fuel"]}
+    _made(client, "/api/banking/transactions", {**line, "payee": "ZETA SUPPLY 0423"})
+    _made(client, "/api/banking/transactions", {**line, "payee": "Card payment", "category_account_id": known["visa"]})
+    assert found(expense_step(known))["same_amount"]["level"] == "ok"
+
+
 def test_paying_a_bill_is_not_a_copy_of_the_bill(client, known):
     there = _made(client, "/api/bills", bill(known, date=ago(1)))
     pay = {"vendor_id": known["zeta"], "date": DAY, "amount": "100.00", "allocations": [{"bill_id": there["id"], "amount": "100.00"}]}
