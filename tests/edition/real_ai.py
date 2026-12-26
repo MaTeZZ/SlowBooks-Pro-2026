@@ -72,7 +72,10 @@ def test_a_real_local_ai(ready):
             hit = re.search(rf"(?<![\d,.]){re.escape(figure)}(?!\d)", said["answer"]) is not None
             right += hit
             print("   RIGHT" if hit else f"   NOT RIGHT, wanted {figure}")
-    assert everything() == before, "a question changed the books"
+    after = everything()
+    for counted in (before, after):
+        counted.pop("edition_ai_spend")  # how much the AI was used, which is no book
+    assert after == before, "a question changed the books"
     print(f"\n{right} of {sum(f is not None for _, f in QUESTIONS)} figures right")
 
 

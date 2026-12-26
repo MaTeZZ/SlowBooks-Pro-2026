@@ -1,0 +1,11 @@
+{
+  "number": 1,
+  "title": "Choose your AI, and ask questions about your books",
+  "items": [
+    "Settings, Connections, AI: choose which AI helps you. Claude Code with your own Claude plan, a pay-per-use key, an AI program that runs on your own computer, or none.",
+    "PraxeumBooks finds Claude Code on this computer, or shows you how to install it and sign in.",
+    "Ask about your books: type a question on the Inbox or Analytics page, such as \"Who owes us money?\". The answer says where it looked. Asking never changes anything. This needs a pay-per-use key or an AI on your computer.",
+    "What AI costs you is counted, and it stops at an amount you set for the month. One switch turns all AI off.",
+    "AI Insights and the ready-made analyses now start from corrected figures. Several of them used to give the AI wrong or incomplete ones."
+  ]
+}

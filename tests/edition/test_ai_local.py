@@ -442,6 +442,18 @@ def test_a_trial_ends(ai, monkeypatch):
         ai_local.test(server.url, "m")
 
 
+def test_a_trial_that_ends_at_the_look_up_says_slow(ai, monkeypatch):
+    def answer(body):
+        if body.get("tools"):
+            time.sleep(1.5)
+        return good_model(body)
+
+    server = ai(answer)
+    monkeypatch.setattr(ai_local, "TRIAL_SECONDS", 1.2)
+    got = ai_local.test(server.url, "m")
+    assert got["insights"] and not got["ask"] and "too slow on this computer" in got["sentence"]
+
+
 def test_nothing_of_a_local_question_leaves(ai, monkeypatch):
     far = far_away(monkeypatch)
     ai()
