@@ -521,7 +521,8 @@ def payment_details(pages: list[Page]) -> list[str]:
     found = []
     for page in pages:
         rows = words.rows(page)
-        cells = [[(row.text[a:b], *row.box(a, b)[::2]) for a, b in row.cells] for row in rows]
+        # a cell is a line of an address, not a book: some patterns below take the square of its length
+        cells = [[(row.text[a : min(b, a + 200)], *row.box(a, b)[::2]) for a, b in row.cells] for row in rows]
         for n, row in enumerate(cells):
             bank = any(_BANK.search(rows[m].text) for m in range(max(0, n - 3), min(len(rows), n + 4)))
             for i, (text, left, right) in enumerate(row):

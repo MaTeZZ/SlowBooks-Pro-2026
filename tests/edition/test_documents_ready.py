@@ -5,13 +5,14 @@ by a plain one, and by one that believes any amount on the page and swears it
 adds up. The comparison with the paper (paper.py) has to hold against all three.
 """
 
+import time
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
 import pytest
 
-from app.edition import cards, documents, proposals, store
+from app.edition import cards, documents, policy, proposals, store
 from app.edition.reading import Value, fields, words
 from app.models.bills import Bill
 from app.models.transactions import Transaction
@@ -203,6 +204,16 @@ def test_what_counts_as_payment_details(lines, found):
     assert payment_details([fake.lay(lines)]) == found
 
 
+@pytest.mark.parametrize("line", ["zelle " + "a" * 60_000, "zelle   " + "a." * 30_000, "remit to   " * 5000, "iban " + "1A3 " * 15_000])
+def test_a_page_made_to_keep_the_app_busy(line):
+    """It is looked at each time the item is opened, in the app's own process."""
+    from app.edition.paper import payment_details
+
+    start = time.process_time()
+    payment_details([fake.lay([line])])
+    assert time.process_time() - start < 3
+
+
 # -- named by an assistant -----------------------------------------------------
 
 
@@ -239,6 +250,7 @@ def test_an_assistant_sees_the_list_and_a_page_and_no_more(world, assistant, mon
     assert assistant("GET", f"/api/edition/documents/{ref}/pages/1").json()["text"] == "covered"
     for path in (f"/{ref}", f"/{ref}/file", "/export?year=2026"):
         assert assistant("GET", f"/api/edition/documents{path}").status_code == 403, path
+        assert not policy.may_read(f"/api/edition/documents{path}".split("?")[0].replace(ref, "{ref}")), "at the gate, not only at the route"
     assert assistant("GET", "/api/edition/folder").status_code == 403
     for method, path in (("POST", f"/{ref}/aside"), ("POST", f"/{ref}/enter"), ("DELETE", f"/{ref}"), ("POST", "")):
         assert assistant(method, f"/api/edition/documents{path}", json={}).status_code == 403, path
@@ -302,6 +314,24 @@ def test_an_ai_is_asked_only_for_what_was_not_proved_and_once(eyes):
     eyes.post(f"/api/edition/documents/{seen['ref']}/again")
     documents.run()
     assert Eyes.asked == [1], "it is not paid for twice"
+
+
+def test_of_a_long_paper_the_first_and_the_last_page(eyes, monkeypatch):
+    """Who and when from the first, the money from the last."""
+
+    def check(raw, page, kind="receipt"):
+        got = Eyes.check(raw, page)
+        if page.n == 1:
+            got.total = Print()
+        else:
+            got.vendor, got.number = Print("Page three"), Print("N-3")
+        return got
+
+    monkeypatch.setattr(Eyes, "read", classmethod(lambda cls, cfg, data, page, kind, password=None: cls.asked.append(page.n) or check({"total": "42.50"}, page)))
+    seen = read(eyes, pdf(["x"], ["y"], ["Total   42.50"]))
+    facts = seen["facts"]
+    assert Eyes.asked == [1, 3] and [facts[k]["value"] for k in ("vendor", "number", "total")] == ["SHELL", "N-3", "42.50"]
+    assert (facts["vendor"]["page"], facts["total"]["page"]) == (1, 3)
 
 
 def test_an_ai_that_takes_another_amount(eyes, monkeypatch):
