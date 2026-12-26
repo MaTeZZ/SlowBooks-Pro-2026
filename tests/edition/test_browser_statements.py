@@ -370,3 +370,12 @@ def test_a_done_statement_can_be_reconciled(show):
     page.wait_for_function("() => window.shown === 77")
     assert sent == [{"account_id": 1, "statement_date": "2026-09-30", "statement_balance": "3715.69"}]
     assert page.evaluate("location.hash") == "#/banking/1"
+
+
+def test_a_done_statement_has_nothing_to_enter_in_its_title(open_inbox):
+    done = statement_item(state="applied", reason="3 lines wait on your bank page.") | {"title": "Checking 4417, September 2026: 8 lines, 4 to enter, 3 need you"}
+    page = open_inbox(Papers(items=[done]), "#/inbox?show=done")
+    assert page.inner_text(".ed-title") == "Checking 4417, September 2026: 8 lines" and "3 lines wait on your bank page." in page.inner_text(".ed-card")
+    page.click(".ed-title")
+    page.wait_for_selector("#ed-item")
+    assert page.text_content("#modal-title") == "Checking 4417, September 2026: 8 lines"

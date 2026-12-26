@@ -145,7 +145,13 @@ const EditionInbox = {
     },
 
     _link(i) {
-        return `<a class="ed-title" href="#/inbox/${escapeHtml(i.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(i.title)}</a>`;
+        return `<a class="ed-title" href="#/inbox/${escapeHtml(i.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(EditionInbox._title(i))}</a>`;
+    },
+
+    // A decided statement has nothing "to enter" any more: what came of its
+    // lines stands under the title.
+    _title(i) {
+        return i.kind === 'statement' && EditionInbox.STATES[i.state] ? i.title.replace(/(: \d+ lines?), \d+ to enter.*$/, '$1') : i.title;
     },
 
     _from(i) {
@@ -283,7 +289,7 @@ const EditionInbox = {
         const { ref, hash } = button.closest('[data-ref]').dataset;
         await EditionInbox._doing(button, async () => {
             const said = await API.post(`/edition/proposals/${encodeURIComponent(ref)}/approve`, { content_hash: hash });
-            if (said.state === 'applied') EditionInbox._saidYes(`Done: ${said.title}`, [said]);
+            if (said.state === 'applied') EditionInbox._saidYes(`Done: ${EditionInbox._title(said)}`, [said]);
             else toast(said.reason, 'error');
         }, true, ref);
     },
@@ -375,6 +381,7 @@ const EditionInbox = {
 
     async view(ref) {
         const i = await API.get(`/edition/proposals/${encodeURIComponent(ref)}`);
+        i.title = EditionInbox._title(i);
         if (i.kind === 'statement') return EditionStatements.view(i);
         let paper = null;
         let missing = '';
