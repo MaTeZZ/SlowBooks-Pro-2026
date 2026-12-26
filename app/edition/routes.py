@@ -152,12 +152,16 @@ def _check_password(request: Request, item: dict, given: str | None) -> None:
     amount = proposals.money(item["amount"])
     if free is not None and amount is not None and abs(amount) < free:
         return
+    confirm_password(request, given, "Enter your password to approve this.")
+
+
+def confirm_password(request: Request, given: str | None, wanted: str) -> None:
     asked = request.session.get(_ASKED_AT)
     if isinstance(asked, int) and 0 <= time.time() - asked < PASSWORD_SECONDS:
         return
     ask = {"X-Edition-Password": "ask"}
     if not given:
-        raise HTTPException(403, "Enter your password to approve this.", headers=ask)
+        raise HTTPException(403, wanted, headers=ask)
     if not _password_is_right(request, given):
         raise HTTPException(403, "That is not your password.", headers=ask)
     request.session[_ASKED_AT] = int(time.time())

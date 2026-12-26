@@ -113,6 +113,9 @@ schedule_rules = sa.Table(
     sa.Column("cc", sa.Text),
     sa.Column("base_url", sa.Text),
     sa.Column("content_hash", sa.String(64)),
+    # the newest proposal when the rule was saved: a "not now" said before
+    # that no longer counts
+    sa.Column("since", sa.Integer),
     sa.Column("suspended", sa.Text),  # why "auto" asks for now
     sa.Column("set_by", sa.String(100)),
     sa.Column("set_at", sa.String(32)),

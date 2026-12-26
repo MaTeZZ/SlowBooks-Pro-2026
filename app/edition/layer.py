@@ -1,6 +1,7 @@
 """The edition's one layer in the app (H1): innermost, inside the sign-in gate
-and inside gzip. It hides numbers from an AI (masking), and it marks what an
-approved item writes, so the change log says which item and which save."""
+and inside gzip. It hides numbers from an AI (masking), it marks what an
+approved item writes, so the change log says which item and which save, and it
+starts and stops the daily run with the app."""
 
 from contextvars import ContextVar
 
@@ -8,7 +9,7 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
 
-from app.edition import masking
+from app.edition import daily, masking
 from app.services import audit, served_companies
 from app.services.request_context import acting_source
 
@@ -23,6 +24,10 @@ class EditionLayer:
         self.masked = masking.HideFromAI(app)
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await daily.with_the_app(self.app, scope, receive, send)
+        if scope["type"] == "http":
+            daily.note_sign_in(scope)
         mark = scope.get(SCOPE_KEY) if scope["type"] == "http" else None
         if mark is None:
             return await self.masked(scope, receive, send)

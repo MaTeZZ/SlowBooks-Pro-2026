@@ -1,0 +1,656 @@
+"""Recurring invoices, as the person chose for each schedule:
+
+    press  nothing until someone presses Generate, as upstream (no rule at all)
+    ask    a card in the Inbox for each invoice that is due
+    auto   made, emailed and marked as sent; any doubt makes it a card instead
+
+An installment is made once: that is upstream's own claim on its date. That it
+is emailed once is the ledger's work: one row for each installment, written
+before the invoice is made and again before the email goes, by a card and by
+the unattended run alike. An email that may have gone out is never sent again
+unless a person says so.
+"""
+
+import json
+import logging
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from functools import partial
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import sqlalchemy as sa
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+from starlette.requests import Request
+
+from app import database
+from app.edition import checks, daily, proposals, replay, store
+
+log = logging.getLogger("praxeumbooks.edition")
+
+P, L, R = store.proposals, store.sent_ledger, store.schedule_rules
+A_DAY = 10  # emails that go out by themselves in one company
+OLDEST = 7  # days; what is due longer waits for a person
+MOST = 25  # installments of one schedule looked at together
+LEFT_BEHIND = 10  # minutes
+
+
+def key_of(recurring_id: int, occurrence: str) -> str:
+    return f"recurring:{recurring_id}:{occurrence}"
+
+
+def money(value) -> str:
+    return f"{Decimal(value):,.2f}"
+
+
+# -- what would be made --------------------------------------------------------
+
+
+@contextmanager
+def dry_run():
+    """A session whose work, commits included, is thrown away."""
+    conn = database.current_engine().connect()
+    outer = conn.begin()
+    try:
+        if conn.dialect.name == "sqlite":
+            # Python's driver begins no transaction by itself before a
+            # SAVEPOINT: without this one there is nothing to roll back, and
+            # the preview would be a real invoice.
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if not conn.connection.dbapi_connection.in_transaction:
+                raise RuntimeError("no transaction, no preview")
+        db = Session(bind=conn, autoflush=False, join_transaction_mode="create_savepoint")
+        try:
+            yield db
+        finally:
+            db.close()
+    finally:
+        outer.rollback()
+        conn.close()
+
+
+def preview(recurring_id: int, occurrence: str) -> dict:
+    """The invoice upstream's own generator would make for this installment,
+    the ones due before it made first. Raises what the generator raises."""
+    from app.models.invoices import Invoice
+    from app.models.recurring import RecurringInvoice
+    from app.routes.recurring import generate_one
+
+    wanted = date.fromisoformat(occurrence)
+    with dry_run() as db:
+        for _ in range(MOST):
+            rec = db.get(RecurringInvoice, recurring_id)
+            step = min(rec.next_due, wanted) if rec else wanted
+            made = generate_one(recurring_id, dated=None, occurrence=step, data=None, db=db)
+            if step == wanted:
+                invoice = db.get(Invoice, made["invoice_ids"][0])
+                return {
+                    "number": invoice.invoice_number,  # as of now; another invoice may take it first
+                    "date": invoice.date.isoformat(),
+                    "due_date": invoice.due_date.isoformat() if invoice.due_date else None,
+                    "tax": str(invoice.tax_amount),
+                    "total": str(invoice.total),
+                }
+    raise HTTPException(409, f"More than {MOST} earlier invoices of this schedule come first.")
+
+
+def installments(rec) -> list[str]:
+    """The dates that are due, oldest first, stepped by upstream's own rule."""
+    from app.services.recurring_service import _advance_next_due, anchor_day_of
+
+    out, day = [], rec.next_due
+    while rec.is_active and day <= date.today() and len(out) < MOST and not (rec.end_date and day > rec.end_date):
+        out.append(day.isoformat())
+        day = _advance_next_due(day, rec.frequency, anchor_day_of(rec))
+    return out
+
+
+# -- who gets it ---------------------------------------------------------------
+
+
+@dataclass
+class Mail:
+    to: str
+    cc: str
+    problem: str | None  # why it cannot be emailed at all
+    test: str | None  # the address everything goes to in upstream's test mode
+
+
+def mail_for(db, rule, rec) -> Mail:
+    from app.services import contacts, email_service
+
+    to, copies = contacts.send_addresses(db, rec.customer, "invoice")
+    to = rule.recipient or to
+    cc = rule.cc if rule.cc is not None else ", ".join(a for a in copies if a.lower() != to.lower())
+    bad = email_service.bad_addresses(to) + email_service.bad_addresses(cc)
+    problem = None
+    if not to:
+        problem = f"There is no email address for {rec.customer.name}."
+    elif bad:
+        problem = f"This is not an email address: {bad[0]}."
+    else:
+        smtp = email_service._get_smtp_settings(db)
+        if not smtp.get("smtp_host") or not (smtp.get("smtp_from_email") or smtp.get("smtp_user")):
+            problem = "Email is not set up yet: Settings, Email (SMTP)."
+    return Mail(to, cc, problem, email_service.email_test_address(db))
+
+
+def content_of(rec, mail: Mail) -> str:
+    """What the person agreed to when they chose "auto": the schedule and the
+    addresses. created_at, because a deleted schedule's number is used again."""
+    import hashlib
+
+    said = [
+        str(getattr(rec, k))
+        for k in ("created_at", "customer_id", "frequency", "start_date", "end_date", "terms", "payment_term_id",
+                  "tax_rate", "notes", "class_id", "job_id", "no_online_payment")
+    ]
+    said += [[str(getattr(line, k)) for k in ("item_id", "description", "quantity", "rate", "is_taxable")] for line in rec.lines]
+    return hashlib.sha256(json.dumps([said, mail.to, mail.cc]).encode()).hexdigest()
+
+
+def standing(db, rule, rec, mail: Mail) -> str | None:
+    """Why this schedule cannot run by itself until a person has seen to it."""
+    if rule.suspended:
+        return rule.suspended
+    if _person(db, rule.set_by) is None:
+        return f"{rule.set_by or 'Whoever'} allowed this and can no longer approve entries. Someone else has to choose it again."
+    if rule.content_hash != content_of(rec, mail):
+        return "The schedule or the email address changed after this was allowed. Look at it and choose it again."
+    if rule.ends_on and rec.next_due.isoformat() > rule.ends_on:
+        return f"This was allowed until {rule.ends_on}."
+    if mail.problem:
+        return mail.problem
+    if mail.test is not None:
+        return "Email test mode is on (Settings, Email), so nothing would reach the customer."
+    return None
+
+
+def _person(db, username):
+    from app.models.users import User
+
+    user = db.query(User).filter(User.username == username).first()
+    if user is None or not user.is_active or user.role not in ("admin", "bookkeeper"):
+        return None
+    return None if user.expires_on is not None and date.today() > user.expires_on else user
+
+
+# -- the choice ----------------------------------------------------------------
+
+
+def _schedule(db, recurring_id: int, lock: bool = False):
+    from app.models.recurring import RecurringInvoice
+
+    q = db.query(RecurringInvoice).filter(RecurringInvoice.id == recurring_id)
+    rec = (q.with_for_update() if lock else q).first()
+    if rec is None:
+        raise proposals.Refused("There is no such recurring invoice.", 404)
+    return rec
+
+
+def rules() -> dict:
+    """{recurring id: the choice made for it}, with why "auto" asks for now."""
+    from app.models.recurring import RecurringInvoice
+
+    with store.read() as c:
+        rows = [] if c is None else c.execute(sa.select(R)).all()
+    out = {}
+    with database.SessionLocal() as db:
+        for rule in rows:
+            rec = db.get(RecurringInvoice, rule.recurring_id)
+            if rec is not None:
+                mail = mail_for(db, rule, rec)
+                out[rule.recurring_id] = {
+                    **{k: getattr(rule, k) for k in ("mode", "max_amount", "ends_on", "recipient", "cc", "set_by", "set_at")},
+                    "suspended": standing(db, rule, rec, mail) if rule.mode == "auto" else None,
+                    "sends_to": mail.to,
+                    "sends_cc": mail.cc,
+                }
+    return out
+
+
+def choose(recurring_id: int, wanted: dict, actor: str) -> dict:
+    """Save the choice. Cards that wait for this schedule are taken back, to
+    be made anew under it, and an earlier "not now" no longer counts."""
+    from app.services import email_service
+
+    rule = SimpleNamespace(**wanted, recurring_id=recurring_id, set_by=actor, set_at=store.now(), suspended=None, content_hash=None)
+    bad = email_service.bad_addresses(rule.recipient) + email_service.bad_addresses(rule.cc)
+    if bad:
+        raise proposals.Refused(f"This is not an email address: {bad[0]}.", 422)
+    if len(email_service.parse_addresses(rule.recipient)[0]) > 1:
+        raise proposals.Refused("Give one address here. The others are copies.", 422)
+    with database.SessionLocal() as db:
+        rec = _schedule(db, recurring_id)
+        if rule.mode == "auto":
+            if not rule.max_amount:
+                raise proposals.Refused("Say the most an invoice may come to and still go out by itself.", 422)
+            mail = mail_for(db, rule, rec)
+            rule.content_hash = content_of(rec, mail)
+            why = standing(db, rule, rec, mail)
+            if why:
+                raise proposals.Refused(why, 422)
+    with store.write() as c:
+        made = sa.select(L.c.key).where(L.c.key == P.c.subject).exists()  # its invoice exists: the card is about the email
+        _take_back(c, P.c.subject.like(f"recurring:{recurring_id}:%") & ~made, "The choice for this schedule was saved again.")
+        rule.since = c.execute(sa.select(sa.func.max(P.c.id))).scalar() or 0
+        c.execute(sa.delete(R).where(R.c.recurring_id == recurring_id))
+        c.execute(sa.insert(R).values(**vars(rule)))
+        store.note(c, "schedule_rule", None, actor, recurring_id=recurring_id, **wanted)
+    daily.wake()
+    return rules()[recurring_id]
+
+
+def skip(recurring_id: int, occurrence: str, actor: str) -> str:
+    """The schedule moves on without this invoice; the next date. Upstream
+    has no such thing: its next_due is moved by the generator alone."""
+    from app.services.recurring_service import _advance_next_due, anchor_day_of
+
+    with database.SessionLocal() as db:
+        rec = _schedule(db, recurring_id, lock=True)
+        if rec.next_due.isoformat() != occurrence:
+            raise proposals.Refused(f"Only the next one can be skipped, and that is {rec.next_due.isoformat()}.")
+        rec.next_due = _advance_next_due(rec.next_due, rec.frequency, anchor_day_of(rec))
+        following = rec.next_due.isoformat()
+        db.commit()
+    with store.write() as c:
+        _take_back(c, P.c.subject == key_of(recurring_id, occurrence), "You skipped this one.")
+        store.note(c, "schedule_skipped", None, actor, recurring_id=recurring_id, occurrence=occurrence)
+    daily.wake()
+    return following
+
+
+def _take_back(c, which, why: str) -> None:
+    """Close waiting cards. Nobody decided it, so decided_by stays empty:
+    that tells it from a person's "not now"."""
+    for row in c.execute(sa.select(P.c.id, P.c.ref).where(which, P.c.state.in_(proposals.WAITING))).all():
+        c.execute(sa.update(P).where(P.c.id == row.id).values(state="rejected", reason=why, open_hash=None, decided_at=store.now(), decided_by=None))
+        store.note(c, "taken_back", row.ref, "system", why=why)
+
+
+# -- a card, approved ----------------------------------------------------------
+
+
+def _step(path: str, template: str, body) -> dict:
+    return {"method": "POST", "template": template, "path": path, "query": [], "body": body}
+
+
+def _mail_steps(invoice, mail: Mail) -> list[dict]:
+    """The addresses the card shows are the ones it sends to."""
+    return [
+        _step(f"/api/invoices/{invoice}/email", "/api/invoices/{invoice_id}/email", {"recipient": mail.to, "cc": mail.cc}),
+        _step(f"/api/invoices/{invoice}/send", "/api/invoices/{invoice_id}/send", None),
+    ]
+
+
+def steps_for(recurring_id: int, occurrence: str, mail: Mail) -> list[dict]:
+    make = _step(f"/api/recurring/{recurring_id}/generate", "/api/recurring/{rec_id}/generate", {"occurrence": occurrence})
+    return [make] + ([] if mail.problem else _mail_steps("$1.invoice_ids.0", mail))
+
+
+def claim(c, item: dict) -> None:
+    """In the transaction that marks a schedule's card as being approved:
+    from here on nothing else makes or emails this installment."""
+    from app.services.auth import BOOT_ID
+
+    key = item["subject"] or ""
+    if not key.startswith("recurring:"):
+        return
+    _, recurring_id, occurrence = key.split(":")
+    now = {"boot_id": BOOT_ID, "started_at": store.now(), "finished_at": None, "origin": "card"}
+    row = c.execute(sa.select(L).where(L.c.key == key)).first()
+    if row is None:
+        due = c.execute(sa.text("SELECT next_due FROM recurring_invoices WHERE id = :id"), {"id": int(recurring_id)}).scalar()
+        if due is not None and str(due) < occurrence:
+            raise proposals.Refused(f"The one due {due} comes first. Approve it, or skip it on the Recurring Invoices page.")
+        c.execute(
+            sa.insert(L).values(
+                key=key, recurring_id=int(recurring_id), occurrence=occurrence, state="making",
+                day=date.today().isoformat(), amount=item["amount"], **now,
+            )
+        )
+    elif row.state in ("making", "sending"):
+        raise proposals.Refused("PraxeumBooks is sending this one just now. Look again in a few minutes.")
+    elif row.state == "sent" and any(s["template"].endswith("/email") and s["state"] != "applied" for s in item["steps"]):
+        raise proposals.Refused("This invoice has been emailed already.")
+    elif row.state != "sent":
+        c.execute(sa.update(L).where(L.c.key == key).values(state="sending", **now))
+
+
+def concluded(c, card) -> None:
+    """In the transaction that says what became of a card: the same, for the
+    ledger."""
+    if not (card.subject or "").startswith("recurring:"):
+        return
+    T = store.steps
+    steps = {s.template.rsplit("/", 1)[1]: s for s in c.execute(sa.select(T).where(T.c.proposal_id == card.id))}
+    make, mail = steps.get("generate"), steps.get("email")
+    here = L.c.key == card.subject
+    if make is not None and make.state in ("waiting", "failed"):
+        c.execute(sa.delete(L).where(here))  # nothing was made: it can be tried again
+        return
+    said = {"waiting": "made", "applied": "sent", "failed": "failed"}
+    values = {"finished_at": store.now(), "state": said.get(mail.state, "unclear") if mail is not None else "made"}
+    if mail is not None:
+        values.update(recipient=(json.loads(mail.body) or {}).get("recipient"), detail=mail.error)
+    if make is not None:
+        if make.state != "applied":
+            values["state"] = "unclear"
+        values["invoice_id"] = ((json.loads(make.answer or "null") or {}).get("invoice_ids") or [None])[0]
+    c.execute(sa.update(L).where(here).values(**values))
+
+
+# -- the unattended run --------------------------------------------------------
+
+
+def run(stopping=lambda: False) -> None:
+    """Everything due in the company this is called for, one thing at a time,
+    each asked about anew: a pause or a restore stops it between two."""
+    with store.read() as c:
+        if c is None:
+            return
+        ids = [i for (i,) in c.execute(sa.select(R.c.recurring_id).where(R.c.mode.in_(("ask", "auto"))).order_by(R.c.recurring_id))]
+    for job in (_recover, *(partial(_look_after, i) for i in ids), _offer_unsent):
+        if stopping() or not _may_run():
+            return
+        try:
+            job()
+        except Exception:
+            log.exception("A recurring invoice could not be looked after")
+
+
+def _may_run() -> bool:
+    from app.services import accountants_copy, auth
+
+    if store.setting("paused") == "1" or auth.restore_under_way():
+        return False
+    with database.SessionLocal() as db:
+        # the gate keeps these for a request; nothing keeps them for us
+        return accountants_copy.mode_of(db) is None
+
+
+def _look_after(recurring_id: int) -> None:
+    from app.models.recurring import RecurringInvoice
+    from app.services import auth
+
+    with store.read() as c:
+        rule = c.execute(sa.select(R).where(R.c.recurring_id == recurring_id)).first()
+        restored = (store._get(c, "restored_at") or "")[:10]
+        today = c.execute(sa.select(sa.func.count()).where(L.c.origin == "auto", L.c.day == date.today().isoformat())).scalar()
+    if rule is None:  # taken away a moment ago
+        return
+    with database.SessionLocal() as db:
+        rec = db.get(RecurringInvoice, recurring_id)
+        due = installments(rec) if rec is not None else []
+        _take_back_stale(recurring_id, due)
+        if rec is None:
+            with store.write() as c:
+                c.execute(sa.delete(R).where(R.c.recurring_id == recurring_id))
+        if not due:
+            return
+        mail = mail_for(db, rule, rec)
+        why = standing(db, rule, rec, mail) if rule.mode == "auto" else None
+        late = None  # it waits for a person, but nothing about it is unusual
+        if due[0] <= restored:
+            why = why or "The books were restored from a backup since. The customer may have this invoice already."
+        elif rule.mode == "auto" and not why:
+            if len(due) > 1:
+                late = f"{len(due)} invoices of this schedule are due, so they wait for you."
+            elif due[0] < (date.today() - timedelta(days=OLDEST)).isoformat():
+                late = f"This has been due since {due[0]}, so it waits for you."
+            elif today >= A_DAY:
+                late = f"{A_DAY} invoices went out by themselves today. The others wait for you."
+            elif auth.password_is_set(db) and not daily.someone_signed_in():
+                return  # as upstream's own run: not before someone has signed in
+            else:
+                role = _person(db, rule.set_by).role
+    if rule.mode == "auto" and not why and not late:
+        total, why = _within_limit(rule, due[0])
+        why = why or _send_by_itself(rule, role, due[0], total, mail)
+        if not why:
+            return
+    if mail.problem:
+        why = f"{mail.problem} The invoice is made, but not emailed."
+    elif mail.test is not None and not why:
+        why = f"Email test mode is on: this goes to {mail.test or 'nobody'}, not to the customer."
+    _make_cards(rule, due, mail, why or late, "single" if why else "batch")
+
+
+def _make_cards(rule, due: list[str], mail: Mail, note: str | None, tier: str) -> None:
+    for occurrence in due:
+        key = key_of(rule.recurring_id, occurrence)
+        not_now = (P.c.state == "rejected") & P.c.decided_by.is_not(None) & (P.c.id > (rule.since or 0))
+        with store.read() as c:
+            if c.execute(sa.select(L.c.key).where(L.c.key == key)).first():
+                continue
+            if c.execute(sa.select(P.c.id).where(P.c.subject == key, P.c.state.in_(store.OPEN) | not_now)).first():
+                continue
+        proposals.save(
+            steps_for(rule.recurring_id, occurrence, mail),
+            origin="schedule", proposer=rule.set_by, note=note, subject=key, tier=tier,
+        )
+
+
+def _take_back_stale(recurring_id: int, due: list[str]) -> None:
+    """Cards whose invoice was made on the Recurring Invoices page meanwhile,
+    or whose schedule was paused or ended."""
+    with store.read() as c:
+        made = sa.select(L.c.key).where(L.c.key == P.c.subject).exists()
+        which = P.c.subject.like(f"recurring:{recurring_id}:%") & P.c.state.in_(proposals.WAITING) & ~made
+        waiting = [s for (s,) in c.execute(sa.select(P.c.subject).where(which))]
+    old = [s for s in waiting if s.rsplit(":", 1)[1] not in due]
+    if old:
+        why = "This invoice has been made already, or its schedule was stopped."
+        with store.write() as c:
+            _take_back(c, P.c.subject.in_(old) & ~made, why)
+
+
+def _within_limit(rule, occurrence: str) -> tuple[str | None, str | None]:
+    """(what the invoice comes to, why a person has to look)."""
+    try:
+        total = preview(rule.recurring_id, occurrence)["total"]
+    except HTTPException as exc:
+        return None, str(exc.detail)
+    except sa.exc.OperationalError:  # the file is busy: the next look will do
+        raise
+    except Exception:
+        log.exception("Recurring invoice %s could not be worked out", rule.recurring_id)
+        return None, "PraxeumBooks could not work out this invoice. Open the schedule and look at it."
+    if Decimal(total) > Decimal(rule.max_amount):
+        return total, f"This invoice comes to {money(total)}, over your limit of {money(rule.max_amount)}."
+    return total, None
+
+
+def _send_by_itself(rule, role: str, occurrence: str, total: str, mail: Mail) -> str | None:
+    """Make, email and mark one invoice. The answer is why a person has to do
+    it instead; None when it is done, is someone else's, or has become
+    _offer_unsent's."""
+    from app.models.invoices import Invoice
+    from app.routes.recurring import generate_one
+    from app.services.auth import BOOT_ID
+    from app.services.recurring_service import InstallmentBusy, InstallmentTaken
+
+    key = key_of(rule.recurring_id, occurrence)
+    with store.write() as c:
+        if c.execute(sa.select(P.c.id).where(P.c.subject == key, P.c.state.in_(store.OPEN))).first():
+            return None
+        if c.execute(sa.select(L.c.key).where(L.c.key == key)).first():
+            return None
+        c.execute(
+            sa.insert(L).values(
+                key=key, recurring_id=rule.recurring_id, occurrence=occurrence, state="making", origin="auto",
+                day=date.today().isoformat(), recipient=mail.to, amount=total, boot_id=BOOT_ID, started_at=store.now(),
+            )
+        )
+    with database.SessionLocal() as db:
+        # the change log names who allowed it, and that they were not there
+        db.info["acting_username"] = f"{rule.set_by} (schedule)"
+        try:
+            made = generate_one(rule.recurring_id, dated=None, occurrence=date.fromisoformat(occurrence), data=None, db=db)
+            invoice = db.get(Invoice, made["invoice_ids"][0])
+            invoice_id, number, came_to = invoice.id, invoice.invoice_number, invoice.total
+        except Exception as exc:
+            db.rollback()
+            # someone pressed Generate, so it is theirs; or the file is busy,
+            # and the next look will do
+            if isinstance(exc, (InstallmentTaken, InstallmentBusy)):
+                with store.write() as c:
+                    c.execute(sa.delete(L).where(L.c.key == key))
+                return None
+            if not isinstance(exc, HTTPException):
+                log.exception("Recurring invoice %s could not be made", rule.recurring_id)
+            if _was_it_made(key, rule.recurring_id, occurrence):
+                return None
+            return str(exc.detail) if isinstance(exc, HTTPException) else "PraxeumBooks could not make this invoice. Open the schedule and look at it."
+        _write_down(key, state="made", invoice_id=invoice_id, amount=str(came_to))
+        if came_to != Decimal(total):
+            _write_down(key, detail=f"It came to {money(came_to)}, not the {money(total)} worked out before.")
+            return None
+        _write_down(key, state="sending")
+        state, error = _email(db, invoice_id, mail, rule, role)
+        _emailed(db, key, invoice_id, number, state, error, rule.set_by)
+    return None
+
+
+def _write_down(key: str, **values) -> None:
+    with store.write() as c:
+        c.execute(sa.update(L).where(L.c.key == key).values(**values))
+
+
+def _email(db, invoice_id: int, mail: Mail, rule, role: str) -> tuple[str, str | None]:
+    """The route's own function, called directly: there is no sign-in to send
+    a request with, and one must not be made up."""
+    from app.routes.invoices.documents import _EmailInvoiceRequest, email_invoice
+
+    at = urlsplit(rule.base_url)  # where the link to pay leads
+    request = Request(
+        {
+            "type": "http", "method": "POST", "scheme": at.scheme, "path": "/", "root_path": at.path.rstrip("/"), "query_string": b"",
+            "headers": [(b"host", at.netloc.encode("latin-1"))], "server": (at.hostname, at.port or (443 if at.scheme == "https" else 80)),
+            "client": ("127.0.0.1", 0), "session": {"authenticated": True, "username": rule.set_by, "role": role}, "state": {},
+        }
+    )
+    before = checks.last_email()
+    try:
+        status, said = 200, email_invoice(invoice_id, _EmailInvoiceRequest(recipient=mail.to, cc=mail.cc), request, db)
+    except HTTPException as exc:
+        status, said = exc.status_code, {"detail": exc.detail}
+    except Exception:
+        log.exception("Invoice %s: the email ended in an error", invoice_id)
+        status, said = 500, {}
+    db.rollback()
+    answer = replay.Answer(status, [], json.dumps(said, default=str).encode())
+    return checks.email_outcome(f"/api/invoices/{invoice_id}/email", before, answer)
+
+
+def _emailed(db, key: str, invoice_id: int, number, state: str, error: str | None, actor) -> None:
+    """Write down what became of the email. Anything but "sent" stops every
+    schedule of this company: the next one would meet the same trouble."""
+    from app.models.invoices import Invoice, InvoiceStatus
+    from app.routes.invoices.lifecycle import mark_invoice_sent
+
+    if state == "applied":
+        with store.write() as c:
+            c.execute(sa.update(L).where(L.c.key == key).values(state="sent", detail=None, finished_at=store.now()))
+            store.note(c, "sent_by_itself", None, actor, key=key, invoice_id=invoice_id, number=number)
+        if db.get(Invoice, invoice_id, populate_existing=True).status == InvoiceStatus.DRAFT:
+            mark_invoice_sent(invoice_id, db)
+        return
+    how = "did not go out" if state == "failed" else "may or may not have gone out"
+    with store.write() as c:
+        c.execute(sa.update(L).where(L.c.key == key).values(state=state, detail=error, finished_at=store.now()))
+        _stop_all(c, f"Stopped: the email with invoice {number} {how}. When that is seen to, save this choice again.")
+
+
+def _stop_all(c, why: str) -> None:
+    c.execute(sa.update(R).where(R.c.mode == "auto", R.c.suspended.is_(None)).values(suspended=why))
+    store.note(c, "schedules_stopped", None, "system", why=why)
+
+
+# -- what an earlier run left behind -------------------------------------------
+
+
+def _was_it_made(key: str, recurring_id: int, occurrence: str) -> bool:
+    """A claim whose end is not known. The schedule has moved on exactly when
+    the invoice was made: upstream commits both together."""
+    from app.models.invoices import Invoice
+    from app.models.recurring import RecurringInvoice
+
+    day = date.fromisoformat(occurrence)
+    with database.SessionLocal() as db:
+        rec = db.get(RecurringInvoice, recurring_id)
+        made = rec is not None and rec.next_due > day
+        ids = [i for (i,) in db.query(Invoice.id).filter(Invoice.recurring_invoice_id == recurring_id, Invoice.date == day)] if made else []
+    with store.write() as c:
+        here = L.c.key == key
+        if not made:
+            c.execute(sa.delete(L).where(here))
+        elif len(ids) == 1:
+            c.execute(sa.update(L).where(here).values(state="made", invoice_id=ids[0]))
+        else:
+            c.execute(sa.update(L).where(here).values(state="unclear", finished_at=store.now()))
+            _stop_all(c, f"Stopped: it is not clear whether the invoice due {occurrence} was made. Look for it under Invoices, then save this choice again.")
+    return made
+
+
+def _recover() -> None:
+    """Rows the unattended run began in an earlier start of the app. (A card's
+    are settled with the card, proposals.settle.)"""
+    from app.models.invoices import Invoice
+    from app.services.auth import BOOT_ID
+
+    with store.read() as c:
+        left = c.execute(
+            sa.select(L).where(
+                L.c.origin == "auto", L.c.state.in_(("making", "sending")),
+                L.c.boot_id != BOOT_ID, L.c.started_at < proposals._minutes_ago(LEFT_BEHIND),
+            )
+        ).all()
+    for row in left:
+        if row.state == "making":
+            _was_it_made(row.key, row.recurring_id, row.occurrence)
+            continue
+        state, error = checks.email_outcome(f"/api/invoices/{row.invoice_id}/email", None, None, since=row.started_at)
+        with database.SessionLocal() as db:
+            invoice = db.get(Invoice, row.invoice_id)
+            db.info["acting_username"] = "system"
+            _emailed(db, row.key, row.invoice_id, invoice.invoice_number if invoice else "?", state, error, "system")
+
+
+def _offer_unsent() -> None:
+    """An invoice that was made but not surely emailed: a card to send it, or
+    to leave it. Not when somebody has emailed it meanwhile, or voided it."""
+    from app.models.email_log import EmailLog
+    from app.models.invoices import Invoice, InvoiceStatus
+
+    with store.read() as c:
+        rows = c.execute(sa.select(L).where(L.c.state.in_(("made", "failed", "unclear")), L.c.invoice_id.is_not(None))).all()
+        carded = {s for (s,) in c.execute(sa.select(P.c.subject).where(P.c.state.in_(proposals.WAITING)))}
+    for row in rows:
+        if row.origin != "auto" and row.key not in carded:
+            continue
+        with database.SessionLocal() as db:
+            invoice = db.get(Invoice, row.invoice_id)
+            gone = invoice is None or invoice.status == InvoiceStatus.VOID
+            sent = db.query(EmailLog.id).filter_by(entity_type="invoice", entity_id=row.invoice_id, status="sent").first() is not None
+            if not gone and not sent and row.origin == "auto":
+                rule = SimpleNamespace(recipient=row.recipient, cc=None)
+                mail = mail_for(db, rule, invoice)
+                number = invoice.invoice_number
+        if gone or sent:
+            with store.write() as c:
+                if sent:
+                    c.execute(sa.update(L).where(L.c.key == row.key).values(state="sent", finished_at=store.now()))
+                _take_back(c, P.c.subject == row.key, "This invoice was emailed or voided meanwhile.")
+        elif row.origin == "auto":
+            what = {
+                "made": "was made, but not emailed.",
+                "failed": "was made, but its email did not go out.",
+                "unclear": "was made, but its email may or may not have gone out. Ask the customer before sending it again.",
+            }[row.state]
+            note = f"Invoice {number} {what} {row.detail or ''}".strip()
+            proposals.save(_mail_steps(row.invoice_id, mail), origin="schedule", note=note, proposer="schedule", subject=row.key, tier="single")
+            _write_down(row.key, origin="card")  # from here on it is the card's matter
