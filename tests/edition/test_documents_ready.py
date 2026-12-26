@@ -361,6 +361,21 @@ def test_a_name_that_only_begins_like_a_vendors(desk, known):  # noqa: F811
     _asks(item(desk, read(desk, _slip("SHELL BEACH HOTEL", "72.50"))), "Is that your vendor Shell?")
 
 
+def test_a_name_a_person_put_right_is_proposed_the_next_time(desk, known, db_session):  # noqa: F811
+    """"CORNER SVC" was corrected to Shell, and every later paper added Corner Svc again."""
+    seen = read(desk, _slip("CORNER SVC"))
+    assert item(desk, seen)["steps"][0]["path"] == "/api/vendors"
+    one = change(desk, seen, paper_vendor_id=known["shell"], expense_account_id=known["6400"])
+    assert yes(desk, seen).json()["state"] == "applied"
+    two = item(desk, read(desk, _slip("CORNER SVC", "52.50")))
+    assert [s["path"] for s in two["steps"]] == ["/api/expenses"] and two["steps"][0]["body"]["vendor_id"] == known["shell"]
+    _asks(two, "Is that your vendor Shell?")
+    # the same slip once more is seen, for it is of the same vendor now
+    assert "same_amount" in codes(item(desk, read(desk, _slip("CORNER SVC", note="again"))), "look")
+    desk.post(f"/api/edition/proposals/{one['ref']}/undo")
+    assert item(desk, read(desk, _slip("CORNER SVC", "62.50")))["steps"][0]["path"] == "/api/vendors", "it was taken back"
+
+
 def test_or_it_is_a_new_vendor(desk, known, db_session):  # noqa: F811
     seen = read(desk, _slip("SHELL BEACH HOTEL"))
     one = change(desk, seen, paper_new_vendor="Shell Beach Hotel", vendor_id=known["shell"], expense_account_id=known["6400"])

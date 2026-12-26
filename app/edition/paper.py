@@ -107,6 +107,8 @@ def prepare(paper: Paper, suggest=None) -> tuple[list, str | None]:
     try:
         name, total = paper.value("vendor"), paper.value("total")
         vendor, alike = who(db, name)
+        if vendor is None and not alike and (before := next(entered_for(db, paper), None)):  # a person put it right then, and is asked now
+            vendor = db.query(Vendor).filter(Vendor.id == before, Vendor.is_active.is_(True)).first()
         steps, vendor_id, payee = [], vendor.id if vendor else None, None
         if vendor is None and name and not alike:
             payee = normalize_name(str(name))[:200]
@@ -166,27 +168,34 @@ def is_name_of(db, paper: Paper, vendor: Vendor) -> bool:
     """Whether the printed name is this vendor's own, or a person entered a
     paper with that name for them before. "Shell Beach Hotel" only begins
     like Shell."""
-    words = payee_words(str(paper.value("vendor") or ""))
-    if words == payee_words(vendor.name):
-        return True
-    D = store.documents
+    return payee_words(str(paper.value("vendor") or "")) == payee_words(vendor.name) or vendor.id in entered_for(db, paper)
+
+
+def entered_for(db, paper: Paper):
+    """The vendors of the entries that stand and were made from other papers
+    with this very name on them, the last one first."""
+    printed = str(paper.value("vendor") or "")
+    words, D = payee_words(printed), store.documents
+    if not words:
+        return
+    part = max(re.findall(r"\w+", printed.casefold()), key=len)  # what a paper is searched by holds its printed name
     with store.read() as c:
-        q = sa.select(D.c.facts, D.c.record_type, D.c.record_id).where(D.c.record_id.isnot(None), D.c.vendor == vendor.name[:200], D.c.ref != paper.ref)
+        q = sa.select(D.c.facts, D.c.record_type, D.c.record_id).where(D.c.record_id.isnot(None), D.c.search.contains(part, autoescape=True), D.c.ref != paper.ref)
         rows = [] if c is None else c.execute(q.order_by(D.c.id.desc()).limit(200)).all()
     for row in rows:
         name = (json.loads(row.facts or "{}").get("facts") or {}).get("vendor")
-        if name and words and payee_words(str(name[1])) == words and _stands(db, row.record_type, row.record_id, vendor.id):
-            return True
-    return False
+        if name and payee_words(str(name[1])) == words and (vendor_id := _vendor_of(db, row.record_type, row.record_id)):
+            yield vendor_id
 
 
-def _stands(db, kind: str, record_id: int, vendor_id: int) -> bool:
+def _vendor_of(db, kind: str, record_id: int) -> int | None:
+    """Whom an entry is for, while it stands."""
     if kind == "expense":
         t = db.get(Transaction, record_id)
-        return t is not None and t.source_id == vendor_id and t.id not in voided_transaction_ids(db, [t.id])
+        return t.source_id if t is not None and t.id not in voided_transaction_ids(db, [t.id]) else None
     model, void = {"bill": (Bill, BillStatus.VOID), "vendor_credit": (VendorCredit, VendorCreditStatus.VOID)}.get(kind, (None, None))
     record = model and db.get(model, record_id)
-    return record is not None and record.vendor_id == vendor_id and record.status != void
+    return record.vendor_id if record is not None and record.status != void else None
 
 
 def named(db, name: str) -> int | None:
@@ -423,7 +432,9 @@ class _Compare:
             return  # asked for already
         _, alike = who(self.db, printed)
         if not similar_payees(str(printed), name):
-            self.say("look", "which_vendor", f"The paper says {printed}, and this entry is for {name}.", "body.vendor_id")
+            before = isinstance(party, Vendor) and party.id in entered_for(self.db, self.paper)
+            text = f"The paper says {printed}. You entered such a paper for {name} before. Is that your vendor {name}?" if before else f"The paper says {printed}, and this entry is for {name}."
+            self.say("look", "which_vendor", text, "body.vendor_id")
         elif not isinstance(party, Vendor):
             self.say("look", "which_vendor", f"{name} is not one of your vendors.", "body.vendor_id")
         elif len(alike) > 1:

@@ -277,6 +277,22 @@ def test_who_wrote_it(lines, name):
     assert value(find(*lines).vendor) == name
 
 
+@pytest.mark.parametrize("name, more", (
+    ("HARBOR FUEL #114", ("TRAN# 004417", "PUMP 03")), ("BUILDERS DEPOT 2404", "SELF CHECKOUT"), ("TOOL BARN #00312", "STORE MGR ALAN PIKE"), ("KWIK STOP NO. 118", ("REG 4", "OPR 11")), ("CITY PHARMACY #0412", "OPEN 24 HOURS"),
+    ("LUMEN PHONE CO", "Your bill"), ("PRICE RITE FOODS", "SALE"), ("TABLE TALK DINER", "DINE IN"), ("RIVER UNIT RENTALS", "Your account summary"), ("ROUTE 66 DINER", ("Table 114", "Server KIM")), ("PUMP HOUSE GRILL", "TO GO"), ("CORNER MART #42", "CASHIER: KIM"),
+))
+def test_a_name_with_a_number_or_a_word_that_is_also_a_label(name, more):
+    """Skipped, it made "Pump 03" and "Self Checkout" the vendor, and the next shop with that line was Ready for them."""
+    rest = ("220 Commercial St", "Portland ME 04101", "12/03/2026", ("Widget", "42.00"), ("TOTAL", "42.00"))
+    for lines in ((name, more, *rest), (more, name, *rest)):
+        f = find(*lines)
+        assert (f.vendor.value, f.sure["vendor"]) == (name, True)
+    assert find(more, *rest[2:]).vendor is None
+    # what no name could be made of may be the name all the same
+    f = find("TOTAL WINE & MORE", "Fine drinks", *rest)
+    assert (f.vendor.value, f.sure["vendor"]) == ("Fine drinks", False)
+
+
 def test_a_name_to_pay_to_is_surer_than_the_second_of_two_on_top():
     assert find("Invoice", ("Total", "298.00"), "Make checks payable to Harbor Quill Roofing LLC.").sure["vendor"]
     small = Page(1, 600, 800, "text", words=[Word("Something", 0, 0, 60, 6), Word("Osprey", 0, 20, 60, 40)])

@@ -215,8 +215,19 @@ _TITLE = re.compile(
     r"(tax |sales |commercial |cash |payment |customer |merchant |guest )*(invoice|bill|receipt|credit|memo|note|copy|facture|rechnung|statement|order|details|account|refund|return|of|services|\W)+", re.I,
 )
 _NOT_A_NAME = re.compile(
-    r"@|www\.|https?:|\d{3}|^\d+ [A-Z]|(str\.|stra(ß|ss)e|weg|platz) \d|\bpage \d|:|\b(date|terms|number|description|amount|qty|total|due|table|server|cashier|register|suite|dear|thank|phone|tel|vat|reg"
-    r"|rate|price|unit|item)\b", re.I,
+    r"@|www\.|https?:|\d{3}|^\d+ [A-Z]|(str\.|stra(ß|ss)e|weg|platz) \d|\bpage \d|:|\b(date|terms|number|description|amount|qty|total|due|cashier|register|suite|dear|thank|tel|vat|reg)\b"
+    # these are in names too: Lumen Phone Co, Price Rite, Table Talk Diner
+    r"|\b(phone|price|unit|rate|table|server|item)s?\W*\d|^server \w+( \w)?$|^((phone|price|unit|rate|item|table|server|each|per|no|list|net|tax|hourly|cell|office)\b\W*)+$", re.I,
+)
+_STORE_NUMBER = re.compile(r"(?<=\w)\W*(?:(?:#|\bno\.?|\bnumber|\bstore) ?#?\d{1,6}|\s\d{3,4})$", re.I)  # "Harbor Fuel #114", "BUILDERS DEPOT 2404"
+# of the other lines above the name that are none, one may well have been it: "Total Wine", "Studio 1200 Hair"
+_SURELY_NONE = re.compile(r"@|www\.|https?:|:|\b(thank|dear|tel|page|date|suite|terms|due|cashier|vat)\b|\b(number|no\.?|phone|table|#) ?\w*\d|^server\b", re.I)
+# a till's own lines, and what is said above any bill: nobody's name
+_NOBODY = re.compile(
+    r"(pump|reg|register|opr?|operator|lane|till|term(inal)?|tran\w*|trx|tkt|ticket|check|chk|auth|seq|csh|emp|employee|clerk)\b[\W\d]*\d\b.*|(str?|store|order|route|rte|hwy|highway|(p\W?o\W? )?box|bldg|floor)\b\W*\d+"
+    r"|(self|assisted|express)[- ]?(service |serve )?(check-?out|lane|service|serve)\b.*|(dine|eat|walk|carry|take|drive|to)[- ]?(in|out|away|go|thru|through)( order)?|(counter|curbside|online|phone) (sale|order|pick-?up)"
+    r"|(cash |credit |debit |retail |card )?(sales?|purchase)( transaction| receipt)?|(now )?open\b.*\b(24|7|\d\d?([:.]\d\d)? ?[ap]m|daily|hours)\b.*|(store |shift |general )?(mgr|manager)\b.*|store (hours|copy)\b.*"
+    r"|(this is )?your (\w+ ){0,2}(bill|receipt|invoice|order|statement|account|copy|charges|usage|service)( \w+){0,2}|welcome|(customer|merchant|guest) copy", re.I,
 )
 _CUSTOMER = re.compile(r"\b(bill(ed)?|ship(ped)?|sold|invoice) to\b|^(to|customer|client|attention|attn|account of)\b", re.I)
 _SOMEBODY_ELSE = re.compile(r"(.*\b)?(for|from|to|name|by|no|server|cashier)\W*", re.I)  # beside it stands a customer, or what was bought
@@ -240,7 +251,7 @@ def _vendor(paper: _Paper, us: str) -> tuple[Value | None, bool]:
                 return paper.value(i, a + m.start("name"), a + m.end("name"), m["name"].strip()), True
     if not paper.lines:
         return None, False
-    found, customers = [], []  # (height, order, value)
+    found, customers, refused = [], [], False  # (height, was one refused before it, value)
     for i, line in enumerate(paper.lines[:14]):
         if line.page != paper.lines[0].page or any(m["sign"] or re.search(r"[.,]\d\d$", m["number"]) for m, _ in paper.style.money(line.text)):
             break  # it stands above the first amount
@@ -248,28 +259,32 @@ def _vendor(paper: _Paper, us: str) -> tuple[Value | None, bool]:
         for a, b, text in paper.cells(i):
             box = line.box(a, b)
             beside, before = before, text
-            if _SOMEBODY_ELSE.fullmatch(beside):
+            name = text.strip(" *-_|~—=,'\"")
+            if _SOMEBODY_ELSE.fullmatch(beside) or _NOBODY.fullmatch(name):
                 continue
             if _CUSTOMER.search(text.strip()):
                 customers.append(box)
                 continue
             if any(box[1] - c[3] < 4 * (c[3] - c[1]) and min(box[2], c[2]) - max(box[0], c[0]) > 0 for c in customers):
                 continue  # the customer's name and address, under "Bill to"
-            name = text.strip(" *-_|~—=,'\"")
-            letters = sum(ch.isalpha() for ch in name)
-            if letters < 4 or letters < 0.6 * len(name.replace(" ", "")) or not re.search(r"[^\W\d_]{3}", name) or len(name.split()) > 7:
+            bare = _STORE_NUMBER.sub("", name)
+            letters = sum(ch.isalpha() for ch in bare)
+            if letters < 4 or letters < 0.6 * len(bare.replace(" ", "")) or not re.search(r"[^\W\d_]{3}", name) or len(name.split()) > 7:
                 continue
-            if _TITLE.fullmatch(name) or _SOMEBODY_ELSE.fullmatch(name) or _NOT_A_NAME.search(name) or is_us(name):
+            if _TITLE.fullmatch(name) or _SOMEBODY_ELSE.fullmatch(name) or is_us(name):
+                continue
+            if _NOT_A_NAME.search(bare):
+                refused = refused or not _SURELY_NONE.search(name)
                 continue
             a += text.index(name)
             value = paper.value(i, a, a + len(name), name)
-            found.append((value.box[3] - value.box[1], -len(found), value))
+            found.append((value.box[3] - value.box[1], not found and not refused, value))
     if not found:
         return None, False
     tallest = max(f[0] for f in found)
     # the first of the big ones: capitals and small letters differ by a third in height
     best = next((f for f in found if f[0] > 0.7 * tallest), found[0])
-    return best[2], best[1] == 0
+    return best[2], best[1]
 
 
 # -- which number ----------------------------------------------------------------
