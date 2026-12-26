@@ -605,6 +605,20 @@ def test_the_note_cannot_break_the_inbox(world, ai):
     assert world.get("/api/edition/inbox").status_code == 200
 
 
+def test_no_character_turns_an_amount_around(world, ai):
+    """After U+202E a browser draws "$1,900.05" as "50.009,1$"."""
+    send = ai("propose")
+    for turn in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069":
+        body = {**world.good["/api/expenses"], "payee_name": f"Shell{turn}"}
+        for path, sent in (("/api/expenses", body), ("/api/edition/proposals", {"steps": [{"path": "/api/expenses", "body": body}]})):
+            answer = send("POST", path, json=sent)
+            assert answer.status_code == 400 and "U+202E" in answer.json()["detail"], (ascii(turn), answer.text)
+    assert proposals.listed(store.OPEN) == []
+    # joiners and marks belong to ordinary names
+    for name in ("\u05e9\u05dc\u05d5\u05dd\u200f", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\U0001f468\u200d\U0001f33e Farm"):
+        assert send("POST", "/api/vendors", json={"name": name}).status_code == 202
+
+
 def test_the_last_of_two_names_is_what_is_shown_and_what_is_sent(world, ai):
     good = json.dumps(world.good["/api/expenses"])
     ref = ai("propose")("POST", "/api/expenses", content='{"amount": "1.00", ' + good[1:], headers=JSON).json()["item"]

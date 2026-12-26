@@ -16,6 +16,8 @@ const EditionInbox = {
         rejected: ['Not this', 'badge-draft'],
         undone: ['Undone', 'badge-draft'],
     },
+    // a void and a sent email cannot be taken back
+    FOR_GOOD: ['void', 'invoice_email', 'invoice_mark_sent'],
     // Where a step's record is seen: [its table, its address, its name].
     // By the address the step was sent to.
     RECORDS: {
@@ -79,7 +81,7 @@ const EditionInbox = {
     _cardHtml(i, picked) {
         const title = escapeHtml(i.title);
         const ready = i.state === 'ready';
-        return `<li class="ed-card${ready ? '' : ' ed-card--look'}" data-ref="${escapeHtml(i.ref)}" data-hash="${escapeHtml(i.content_hash)}" data-amount="${escapeHtml(i.amount || '0')}">
+        return `<li class="ed-card${ready ? '' : ' ed-card--look'}" data-ref="${escapeHtml(i.ref)}" data-kind="${escapeHtml(i.kind)}" data-hash="${escapeHtml(i.content_hash)}" data-amount="${escapeHtml(i.amount || '0')}">
             ${ready ? `<input type="checkbox" class="ed-pick" data-write aria-label="Choose ${title}"${picked ? ' checked' : ''} onchange="EditionInbox.pick(this)">` : ''}
             <div class="ed-card__what">
                 ${EditionInbox._link(i)}
@@ -118,8 +120,7 @@ const EditionInbox = {
         if (!data.items.length) return '<div class="empty-state"><p>Nothing has been decided yet.</p></div>';
         return `<ul class="ed-cards">${data.items.map(i => {
             const [word, badge] = EditionInbox.STATES[i.state];
-            // a void and a sent email cannot be taken back
-            const undo = i.state === 'applied' && !['void', 'invoice_email', 'invoice_mark_sent'].includes(i.kind);
+            const undo = i.state === 'applied' && !EditionInbox.FOR_GOOD.includes(i.kind);
             return `<li class="ed-card" data-ref="${escapeHtml(i.ref)}">
                 <div class="ed-card__what">
                     ${EditionInbox._link(i)} <span class="badge ${badge}">${word}</span>
@@ -222,7 +223,7 @@ const EditionInbox = {
             const said = await API.post('/edition/proposals/approve-batch', { items, shown_total: shown });
             const stuck = said.results.filter(r => r.state !== 'applied');
             if (stuck.length) toast(`${said.applied} of ${items.length} done. ${stuck[0].reason || ''}`, 'error');
-            else EditionInbox._saidYes(`Done: ${said.applied} item${said.applied === 1 ? '' : 's'}${sum ? `, ${formatCurrency(shown)}` : ''}`, items.map(i => i.ref));
+            else EditionInbox._saidYes(`Done: ${said.applied} item${said.applied === 1 ? '' : 's'}${sum ? `, ${formatCurrency(shown)}` : ''}`, cards.map(c => c.dataset));
         }, true);
     },
 
@@ -232,13 +233,16 @@ const EditionInbox = {
         const { ref, hash } = button.closest('[data-ref]').dataset;
         await EditionInbox._doing(button, async () => {
             const said = await API.post(`/edition/proposals/${encodeURIComponent(ref)}/approve`, { content_hash: hash });
-            if (said.state === 'applied') EditionInbox._saidYes(`Done: ${said.title}`, [ref]);
+            if (said.state === 'applied') EditionInbox._saidYes(`Done: ${said.title}`, [said]);
             else toast(said.reason, 'error');
         }, true, ref);
     },
 
-    _saidYes(text, refs) {
-        toastAction(text, 'Undo', () => EditionInbox.undo(refs), 10000, null, { posted: true });
+    // `done`: each item's ref and kind
+    _saidYes(text, done) {
+        const refs = done.filter(i => !EditionInbox.FOR_GOOD.includes(i.kind)).map(i => i.ref);
+        if (!refs.length) toastPosted(text);
+        else toastAction(text, 'Undo', () => EditionInbox.undo(refs), 10000, null, { posted: true });
     },
 
     // One decision at a time. The page is drawn again whatever came of it:
@@ -343,10 +347,21 @@ const EditionInbox = {
         if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by}${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`) + links;
         if (i.state === 'undone') return say('note--plain', `Undone. ${by}`) + links;
         if (i.state === 'unclear') {
+            // the invoice is in the books whether or not its email went out
+            const find = i.steps.some(EditionInbox._mailUnclear) ? 'Find out whether the customer has the email' : 'Look in your books first';
             return say('note--alert', EditionInbox._why(i))
-                + '<p>Look in your books first, then say what you found. Nothing is sent again by itself.</p>' + links;
+                + `<p class="ed-part">${find}, then say what you found. Nothing is sent again by itself.</p>` + links;
         }
         return say(i.state === 'failed' || i.checks.some(c => c.level === 'stop') ? 'note--alert' : 'note--caution', EditionInbox._why(i)) + links;
+    },
+
+    _mailUnclear(s) { return s.state === 'unclear' && s.path.endsWith('/email'); },
+
+    // The date a schedule's card would make an invoice for. A card that only
+    // sends the email of one already made has none to skip.
+    _makes(i) {
+        if (i.origin !== 'schedule' || !i.steps.some(s => s.path.endsWith('/generate') && s.state !== 'applied' && s.state !== 'undone')) return null;
+        return String(i.subject || '').split(':')[2] || null;
     },
 
     // To each record it made; for an unclear one with none known, to the list
@@ -359,7 +374,7 @@ const EditionInbox = {
             const [table, page, word] = place;
             const made = (s.records || []).find(r => r[0] === table);
             if (made && s.state !== 'waiting') found.set(`${page}/${Number(made[1])}`, `Open the ${word()}`);
-            else if (s.state === 'unclear') found.set(page === '#/bill-payments' ? '#/bills' : page, `Look for the ${word()}`);
+            else if (s.state === 'unclear' && !EditionInbox._mailUnclear(s)) found.set(page === '#/bill-payments' ? '#/bills' : page, `Look for the ${word()}`);
         }
         return found.size ? `<p class="ed-links">${[...found].map(([href, text]) => `<a href="${href}">${text}</a>`).join(' ')}</p>` : '';
     },
@@ -405,9 +420,11 @@ const EditionInbox = {
         const change = !begun && (i.card.fields || []).length;
         return close + (i.can_undo ? act('Undo what was done', 'EditionInbox.undo([EditionInbox._item.ref])') : '')
             + act('Not this', 'EditionInbox.reject(this)')
-            + (i.origin === 'schedule' && !begun ? act('Skip this one', 'EditionInbox.skip(this)') : '')
+            + (EditionInbox._makes(i) ? act('Skip this one', 'EditionInbox.skip(this)') : '')
             + (change ? act('Change', 'EditionInbox.change()', stop ? 'btn-primary' : 'btn-secondary') : '')
-            + `<button type="submit" class="btn btn-primary" data-write${stop ? ` disabled title="${escapeHtml(stop.text)}"` : ''}>${i.state === 'failed' ? 'Try again' : 'Yes'}</button>`;
+            // once a part was taken back, going on would enter that part again
+            + (i.steps.some(s => s.state === 'undone') ? ''
+                : `<button type="submit" class="btn btn-primary" data-write${stop ? ` disabled title="${escapeHtml(stop.text)}"` : ''}>${i.state === 'failed' ? 'Try again' : 'Yes'}</button>`);
     },
 
     _close() { if (App.dialogOpen() && $('#ed-item')) closeModal(); },
@@ -425,10 +442,19 @@ const EditionInbox = {
                 return;
             }
             EditionInbox._close();
-            if (done === 'applied') EditionInbox._saidYes(`Done: ${i.title}`, [i.ref]);
-            else toast(`Not this: ${i.title}. Nothing was entered.`);
+            if (done === 'applied') EditionInbox._saidYes(`Done: ${i.title}`, [i]);
+            else EditionInbox._saidNo(i);
             await EditionInbox._again(i.ref);
         });
+    },
+
+    // "Not this" moves no schedule on: without this the next one would wait
+    // behind a date nobody sees any more.
+    _saidNo(i) {
+        const date = EditionInbox._makes(i);
+        const text = `Not this: ${i.title}.${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`;
+        if (!date) toast(text);
+        else toastAction(`${text} The schedule waits at ${formatDate(date)} until this one is skipped.`, 'Skip it', () => EditionInbox.skip({}, i), 15000);
     },
 
     submit(e) {
@@ -465,8 +491,7 @@ const EditionInbox = {
     },
 
     // subject: "recurring:<schedule>:<date>"
-    async skip(button) {
-        const i = EditionInbox._item;
+    async skip(button, i = EditionInbox._item) {
         const [, id, occurrence] = String(i.subject || '').split(':');
         const done = await EditionSchedules.skipOne(id, occurrence, button);
         if (!done) return;
@@ -477,7 +502,7 @@ const EditionInbox = {
     // --------------------------------------------------------- Change
 
     PICK: {
-        account: ['/accounts', a => accountLabel(a)],
+        account: ['/accounts', a => accountWords(a)],
         vendor: ['/vendors?active_only=true', v => v.name],
         customer: ['/customers?active_only=true', c => customerLabel(c)],
         item: ['/items?active_only=true', x => x.name],
@@ -499,9 +524,16 @@ const EditionInbox = {
             </div></form>`);
     },
 
+    // What the item holds, as its field holds it: '' when nothing was sent.
+    _was(f) {
+        const value = f.value === null || f.value === undefined ? '' : String(f.value);
+        // an assistant may write yes as "1" or "yes", and the app takes it so
+        return f.type === 'yesno' && value ? String(/^(true|t|1|yes|y|on)$/i.test(value)) : value;
+    },
+
     _fieldHtml(f, n, list, checks) {
         const id = `ed-field-${n}`;
-        const value = f.value === null || f.value === undefined ? '' : String(f.value);
+        const value = EditionInbox._was(f);
         const said = checks.find(c => c.field === f.key && c.level !== 'ok');
         const attrs = `id="${id}"${f.required ? ' required' : ''}${said ? ` aria-describedby="${id}-why"` : ''}`;
         let field;
@@ -510,7 +542,9 @@ const EditionInbox = {
             field = `<select ${attrs}><option value="">${f.required ? 'Select...' : 'None'}</option>${!there && value ? `<option value="${escapeHtml(value)}" selected>(as it is now)</option>` : ''}${list.map(([v, name]) =>
                 `<option value="${escapeHtml(v)}"${v === value ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`;
         } else if (f.type === 'yesno') {
-            field = `<select ${attrs} data-no-search><option value="true"${f.value ? ' selected' : ''}>Yes</option><option value="false"${f.value ? '' : ' selected'}>No</option></select>`;
+            // nothing was sent: the app then uses the company's own setting
+            const choices = [...(value ? [] : [['', 'Your usual setting']]), ['true', 'Yes'], ['false', 'No']];
+            field = `<select ${attrs} data-no-search>${choices.map(([v, name]) => `<option value="${v}"${v === value ? ' selected' : ''}>${name}</option>`).join('')}</select>`;
         } else if (f.type === 'longtext') {
             field = `<textarea ${attrs}>${escapeHtml(value)}</textarea>`;
         } else {
@@ -528,8 +562,7 @@ const EditionInbox = {
         i.card.fields.forEach((f, n) => {
             const el = $(`#ed-field-${n}`);
             const now = el.value;
-            const was = f.type === 'yesno' ? String(!!f.value) : f.value === null || f.value === undefined ? '' : String(f.value);
-            if (now === was) return;
+            if (now === EditionInbox._was(f)) return;
             if (f.type === 'yesno') fields[f.key] = now === 'true';
             else if (now === '') fields[f.key] = null;
             else fields[f.key] = EditionInbox.PICK[f.type] ? Number(now) : now;

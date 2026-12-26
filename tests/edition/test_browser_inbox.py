@@ -219,6 +219,28 @@ def test_a_yes_the_app_refuses_says_so_and_the_card_moves(open_inbox):
     assert page.evaluate(FOCUS) == "SHELL2"
 
 
+def test_undo_is_offered_only_for_what_can_be_taken_back(open_inbox):
+    inbox = Inbox([item("MAILX2", "Email invoice 2013", None, [], kind="invoice_email"),
+                   item("VOIDX3", "Void expense: Shell, $51.10", "51.10", [], kind="void"),
+                   item("SENTX4", "Mark invoice 2014 as sent", None, [], kind="invoice_mark_sent"),
+                   item("SHELL5", "Expense: Shell, $9.00", "9.00", [])])
+    page = open_inbox(inbox)
+    _card(page, "MAILX2").get_by_role("button").click()
+    _gone(page, "MAILX2")
+    _look(page, "VOIDX3").get_by_role("button", name="Yes").click()
+    _gone(page, "VOIDX3")
+    toasts = page.locator("#toast-container")
+    assert "Done: Email invoice 2013" in toasts.inner_text() and "Done: Void expense" in toasts.inner_text()
+    assert toasts.get_by_role("button").count() == 0
+    # of several, the ones that can be are
+    page.on("dialog", lambda d: d.accept())
+    page.click("#ed-yes")
+    _gone(page, "SHELL5")
+    toasts.get_by_role("button", name="Undo").click()
+    page.wait_for_function("() => document.getElementById('toast-container').textContent.includes('Undone')")
+    assert [c[1] for c in inbox.calls if c[1].endswith("/undo")] == ["/proposals/SHELL5/undo"]
+
+
 def test_undo_in_the_message_does_not_touch_a_form_opened_since(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
@@ -275,6 +297,19 @@ def test_not_this(open_inbox):
     assert page.evaluate(FOCUS) == "PAYME6"
 
 
+def test_not_this_says_that_a_schedule_waits_and_offers_to_skip(open_inbox):
+    inbox = Inbox()
+    page = open_inbox(inbox)
+    page.on("dialog", lambda d: d.accept())
+    _look(page, "ANDER4").get_by_role("button", name="Not this").click()
+    _gone(page, "ANDER4")
+    toasts = page.locator("#toast-container")
+    assert "Nothing was entered. The schedule waits at Dec 31, 2026 until this one is skipped." in toasts.inner_text()
+    toasts.get_by_role("button", name="Skip it").click()
+    page.wait_for_function("() => document.getElementById('toast-container').textContent.includes('Skipped: Dec 31, 2026')")
+    assert inbox.calls[-1] == ("POST", "/schedules/3/skip", {"occurrence": "2026-12-31"})
+
+
 def test_what_must_be_changed_cannot_be_approved_and_change_puts_it_right(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
@@ -305,6 +340,35 @@ def test_change_sends_only_what_changed_and_an_account_by_its_id(open_inbox, mon
     page.click("#ed-change [type=submit]")
     page.wait_for_selector("#ed-item")
     assert inbox.calls[0][2]["fields"] == {"1.body.pay_from": 5, "1.body.memo": None}
+
+
+def test_change_names_accounts_as_they_are_written(open_inbox, monkeypatch):
+    monkeypatch.setitem(API, "/api/accounts", API["/api/accounts"] + [{"id": 5, "name": "Owner's Equity & Draws", "account_number": "3000"}])
+    page = open_inbox(Inbox())
+    _look(page, "SHELL2").get_by_role("button", name="Change").click()
+    page.wait_for_selector("#ed-change")
+    assert "3000 - Owner's Equity & Draws" in page.locator("#ed-field-2 option").all_text_contents()
+
+
+@pytest.mark.parametrize("sent, shown, choose, fields", [
+    (None, "Your usual setting", "No", {"1.body.is_taxable": False}),
+    (None, "Your usual setting", None, None),
+    (True, "Yes", "No", {"1.body.is_taxable": False}),
+    ("0", "No", None, None),
+])
+def test_a_yes_or_no_that_was_not_sent_is_not_shown_as_no(open_inbox, sent, shown, choose, fields):
+    field = {"key": "1.body.is_taxable", "label": "Taxable", "type": "yesno", "value": sent, "required": False}
+    inbox = Inbox([item("ITEMX2", "New item: Oil change", None, [], state="needs_you", kind="item", card={"fields": [field]})])
+    page = open_inbox(inbox)
+    _look(page, "ITEMX2").get_by_role("button", name="Change").click()
+    page.wait_for_selector("#ed-change")
+    taxable = page.get_by_label("Taxable")
+    assert taxable.locator("option:checked").inner_text() == shown
+    if choose:
+        taxable.select_option(label=choose)
+    page.click("#ed-change [type=submit]")
+    page.wait_for_selector("#ed-item")
+    assert [c[2]["fields"] for c in inbox.calls] == ([fields] if fields else [])
 
 
 def test_the_password_is_asked_when_the_server_wants_it(open_inbox):
@@ -340,6 +404,22 @@ def test_an_unclear_item_asks_what_happened(open_inbox, button, went, state):
         page.wait_for_selector('#ed-item [type=submit]:text("Try again")')
 
 
+def test_an_unclear_email_is_not_looked_for_in_the_books(open_inbox):
+    page = open_inbox(Inbox([item("MAILU2", "Email invoice 2006", None, [], state="unclear", kind="invoice_email",
+                                  reason="PraxeumBooks does not know whether this email went out.", steps=[step(1, "/api/invoices/6/email", "unclear")])]))
+    said = _look(page, "MAILU2").inner_text()
+    assert "Find out whether the customer has the email, then say what you found." in said
+    assert "your books" not in said and "Look for" not in said
+
+
+def test_what_was_partly_taken_back_is_not_sent_again(open_inbox):
+    half = item("HALFX2", "Expense: Beta, $20.00", "20.00", [], state="failed", can_undo=True, reason="Not all of it could be undone. The period is closed.",
+                steps=[step(1, "/api/expenses", "applied"), step(2, "/api/expenses", "undone"), step(3, "/api/expenses", "failed")])
+    page = open_inbox(Inbox([half, {**half, "ref": "STUCK3", "can_undo": False}]))
+    assert _look(page, "HALFX2").get_by_role("button").all_inner_texts() == ["Close", "Undo what was done", "Not this"]
+    assert _look(page, "STUCK3").get_by_role("button").all_inner_texts() == ["Close", "Not this"]
+
+
 def test_an_item_that_changed_meanwhile_is_shown_again(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
@@ -362,6 +442,16 @@ def test_a_schedules_invoice_can_be_skipped(open_inbox):
     page.wait_for_selector("#modal-overlay.hidden", state="attached")
     assert "Skip the invoice of Dec 31, 2026?" in asked[0]
     assert ("POST", "/schedules/3/skip", {"occurrence": "2026-12-31"}) in inbox.calls
+
+
+def test_an_email_that_did_not_go_out_has_no_invoice_to_skip(open_inbox):
+    page = open_inbox(Inbox([item("UNSNT2", "Email invoice 2014 to Metro Cab Co.", None, [], origin="schedule", kind="invoice_email", state="needs_you",
+                                  subject="recurring:3:2026-12-25", steps=[step(1, "/api/invoices/14/email"), step(2, "/api/invoices/14/send")])]))
+    dialog = _look(page, "UNSNT2")
+    assert dialog.get_by_role("button").all_inner_texts() == ["Close", "Not this", "Yes"]
+    dialog.get_by_role("button", name="Not this").click()
+    _gone(page, "UNSNT2")
+    assert "schedule" not in page.inner_text("#toast-container")
 
 
 def test_what_a_schedule_has_to_say_is_in_the_open(open_inbox):

@@ -48,6 +48,8 @@ const EditionAI = {
                 <strong>Paste this into a terminal now. It holds the token and is shown only once:</strong>
                 <div><code id="claude-code-command"></code>
                     <button type="button" class="btn btn-sm btn-secondary" onclick="EditionAI.copyCommand()">Copy</button></div>
+                <p id="claude-code-again" hidden>If it says praxeumbooks already exists, run this first, then paste the command again:
+                    <code>claude mcp remove --scope user praxeumbooks</code></p>
             </div>
         </div>`;
     },
@@ -120,6 +122,10 @@ const EditionAI = {
             // the connection, so a step that fails leaves it reading
             const made = await API.post('/tokens', { label, role: 'readonly' });
             $('#claude-code-command').textContent = EditionAI.command(window.location.origin, made.token, company);
+            // this company was connected before, so Claude Code may hold the old
+            // token under the same name. Not said to a company connecting for the
+            // first time: the name may be another company's.
+            $('#claude-code-again').hidden = !taken.has(EditionAI.LABEL);
             $('#claude-code-reveal').hidden = false;
             if (scope === 'propose') await API.put(`/edition/connections/${Number(made.id)}`, { scope }, { readOnly: true }).catch(err => toast(`It can only read for now. ${err.message}`, 'error'));
             EditionAI.load();
