@@ -53,29 +53,42 @@ BILL = (
 def field(words, text, value=None, sure=True, page=1):
     x, y, whole, size = next(w for w in words if text in w[2])
     before = _font(size).getlength(whole[: whole.index(text)])
-    return {"text": text, "value": value or text, "sure": sure, "page": page, "box": box(x + before, y, text, size)}
+    return {"printed": text, "value": value or text, "sure": sure, "page": page, "box": box(x + before, y, text, size)}
 
 
 def paper(ref, name, state="read", words=(RECEIPT,), size=(420, 640), **more):
-    return {
+    made = {
         "ref": ref, "name": name, "mime": "image/jpeg", "state": state, "why": None, "code": None, "kind": None, "origin": "drop", "received_at": WHEN, "received_by": "ana",
-        "vendor": None, "date": None, "amount": None, "item": None, "entry": None, "can_delete": True, "how": "app",
-        "pages": [{"n": n + 1, "width": size[0], "height": size[1], "source": "text", "turned": 0} for n in range(len(words))], "fields": {}, "_words": words,
+        "vendor": None, "number": None, "date": None, "amount": None, "item": None, "entry": None, "how": "app", "pages": len(words), "facts": {}, "marks": {},
+        "page_list": [{"n": n + 1, "width": size[0], "height": size[1], "source": "text", "read": True} for n in range(len(words))], "_words": words,
     } | more
+    return made | {"shown": more.get("shown") or shown(made)}
 
 
-SHORT = ("ref", "name", "state", "why", "code", "kind", "received_at", "vendor", "date", "amount", "item", "entry")
+def shown(p):
+    if p["state"] in ("waiting", "reading", "aside"):
+        return p["state"]
+    if p["state"] == "stuck" or p["why"] or not p["item"]:
+        return "needs_you"
+    return {"applied": "entered", "undone": "undone", "rejected": "not_entered"}.get(p["item"]["state"], "in_inbox")
+
+
+def waits(ref):
+    return {"ref": ref, "state": "needs_you"}
+
+
+SHORT = ("ref", "name", "mime", "origin", "state", "shown", "why", "code", "kind", "how", "received_at", "received_by", "pages", "vendor", "number", "date", "amount", "item", "entry")
 
 
 def receipt_paper(ref="PSHELL", **more):
-    return paper(ref, "shell-receipt.jpg", kind="receipt", vendor="Shell", date="2026-12-22", amount="42.50", item="SHELL2", fields={
+    return paper(ref, "shell-receipt.jpg", kind="receipt", vendor="Shell", date="2026-12-22", amount="42.50", item=waits("SHELL2"), facts={
         "vendor": field(RECEIPT, "SHELL", "Shell"), "date": field(RECEIPT, "12/22/2026", "2026-12-22"), "subtotal": field(RECEIPT, "39.98"),
         "tax": field(RECEIPT, "2.52"), "total": field(RECEIPT, "42.50"),
     }) | more
 
 
 def bill_paper(ref="PHARBR", **more):
-    return paper(ref, "harbor-paper-10482.pdf", words=(BILL, BILL), size=(W, H), kind="bill", vendor="Harbor Paper Co.", date="2026-12-19", amount="318.20", item="HARBR3", fields={
+    return paper(ref, "harbor-paper-10482.pdf", words=(BILL, BILL), size=(W, H), kind="bill", vendor="Harbor Paper Co.", date="2026-12-19", amount="318.20", item=waits("HARBR3"), facts={
         "vendor": field(BILL, "Harbor Paper Co."), "number": field(BILL, "10482"), "date": field(BILL, "Dec 19, 2026", "2026-12-19"), "due": field(BILL, "Jan 18, 2027", "2027-01-18"),
         "tax": field(BILL, "24.20"), "total": field(BILL, "318.20", page=1),
     }) | more
@@ -128,10 +141,11 @@ def statement(lines=LINES, opening="5000.00", per_page=40):
         balance += float(amount)
         pages[-1] += [(50, y, f"{day[5:7]}/{day[8:]}", 10), (110, y, words, 10), (400, y, amount, 10), (500, y, f"{balance:.2f}", 10)]
         made.append({"n": n + 1, "page": len(pages), "y": y + 6, "date": day, "payee": words, "words": words, "amount": amount, "balance": f"{balance:.2f}", "check_no": None, "fate": fate,
-                     "why": {"ask": "You have not used this name before.", "there": "It is on the bank page already."}.get(fate), "account_id": account, "vendor_id": None,
-                     "by": "history" if account else None, "idea_account_id": None, "may_always": "ZELLE" not in words, "printed": None})
-    said = {"content_hash": "1" * 64, "document": "PSTATE", "bank_account_id": 1, "accounts": [{"id": 1, "name": "Checking", "last4": "4417"}, {"id": 2, "name": "Savings", "last4": "9020"}],
-            "last4": "4417", "card": False, "start": "2026-09-01", "end": "2026-09-30", "opening": opening, "closing": f"{balance:.2f}",
+                     "how": {"ask": "no_category", "there": "on_page", "post": "history"}[fate],
+                     "why": {"ask": "No rule and no earlier entry of yours says what this is.", "there": "It is on your bank page already.", "post": "As in your last 3 entries for this name."}[fate],
+                     "account_id": account, "account": NAMES.get(account), "vendor_id": None, "vendor": None, "decision": None, "question": False, "added": False, "was": {}})
+    said = {"ref": "STATE4", "content_hash": "1" * 64, "document": "PSTATE", "state": "needs_you", "banks": [{"id": 1, "name": "Checking", "last4": "4417", "card": False}, {"id": 2, "name": "Savings", "last4": "9020", "card": False}],
+            "account": {"last4": "4417", "card": False, "start": "2026-09-01", "end": "2026-09-30", "opening": opening, "closing": f"{balance:.2f}", "bank_account_id": 1, "name": "Checking"}, "removed": [],
             "checks": [{"level": "ok", "code": "sum", "text": "The opening balance and the lines make the closing balance."},
                        {"level": "ok", "code": "running", "text": f"{len(made)} of {len(made)} running balances follow."}], "lines": made}
     return said, tuple(tuple(p) for p in pages)
@@ -147,20 +161,24 @@ ACCOUNTS = [{"id": 1, "name": "Checking", "account_number": "1000"}, {"id": 4, "
             {"id": 9, "name": "Tools", "account_number": "6500"}]
 
 
+NAMES = {a["id"]: a["name"] for a in ACCOUNTS}
+
+
 class Papers(Inbox):
     def __init__(self, items=None, papers=None):
         super().__init__([receipt_item(), bill_item(), statement_item()] if items is None else items)
         self.statement, pages = statement()
         self.papers = papers if papers is not None else [
-            receipt_paper(), bill_paper(), paper("PSTATE", "tideland-september.pdf", words=pages, size=(W, H), kind="statement", item="STATE4"),
-            paper("PLOCKD", "january-bill.pdf", "stuck", why="This file is locked with a password.", code="password", pages=[]),
+            receipt_paper(), bill_paper(), paper("PSTATE", "tideland-september.pdf", words=pages, size=(W, H), kind="statement", item=waits("STATE4")),
+            paper("PLOCKD", "january-bill.pdf", "stuck", why="This file is locked with a password.", code="password", pages=0, page_list=[]),
             paper("PQUOTE", "quote-roof.jpg", "read", why="This looks like a quote, not a bill.", kind="other"),
         ]
         self.took = []      # names of the files sent
         self.after = 0      # how many looks at the list a paper is read in
         self.refuse_file = {}  # name: (status, sentence)
-        self.folder = {"here": True, "folder": None, "offered": "C:\\Users\\Ana\\Documents\\PraxeumBooks\\Harbor Studio", "waiting_in_cloud": 0, "problem": None, "can": True}
-        self.always = {"rule": 1, "sentence": "From now on OLYMPIC TOOLS is always Tools. It fits 14 earlier lines."}
+        self.no_entry = None   # why "enter" makes nothing of a paper
+        self.folder = {"available": True, "on": False, "folder": None, "offered": "C:\\Users\\Ana\\Documents\\PraxeumBooks\\Harbor Studio", "only_in_cloud": 0, "problems": []}
+        self.always = {"rule": {"id": 1}, "sentence": "From now on, money out with \"OLYMPIC TOOLS\" goes to Tools. It fits 14 lines you entered before."}
 
     def paper(self, ref):
         return next((p for p in self.papers if p["ref"] == ref), None)
@@ -171,7 +189,7 @@ class Papers(Inbox):
         picture_of = re.fullmatch(r"/documents/(\w+)/pages/(\d+)", path)
         if picture_of:
             p = self.paper(picture_of[1])
-            size = p["pages"][0]
+            size = p["page_list"][0]
             route.fulfill(status=200, content_type="image/jpeg", body=picture(p["_words"][int(picture_of[2]) - 1], size["width"], size["height"]))
         elif (req.method, path) == ("POST", "/documents"):
             name = re.search(rb'filename="([^"]*)"', req.post_data_buffer)[1].decode()
@@ -184,14 +202,14 @@ class Papers(Inbox):
     def _take(self, name):
         had = next((p for p in self.papers if p["name"] == name), None)
         if had:
-            return 200, {"ref": had["ref"], "state": had["state"], "again": True, "said": None}
+            return 200, {"ref": had["ref"], "state": had["state"], "again": True, "said": "This paper is in your books already."}
         self.papers.append(paper(f"N{len(self.papers):05}", name, "waiting", _looks=self.after))
-        return 200, {"ref": self.papers[-1]["ref"], "state": "waiting", "again": False, "said": None}
+        return 200, {"ref": self.papers[-1]["ref"], "state": "waiting", "again": False}
 
     def read(self, p):
         """What the reading makes of a paper: a card for it."""
-        p.update(state="read", item="I" + p["ref"][1:], kind="receipt", vendor="Shell", amount="42.50", date="2026-12-22", fields=receipt_paper()["fields"])
-        self.items.append(receipt_item(p["item"], p["ref"]))
+        p.update(state="read", shown="in_inbox", item=waits("I" + p["ref"][1:]), kind="receipt", vendor="Shell", amount="42.50", date="2026-12-22", facts=receipt_paper()["facts"])
+        self.items.append(receipt_item(p["item"]["ref"], p["ref"]))
 
     def _look(self):
         """The queue goes on by one paper at each look at the list."""
@@ -200,7 +218,7 @@ class Papers(Inbox):
                 if p["_looks"] <= 0:
                     self.read(p)
                 else:
-                    p.update(state="reading", _looks=p["_looks"] - 1)
+                    p.update(state="reading", shown="reading", _looks=p["_looks"] - 1)
                 return
 
     def _answer(self, method, path, query, body):
@@ -211,25 +229,25 @@ class Papers(Inbox):
             return self._statement(method, parts[2:], body)
         if path == "/folder":
             if method == "PUT":
-                self.folder.update(folder=body["folder"])
+                self.folder.update(on=body["on"], folder=body.get("folder") or self.folder["folder"])
             return 200, self.folder
         said = super()._answer(method, path, query, body)
         if path == "/inbox" and query["group"] == "open":
             self._look()
-            free = [{k: p[k] for k in SHORT} for p in self.papers if not p["item"] and not p["entry"] and p["state"] != "aside"]
+            free = [{k: p[k] for k in SHORT} for p in self.papers if p["shown"] in ("needs_you", "waiting", "reading")]
             said[1]["items"] = [i for i in self.items if i["state"] not in ("applied", "rejected", "undone")]
             said[1]["documents"] = free
         elif path == "/count":
-            said[1]["waiting"] += sum(p["state"] in ("stuck", "read") and not p["item"] and not p["entry"] for p in self.papers)
+            said[1]["waiting"] += sum(p["shown"] == "needs_you" for p in self.papers)
         return said
 
     def _documents(self, method, parts, query, body):
         if not parts:
-            found = [p for p in self.papers if (query.get("state") or p["state"]) == p["state"] and (query.get("vendor") or "").lower() in (p["vendor"] or "").lower()
+            found = [p for p in self.papers if (query.get("state") or p["shown"]) == p["shown"] and query.get("year", "2026") == "2026" and (query.get("vendor") or "").lower() in (p["vendor"] or "").lower()
                      and all(w in json.dumps([p["_words"], p["name"], p["vendor"]]).lower() for w in (query.get("q") or "").lower().split())]
             start = int(query.get("before") or 0)
             rows = [{k: p[k] for k in SHORT} for p in found[start:start + 100]]
-            return 200, {"items": rows, "next": start + 100 if len(found) > start + 100 else None, "years": [2026, 2025]}
+            return 200, {"documents": rows, "next": start + 100 if len(found) > start + 100 else None, "kept": {"files": len(self.papers), "bytes": 200000 * len(self.papers)}}
         p = self.paper(parts[0])
         if p is None:
             return 404, {"detail": "There is no such paper in this company."}
@@ -242,36 +260,49 @@ class Papers(Inbox):
         if what == "password" and body["password"] != "letmein":
             return 403, {"detail": "That is not this file's password."}
         if what in ("again", "password"):
-            p.update(state="waiting", why=None, code=None, _looks=self.after)
+            p.update(state="waiting", shown="waiting", why=None, code=None, _looks=self.after)
         elif what == "aside":
-            p.update(state="aside")
+            p.update(state="aside", shown="aside")
+        elif what == "enter" and self.no_entry:
+            p.update(why=self.no_entry)
         elif what == "enter":
-            p.update(item="I" + p["ref"][1:], kind=body["kind"], state="read")
-            self.items.append(receipt_item(p["item"], p["ref"], state="needs_you", title=f"New {body['kind']}", reason="Fill in what is missing."))
-        return 200, {k: p[k] for k in SHORT}
+            p.update(item=waits("I" + p["ref"][1:]), kind=body["kind"], state="read", shown="in_inbox", why=None)
+            self.items.append(receipt_item(p["item"]["ref"], p["ref"], state="needs_you", title=f"New {body['kind']}", reason="Fill in what is missing."))
+        return 200, {k: v for k, v in p.items() if not k.startswith("_")}
 
     def _statement(self, method, parts, body):
         s = self.statement
         if method == "GET":
-            return 200, s
+            state = next(i for i in self.items if i["kind"] == "statement")["state"]
+            done = {"reconcile": {"account_id": 1, "statement_date": s["account"]["end"], "statement_balance": s["account"]["closing"]}} if state == "applied" else {}
+            return 200, s | done
         if parts[0] == "account":
-            s["bank_account_id"] = body["bank_account_id"]
+            s["account"]["bank_account_id"] = body["bank_account_id"]
+            s["checks"] = [c for c in s["checks"] if c["code"] != "which_account"]
         elif parts[0] == "always":
             return 200, self.always
         else:
             if body["content_hash"] != s["content_hash"]:
                 return 409, {"detail": "This statement changed after it was shown to you. Look at it again."}
             for c in body["changes"]:
+                if c.get("removed") is False:
+                    s["lines"] += [x for x in s["removed"] if x["n"] == c["n"]]
+                    s["removed"] = [x for x in s["removed"] if x["n"] != c["n"]]
+                    continue
                 line = next(x for x in s["lines"] if x["n"] == c["n"])
                 if "account_id" in c:
-                    line.update(account_id=c["account_id"], fate="post", by="person", why=None)
+                    line.update(account_id=c["account_id"], account=NAMES[c["account_id"]], fate="post", how="person", why="You chose this category.")
                 elif "decision" in c:
-                    line.update(fate={"same": "there", "new": "ask"}.get(c["decision"], c["decision"]), account_id=None)
+                    fate, how = {"same": ("there", "match"), "list": ("list", "chosen")}.get(c["decision"], ("ask", "no_category"))
+                    line.update(fate=fate, how=how, account_id=None, question=False, decision=c["decision"])
                 else:
-                    line.update(printed={k: line[k] for k in ("date", "amount", "payee")}, **{k: v for k, v in c.items() if k != "n"})
-            s["lines"] = [x for x in s["lines"] if x["n"] not in body.get("remove", [])]
+                    line.update(was={k: line[k] for k in ("date", "amount", "payee") if k in c}, **{k: v for k, v in c.items() if k != "n"})
+            gone = body.get("remove", [])
+            s["removed"] += [x for x in s["lines"] if x["n"] in gone]
+            s["lines"] = [x for x in s["lines"] if x["n"] not in gone]
+            s["account"].update({k: body[k] for k in ("opening", "closing") if body.get(k)})
             for a in body.get("add", []):
-                s["lines"].append({**s["lines"][-1], "n": max(x["n"] for x in s["lines"]) + 1, "fate": "ask", "account_id": None, "words": a["payee"], "why": "You added this line.", **a})
+                s["lines"].append({**s["lines"][-1], "n": max(x["n"] for x in s["lines"]) + 1, "fate": "ask", "how": "no_category", "account_id": None, "words": a["payee"], "why": "", "y": 0, "added": True, **a})
         s["content_hash"] = "".join(chr(ord("0") + (int(c) + 1) % 10) for c in s["content_hash"])
         next(i for i in self.items if i["kind"] == "statement")["content_hash"] = s["content_hash"]
         return 200, {"content_hash": s["content_hash"]}

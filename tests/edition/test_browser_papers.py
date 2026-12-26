@@ -134,18 +134,19 @@ def test_a_copied_picture_can_be_pasted(open_inbox):
 
 
 def test_what_is_not_taken_says_why(open_inbox):
-    inbox = Papers(items=[], papers=[receipt_paper(item=None, entry={"text": "Expense: Shell, $42.50", "hash": "#/expenses/12", "state": "applied"})])
+    inbox = Papers(items=[], papers=[receipt_paper(shown="entered", item={"ref": "SHELL2", "state": "applied"}, entry={"kind": "expense", "id": 12, "hash": "#/expenses/12"})])
     inbox.refuse_file["photo.pdf"] = (400, "This is an iPhone HEIC picture. Share it as JPEG.")
     page = _quick(open_inbox(inbox))
     page.evaluate("EditionDrop.MOST = 1000")
     page.set_input_files("#ed-files", [*_files("photo.pdf", "shell-receipt.jpg"), *_files("big.pdf", size=1001)])
     _says(page, "big.pdf: This file is larger than 25 MB.")
     _says(page, "photo.pdf: This is an iPhone HEIC picture. Share it as JPEG.")
-    _says(page, "shell-receipt.jpg: You already gave PraxeumBooks this one.")
+    _says(page, "shell-receipt.jpg: This paper is in your books already.")
     assert "big.pdf" not in inbox.took, "not sent at all"
     page.click('#ed-drop a:text("Look at it")')
     page.wait_for_selector("#ed-doc")
-    assert "Entered: Expense: Shell, $42.50." in page.inner_text("#ed-doc")
+    assert "It is in your books." in page.inner_text("#ed-doc")
+    assert page.locator('#ed-doc a[href="#/expenses/12"]').inner_text() == "Open the entry"
     page.keyboard.press("Escape")
     page.click("#ed-drop-now button")
     assert page.locator("#ed-drop-now li").count() == 0
@@ -258,7 +259,7 @@ def test_a_field_shows_its_place_on_the_paper(open_inbox):
 
 def test_a_place_on_another_page_turns_to_it(open_inbox):
     long = bill_paper()
-    long["fields"]["total"] = {**long["fields"]["total"], "page": 2}
+    long["facts"]["total"] = {**long["facts"]["total"], "page": 2}
     page = open_inbox(Papers(items=[bill_item()], papers=[long]))
     _look(page, "HARBR3")
     assert page.text_content("#ed-paper-n") == "Page 1 of 2"
@@ -381,8 +382,8 @@ def test_a_paper_that_cannot_be_loaded_does_not_stop_the_entry(open_inbox):
 
 def test_what_a_paper_says_is_text(open_inbox):
     bad = '<img src=x onerror="window.hit=1">'
-    p = receipt_paper(name=bad, why=bad, vendor=bad, item=None, state="stuck", entry={"text": bad, "hash": "javascript:window.hit=1", "state": "applied"})
-    p["fields"] = {"vendor": {"text": bad, "value": bad, "sure": False, "page": 1, "box": None}}
+    p = receipt_paper(name=bad, why=bad, vendor=bad, shown="entered", entry={"kind": bad, "id": 1, "hash": "javascript:window.hit=1"})
+    p["facts"] = {"vendor": {"printed": bad, "value": bad, "sure": False, "page": 1, "box": None}}
     q = paper("PBADNM", bad, "stuck", why=bad)
     page = open_inbox(Papers(items=[receipt_item(title=bad)], papers=[p, q]))
     assert bad in _card(page, "PBADNM").inner_text()
@@ -424,6 +425,44 @@ def test_a_paper_nobody_could_place_is_entered_by_hand(open_inbox):
     page.wait_for_selector('#ed-item[data-ref="IQUOTE"]')
     assert inbox.calls == [("POST", "/documents/PQUOTE/enter", {"kind": "bill"})]
     assert page.evaluate("location.hash") == "#/inbox/IQUOTE"
+
+
+def test_a_paper_that_cannot_be_entered_says_why(open_inbox):
+    inbox = Papers()
+    inbox.no_entry = "There are no lines of a statement on these pages."
+    page = open_inbox(inbox)
+    _look(page, "PQUOTE", "#ed-doc", "#/documents/")
+    page.check('#ed-doc [value="statement"]')
+    page.click("#ed-doc [type=submit]")
+    page.wait_for_function("() => document.getElementById('ed-error').textContent === 'There are no lines of a statement on these pages.'")
+
+
+@pytest.mark.parametrize("shown, said", [("undone", "Its entry was undone."), ("not_entered", 'You said "Not this" to its entry.')])
+def test_a_paper_whose_entry_is_gone_can_be_prepared_again(open_inbox, shown, said):
+    inbox = Papers(items=[], papers=[receipt_paper(shown=shown, item={"ref": "SHELL2", "state": "x"})])
+    page = open_inbox(inbox)
+    dialog = _look(page, "PSHELL", "#ed-doc", "#/documents/")
+    assert said in dialog.inner_text()
+    dialog.get_by_role("button", name="Prepare it again").click()
+    page.wait_for_selector("#modal-overlay.hidden", state="attached")
+    assert inbox.calls == [("POST", "/documents/PSHELL/again", {})]
+
+
+def test_what_only_a_person_can_say_is_asked_in_the_open(open_inbox):
+    ask = [{"key": "paper.vendor_id", "label": "Or a vendor you have already", "type": "vendor", "value": None, "required": False},
+           {"key": "paper.called", "label": "I called them, and these payment details are right", "type": "yesno", "value": False, "required": False}]
+    it = bill_item(checks=[{"level": "stop", "code": "pay_details", "text": "The payment details differ from the last bill. Call the vendor on the number you already have.", "field": "paper.called"}])
+    it["card"]["fields"] += ask
+    inbox = Papers(items=[it])
+    page = open_inbox(inbox)
+    dialog = _look(page, "HARBR3")
+    assert dialog.get_by_label("Or a vendor you have already").is_visible()
+    called = dialog.get_by_label("I called them, and these payment details are right")
+    assert called.is_visible() and page.is_disabled("#ed-item [type=submit]")
+    called.select_option("true")
+    page.click("#ed-item [type=submit]")
+    page.wait_for_function("() => document.querySelector('#ed-item').innerText.includes('Ready.')")
+    assert inbox.calls[0][2]["fields"] == {"paper.called": True}
 
 
 def test_a_paper_with_nothing_to_enter_is_kept(open_inbox):
@@ -488,7 +527,7 @@ def test_papers_are_found_and_the_address_keeps_the_search(open_inbox):
 
 
 def test_older_papers_come_under_the_ones_shown(open_inbox):
-    page = open_inbox(Papers(items=[], papers=[paper(f"P{n:05}", f"{n}.jpg", item="X") for n in range(130)]), "#/documents", ready="#ed-find")
+    page = open_inbox(Papers(items=[], papers=[paper(f"P{n:05}", f"{n}.jpg") for n in range(130)]), "#/documents", ready="#ed-find")
     assert page.locator("#ed-found > li").count() == 100
     page.click("#ed-more button")
     page.wait_for_function("() => document.querySelectorAll('#ed-found > li').length === 130")
@@ -498,10 +537,13 @@ def test_older_papers_come_under_the_ones_shown(open_inbox):
 
 def test_a_year_can_be_saved(open_inbox):
     page = open_inbox(Papers(), "#/documents", ready="#ed-find")
+    page.evaluate("""() => { const s = document.getElementById('ed-export-year'); s.innerHTML = '<option>2026</option><option>2025</option>'; EditionDocuments.mount(); }""")
+    page.wait_for_selector("#ed-export:not([hidden])")
     assert page.get_attribute("#ed-export", "href") == "/api/edition/documents/export?year=2026"
+    assert page.inner_text("#ed-export") == "Save 2026"
     page.select_option("#ed-export-year", "2025")
-    assert page.get_attribute("#ed-export", "href") == "/api/edition/documents/export?year=2025"
-    assert page.inner_text("#ed-export") == "Save 2025"
+    page.wait_for_selector("#ed-export", state="hidden")
+    assert page.inner_text("#ed-export-none") == "There are no papers of 2025."
 
 
 # -- Settings: the folder, and an AI that reads pages -------------------------------------
@@ -537,24 +579,24 @@ def test_a_folder_is_chosen_and_stopped(open_settings):
     offered = inbox.folder["offered"]
     assert page.input_value("#ed-folder-path") == offered
     page.click("#ed-folder-use")
-    _says(page, "PraxeumBooks takes in what you save in " + offered, "#ed-folder")
+    _says(page, "PraxeumBooks takes in what is saved in " + offered, "#ed-folder")
     section.get_by_role("button", name="Stop").click()
     _says(page, "Off. No folder is looked at.", "#ed-folder")
-    assert inbox.calls == [("PUT", "/folder", {"folder": offered}), ("PUT", "/folder", {"folder": None})]
+    assert inbox.calls == [("PUT", "/folder", {"on": True, "folder": offered}), ("PUT", "/folder", {"on": False})]
 
 
 def test_a_folder_says_what_is_wrong_with_it(open_settings):
     inbox = Papers()
-    inbox.folder.update(folder="D:\\Scans <b>", waiting_in_cloud=3, problem="The folder is not there any more.")
+    inbox.folder.update(folder="D:\\Scans <b>", on=True, only_in_cloud=3, problems=[{"name": "", "why": "This folder cannot be opened."}, {"name": "scan<1>.pdf", "why": "It is larger than 25 MB."}])
     page = open_settings(inbox)
     said = _settings(page, "settings-edition-folder").inner_text()
-    assert "D:\\Scans <b>" in said and "The folder is not there any more." in said
+    assert "D:\\Scans <b>" in said and "This folder cannot be opened." in said and "scan<1>.pdf: It is larger than 25 MB." in said
     assert "3 files are only in the cloud." in said and "Always keep on this device" in said
 
 
 def test_a_server_offers_no_folder(open_settings):
     inbox = Papers()
-    inbox.folder["here"] = False
+    inbox.folder["available"] = False
     page = open_settings(inbox)
     assert page.is_hidden("#settings-edition-folder")
 
@@ -642,7 +684,7 @@ def test_every_field_and_button_has_a_name(open_inbox):
 
 def test_two_hundred_papers_stay_quick(open_inbox):
     refs = [f"R{n:05}" for n in range(200)]
-    inbox = Papers(items=[receipt_item(r, "P" + r[1:]) for r in refs], papers=[receipt_paper("P" + r[1:], item=r) for r in refs])
+    inbox = Papers(items=[receipt_item(r, "P" + r[1:]) for r in refs], papers=[receipt_paper("P" + r[1:]) for r in refs])
     page = open_inbox(inbox)
     assert page.locator(".ed-card").count() == 200
     # drawing the list again, and going on to the next: the page's own work

@@ -102,7 +102,7 @@ const EditionInbox = {
     },
 
     _mark(data) {
-        return [...data.items.map(i => `${i.ref} ${i.content_hash} ${i.state}`), ...(data.documents || []).filter(EditionDocuments.needs).map(d => `${d.ref} ${d.state} ${d.why || ''}`)].join();
+        return [...data.items.map(i => `${i.ref} ${i.content_hash} ${i.state}`), ...(data.documents || []).filter(EditionDocuments.needs).map(d => `${d.ref} ${d.why || ''}`)].join();
     },
 
     // The list as it is now, in its place: the rest of the page, what is
@@ -443,7 +443,7 @@ const EditionInbox = {
     // has ten such fields.
     _fieldsHtml(i, paper, lists) {
         const rows = i.card.fields.map((f, n) => [f, EditionInbox._fieldHtml(f, n, lists[f.type], i.checks, paper)]);
-        const first = ([f]) => f.required || EditionInbox._was(f) !== '' || EditionInbox._wrong(f, i.checks);
+        const first = ([f]) => f.required || f.key.startsWith('paper.') || EditionInbox._was(f) !== '' || EditionInbox._wrong(f, i.checks);
         const more = rows.filter(r => !first(r));
         return `<div class="ed-part"><div class="form-grid" data-amount-form>${rows.filter(first).map(r => r[1]).join('')}</div>
             ${more.length ? `<details class="ed-more-fields"><summary>More to fill in</summary><div class="form-grid" data-amount-form>${more.map(r => r[1]).join('')}</div></details>` : ''}</div>`;
@@ -763,7 +763,8 @@ const EditionInbox = {
         const value = EditionInbox._was(f);
         const said = EditionInbox._wrong(f, checks);
         const printed = paper && EditionPaper.said(paper, f, !!said);
-        const told = [said && `${id}-why`, printed && `${id}-paper`].filter(Boolean).join(' ');
+        const text = printed && printed.printed;
+        const told = [said && `${id}-why`, text && `${id}-paper`].filter(Boolean).join(' ');
         const attrs = `id="${id}"${f.required ? ' required' : ''}${told ? ` aria-describedby="${told}"` : ''}`;
         let field;
         if (list) {
@@ -782,7 +783,7 @@ const EditionInbox = {
         }
         return `<div class="form-group${f.type === 'longtext' ? ' full-width' : ''}" data-field="${n}"><label for="${id}">${escapeHtml(f.label)}${f.required ? ' *' : ''}</label>${field}
             ${said ? `<span id="${id}-why" class="ed-why">${escapeHtml(said.text)}</span>` : ''}
-            ${printed ? `<span id="${id}-paper" class="ed-meta">On the paper: ${escapeHtml(printed.text)}</span>` : ''}</div>`;
+            ${text ? `<span id="${id}-paper" class="ed-meta">On the paper: ${escapeHtml(text)}</span>` : ''}</div>`;
     },
 
     // what the fields on the page say that the item does not

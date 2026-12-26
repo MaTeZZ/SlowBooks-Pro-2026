@@ -18,7 +18,8 @@ const EditionStatements = {
         list: ['Bank page only', 'These go to the bank page without a category. You can finish them there later.'],
         there: ['Already there', 'These are in your books or on the bank page. They are not entered twice.'],
     },
-    BY: { rule: 'Your rule chose this category.', history: 'You used this category for them before.', person: 'You chose this.' },
+    // what a line lacks before a category can be of use, or never gets one
+    NO_CATEGORY: ['no_day', 'unreadable', 'no_account', 'closed', 'unproved'],
 
     async view(i) {
         const [s, paper, lists] = await Promise.all([
@@ -37,7 +38,7 @@ const EditionStatements = {
             if (line) EditionStatements._point(Number(line.dataset.line));
         });
         $('#ed-item').addEventListener('keydown', EditionStatements.arrows);
-        const start = s.bank_account_id ? '#ed-st-lines [data-group="ask"] .ed-line' : '#ed-st-account';
+        const start = s.account.bank_account_id ? '#ed-st-lines [data-group="ask"] .ed-line' : '#ed-st-account';
         if (!paper || !$('.ed-paper__fold').offsetParent) setTimeout(() => { if ($(start)) focusFor($(start), _byKeyboard()); }, 0);
     },
 
@@ -65,9 +66,7 @@ const EditionStatements = {
 
     _take(i, s) {
         // a statement's own answer is the newer one: each choice changes it
-        const checks = s.checks || i.checks;
-        Object.assign(i, { content_hash: s.content_hash || i.content_hash,
-            checks: s.bank_account_id ? checks : [...checks, { level: 'stop', code: 'which_account', text: 'Say first which of your accounts this statement is for.' }] });
+        Object.assign(i, { content_hash: s.content_hash, checks: s.checks });
         EditionInbox._item = i;
         EditionStatements._s = s;
     },
@@ -84,33 +83,35 @@ const EditionStatements = {
         const i = EditionInbox._item;
         const s = EditionStatements._s;
         const groups = Object.keys(EditionStatements.GROUPS).map(EditionStatements._groupHtml).join('');
-        const checks = EditionInbox._checksHtml(s.checks || []);
+        const checks = EditionInbox._checksHtml(s.checks);
         return `${EditionInbox._lastHtml()}<div id="ed-st-top">${EditionStatements._topHtml()}</div>
             ${checks ? `<section class="ed-part"><h3>What was checked</h3>${checks}</section>` : ''}
             <p id="ed-st-said" class="ed-note note--plain ed-st-said" role="status" hidden></p>
             <div id="ed-st-lines">${groups}</div>
-            ${EditionStatements._may() ? `<details class="ed-part"><summary>A line is missing here</summary>${EditionStatements._newHtml()}</details>` : ''}
+            ${EditionStatements._may() ? `<details class="ed-part"><summary>Something was read wrong</summary>${EditionStatements._wrongHtml()}</details>` : ''}
             <p class="ed-part">${EditionInbox._from(i)}</p>${EditionInbox._endHtml(i)}`;
     },
 
     _topHtml() {
         const i = EditionInbox._item;
         const s = EditionStatements._s;
+        const a = s.account;
         const open = EditionStatements._may();
         const count = g => s.lines.filter(l => EditionStatements._group(l) === g).length;
         const lines = n => `${n} ${n === 1 ? 'line' : 'lines'}`;
         const sum = sign => s.lines.reduce((t, l) => t + (Math.sign(Number(l.amount)) === sign ? EditionInbox._units(l.amount) : 0), 0) / 10000;
-        const stop = (s.checks || []).some(c => c.level === 'stop');
+        const stop = s.checks.find(c => c.level === 'stop');
         const said = !open ? EditionInbox._stateHtml(i)
-            : !s.bank_account_id ? '<p class="note--caution ed-note">Say first which of your accounts this statement is for.</p>'
-                : `<p class="${stop ? 'note--alert' : count('ask') ? 'note--caution' : 'note--ok'} ed-note"><strong>${lines(s.lines.length)}: ${count('post')} will be entered, ${count('ask')} need you${count('there') ? `, ${count('there')} already there` : ''}.</strong>${stop ? ' Something does not add up. Look at what was checked.' : ''}</p>`;
-        const dates = s.start && s.end ? `${formatDate(s.start)} to ${formatDate(s.end)}` : s.end ? `Up to ${formatDate(s.end)}` : '';
+            : `<p class="${stop ? 'note--alert' : count('ask') ? 'note--caution' : 'note--ok'} ed-note"><strong>${lines(s.lines.length)}: ${count('post')} will be entered, ${count('ask')} ${count('ask') === 1 ? 'needs' : 'need'} you${count('there') ? `, ${count('there')} already there` : ''}.</strong>${stop ? ` ${escapeHtml(stop.text)}` : ''}</p>`;
+        const done = !open && i.state === 'applied' && s.reconcile;
+        const dates = a.start && a.end ? `${formatDate(a.start)} to ${formatDate(a.end)}` : a.end ? `Up to ${formatDate(a.end)}` : '';
         const money = v => (v === null || v === undefined ? 'not printed' : formatCurrency(v));
-        return `${said}${!open && i.state === 'applied' && s.bank_account_id ? `<p class="ed-links"><a href="#/banking/${Number(s.bank_account_id)}">Open the bank page</a></p>` : ''}
+        return `${said}${done ? `<p class="ed-links"><a href="#/banking/${Number(done.account_id)}">Open the bank page</a>
+                <button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionStatements.reconcile(this)">Reconcile this statement</button></p>` : ''}
             <div class="form-group ed-part"><label for="ed-st-account">Account</label><select id="ed-st-account" data-no-search${open ? '' : ' disabled'} onchange="EditionStatements.account(this)">
-                ${s.bank_account_id ? '' : '<option value="">Choose the account...</option>'}${(s.accounts || []).map(a => `<option value="${Number(a.id)}"${a.id === s.bank_account_id ? ' selected' : ''}>${escapeHtml(a.name)}${a.last4 ? ` (ends in ${escapeHtml(a.last4)})` : ''}</option>`).join('')}</select>
-                ${s.last4 ? `<span class="ed-meta">The statement is for an account ending in ${escapeHtml(s.last4)}.</span>` : ''}</div>
-            <p class="ed-part">${dates ? `${dates}. ` : ''}${s.card ? 'Owed at the start' : 'Opening'} ${money(s.opening)}, in ${formatCurrency(sum(1))}, out ${formatCurrency(sum(-1))}, ${s.card ? 'owed at the end' : 'closing'} ${money(s.closing)}.</p>`;
+                ${a.bank_account_id ? '' : '<option value="">Choose the account...</option>'}${s.banks.map(b => `<option value="${Number(b.id)}"${b.id === a.bank_account_id ? ' selected' : ''}>${escapeHtml(b.name)}${b.last4 ? ` (ends in ${escapeHtml(b.last4)})` : ''}</option>`).join('')}</select>
+                ${a.last4 ? `<span class="ed-meta">The statement is for an account ending in ${escapeHtml(a.last4)}.</span>` : ''}</div>
+            <p class="ed-part">${dates ? `${dates}. ` : ''}${a.card ? 'Owed at the start' : 'Opening'} ${money(a.opening)}, in ${formatCurrency(sum(1))}, out ${formatCurrency(sum(-1))}, ${a.card ? 'owed at the end' : 'closing'} ${money(a.closing)}.</p>`;
     },
 
     _groupHtml(key) {
@@ -127,8 +128,8 @@ const EditionStatements = {
     // opened. 300 lists of accounts would be slow, and nobody reads them.
     _lineHtml(l) {
         const open = l.n === EditionStatements._open;
-        const category = l.account_id ? escapeHtml(EditionStatements._name('accounts', l.account_id)) : '';
-        const why = l.error || (['ask', 'there'].includes(EditionStatements._group(l)) ? l.why : '');
+        const category = l.account_id ? escapeHtml(EditionStatements._name('accounts', l.account_id) || l.account) : '';
+        const why = l.error || (open || ['ask', 'there'].includes(EditionStatements._group(l)) ? l.why : '');
         return `<li data-line="${Number(l.n)}"${open ? ' class="ed-line--open"' : ''}>
             <button type="button" class="ed-line" data-readonly-ok aria-expanded="${open}" onclick="EditionStatements.toggle(${Number(l.n)})">
                 <span class="ed-line__day">${EditionStatements._day(l.date)}</span>
@@ -147,41 +148,50 @@ const EditionStatements = {
         const group = EditionStatements._group(l);
         const act = (label, call, more = '') => `<button type="button" class="btn btn-sm btn-secondary" data-write ${more}onclick="EditionStatements.${call}">${label}</button>`;
         const words = l.words && l.words !== l.payee ? `<p>On the page: ${escapeHtml(l.words)}</p>` : '';
-        const was = l.printed && ['date', 'amount', 'payee'].some(k => l.printed[k] && String(l.printed[k]) !== String(l[k]))
-            ? `<p class="ed-why">You changed this line. The page says: ${[l.printed.date && EditionStatements._day(l.printed.date), l.printed.payee && escapeHtml(l.printed.payee), l.printed.amount && formatCurrency(l.printed.amount)].filter(Boolean).join(', ')}.</p>` : '';
+        const first = l.was || {};
+        const was = Object.keys(first).length ? `<p class="ed-why">You changed this line. On the page PraxeumBooks read: ${[EditionStatements._day(first.date), escapeHtml(first.payee || ''), escapeHtml(first.amount || '')].filter(Boolean).join(', ')}.</p>` : '';
         if (!EditionStatements._may()) return `<div class="ed-line__edit">${words}${was}</div>`;
-        const idea = !l.account_id && l.idea_account_id && EditionStatements._name('accounts', l.idea_account_id);
-        const pick = group === 'there' ? '' : `<div class="form-group"><label for="ed-st-category">${Number(l.amount) < 0 ? 'What was it for?' : 'Where did it come from?'}</label>
+        const pick = group === 'there' || l.question || EditionStatements.NO_CATEGORY.includes(l.how) ? '' : `<div class="form-group"><label for="ed-st-category">${Number(l.amount) < 0 ? 'What was it for?' : 'Where did it come from?'}</label>
                 ${EditionStatements._selectHtml('ed-st-category', 'accounts', l.account_id, 'Choose a category...')}
-                ${l.by && l.account_id ? `<span class="ed-meta">${EditionStatements.BY[l.by] || ''}</span>` : ''}</div>
-            ${idea ? `<p>The AI's idea: <strong>${escapeHtml(idea)}</strong> ${act('Use it', `choose(${Number(l.idea_account_id)})`)}</p>` : ''}`;
-        const same = l.same ? `<p>${escapeHtml(l.same.text)}${/^#\//.test(l.same.hash || '') ? ` <a href="${escapeHtml(l.same.hash)}">Open it</a>` : ''}</p>
-            ${act('Yes, it is the same', "decide('same')")} ${act('No, a different one', "decide('new')")}` : group === 'there' ? act('It is a different one, enter it', "decide('new')") : '';
-        const always = l.by === 'person' && l.account_id && l.may_always !== false ? act('Always do this?', `always(${Number(l.n)})`) : '';
-        const correct = !EditionStatements._fix ? act('Correct this line', 'fix()') : `<div class="form-grid" data-amount-form>
+                </div>
+            ${l.idea && !l.account_id ? `<p>An idea: <strong>${escapeHtml(l.idea.account)}</strong> ${act('Use it', `choose(${Number(l.idea.account_id)})`)}</p>` : ''}`;
+        // of what is on the bank page word for word there is no second one
+        const same = l.question ? `<div class="ed-line__do ed-part">${act('Yes, it is the same', "decide('same')", 'id="ed-st-same" ')}${l.how === 'mixed_up' ? '' : act('No, another one', "decide('other')")}</div>`
+            : group === 'there' && (['opening', 'match', 'in_books'].includes(l.how) || l.decision === 'same') ? act('It is another one', "decide('other')") : '';
+        const always = l.how === 'person' && group === 'post' ? act('Always do this?', `always(${Number(l.n)})`) : '';
+        const back = l.decision === 'list' ? act('Give it a category after all', 'decide(null)') : '';
+        const fix = EditionStatements._fix || l.how === 'no_day';
+        const correct = !fix ? act('Correct this line', 'fix()') : `<div class="form-grid" data-amount-form>
                 <div class="form-group"><label for="ed-st-date">Date</label><input type="date" id="ed-st-date" value="${escapeHtml(l.date || '')}"></div>
                 <div class="form-group"><label for="ed-st-amount">Amount</label><input type="number" class="money" step="any" id="ed-st-amount" value="${escapeHtml(l.amount)}" aria-describedby="ed-st-amount-help"><span id="ed-st-amount-help" class="ed-meta">Money out has a minus.</span></div>
                 <div class="form-group"><label for="ed-st-payee">Name</label><input type="text" id="ed-st-payee" value="${escapeHtml(l.payee || '')}"></div>
                 <div class="form-group"><label for="ed-st-vendor">Vendor in your books</label>${EditionStatements._selectHtml('ed-st-vendor', 'vendors', l.vendor_id, 'None')}</div></div>
             ${act('Save the line', 'saveLine(this)')} ${act('This line is not on the page', 'remove()')}`;
-        return `<div class="ed-line__edit" onkeydown="EditionStatements.keys(event)">${words}${was}${pick}${same}
-            <div class="ed-line__do">${$('.ed-paper') && l.page ? '<button type="button" class="btn btn-sm btn-secondary ed-paper__fold" data-readonly-ok onclick="EditionPaper.show()">Show it on the page</button>' : ''} ${always} ${group === 'ask' || group === 'post' ? act('Bank page only', "decide('list')", 'title="Leave it on the bank page without a category" ') : ''} ${correct}</div></div>`;
+        return `<div class="ed-line__edit" onkeydown="EditionStatements.keys(event)">${words}${was}${same}${pick}
+            <div class="ed-line__do">${$('.ed-paper') && l.page ? '<button type="button" class="btn btn-sm btn-secondary ed-paper__fold" data-readonly-ok onclick="EditionPaper.show()">Show it on the page</button>' : ''} ${always} ${back} ${pick && !back ? act('Bank page only', "decide('list')", 'title="Leave it on the bank page without a category" ') : ''} ${correct}</div></div>`;
     },
 
-    _newHtml() {
-        return `<p class="ed-lead">Add what is on the page and not in this list.</p><div class="form-grid" data-amount-form>
-                <div class="form-group"><label for="ed-new-date">Date</label><input type="date" id="ed-new-date" value="${escapeHtml(EditionStatements._s.end || '')}"></div>
+    // Under one roof what a person can put right about the reading itself.
+    _wrongHtml() {
+        const { account: a, removed = [] } = EditionStatements._s;
+        const balance = (key, label) => `<div class="form-group"><label for="ed-new-${key}">${label}</label><input type="number" class="money" step="any" id="ed-new-${key}" value="${escapeHtml(a[key] || '')}"></div>`;
+        return `<p class="ed-lead">To correct one line, open it above. A line that is on the page and not in the list:</p><div class="form-grid" data-amount-form>
+                <div class="form-group"><label for="ed-new-date">Date</label><input type="date" id="ed-new-date" value="${escapeHtml(a.end || '')}"></div>
                 <div class="form-group"><label for="ed-new-amount">Amount</label><input type="number" class="money" step="any" id="ed-new-amount" aria-describedby="ed-new-amount-help"><span id="ed-new-amount-help" class="ed-meta">Money out has a minus.</span></div>
                 <div class="form-group"><label for="ed-new-payee">Name</label><input type="text" id="ed-new-payee"></div></div>
-            <button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionStatements.add(this)">Add the line</button>`;
+            <button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionStatements.add()">Add the line</button>
+            <p class="ed-lead ed-st-next">The two balances, as the page has them:</p><div class="form-grid" data-amount-form>${balance('opening', 'At the start')}${balance('closing', 'At the end')}</div>
+            <button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionStatements.balances()">Save the balances</button>
+            ${removed.length ? `<p class="ed-lead ed-st-next">Lines you took out:</p><ul>${removed.map(l => `<li>${EditionStatements._day(l.date)} ${escapeHtml(l.payee)}, ${formatCurrency(l.amount)}
+                <button type="button" class="btn btn-sm btn-secondary" data-write aria-label="Put back ${escapeHtml(l.payee)}" onclick="EditionStatements.putBack(${Number(l.n)})">Put it back</button></li>`).join('')}</ul>` : ''}`;
     },
 
     // ------------------------------------------------------- one line open
 
     _point(n) {
         const l = EditionStatements._line(n);
-        const page = l && l.page && EditionPaper._doc && (EditionPaper._doc.pages || [])[l.page - 1];
-        if (!page || !$('#ed-paper-view') || l.y === null || l.y === undefined) return;
+        const page = l && l.page && EditionPaper._doc && (EditionPaper._doc.page_list || [])[l.page - 1];
+        if (!page || !$('#ed-paper-view') || !l.y) return;  // a line a person added has no place
         const half = page.height * 0.009;  // about a line of small print
         EditionPaper.mark({ page: l.page, box: [page.width * 0.02, l.y - half, page.width * 0.98, l.y + half] });
     },
@@ -214,8 +224,14 @@ const EditionStatements = {
         EditionStatements._open = open ? null : n;
         EditionStatements._fix = false;
         EditionStatements._point(n);
-        const may = EditionStatements._may() && EditionStatements._group(EditionStatements._line(n)) !== 'there';
-        EditionStatements._drawLines(!open && may ? '#ed-st-category' : `[data-line="${n}"] .ed-line`);
+        EditionStatements._drawLines(open ? `[data-line="${n}"] .ed-line` : EditionStatements._start(n));
+    },
+
+    // what a line that opens asks for
+    _start(n) {
+        const l = EditionStatements._line(n);
+        if (!EditionStatements._may() || EditionStatements._group(l) === 'there') return `[data-line="${n}"] .ed-line`;
+        return l.question ? '#ed-st-same' : l.how === 'no_day' ? '#ed-st-date' : EditionStatements.NO_CATEGORY.includes(l.how) ? `[data-line="${n}"] .ed-line` : '#ed-st-category';
     },
 
     fix() { EditionStatements._fix = true; EditionStatements._drawLines('#ed-st-date'); },
@@ -244,7 +260,7 @@ const EditionStatements = {
         const now = { date: $('#ed-st-date').value, amount: $('#ed-st-amount').value, payee: $('#ed-st-payee').value.trim(), vendor_id: Number($('#ed-st-vendor').value) || null };
         const change = Object.fromEntries(Object.entries(now).filter(([k, v]) => (k === 'amount' ? Number(v) !== Number(l[k]) : v !== (l[k] ?? (k === 'vendor_id' ? null : '')))));
         if (now.amount === '' || !now.date) { toast('A line needs a date and an amount.', 'error'); return null; }
-        if (!Object.keys(change).length) { EditionStatements._fix = false; EditionStatements._drawLines('#ed-st-category'); return null; }
+        if (!Object.keys(change).length) { EditionStatements._fix = false; EditionStatements._drawLines(EditionStatements._start(l.n)); return null; }
         return EditionStatements._change([{ n: l.n, ...change }], null, `[data-line="${l.n}"] .ed-line`);
     },
 
@@ -260,6 +276,13 @@ const EditionStatements = {
         return EditionStatements._change([], null, '#ed-st-lines summary', { add: [{ date, amount, payee, page: EditionPaper._doc ? EditionPaper._n : 1 }] });
     },
 
+    balances() {
+        const [opening, closing] = ['opening', 'closing'].map(k => $(`#ed-new-${k}`).value || null);
+        return EditionStatements._change([], null, '#ed-st-lines summary', { opening, closing });
+    },
+
+    putBack(n) { return EditionStatements._change([{ n, removed: false }], null, `[data-line="${n}"] .ed-line`, { add: [] }); },
+
     account(select) {
         const id = Number(select.value);
         if (!id) return null;
@@ -269,7 +292,7 @@ const EditionStatements = {
     // `chosen`: the line a category was chosen for, to offer "always"
     async _change(changes, chosen = null, to = null, more = {}) {
         const { content_hash: seen } = EditionInbox._item;
-        await EditionStatements._send('lines', { content_hash: seen, changes, ...more }, to, !!(more.add || more.remove), chosen);
+        await EditionStatements._send('lines', { content_hash: seen, changes, ...more }, to, Object.keys(more).length > 0, chosen);
     },
 
     async _send(what, body, to, all, chosen = null) {
@@ -309,7 +332,7 @@ const EditionStatements = {
         SaveKeys.label($('#modal-body'));
         EditionStatements._sayChosen();
         EditionInbox._shownAt = Date.now();
-        EditionStatements._drawLines(to || (next ? '#ed-st-category' : '.ed-actions [type="submit"]'));
+        EditionStatements._drawLines(to || (next ? EditionStatements._start(next.n) : '.ed-actions [type="submit"]'));
         if (next) EditionStatements._point(next.n);
     },
 
@@ -318,8 +341,8 @@ const EditionStatements = {
         const l = EditionStatements._offer && EditionStatements._line(EditionStatements._offer);
         line.hidden = !l || !l.account_id;
         if (line.hidden) return;
-        line.innerHTML = `${escapeHtml(l.payee || 'This line')}: ${escapeHtml(EditionStatements._name('accounts', l.account_id))}.
-            ${l.may_always === false ? '' : `<button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionStatements.always(${Number(l.n)})">Always do this?</button>`}`;
+        line.innerHTML = `${escapeHtml(l.payee || 'This line')}: ${escapeHtml(l.account)}.
+            <button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionStatements.always(${Number(l.n)})">Always do this?</button>`;
     },
 
     async always(n) {
@@ -332,10 +355,24 @@ const EditionStatements = {
             if (!$('#ed-st-top') || EditionInbox._item !== i) return;
             // the rule may have decided other lines too
             $('#ed-st-top').innerHTML = EditionStatements._topHtml();
-            EditionStatements._drawLines(EditionStatements._open ? '#ed-st-category' : '.ed-actions [type="submit"]');
+            EditionStatements._drawLines(EditionStatements._open ? EditionStatements._start(EditionStatements._open) : '.ed-actions [type="submit"]');
             line.hidden = false;
-            line.textContent = r.sentence || (r.rule ? 'From now on this is done every time.' : 'This cannot be made a rule.');
+            line.textContent = r.sentence;
         } catch (err) { toast(err.message, 'error'); }
+    },
+
+    // What the reconcile page asks for is on the statement. Nothing is
+    // finished by it: a person ticks and closes it there.
+    async reconcile(button) {
+        await Edition.working(button, async () => {
+            let id;
+            try { id = (await API.post('/banking/reconciliations', EditionStatements._s.reconcile)).id; } catch (err) {
+                id = err.detail && err.detail.existing_id;  // one is open already: go on with it
+                if (!id) throw err;
+            }
+            await App.navigate(`#/banking/${Number(EditionStatements._s.reconcile.account_id)}`);
+            await BankingPage.showReconcileView(id);
+        });
     },
 
     // The yes. The dialog stays and says what came of it: a line may have

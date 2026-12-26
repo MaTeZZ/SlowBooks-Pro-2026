@@ -224,7 +224,7 @@ const EditionPaper = {
 
     html(doc) {
         Object.assign(EditionPaper, { _doc: doc, _n: 1, _size: 0, _turn: 0, _mark: null });
-        const total = (doc.pages || []).length;
+        const total = (doc.page_list || []).length;
         const none = doc.code === 'password' ? 'The page shows here once the file is open.' : 'PraxeumBooks cannot show this file. Try "Open the file".';
         const act = (label, call, text = label) => `<button type="button" class="btn btn-sm btn-secondary" ${text === label ? '' : `aria-label="${label}" title="${label}" `}onclick="EditionPaper.${call}">${text}</button>`;
         return `<section class="ed-paper" aria-label="The paper">
@@ -239,7 +239,7 @@ const EditionPaper = {
         </section>`;
     },
 
-    _page() { return (EditionPaper._doc.pages || [])[EditionPaper._n - 1]; },
+    _page() { return (EditionPaper._doc.page_list || [])[EditionPaper._n - 1]; },
 
     // Everything in shares of the page, so nothing is measured again when
     // the window changes its size.
@@ -249,7 +249,7 @@ const EditionPaper = {
         const sheet = view && view.querySelector('.ed-paper__sheet');
         if (!page || !sheet) return;
         const { _doc: doc, _n: n, _turn: turn } = EditionPaper;
-        const total = doc.pages.length;
+        const total = doc.page_list.length;
         const w = Number(page.width) || 612;
         const h = Number(page.height) || 792;
         const side = turn % 2 === 1;
@@ -283,7 +283,7 @@ const EditionPaper = {
 
     go(by) {
         const n = EditionPaper._n + by;
-        if (n < 1 || n > EditionPaper._doc.pages.length) return;
+        if (n < 1 || n > EditionPaper._doc.page_list.length) return;
         EditionPaper._n = n;
         EditionPaper.draw();
         $('#ed-paper-view').scrollTop = 0;
@@ -341,19 +341,29 @@ const EditionPaper = {
     // what it is: one line's amount may be the total, or the tax. The one a
     // check found wrong is shown beside the total.
     said(doc, field, wrong = false) {
-        const found = (doc && doc.fields) || {};
+        const found = (doc && doc.facts) || {};
         if (field.type === 'money') {
             const units = EditionInbox._units;
             const equal = ['total', 'subtotal', 'tax', 'tip'].map(k => found[k]).find(f => f && f.value !== null && f.value !== undefined && units(f.value) === units(field.value));
-            return equal || (wrong && found.total && found.total.text ? found.total : null);
+            return equal || (wrong && found.total) || ((doc && doc.marks) || {})[field.key] || null;
         }
-        const f = found[EditionPaper.NAMES[String(field.key).split('.').pop()]];
-        return f && f.text ? f : null;
+        // else the place the server knows for it, without its words
+        return found[EditionPaper.NAMES[String(field.key).split('.').pop()]] || ((doc && doc.marks) || {})[field.key] || null;
     },
 };
 
 /* One paper by itself, and the page that finds any of them. */
 const EditionDocuments = {
+    STATES: {
+        entered: ['Entered', 'badge-paid'],
+        in_inbox: ['In the Inbox', 'badge-pending'],
+        needs_you: ['Needs you', 'badge-pending'],
+        waiting: ['Waits to be read', 'badge-draft'],
+        reading: ['Being read', 'badge-draft'],
+        aside: ['Nothing to enter', 'badge-draft'],
+        undone: ['Undone', 'badge-draft'],
+        not_entered: ['Not entered', 'badge-draft'],
+    },
     KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Credit from a vendor', statement: 'Statement', other: 'Other paper' },
     _query: '',
     _open: null,
@@ -366,11 +376,13 @@ const EditionDocuments = {
     // why a paper has no entry yet
     why(d) {
         if (d.why) return d.why;
+        if (d.shown === 'undone') return 'Its entry was undone.';
+        if (d.shown === 'not_entered') return 'You said "Not this" to its entry.';
         return d.state === 'stuck' ? 'PraxeumBooks could not read this one.' : 'PraxeumBooks cannot tell what this is. Look at it and choose.';
     },
 
     // in the Inbox's "Needs you": it wants a person, and has no entry
-    needs(d) { return d.state === 'stuck' || d.state === 'read'; },
+    needs(d) { return d.shown === 'needs_you'; },
 
     cardHtml(d) {
         const name = escapeHtml(d.name);
@@ -395,14 +407,13 @@ const EditionDocuments = {
 
     _html(d) {
         const facts = Object.entries({ vendor: 'From', date: 'Date', due: 'Due', number: 'Number', subtotal: 'Before tax', tax: 'Tax', tip: 'Tip', total: 'Total' })
-            .filter(([k]) => d.fields && d.fields[k] && d.fields[k].text)
-            .map(([k, label]) => `<dt>${label}</dt><dd>${escapeHtml(d.fields[k].text)}${d.fields[k].box ? ` <button type="button" class="btn btn-sm btn-secondary" data-readonly-ok aria-label="Show on the paper: ${label}" onclick="EditionPaper.mark(EditionDocuments._open.fields.${k})">Show</button>` : ''}</dd>`).join('');
+            .filter(([k]) => d.facts && d.facts[k] && d.facts[k].printed)
+            .map(([k, label]) => `<dt>${label}</dt><dd>${escapeHtml(d.facts[k].printed)}${d.facts[k].box ? ` <button type="button" class="btn btn-sm btn-secondary" data-readonly-ok aria-label="Show on the paper: ${label}" onclick="EditionPaper.mark(EditionDocuments._open.facts.${k})">Show</button>` : ''}</dd>`).join('');
         const from = { folder: 'your folder', assistant: 'an assistant' }[d.origin];
         const act = (label, call, more = 'data-write') => `<button type="button" class="btn btn-secondary" ${more} onclick="EditionDocuments.${call}">${label}</button>`;
-        const waits = d.state === 'waiting' || d.state === 'reading';
-        const free = !d.item && !d.entry && !waits;
-        const main = free && (d.code === 'password' || ['stuck', 'read'].includes(d.state));
-        return `${EditionDocuments._stateHtml(d, waits)}
+        const free = ['needs_you', 'aside', 'undone', 'not_entered'].includes(d.shown);
+        const main = d.shown === 'needs_you';
+        return `${EditionDocuments._stateHtml(d)}
             ${facts ? `<section class="ed-part"><h3>What PraxeumBooks read</h3><dl class="ed-facts">${facts}</dl></section>` : ''}
             ${free && d.code === 'password' ? `<div class="form-group ed-part" data-write><label for="ed-doc-password">Password of this file</label>
                 <input type="password" id="ed-doc-password" autocomplete="off" aria-describedby="ed-doc-password-help">
@@ -413,23 +424,22 @@ const EditionDocuments = {
             <p class="ed-part ed-meta">${escapeHtml(d.name)}. Taken in ${EditionInbox._when(d.received_at)}${from ? ` from ${from}` : ''}${d.received_by && !from ? ` by ${escapeHtml(d.received_by)}` : ''}.${d.how === 'ai' ? ' An AI read it.' : ''}</p>
             <p id="ed-error" class="ed-error" role="alert"></p>
             <div class="form-actions ed-actions"><button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
-                ${d.can_delete && !waits ? act('Delete', 'remove(this)', 'data-destructive data-admin') : ''}
-                ${free && d.state !== 'aside' ? act('Nothing to enter', 'aside(this)') : ''}
-                ${free && d.code !== 'password' ? act('Read it again', 'again(this)') : ''}
+                ${free && !d.entry ? act('Delete', 'remove(this)', 'data-destructive data-admin') : ''}
+                ${free && d.shown !== 'aside' ? act('Nothing to enter', 'aside(this)') : ''}
+                ${free && d.code !== 'password' ? act(main ? 'Read it again' : 'Prepare it again', 'again(this)') : ''}
                 ${main ? `<button type="submit" class="btn btn-primary" data-write>${d.code === 'password' ? 'Open it' : 'Enter it myself'}</button>` : ''}</div>`;
     },
 
-    _stateHtml(d, waits) {
+    _stateHtml(d) {
         const say = (kind, html) => `<p class="note--${kind} ed-note">${html}</p>`;
-        if (d.entry) {
-            const undone = d.entry.state === 'undone';
-            // a link may lead to another page only: never what a paper says
-            const link = /^#\//.test(d.entry.hash || '') ? ` <a href="${escapeHtml(d.entry.hash)}">Open the entry</a>` : '';
-            return say(undone ? 'plain' : 'ok', `${undone ? 'Entered, then undone' : 'Entered'}: ${escapeHtml(d.entry.text)}.${link}`);
-        }
-        if (d.item) return say('caution', `It waits in your Inbox for your yes. <a href="#/inbox/${escapeHtml(d.item)}">Look at the entry</a>`);
-        if (waits) return say('plain', d.state === 'reading' ? 'PraxeumBooks is reading it now.' : 'It waits to be read.');
-        if (d.state === 'aside') return say('plain', 'Kept here. Nothing was entered from it.');
+        // a link may lead to another page only: never what a paper says
+        const link = d.entry && /^#\//.test(d.entry.hash || '') ? ` <a href="${escapeHtml(d.entry.hash)}">Open the entry</a>` : '';
+        if (d.shown === 'entered') return say('ok', `It is in your books.${link}`);
+        if (d.shown === 'in_inbox') return say('caution', `It waits in your Inbox for your yes.${d.item ? ` <a href="#/inbox/${escapeHtml(d.item.ref)}">Look at the entry</a>` : ''}`);
+        if (d.shown === 'reading') return say('plain', 'PraxeumBooks is reading it now.');
+        if (d.shown === 'waiting') return say('plain', 'It waits to be read.');
+        if (d.shown === 'aside') return say('plain', 'Kept here. Nothing was entered from it.');
+        if (d.shown !== 'needs_you') return say('plain', escapeHtml(EditionDocuments.why(d)) + link);
         return say('caution', escapeHtml(EditionDocuments.why(d)));
     },
 
@@ -440,13 +450,13 @@ const EditionDocuments = {
         const word = $('#ed-doc-password');
         if (word) {
             if (!word.value) { word.focus(); return null; }
-            return EditionDocuments._do(button, 'password', { password: word.value }, 'It is open. PraxeumBooks reads it now.', 'read');
+            return EditionDocuments._do(button, 'password', { password: word.value }, 'PraxeumBooks tries to open it now.', 'read');
         }
         const kind = $('[name="ed-doc-kind"]:checked');
         return EditionDocuments._do(button, 'enter', { kind: kind.value }, '', 'fill');
     },
 
-    again(button) { return EditionDocuments._do(button, 'again', null, 'PraxeumBooks reads it again.', 'read'); },
+    again(button) { return EditionDocuments._do(button, 'again', null, 'PraxeumBooks reads it now.', 'read'); },
 
     aside(button) { return EditionDocuments._do(button, 'aside', null, `${EditionDocuments._open.name} is kept under Documents. Nothing was entered.`); },
 
@@ -468,7 +478,11 @@ const EditionDocuments = {
             try {
                 r = await API.post(`/edition/documents/${encodeURIComponent(ref)}/${what}`, body || {});
             } catch (err) { $('#ed-error').textContent = err.message; return; }
-            if (then === 'fill' && r.item) { await App.navigate(`#/inbox/${r.item}`); return; }
+            if (then === 'fill') {
+                if (r.shown === 'in_inbox' && r.item) { await App.navigate(`#/inbox/${r.item.ref}`); return; }
+                $('#ed-error').textContent = EditionDocuments.why(r);
+                return;
+            }
             if (said) toast(said);
             await EditionDocuments._after(ref);
         });
@@ -490,12 +504,14 @@ const EditionDocuments = {
         EditionDocuments._query = new URLSearchParams(asked).toString();
         EditionInbox._order = [];  // an entry opened from here is not one of a row
         const data = await API.get(`/edition/documents${EditionDocuments._query ? `?${EditionDocuments._query}` : ''}`);
-        const years = (data.years || []).map(Number);
+        const now = new Date().getFullYear();
+        const years = Array.from({ length: 8 }, (_, n) => now - n);  // as long as tax papers are kept
+        const { files = 0, bytes = 0 } = data.kept || {};
         const year = y => `<option value="${y}"${String(y) === String(asked.year || '') ? ' selected' : ''}>${y}</option>`;
         const box = (key, label, more) => `<div class="form-group"><label for="ed-find-${key}">${label}</label><input id="ed-find-${key}" name="${key}" value="${escapeHtml(asked[key] || '')}" autocomplete="off" data-readonly-ok ${more}></div>`;
-        const states = [['', 'All papers'], ['stuck', 'Could not be read'], ['aside', 'Nothing to enter']];
+        const states = [['', 'All papers'], ['needs_you', 'Need you'], ['aside', 'Nothing to enter']];
         return `<div class="page-header page-header--filters"><h2>Documents</h2></div>
-            <p class="ed-lead">Every receipt, bill and statement you gave PraxeumBooks. Each stays here with the entry made from it.</p>
+            <p class="ed-lead">Every receipt, bill and statement you gave PraxeumBooks stays here with the entry made from it.${files ? ` ${files} ${files === 1 ? 'paper' : 'papers'}, ${formatFileSize(bytes)} in your company file.` : ''}</p>
             <form id="ed-find" class="ed-find" data-readonly-ok onsubmit="EditionDocuments.find(event)">
                 ${box('q', 'Words on the paper', 'type="search" placeholder="toner, 10482, Shell"')}
                 ${box('vendor', 'Vendor', 'type="text"')}
@@ -506,18 +522,18 @@ const EditionDocuments = {
                 <div class="ed-find__do"><button type="submit" class="btn btn-primary" data-readonly-ok>Find</button>
                     ${EditionDocuments._query ? '<a class="btn btn-secondary" href="#/documents">Show all</a>' : ''}</div>
             </form>
-            ${data.items.length ? `<ul class="ed-cards" id="ed-found">${data.items.map(EditionDocuments._rowHtml).join('')}</ul>${EditionDocuments._moreHtml(data.next)}`
+            ${data.documents.length ? `<ul class="ed-cards" id="ed-found">${data.documents.map(EditionDocuments._rowHtml).join('')}</ul>${EditionDocuments._moreHtml(data.next)}`
                 : `<div class="empty-state"><p>${EditionDocuments._query ? 'Nothing was found. Try fewer words, or another year.' : 'No papers yet. Drop receipts, bills or statements at the top of your <a href="#/inbox">Inbox</a>.'}</p></div>`}
-            ${years.length ? `<section class="ed-export" aria-labelledby="ed-export-h"><h3 id="ed-export-h">Take a year with you</h3>
+            ${files ? `<section class="ed-export" aria-labelledby="ed-export-h"><h3 id="ed-export-h">Take a year with you</h3>
                 <p class="ed-lead">One zip file with every paper of that year in a folder for each vendor, and a list you can open in Excel. For your accountant, or to keep.</p>
                 <div class="ed-ai-row"><label for="ed-export-year">Year</label><select id="ed-export-year" data-no-search data-readonly-ok onchange="EditionDocuments.exportYear(this.value)">${years.map(y => `<option>${y}</option>`).join('')}</select>
-                    <a id="ed-export" class="btn btn-secondary" target="_blank" href="/api/edition/documents/export?year=${years[0]}">Save ${years[0]}</a></div></section>` : ''}`;
+                    <a id="ed-export" class="btn btn-secondary" target="_blank" hidden></a><span id="ed-export-none" role="status"></span></div></section>` : ''}`;
     },
 
+    mount() { if ($('#ed-export-year')) EditionDocuments.exportYear($('#ed-export-year').value); },
+
     _rowHtml(d) {
-        const [word, badge] = d.entry ? (d.entry.state === 'undone' ? ['Undone', 'badge-draft'] : ['Entered', 'badge-paid'])
-            : d.item ? ['In the Inbox', 'badge-pending']
-                : { waiting: ['Waits to be read', 'badge-draft'], reading: ['Being read', 'badge-draft'], aside: ['Nothing to enter', 'badge-draft'] }[d.state] || ['Needs you', 'badge-pending'];
+        const [word, badge] = EditionDocuments.STATES[d.shown] || EditionDocuments.STATES.needs_you;
         const kind = EditionDocuments.KINDS[d.kind];
         const name = d.vendor ? `${escapeHtml(d.name)}. ` : '';
         return `<li class="ed-card" data-ref="${escapeHtml(d.ref)}"><div class="ed-card__what">
@@ -534,7 +550,7 @@ const EditionDocuments = {
             const data = await API.get(`/edition/documents?${EditionDocuments._query}${EditionDocuments._query ? '&' : ''}before=${before}`);
             const list = $('#ed-found');
             const had = list.children.length;
-            list.insertAdjacentHTML('beforeend', data.items.map(EditionDocuments._rowHtml).join(''));
+            list.insertAdjacentHTML('beforeend', data.documents.map(EditionDocuments._rowHtml).join(''));
             $('#ed-more').outerHTML = EditionDocuments._moreHtml(data.next) || '<p id="ed-more"></p>';
             const first = list.children[had];
             if (first) focusFor(first.querySelector('a'), _byKeyboard());
@@ -551,10 +567,16 @@ const EditionDocuments = {
         return App.navigate(`#/documents${asked.toString() ? `?${asked}` : ''}`);
     },
 
-    exportYear(year) {
+    // A year without papers has nothing to save, and the link would open a refusal.
+    async exportYear(value) {
+        const year = Number(value);
+        const found = await API.get(`/edition/documents?year=${year}`).then(r => r.documents.length, () => 0);
         const link = $('#ed-export');
-        link.href = `/api/edition/documents/export?year=${Number(year)}`;
-        link.textContent = `Save ${Number(year)}`;
+        if (!link || Number($('#ed-export-year').value) !== year) return;
+        link.hidden = !found;
+        link.href = `/api/edition/documents/export?year=${year}`;
+        link.textContent = `Save ${year}`;
+        $('#ed-export-none').textContent = found ? '' : `There are no papers of ${year}.`;
     },
 };
 
@@ -575,27 +597,27 @@ const EditionFolder = {
         const section = $('#settings-edition-folder');
         if (!section) return;
         const r = await API.revalidate('/edition/folder');
-        const now = r.status === 200 && r.body && r.body.here ? r.body : null;
+        const now = r.status === 200 && r.body && r.body.available ? r.body : null;
         SettingsPage._showSection(section, !!now);
         if (now) EditionFolder._draw(now);
     },
 
     _draw(f) {
-        const cloud = Number(f.waiting_in_cloud) || 0;
-        $('#ed-folder').innerHTML = `<p class="ed-note ${f.folder ? 'note--ok' : 'note--plain'}" role="status">${f.folder
-            ? `PraxeumBooks takes in what you save in <strong>${escapeHtml(f.folder)}</strong>` : 'Off. No folder is looked at.'}</p>
-            ${f.problem ? `<p class="ed-note note--caution">${escapeHtml(f.problem)}</p>` : ''}
+        const cloud = Number(f.only_in_cloud) || 0;
+        $('#ed-folder').innerHTML = `<p class="ed-note ${f.on ? 'note--ok' : 'note--plain'}" role="status">${f.on
+            ? `PraxeumBooks takes in what is saved in <strong>${escapeHtml(f.folder || 'the folder an administrator chose')}</strong>` : 'Off. No folder is looked at.'}</p>
+            ${(f.problems || []).length ? `<ul class="ed-note note--caution ed-folder__problems">${f.problems.map(p => `<li>${p.name ? `<strong>${escapeHtml(p.name)}</strong>: ` : ''}${escapeHtml(p.why)}</li>`).join('')}</ul>` : ''}
             ${cloud ? `<p class="ed-note note--caution">${cloud} ${cloud === 1 ? 'file is' : 'files are'} only in the cloud. In File Explorer, right-click the folder and choose "Always keep on this device".</p>` : ''}
-            <div class="ed-ai-row"><label for="ed-folder-path">Folder</label>
-                <input type="text" id="ed-folder-path" data-admin autocomplete="off" spellcheck="false" value="${escapeHtml(f.folder || f.offered || '')}" aria-describedby="ed-folder-path-help" onkeydown="EditionAIPage.enter(event, 'ed-folder-use')">
-                <button type="button" id="ed-folder-use" class="btn ${f.folder ? 'btn-secondary' : 'btn-primary'}" data-admin onclick="EditionFolder.use(this)">${f.folder ? 'Use this one instead' : 'Use this folder'}</button>
-                ${f.folder ? '<button type="button" class="btn btn-secondary" data-admin onclick="EditionFolder.stop(this)">Stop</button>' : ''}</div>
-            <p id="ed-folder-path-help" class="ed-meta">${f.folder ? 'Files it has taken in are in its folder Done.' : 'It is made if it is not there yet.'}</p>`;
+            ${App.isAdmin() ? `<div class="ed-ai-row"><label for="ed-folder-path">Folder</label>
+                <input type="text" id="ed-folder-path" autocomplete="off" spellcheck="false" value="${escapeHtml(f.folder || f.offered || '')}" aria-describedby="ed-folder-path-help" onkeydown="EditionAIPage.enter(event, 'ed-folder-use')">
+                <button type="button" id="ed-folder-use" class="btn ${f.on ? 'btn-secondary' : 'btn-primary'}" onclick="EditionFolder.use(this)">${f.on ? 'Use this one instead' : 'Use this folder'}</button>
+                ${f.on ? '<button type="button" class="btn btn-secondary" onclick="EditionFolder.stop(this)">Stop</button>' : ''}</div>
+            <p id="ed-folder-path-help" class="ed-meta">${f.on ? 'Files it has taken in are in its folder Done.' : 'It is made if it is not there yet.'}</p>` : ''}`;
     },
 
-    async _save(button, folder, said) {
+    async _save(button, change, said) {
         await Edition.working(button, async () => {
-            EditionFolder._draw(await API.put('/edition/folder', { folder }, { readOnly: true }));
+            EditionFolder._draw(await API.put('/edition/folder', change, { readOnly: true }));
             toast(said);
             focusFor($('#ed-folder-use'), _byKeyboard());
         });
@@ -604,10 +626,10 @@ const EditionFolder = {
     use(button) {
         const path = $('#ed-folder-path').value.trim();
         if (!path) { toast('Write the folder first.', 'error'); $('#ed-folder-path').focus(); return null; }
-        return EditionFolder._save(button, path, 'Saved. What you save there comes to your Inbox.');
+        return EditionFolder._save(button, { on: true, folder: path }, 'Saved. What you save there comes to your Inbox.');
     },
 
-    stop(button) { return EditionFolder._save(button, null, 'Stopped. The files stay where they are.'); },
+    stop(button) { return EditionFolder._save(button, { on: false }, 'Stopped. The files stay where they are.'); },
 };
 
 Edition.install('taking papers in', () => {
@@ -619,9 +641,9 @@ Edition.install('taking papers in', () => {
 });
 
 Edition.install('Documents', () => {
-    App.routes['/documents'] = { page: 'documents', label: 'Documents', render: (_id, query) => EditionDocuments.render(query) };
+    App.routes['/documents'] = { page: 'documents', label: 'Documents', render: (_id, query) => EditionDocuments.render(query), mount: () => EditionDocuments.mount() };
     App.routes['/documents/:id'] = { page: 'documents', label: 'Document', document: true,
-        render: (ref) => App.withDocument(() => EditionDocuments.render(), () => EditionDocuments.view(ref)) };
+        render: (ref) => App.withDocument(() => EditionDocuments.render(), () => EditionDocuments.view(ref)), mount: () => EditionDocuments.mount() };
     FastRack.CATALOG.splice(2, 0, { id: 'edition_documents', label: 'Documents', kind: 'nav', target: '#/documents', page: 'documents', write: true });
     // under the Inbox, and shown when it is (EditionInbox._offer)
     $('#sidebar .nav-link[data-page="inbox"]').closest('li').insertAdjacentHTML('afterend', `<li data-write data-hidden-kind="1" hidden>
