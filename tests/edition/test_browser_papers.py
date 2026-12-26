@@ -1,5 +1,5 @@
 """Papers in a real browser: taking them in at the top of the Inbox, an entry
-beside its paper, one paper by itself, and the Documents page (papers_fake)."""
+beside its paper, one paper by itself, and the Documents page (documents_fake)."""
 
 import re
 
@@ -9,7 +9,7 @@ pytest.importorskip("playwright.sync_api")
 
 from tests.edition.ai_fake import AI  # noqa: E402
 from tests.edition.inbox_fake import item  # noqa: E402
-from tests.edition.papers_fake import RECEIPT, Papers, bill_item, bill_paper, field, paper, receipt_item, receipt_paper  # noqa: E402
+from tests.edition.documents_fake import RECEIPT, Papers, bill_item, bill_paper, field, paper, receipt_item, receipt_paper  # noqa: E402
 from tests.edition.test_browser_inbox import FOCUS, SETTLE, _card, _gone, browser_fixture, open_inbox_fixture  # noqa: E402,F401
 from tests.test_browser_ui import API  # noqa: E402
 from tests.test_theme_contrast import PAGE_SWEEP, _theme, below_threshold  # noqa: E402

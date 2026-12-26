@@ -1,11 +1,11 @@
-"""A statement in the Inbox, in a real browser (papers_fake)."""
+"""A statement in the Inbox, in a real browser (documents_fake)."""
 
 import pytest
 
 pytest.importorskip("playwright.sync_api")
 
 from tests.edition.inbox_fake import item, step  # noqa: E402
-from tests.edition.papers_fake import ACCOUNTS, LINES, Papers, paper, statement, statement_item  # noqa: E402
+from tests.edition.documents_fake import ACCOUNTS, LINES, Papers, paper, statement, statement_item  # noqa: E402
 from tests.edition.test_browser_inbox import SETTLE, browser_fixture, open_inbox_fixture  # noqa: E402,F401
 from tests.edition.test_browser_papers import MARK, SEEN  # noqa: E402
 from tests.test_browser_ui import API  # noqa: E402
