@@ -35,6 +35,7 @@ _SAME_MODEL = re.compile(r"(?:-latest|-\d{3}|-\d{8}|-\d{4}-\d{2}-\d{2})?")
 _WHERE = "Settings, Connections, AI"
 
 OFF = f"AI is turned off. An administrator can turn it on under {_WHERE}."
+RESTORED = f"The books were restored from a backup, so AI is turned off. An administrator can turn it on again under {_WHERE}."
 NO_CONSENT = (
     "These are a client's books, and the client has not agreed to an outside AI yet. "
     f"An administrator notes it under {_WHERE}."
@@ -49,7 +50,7 @@ def _sentence(words: str) -> ai_service.AIProviderError:
 
 
 def _choices() -> dict:
-    return store.settings("ai_off", "ai_books", "ai_consent", "ai_month_limit")
+    return store.settings("ai_off", "ai_books", "ai_consent", "ai_month_limit", "ai_restored")
 
 
 def limit_of(text: str | None) -> Decimal:
@@ -68,9 +69,14 @@ def _shut(chosen: dict) -> str | None:
     return None
 
 
+def shut() -> str | None:
+    """OFF, NO_CONSENT or None: whether an outside AI is let in at all."""
+    return _shut(_choices())
+
+
 def closed_to_assistants() -> str | None:
     """Why an AI assistant's connection (Claude Code) is refused, or None."""
-    why = _shut(_choices())
+    why = shut()
     if why == OFF:
         return "The person has turned off all AI in PraxeumBooks. Tell them: the switch is under " + _WHERE + "."
     return why
@@ -108,15 +114,15 @@ def prices() -> dict:
 
 def price(provider: str, model: str) -> tuple:
     """(dollars in, dollars out, known) per million tokens."""
-    listed = {k: p["models"] for k, p in prices()["providers"].items()}
+    known = prices()["providers"]
+    among = [known[provider]] if provider in known else list(known.values())
     names = (model or "").lower(), (model or "").lower().rsplit("/", 1)[-1]
     # a gateway passes other makers' models on, under their names
-    for models in [listed[provider]] if provider in listed else listed.values():
-        for prefix, p in models.items():
+    for one in among:
+        for prefix, p in one["models"].items():
             if any(n.startswith(prefix) and _SAME_MODEL.fullmatch(n[len(prefix) :]) for n in names):
                 return Decimal(p["in"]), Decimal(p["out"]), True
-    every = [p for models in ([listed[provider]] if provider in listed else listed.values()) for p in models.values()]
-    return max(Decimal(p["in"]) for p in every), max(Decimal(p["out"]) for p in every), False
+    return max(Decimal(p["unknown"]["in"]) for p in among), max(Decimal(p["unknown"]["out"]) for p in among), False
 
 
 def _month() -> str:
@@ -147,10 +153,10 @@ def usage(body) -> tuple | None:
         return None
     u = body.get("usage")
     if isinstance(u, dict):
-        got = (
-            sum(_count(u.get(k)) for k in ("prompt_tokens", "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
-            sum(_count(u.get(k)) for k in ("completion_tokens", "output_tokens")),
-        )
+        into = sum(_count(u.get(k)) for k in ("prompt_tokens", "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        out = sum(_count(u.get(k)) for k in ("completion_tokens", "output_tokens"))
+        # xAI's thinking is in the total and not in completion_tokens
+        got = into, max(out, _count(u.get("total_tokens")) - into)
     elif isinstance(u := body.get("usageMetadata"), dict):
         got = _count(u.get("promptTokenCount")), _count(u.get("candidatesTokenCount")) + _count(u.get("thoughtsTokenCount"))
     else:
@@ -160,10 +166,11 @@ def usage(body) -> tuple | None:
 
 def _note(provider: str, model: str, used: tuple | None, sent: int, received: int) -> None:
     """Counted as it happens. The answer is paid for by now: when it cannot be
-    written down, the person still gets it, and the log says so."""
-    t, unknown = store.ai_spend, used is None
-    if unknown:
-        used = sent // 4 + 1, received // 4
+    written down, the person still gets it, and the log says so. What it does
+    not count, or says is 0, is guessed from the characters."""
+    t, said = store.ai_spend, used or (0, 0)
+    unknown = 0 in said
+    used = said[0] or sent // 4 + 1, said[1] or received // 4
     key = {"month": _month(), "provider": provider[:30], "model": (model or "?")[:120]}
     add = {"tokens_in": used[0], "tokens_out": used[1], "requests": 1, "unknown": int(unknown)}
     try:
@@ -200,6 +207,14 @@ def _model_in(url: str, body) -> str:
         return body["model"]
     found = re.search(r"/models/([^/:?]+):", url)  # Gemini's is in the address
     return found.group(1) if found else ""
+
+
+def _room(body) -> int:
+    """The most tokens the answer may have, as the request allows it."""
+    given = body if isinstance(body, dict) else {}
+    inner = given.get("generationConfig")
+    most = [given.get("max_completion_tokens"), given.get("max_tokens"), inner.get("maxOutputTokens") if isinstance(inner, dict) else None]
+    return max(map(_count, most))
 
 
 def _with_real_json(body):
@@ -248,7 +263,8 @@ class Client:
                 answer = ai_local.fetch(self._theirs, self._theirs.build_request(method, url, headers=headers, json=body), self._seconds)
         except httpx.HTTPError as exc:
             if not listing and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-                _note(provider, model, None, asked, 0)  # it was sent, and is paid for
+                # it was sent, and is paid for: all the room may be used up
+                _note(provider, model, None, asked, 0 if provider == ai_local.KEY else 4 * _room(body))
             raise _sentence(_no_answer(provider, name, exc)) from None
         except (httpx.InvalidURL, UnicodeError, ValueError):
             # a key or a model name with a character no address or header takes
@@ -260,7 +276,7 @@ class Client:
         except (ValueError, RecursionError):
             got = None
         if not listing:
-            _note(provider, model, usage(got), asked, len(answer.text))
+            _note(provider, model, usage(got), asked, len(answer.content))
         if not isinstance(got, dict):
             raise _sentence(f"{name} sent something that is not an answer. Check the address under {_WHERE}." if provider in ("custom", ai_local.KEY) else f"{name} sent something that is not an answer. Try again.")
         if listing:
@@ -432,6 +448,27 @@ def install() -> None:
 # -- for the pages -------------------------------------------------------------
 
 
+def _place(provider: str, endpoint_url: str | None, worker_url: str | None) -> tuple:
+    """(its name, computer | network | provider, the sentence for the label)"""
+    spec = ai_service.PROVIDERS.get(provider)
+    if spec is None:
+        return "", "", ""
+    if provider == ai_local.KEY:
+        try:
+            here = ai_local.address()
+        except ai_local.BadAddress:
+            here = None
+        return spec.label, *ai_local.where(here)
+    label = spec.label
+    if provider in ("custom", "cloudflare_worker"):  # whose it is, only the address says
+        label = urlsplit((endpoint_url if provider == "custom" else worker_url) or "").hostname or label
+    return label, "provider", f"Sent to {label}"
+
+
+def where_text(provider: str, endpoint_url: str | None = None, worker_url: str | None = None) -> str:
+    return _place(provider, endpoint_url, worker_url)[2]
+
+
 def state() -> dict:
     """Which AI helps, where the books' words go, what it cost, and whether it
     can be used now. No key, and no address, in it."""
@@ -443,40 +480,35 @@ def state() -> dict:
     finally:
         db.close()
     chosen = _choices()
+    if not cfg["api_key"]:  # its key was taken away, and with it the choice
+        cfg.update(provider="", model="")
     provider, model = cfg["provider"], cfg["model"]
     spec = ai_service.PROVIDERS.get(provider)
     total, requests, guessed = spent()
     limit = limit_of(chosen["ai_month_limit"])
-    label, where, where_text = spec.label if spec else "", "", ""
+    label, where, goes = _place(provider, cfg["endpoint_url"], cfg["worker_url"])
     if provider == ai_local.KEY:
-        try:
-            here = ai_local.address()
-        except ai_local.BadAddress:
-            here = None
-        where, where_text = ai_local.where(here)
-        why = _missing_local(here, model)
+        why = _missing_local(model)
     else:
-        if provider in ("custom", "cloudflare_worker"):  # whose it is, only the address says
-            own = cfg["endpoint_url"] if provider == "custom" else cfg["worker_url"]
-            label = urlsplit(own).hostname or label
-        if spec:
-            where, where_text = "provider", f"Sent to {label}"
         why = _missing(spec, cfg, label) or _shut(chosen) or _over(limit, total)
-    if chosen["ai_off"] == "1":
-        why = OFF
+    off = chosen["ai_off"] == "1"
+    restored = off and chosen["ai_restored"] == "1"
+    if off:
+        why = RESTORED if restored else OFF
     try:
         consent = json.loads(chosen["ai_consent"] or "null")
     except ValueError:
         consent = None
     return {
-        "off": chosen["ai_off"] == "1",
+        "off": off,
+        "restored": restored,  # until an administrator turns it on again
         "books": chosen["ai_books"] or "",
         "consent": consent,
         "provider": provider,
         "model": model,
         "label": label,
         "where": where,
-        "where_text": where_text,
+        "where_text": goes,
         "month": {"spent": f"{total:.2f}", "limit": f"{limit:.2f}", "requests": requests, "estimated": guessed},
         "ready": why is None,
         "why": why or "",
@@ -486,17 +518,19 @@ def state() -> dict:
 def _missing(spec, cfg: dict, label: str) -> str | None:
     if spec is None:
         return f"No AI is chosen yet. An administrator chooses one under {_WHERE}."
-    if not cfg["api_key"]:
-        return f"The key for {label} is missing. An administrator enters it under {_WHERE}."
     needs = {"needs_account_id": "cloudflare_account_id", "needs_worker_url": "worker_url", "needs_endpoint_url": "endpoint_url"}
     if any(getattr(spec, flag) and not cfg[field] for flag, field in needs.items()):
         return f"Something is missing for {label}. An administrator completes it under {_WHERE}."
     return None if cfg["model"].strip() else f"No model is chosen for {label}. An administrator chooses one under {_WHERE}."
 
 
-def _missing_local(here, model: str) -> str | None:
+def _missing_local(model: str) -> str | None:
     if not ai_local.allowed_here():
         return ai_local.SERVER_OFF
+    try:
+        here = ai_local.address()
+    except ai_local.BadAddress:
+        here = None
     if here is None or not model.strip():
         return f"The AI on your computer is not set up yet. An administrator does it under {_WHERE}."
     return ai_local.IN_THE_CLOUD if ai_local.in_the_cloud(model) else None

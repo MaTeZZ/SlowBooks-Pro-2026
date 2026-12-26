@@ -212,6 +212,7 @@ def _bring_up_to_date(c) -> None:
             _set(c, "restore_mark", _restore_mark(c))
             if _restore_mark(c):  # what went out before the restore is not known here
                 _set(c, "restored_at", now())
+                _close_ai(c)
         return
     found = int(_get(c, "schema", "0") or 0)
     if found > SCHEMA:
@@ -229,6 +230,14 @@ def _bring_up_to_date(c) -> None:
 
 RESTORED = "The books were restored from a backup since this was prepared."
 MAY_HAVE_IT = "The books were restored from a backup since. The customer may have this invoice already."
+
+
+def _close_ai(c) -> None:
+    """The backup's own words on this are old: AI may have been turned off
+    since, and the client's yes taken back. An administrator says it anew."""
+    _set(c, "set.ai_off", "1")
+    _set(c, "set.ai_consent", None)
+    _set(c, "set.ai_restored", "1")
 
 
 def _notice_a_restore(c) -> None:
@@ -261,6 +270,7 @@ def _notice_a_restore(c) -> None:
         .where(schedule_rules.c.mode == "auto")
         .values(suspended=RESTORED)
     )
+    _close_ai(c)
     _set(c, "restore_mark", mark)
     _set(c, "restored_at", now())
     note(c, "restored", None, "system")
@@ -289,17 +299,19 @@ def write():
 
 @contextmanager
 def read():
-    """The same for reading. Yields None for a company with no records yet."""
+    """The same for reading. Yields None for a company with no records yet,
+    unless it was restored: what it had before is then gone with its records."""
     s = database.SessionLocal()
     try:
         c = s.connection()
-        if not _there(c):
+        there, mark = _there(c), _restore_mark(c)
+        if not there and not mark:
             yield None
             return
-        found = int(_get(c, "schema", "0") or 0)
+        found = int(_get(c, "schema", "0") or 0) if there else 0
         if found > SCHEMA:
             raise NewerThanThisApp
-        if found < SCHEMA or _restore_mark(c) != (_get(c, "restore_mark") or ""):
+        if found < SCHEMA or mark != (_get(c, "restore_mark") or ""):
             s.close()
             with write() as w:
                 yield w

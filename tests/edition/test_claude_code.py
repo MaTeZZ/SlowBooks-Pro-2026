@@ -150,6 +150,9 @@ def test_connected_means_used_in_the_last_days():
     assert (ok, command) == (True, None) and text == "Connected to these books. Last used today."
     ok, text, command = _connected({"used": NOW - timedelta(days=17)})
     assert (ok, command) == (None, "claude mcp list") and "December 3" in text
+    shut = cc.connected([{"gone": False, "used": NOW}], "claude", NOW, closed="Connected, but AI is turned off here.")
+    assert shut == {"key": "connected", "ok": None, "text": "Connected, but AI is turned off here."}, "a refused call is a use too"
+    assert cc.connected([], closed="x")["ok"] is False, "nothing is connected"
     ok, text, _ = _connected({"used": NOW, "gone": True})
     assert ok is False and "no longer an administrator" in text
 
@@ -216,6 +219,12 @@ def test_connected_is_this_companys_own_token_really_used(at_this_computer, clie
     hello = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "1"}}}
     said = TestClient(app).post("/api/mcp", json=hello, headers={"Authorization": "Bearer " + made["token"], "Accept": "application/json, text/event-stream"})
     assert said.status_code == 200, said.text
+    assert line()["ok"] is True
+    for change, words in (({"off": True}, "AI is turned off here"), ({"off": False, "books": "client"}, "the client's yes")):
+        assert client.put("/api/edition/ai", json=change).status_code == 200
+        assert line()["ok"] is None and words in line()["text"] and "do" not in line()
+        assert words in client.get(ADDRESS).json()["lines"][-1]["text"], "from another computer too"
+    client.put("/api/edition/ai", json={"books": "own"})
     assert line()["ok"] is True
     client.put(f"/api/tokens/{made['id']}", json={"is_active": False})
     assert line()["ok"] is False

@@ -229,6 +229,34 @@ def test_an_answer_without_numbers_is_guessed_from_its_length(usage, client, far
     assert ai_use.state()["month"]["estimated"] is True
 
 
+def test_thinking_that_only_the_total_shows_is_counted(db_engine, far):
+    """xAI's completion_tokens leave it out."""
+    used = {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 6200, "completion_tokens_details": {"reasoning_tokens": 5000}}
+    far.answer = lambda request: httpx.Response(200, json=said("ok", usage=None) | {"usage": used})
+    assert direct("grok", "grok-4.7") == "ok"
+    assert spend_rows()[0][3:] == (1000, 5200, 1, 0) and ai_use.spent()[0] == Decimal("0.0332")
+    assert ai_use.usage({"usage": used | {"total_tokens": 1200}}) == ai_use.usage({"usage": used | {"total_tokens": None}}) == (1000, 200)
+
+
+def test_half_a_count_is_completed_with_a_guess(client, far):
+    text = "y" * 4000
+    far.answer = lambda request: httpx.Response(200, json=said(text, usage=None) | {"usage": {"prompt_tokens": 1000}})
+    assert direct("custom") == text
+    t_in, t_out, n, unknown = spend_rows()[0][3:]
+    assert (t_in, n, unknown) == (1000, 1, 1) and 1000 <= t_out < 1200
+
+
+@pytest.mark.parametrize("kind", ["hex", "zlib", "idna", "rot13", "utf-16", "nonsense"])
+def test_an_odd_charset_changes_nothing(kind, client, far):
+    odd = {"Content-Type": f"application/json; charset={kind}"}
+    use(client)
+    far.answer = lambda request: httpx.Response(200, content=json.dumps(provider_says(request)).encode(), headers=odd)
+    assert ask(client).json()["reply"] == "ok" and direct() == "ok"
+    assert (1500, 200) in [r[3:5] for r in spend_rows()]
+    far.answer = lambda request: httpx.Response(200, content=b"<html>", headers=odd)
+    assert "not an answer" in ask(client).json()["detail"]
+
+
 def test_a_question_that_was_sent_and_not_answered_is_counted(db_engine, far):
     def slow(request):
         raise httpx.ReadTimeout("slow", request=request)
@@ -244,6 +272,12 @@ def test_a_question_that_was_sent_and_not_answered_is_counted(db_engine, far):
     with pytest.raises(AIProviderError, match="took too long"):
         direct()
     assert spend_rows()[0][5:] == (1, 1)
+    for provider in ("anthropic", "openai", "gemini", "custom"):  # a thinking model may have used all its room
+        with pytest.raises(AIProviderError, match="took too long"):
+            direct(provider, "m-2")
+        sent = json.loads(far.seen[-1].content)
+        room = sent.get("max_completion_tokens") or sent.get("max_tokens") or sent["generationConfig"]["maxOutputTokens"]
+        assert next(r[4:] for r in spend_rows() if r[1:3] == (provider, "m-2")) == (room, 1, 1) and room > 1000
 
 
 def test_an_answer_reaches_the_person_when_the_count_cannot_be_written(client, far, monkeypatch, caplog):
@@ -279,12 +313,12 @@ def test_two_at_once_make_one_row(client):
 
 @pytest.mark.parametrize("provider, model, want", [
     ("anthropic", "claude-opus-5-6", (4, 20, True)), ("anthropic", "claude-haiku-4-5-20251001", (1, 5, True)), ("anthropic", "claude-opus-5", (5, 25, True)),
-    ("anthropic", "claude-opus-5-9", (10, 50, False)), ("openai", "gpt-5-mini", ("0.25", 2, True)), ("openai", "gpt-5-pro", (10, 50, False)),
+    ("anthropic", "claude-opus-5-9", (15, 75, False)), ("openai", "gpt-5-mini", ("0.25", 2, True)), ("openai", "gpt-5-pro", (30, 180, False)), ("openai", "gpt-5.5-pro", (30, 180, False)),
     ("openai", "gpt-5-2025-08-07", ("1.25", 10, True)), ("groq", "openai/gpt-oss-120b", ("0.33", "0.71", True)),
-    ("cloudflare", "@cf/openai/gpt-oss-20b", ("0.20", "0.30", True)), ("cloudflare", "@cf/meta/llama", ("1.40", "4.40", False)),
-    ("custom", "anthropic/claude-sonnet-5-6", (2, 10, True)), ("custom", "my-model", (10, 50, False)), ("custom", "", (10, 50, False)),
+    ("cloudflare", "@cf/openai/gpt-oss-20b", ("0.20", "0.30", True)), ("cloudflare", "@cf/meta/llama", (2, 6, False)),
+    ("custom", "anthropic/claude-sonnet-5-6", (2, 10, True)), ("custom", "my-model", (30, 180, False)), ("custom", "", (30, 180, False)), ("custom", "openai/gpt-5.5-pro", (30, 180, False)),
 ])  # fmt: skip
-def test_a_model_without_a_price_counts_at_the_dearest(provider, model, want):
+def test_a_model_without_a_price_counts_above_the_dearest(provider, model, want):
     assert ai_use.price(provider, model) == (Decimal(str(want[0])), Decimal(str(want[1])), want[2])
 
 
@@ -296,6 +330,7 @@ def test_the_price_list_is_whole_and_goes_with_the_installed_app():
         assert p["source"].startswith("https://") and p["models"]
         for price in p["models"].values():
             assert 0 < Decimal(price["in"]) <= Decimal(price["out"])
+            assert all(Decimal(price[k]) <= Decimal(p["unknown"][k]) for k in ("in", "out"))
     # the Windows and Mac packages take app/static whole, and no other data of ours
     assert (APP / "static") in ai_use._PRICES.parents
 
@@ -403,7 +438,8 @@ def test_state(client, far, local, monkeypatch):
     use(client, "openai", "")
     assert "No model is chosen for OpenAI" in ai_use.state()["why"]
     client.put("/api/analytics/ai-config", json={"provider": "grok", "model": "x"})
-    assert "key for xAI Grok is missing" in ai_use.state()["why"]
+    now = ai_use.state()  # the key is OpenAI's: there is no AI until Grok's own is entered
+    assert (now["provider"], now["model"], now["label"], now["where_text"]) == ("", "", "", "") and "No AI is chosen" in now["why"]
     use(client, "local")
     now = ai_use.state()
     assert (now["where"], now["where_text"], now["ready"]) == ("computer", "Stays on this computer", True)
@@ -542,6 +578,43 @@ def test_find_and_try_from_the_page(client, monkeypatch):
 def test_the_model_list_of_a_local_ai_before_it_is_chosen(client, local):
     got = client.post("/api/analytics/ai-models", json={"provider": "local"})
     assert got.status_code == 200 and got.json()["models"] == [{"id": "qwen3:14b", "label": "qwen3:14b"}]
+
+
+def test_looking_at_another_address_changes_nothing(client, local, monkeypatch):
+    use(client, "local")
+    other = LocalAI(models=("llama3:8b", "x:cloud"))
+    before = client.get("/api/edition/ai").json()
+
+    def look(url, **more):
+        return client.post("/api/edition/ai/local/look", json={"url": url, **more})
+
+    try:
+        assert look(other.url).json() == {"models": ["llama3:8b"]}
+        assert look(other.url, scope="computer").status_code == 200
+        monkeypatch.setenv("APP_PORT", "3001")
+        for url in ("http://8.8.8.8:11434", "http://169.254.169.254", "http://localhost:3001", "no address"):
+            assert look(url).status_code == 422, url
+        assert look("http://192.168.1.20:11434", scope="computer").status_code == 422
+    finally:
+        other.close()
+    gone = look(other.url)
+    assert gone.status_code == 502 and "Start it" in gone.json()["detail"]
+    assert client.get("/api/edition/ai").json() == before
+    assert ask(client).status_code == 200 and local.seen[-1][0] == "POST", "the one in use answers still"
+    put(client, off=True)
+    assert look(local.url).json()["detail"] == ai_use.OFF
+    sign_in_as(client, "bookkeeper")
+    assert look(local.url).status_code == 403
+
+
+def test_the_model_list_for_a_key_kept_while_a_local_ai_is_in_use(client, far, local):
+    use(client)  # Anthropic's key
+    use(client, "local")
+    got = client.post("/api/analytics/ai-models", json={"provider": "anthropic"})
+    assert got.status_code == 200 and got.json()["models"][0]["id"] == "m-1"
+    assert far.seen[0].url.host == "api.anthropic.com" and far.seen[0].headers["x-api-key"] == KEY
+    other = client.post("/api/analytics/ai-models", json={"provider": "openai"})
+    assert other.status_code == 400 and "No API key saved for OpenAI" in other.json()["detail"] and len(far.seen) == 1
 
 
 def test_no_key_in_the_log(client, far, caplog):

@@ -111,6 +111,38 @@ def _restore(office, name, **more) -> str:
     return done.json()["safety_backup"]
 
 
+def _ai_on_again(office):
+    assert office.person.get("/api/edition/ai").json()["restored"] is True
+    on = office.person.put("/api/edition/ai", json={"off": False}).json()
+    assert (on["off"], on["restored"]) == (False, False)
+
+
+@forks
+def test_a_backup_does_not_turn_ai_on_again(office):
+    """Nor does it bring back a client's yes that was taken back since."""
+    person = office.start()
+    ai = office.ai("readonly")
+    before_the_tables = _backup(office)
+
+    def choose(**now):
+        assert person.put("/api/edition/ai", json=now).status_code == 200
+
+    choose(books="client", consent={"who": "Pat", "date": "2026-12-01"})
+    with_a_yes = _backup(office)
+    assert ai.get("/api/vendors").status_code == 200
+    choose(consent=None)
+    choose(off=True)
+    assert person.get("/api/edition/ai").json()["restored"] is False
+    for name in (with_a_yes, before_the_tables):
+        _restore(office, name)
+        assert ai.get("/api/vendors").status_code == 403, name
+        now = office.person.get("/api/edition/ai").json()
+        assert now["off"] and now["restored"] and now["consent"] is None and "restored from a backup" in now["why"]
+        _ai_on_again(office)
+        # an own company's assistant goes on; a client's waits for a new yes
+        assert ai.get("/api/vendors").status_code == (403 if now["books"] == "client" else 200)
+
+
 @forks
 def test_a_backup_brings_the_inbox_back(office):
     office.start()
@@ -145,6 +177,7 @@ def test_a_backup_brings_the_inbox_back(office):
     assert office.paid("Waiting") == office.paid("Midway") == 1
 
     _restore(office, before_the_inbox)  # from when the token could post
+    _ai_on_again(office)
     assert next(t["role"] for t in office.person.get("/api/tokens").json() if t["id"] == old.token_id) == "bookkeeper"
     for method, path, status in (("POST", "/api/backups", 403), ("PUT", "/api/settings", 403), ("POST", "/api/payroll", 403), ("POST", "/api/expenses", 202)):
         assert old.request(method, path, json=office.expense("Back again")).status_code == status, path
@@ -174,6 +207,7 @@ def test_a_backup_opened_as_a_company_of_its_own(office, monkeypatch):
     for call in ("approve", "reject"):
         assert twin.post(f"/api/edition/proposals/{only_here}/{call}", json={"content_hash": content}).status_code == 404
     assert office.approve(ref).json()["state"] == "applied" and office.paid("Twin") == 1
+    _ai_on_again(office)
     # an AI of the second company, asking for it by name, reaches that one only
     assert office.ai(company=opened["file"]).post("/api/vendors", json={"name": "Elsewhere"}).status_code == 202
     office.person = original
@@ -288,6 +322,7 @@ def test_the_same_on_postgres(postgres, tmp_path):
         _restore(office, kept)
         assert office.item(ref)["state"] == "failed" and office.paid("One") == 0
         assert office.approve(ref).json()["state"] == "applied" and office.paid("One") == 1
+        _ai_on_again(office)
         assert re.fullmatch(r"[2-9A-Z]{6}", ai.post("/api/vendors", json={"name": "V"}).json()["item"])
     finally:
         office.close()

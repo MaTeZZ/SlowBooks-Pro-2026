@@ -307,19 +307,23 @@ def lines(seen: dict) -> list[dict]:
     return out
 
 
-def connected(tokens: list[dict], claude: str = "claude", now: datetime | None = None) -> dict:
+def connected(tokens: list[dict], claude: str = "claude", now: datetime | None = None, closed: str | None = None) -> dict:
     """The fourth: from this company's own AI connections, [{used, gone}].
 
     A connection's last use is the proof: Claude Code calls PraxeumBooks each
     time it starts and for `claude mcp list`, which needs no sign-in, asks the
     AI nothing and costs nothing. What Claude Code has in its own settings
     would show neither whose books they are nor whether the token still works.
+    `closed`: why every AI is refused for now. A refused call is a use too, so
+    the last use proves nothing then.
     """
     now = now or datetime.now(timezone.utc)
     working = [t for t in tokens if not t["gone"]]
     if not working:
         text = "The connection stopped working: the person who made it is no longer an administrator here." if tokens else "Claude Code is not connected to these books yet."
         return _line("connected", False, f"{text} Press Connect.")
+    if closed:
+        return _line("connected", None, closed)
     try_it = ("Copy the test line", f"{claude} mcp list")
     used = max((t["used"] for t in working if t["used"]), default=None)
     if used is None:
@@ -369,15 +373,24 @@ def _tokens() -> list[dict]:
         db.close()
 
 
+def _closed() -> str | None:
+    from app.edition import ai_use
+
+    return {
+        ai_use.OFF: "Connected, but AI is turned off here.",
+        ai_use.NO_CONSENT: "Connected, but it waits for the client's yes.",
+    }.get(ai_use.shut())
+
+
 def status(here: bool = True) -> dict:
     """`here`: this page is open on the computer the app runs on. Anywhere
     else what is installed here is not the person's, so it is not looked at."""
     if not here:
         first = _line("installed", None, "PraxeumBooks can only look for Claude Code from its own window, on the computer it runs on. "
                       "Install Claude Code on the computer where you will use it.", "How to install it", None, SETUP_PAGE)  # fmt: skip
-        return {"here": False, "call": "claude", "lines": [first, connected(_tokens())], "warn": []}
+        return {"here": False, "call": "claude", "lines": [first, connected(_tokens(), closed=_closed())], "warn": []}
     seen = look()
-    return {"here": True, "call": seen["call"], "lines": [*lines(seen), connected(_tokens(), seen["call"])], "warn": warnings(seen)}
+    return {"here": True, "call": seen["call"], "lines": [*lines(seen), connected(_tokens(), seen["call"], closed=_closed())], "warn": warnings(seen)}
 
 
 if __name__ == "__main__":

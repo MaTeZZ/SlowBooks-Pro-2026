@@ -32,6 +32,11 @@ class Choices(StrictModel):
     local_on_server: bool | None = None
 
 
+class Place(StrictModel):
+    url: str = Field(..., min_length=1, max_length=300)
+    scope: Literal["computer", "network"] = "network"
+
+
 class Trial(StrictModel):
     url: str = Field(..., min_length=1, max_length=300)
     model: str = Field(..., min_length=1, max_length=200)
@@ -64,6 +69,8 @@ def choose(body: Choices, request: Request):
     new = {}
     if "off" in given:
         new["ai_off"] = "1" if body.off else "0"
+        if not body.off:  # the restore has been answered
+            new["ai_restored"] = None
     if "books" in given:
         new["ai_books"] = body.books or ""
     if "consent" in given:
@@ -104,6 +111,19 @@ def find(request: Request):
         return ai_local.find()
     except ai_local.BadAddress as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/local/look")
+def look(body: Place, request: Request):
+    """The models at an address that is not in use: nothing is saved."""
+    _approver(request, admin=True)
+    ai_local.note_own_port(request)
+    try:
+        return {"models": ai_local.look(body.url, body.scope)}
+    except ai_local.BadAddress as exc:
+        raise HTTPException(422, str(exc)) from None
+    except ai_service.AIProviderError as exc:
+        raise HTTPException(502, str(exc)) from None
 
 
 @router.post("/local/test")

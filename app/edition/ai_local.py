@@ -344,7 +344,17 @@ def install() -> None:
 
     @functools.wraps(list_for)
     def list_models_for(db, overrides):
-        return list_for(db, {**overrides, "api_key": NO_KEY} if overrides.get("provider") == KEY else overrides)
+        wanted = overrides.get("provider")
+        if wanted == KEY:
+            overrides = {**overrides, "api_key": NO_KEY}
+        elif wanted and not (overrides.get("api_key") or "").strip():
+            # upstream knows a kept key only for the provider in use, and with
+            # an AI of one's own in use that is none
+            kept = analytics.get_all_settings(db)
+            key = analytics._decrypt_key(kept.get(analytics._AI_API_KEY, "") or "")
+            if key and analytics._key_provider(db, kept, key) == wanted:
+                overrides = {**overrides, "api_key": key}
+        return list_for(db, overrides)
 
     analytics._read_ai_config, analytics._list_models_for = read_ai_config, list_models_for
 
@@ -389,6 +399,12 @@ def find() -> list:
     ports = [p for p in KNOWN if not _is_own_port(p)]
     with ThreadPoolExecutor(len(KNOWN)) as pool:
         return [found for found in pool.map(_ask_port, ports) if found]
+
+
+def look(url: str, scope: str) -> list:
+    """The models at an address, whether or not it is the one in use."""
+    with _try_out(parse(url, scope), 10.0):
+        return [m["id"] for m in ai_service.list_models(KEY, NO_KEY)]
 
 
 TRIAL_SECONDS = 240.0
