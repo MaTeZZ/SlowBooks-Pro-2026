@@ -1184,6 +1184,13 @@ def test_half_a_name_is_not_the_name(books):
     assert {ln["payee"][:9]: ln["match_status"] for ln in books.page()} == {"CHECKCARD": "manual", "NORTHGATE": "manual"}
 
 
+def test_an_entry_of_which_another_line_has_the_whole_name(books):
+    books.post("/api/bank-rules", name="Water", pattern="city water", account_id=books.spend[1])
+    books.spent("2026-09-17", "88.10", "City Water")
+    ref = books.statement(("2026-09-16", "-88.10", "POS PURCHASE CITY PARKING"), ("2026-09-20", "-88.10", "CITY WATER DEPT ONLINE PMT"))
+    assert fates(books.see(ref)) == [("ask", "double")] * 2
+
+
 def test_a_match_is_not_asked_about_when_nothing_else_is_meant(books):
     """A name of the bank's own, and next to it one of that amount whose entry
     has its name: only one entry is left. Nor one with its check's number."""

@@ -414,7 +414,7 @@ class _Booked:
         """Whether the app's match of this bank line may be wrong. It goes by
         amount and day alone: without a name in common the entry can be the
         one of `others` instead, or this line another entry's or paper's.
-        With one, only what fits the line's name better can be meant.
+        With one, only a name that fits better can be meant.
         `held`: the entries whose lines have their name."""
         found = {c["line_id"]: c for c in bank_matching.candidate_lines(self.db, self.bank.account_id, bt.amount, bt.date, UNCLEARED)}
         its, amount = found.pop(bt.transaction_line_id), abs(bt.amount)
@@ -430,9 +430,9 @@ class _Booked:
             meant += [self.db.get(Customer, x.customer_id).name for x in self.invoices.get(amount, ())] + [who for _, _, v, who in self.waiting if v == amount]
         else:
             meant += [self.db.get(Vendor, x.vendor_id).name for x in self.bills.get(amount, ())]
-        if fits:
-            return any(len(mine & _names(who)) > fits for who in meant)
         beside = [x for x in others if x is not bt and x.amount == bt.amount and abs((x.date - bt.date).days) <= UNCLEARED and x.transaction_line_id not in held]
+        if fits:
+            return any(len(mine & _names(who)) > fits for who in meant) or any(len(_names(f"{x.payee} {x.description}") & _names(name(its))) > fits for x in beside)
         return any(not _alike(who, name(its)) for who in meant) or any(not _alike(x.payee, bt.payee) for x in beside)
 
     def other_account(self, line):
