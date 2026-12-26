@@ -17,7 +17,8 @@ const Edition = {
             if (typeof html !== 'string') return html;
             const t = document.createElement('template');
             t.innerHTML = html;
-            change(t.content);
+            // a page of upstream's that has changed is shown as it is
+            try { change(t.content); } catch (err) { console.error('PraxeumBooks could not add its part to a page', err); return html; }
             return t.innerHTML;
         };
     },

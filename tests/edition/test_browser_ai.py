@@ -154,6 +154,15 @@ def test_settings_that_cannot_be_read_are_said_and_the_forms_stay(settings):
     assert page.is_visible("#ai-settings-key")
 
 
+def test_a_settings_page_upstream_has_changed_still_opens(open_page):
+    page = open_page(AI(), "#/", "#page-content")
+    page.evaluate("""() => { const real = DocumentFragment.prototype.querySelector;
+        DocumentFragment.prototype.querySelector = function (s) { return s === '#settings-ai' ? null : real.call(this, s); }; }""")
+    page.evaluate("App.navigate('#/settings')")
+    page.wait_for_selector("#settings-form", state="attached")
+    assert page.locator("#ai-config-container").count() == 1
+
+
 def test_nothing_here_is_part_of_save_settings(settings):
     page = settings(AI(books="client"), "local")
     page.fill("#ed-ai-url", "http://192.168.1.20:11434")

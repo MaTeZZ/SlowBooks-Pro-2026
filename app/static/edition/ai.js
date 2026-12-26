@@ -161,7 +161,12 @@ const EditionAIPage = {
             for (const p of $$('.ed-ai-part')) p.hidden = p.dataset.choice !== choice;
             // the two moved in are sections of their own to the page's list
             // of groups, which takes one not marked hidden for one in view
-            $('#settings-ai').hidden = choice !== 'key';
+            const key = $('#settings-ai');
+            key.hidden = choice !== 'key';
+            // upstream's own form, not a copy: it stays at its old place in
+            // the Settings form until this choice is looked at
+            const place = $('.ed-ai-part[data-choice="key"]');
+            if (!key.hidden && !place.contains(key)) place.append(key);
             $('#settings-claude-code').hidden = choice !== 'claude' || !EditionAI.may;
             const now = $('#ed-ai-now');
             const html = EditionAIPage._nowHtml(s);
@@ -241,9 +246,9 @@ const EditionAIPage = {
     // Inbox's way to Claude Code, Find a setting.
     reveal(target) {
         const el = typeof target === 'string' ? document.getElementById(target) : target;
-        const part = el && el.closest ? el.closest('.ed-ai-part') : null;
-        if (!part || !part.hidden) return;
-        EditionAIPage._look = part.dataset.choice;
+        const choice = !el || !el.closest ? '' : el.closest('#settings-ai') ? 'key' : el.closest('#settings-claude-code') ? 'claude' : '';
+        if (!choice || !$(`.ed-ai-part[data-choice="${choice}"]`).hidden) return;
+        EditionAIPage._look = choice;
         EditionAIPage.draw();
     },
 
@@ -419,10 +424,8 @@ Edition.install('Settings, AI', () => {
         const t = document.createElement('template');
         t.innerHTML = EditionAIPage.section();
         first.before(t.content);
-        for (const [choice, id] of [['key', 'settings-ai'], ['claude', 'settings-claude-code']]) {
-            const theirs = root.querySelector(`#${id}`);
-            if (theirs) root.querySelector(`[data-choice="${choice}"]`).append(theirs);
-        }
+        root.querySelector('#settings-ai').hidden = true;
+        root.querySelector('[data-choice="claude"]').append(root.querySelector('#settings-claude-code'));
     });
     const connections = SettingsPage.loadSwitchboard;
     SettingsPage.loadSwitchboard = () => Promise.all([EditionAIPage.load(), connections()]);
