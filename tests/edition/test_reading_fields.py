@@ -63,6 +63,14 @@ def test_what_counts_as_an_amount(line, amounts):
     assert [str(v) for _, v in style.money(line)] == amounts
 
 
+@pytest.mark.parametrize("line, amount", (
+    ("Total \u2212$38.88", "-38.88"), ("Total \u2013$39.96", "-39.96"), ("Total \u2014$39.96", "-39.96"), ("Total $\u221239.96", "-39.96"), ("Total 39.96\u2212", "-39.96"), ("Total 39.96\u2013", "-39.96"),
+    ("Pro plan \u2013 $20.00", "20.00"), ("Pro plan\u2014$20.00", "20.00"), ("From $5.00\u2013$10.00", "10.00"),
+))  # fmt: skip
+def test_a_minus_may_be_a_sign_of_its_own_or_a_dash(line, amount):
+    assert words.Style([line]).money(line)[-1][1] == D(amount)
+
+
 def test_amounts_with_a_comma_and_without_cents():
     style = words.Style(["Gesamt 1.234,56", "1 728,00"])
     assert [str(v) for t in ("Gesamt 1.234,56", "1 728,00 EUR", "14.11.2026") for _, v in style.money(t)] == ["1234.56", "1728.00"]
@@ -267,6 +275,20 @@ def test_who_wrote_it(lines, name):
     assert value(find(*lines).vendor) == name
 
 
+@pytest.mark.parametrize("line, name", (
+    ("THE HOME DEPOT #4709", "THE HOME DEPOT"), ("LOWE'S #1108", "LOWE'S"), ("STAPLES STORE 1882", "STAPLES"), ("THE UPS STORE #2214", "THE UPS STORE"), ("TARGET T-0341", "TARGET"), ("SHELL 57442", "SHELL"),
+    ("CHEVRON 0091182", "CHEVRON"), ("7-ELEVEN #35112", "7-ELEVEN"), ("PIER 39", "PIER 39"), ("CVS", "CVS"), ("BP", "BP"), ("H&M", "H&M"),
+    # no names, or the number is the name
+    ("VFW POST 1138", None), ("Check 2217", None), ("Receipt 5512", None), ("Order confirmation 5512", None), ("HIGHWAY 1010", None), ("ASTORIA OR 97103", None), ("December 2026", None), ("ATM", None),
+))  # fmt: skip
+def test_the_number_of_a_shop_is_cut_off_its_name(line, name):
+    assert value(find(line, *TILL[1:]).vendor) == name
+
+
+def test_a_short_name_is_not_believed_of_a_text_reader():
+    assert find("CVS", *TILL[1:], source="picture").vendor is None, "it sees such letters in every blot"
+
+
 def test_a_name_to_pay_to_is_surer_than_the_second_of_two_on_top():
     assert find("Invoice", ("Total", "298.00"), "Make checks payable to Harbor Quill Roofing LLC.").sure["vendor"]
     small = Page(1, 600, 800, "text", words=[Word("Something", 0, 0, 60, 6), Word("Osprey", 0, 20, 60, 40)])
@@ -305,6 +327,32 @@ def test_another_date_on_the_page_is_never_surely_the_papers(text, day):
 def test_a_date_with_another_name_does_not_beat_the_one_on_top(line):
     assert find(*TILL, line).sure["date"] is False
     assert find(TILL[0], "Date of sale: 10/24/2026", *TILL[2:]).sure["date"] is True
+
+
+SALE = [TILL[0], *TILL[2:]]
+
+
+@pytest.mark.parametrize("line", (
+    "PUMP TESTED 10/14/2026", "COUPON GOOD THRU 12/25/2026", "LICENSE ISSUED 11/02/2026", "STORE POLICY UPDATED 10/01/2026", "Your last purchase: 11/30/2026", "Rx written 11/28/2026", "Lot packed 12/02/2026",
+    ("Pump tested", "10/14/2026"), "Warranty begins 12/28/2026",
+))  # fmt: skip
+def test_the_only_date_may_be_of_something_else(line):
+    f = find(*SALE, line)
+    assert not f.sure["date"], f.date
+
+
+@pytest.mark.parametrize("line", (
+    "10/24/2026", "Sat 10/24/2026", "SALE 10/24/2026 11:00", "REG 3 CSH 12 10/24/2026", "ASTORIA OR 10/24/2026 14:02", "Exit 10/24/2026", "Order placed October 24, 2026", "Date of purchase: 10/24/2026", "Payment date: 10/24/2026",
+    ("ASTORIA OR", "10/24/2026"),
+))  # fmt: skip
+def test_the_day_of_the_sale_stays_sure(line):
+    f = find(SALE[0], line, *SALE[1:])
+    assert value(f.date) == date(2026, 10, 24) and f.sure["date"]
+
+
+@pytest.mark.parametrize("line", ("12/23 14:02", "14:02 12/23", "2:02 PM  12/23"))
+def test_a_day_without_a_year_is_the_sales_and_unread(line):
+    assert not find(SALE[0], line, *SALE[1:], "10/14/2026").sure["date"]
 
 
 def test_labels_in_a_column_of_their_own():
@@ -381,6 +429,13 @@ def test_what_kind_of_paper(lines, kind):
     assert find(*lines).kind == kind
 
 
+def test_card_remit_is_a_payment_and_no_bill():
+    for how in ("Credit Card Remit", "Debit Card Remit"):
+        f = find("UNITED STATES POSTAL SERVICE", "10/24/2026 10:11 AM", ("Priority Mail", "$19.15"), ("First-Class Stamps", "$8.80"), ("Grand Total:", "$27.95"), (how, "$27.95"))
+        assert (f.kind, f.sure["kind"], f.sure["total"]) == ("receipt", True, True)
+    assert find(*TILL, ("Please remit", "31.61")).kind == "bill"
+
+
 @pytest.mark.parametrize("lines, kind, sure", (
     ((*BILL, "Returns only with a credit memo number from our office."), "bill", True), ((*BILL, "A credit memo is issued within 10 days of a return."), "bill", True),
     ((*TILL, "CARD ending 4242", "Returns with this receipt within 30 days for a credit note."), "receipt", True),
@@ -424,6 +479,24 @@ def test_a_paid_bill_is_not_surely_a_bill():
 def test_a_bill_that_shows_it_is_paid_says_so(more, paid):
     f = find(*BILL, *more)
     assert (f.kind, f.sure["kind"], f.sure.get("paid"), f.total.value) == ("bill", not paid, False if paid else None, D("671.15"))
+
+
+@pytest.mark.parametrize("line", (
+    ("CARD SURCHARGE 3%", "3.00"), ("CONVENIENCE FEE", "2.50"), ("DELIVERY", "45.00"), ("Rewards points", "-$20.00"), ("POINTS", "15.00"), ("FUEL POINTS", "5.00"), ("SAVINGS CARD", "20.00"),
+    ("CASH BACK", "40.00"), ("CASH", "10.00"), ("COUPON TENDER", "10.00"), ("PAID", "0.00"), ("YOU PAID", "0.00"), ("Charged to card", "$0.00"),
+))  # fmt: skip
+def test_what_a_receipt_adds_or_takes_under_its_total_is_looked_at(line):
+    f = find(*TILL, line)
+    assert not f.sure["total"] and f.against.split()[0] == line[0].split()[0]
+
+
+@pytest.mark.parametrize("line", (
+    ("YOU SAVED", "3.20"), ("Total savings today", "$3.20"), ("Points balance", "120.40"), ("CASH", "40.00"), ("CASH TENDERED", "31.61"), ("CHANGE", "8.39"), ("Suggested service charge 18%", "5.26"), ("CASH BACK", "0.00"),
+    "Tender 40.00", ("Year to date", "812.10"), ("Delivery", "0.00"), ("TIP PAID", "0.00"), "Delivery is 4.95 for orders of less than 35 dollars",
+))  # fmt: skip
+def test_what_is_only_told_under_a_receipts_total_is_no_question(line):
+    f = find(*TILL, line)
+    assert f.sure["total"] and not f.against
 
 
 @pytest.mark.parametrize("line", (("Prepaid", "$50.00"), ("Please remit", "$621.15"), ("With AutoPay you pay", "$666.15"), ("Outstanding", "$921.15"), "Now 671.10 to us", "Pay $650.00 if you pay online by the end of the month"))

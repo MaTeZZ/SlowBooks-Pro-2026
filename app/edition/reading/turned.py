@@ -19,6 +19,8 @@ _MANY = r"(?:accounts|balances|invoices|amounts|bills|payments|charges|premiums|
 _RULED = r"(?:subject|charged|assessed|accrue|incur|bear|cost|may|will|must|shall|after|over|beyond|more than|older|by|within|on|when|\d+ days)\b"
 _MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 
+_CHARGE, _CHARGED = r"(?:charge|bill|debit|take|collect)", r"(?:charged|billed|debited|taken|collected)"
+
 # What a business says to everybody, in the plural or with a "may": it is not about this paper.
 _RULES = (
     rf"(?:no (?:\w+ )?{_BACK}|(?:all|any|without|free|easy|about|for|accept|and|or) (?:\w+ )?{_BACKS})\b(?:(?:,? (?:or|and|&) |, ?| ?/ ?)(?:no )?{_BACK}\b)*",
@@ -36,30 +38,41 @@ _GENERAL = re.compile(
     rf"|(?:within|after|over|than|:) \d+ (?:calendar |business )?days|\w{{3,}}s (?:\w+ ){{0,6}}are (?!(?:being|now|{_TAKEN})\b))\b"
 )
 _HAPPENED = re.compile(
-    r"(?i)\byour (?:refund|credit|return|order|payment|charge|card|purchase|money|transaction|exchange|invoice|bill|balance|previous|last)\b|\bthis (?:order|sale|invoice|bill|payment|purchase|transaction|refund|credit|amount|charge)\b"
+    r"(?i)\byour (?:refund|credit|return|order|payment|charge|card|purchase|money|transaction|exchange|invoice|bill|balance|previous|last)\b|\b(?:the|this) card\b|\byour account will be (?:charged|billed|debited)\b|\byou(?: will|.ll| won.?t) (?:\w+ )*?be charged\b|\bpayment (?:is|will be) (?:taken|collected)\b|\b(?:charged|billed) (?:when|once|until)\b|\bthis (?:order|sale|invoice|bill|payment|purchase|transaction|refund|credit|amount|charge)\b"
     r"|\b(?:has|have|had|was|were|been|did|we've|you've|already|includ\w+)\b|\b(?:refund|credit) (?:will|is|should|may|of|to|in)\b|\bby (?:the |a )?(?:customer|manager|cashier|issuer|bank)\b|\bending \d{4}|\d/\d\d?/\d\d"
 )
 # (a family of words, the harmless phrases with one of them)
 _MONEY = (
     # money that comes back, or never went
-    (r"credit\w*|crdt\b|[\d.,]+ ?CR\b|cr memo|type:? *cr\b", (
+    (r"credit\w*|crdt\b|[\d.,]+ ?CR\b|cr (?:memo|to|slip|voucher|issued)\b|type:? *cr\b", (
         r"credit (?:cards?|price|limits?|terms|unions?|checks?|approval|reports?|bureaus?|reporting|department|hours?|sale|lines?|or debit)\b", r"(?:debit|visa|master ?card|chip|(?:card|account|tender|payment) type:?|sale|purchase|and|or|/)\W+credit(?! (?:issued|memo|applied|slip|receipt|balance|to))\b",
         r"(?:for|with|without|require\w*) an? credit (?:memo|note)", r"tax credits?", r"store credit only")),
-    (r"return(?:s|ed|ing)?\b|rtr?n\b|(?:sent|received|given|taken|came|brought|way|coming) back|swap(?:ped)?\b", (
+    (r"return(?:s|ed|ing)?\b|rtr?n\b|ret\b|(?:sent|received|given|taken|came|brought|way|coming|dep(?:osit)?s?\.?) (?:\w+ ){0,2}back\b|swap(?:ped)?\b|unwanted|restocked\b", (
         r"(?:items?|goods|merchandise|equipment|purchases?) returned (?:to (?:the )?store within|within|after|without|dirty|damaged|late)", r"returned (?:checks?|cheques?|full|to (?:the )?(?:sender|customer on request))\b", r"checks returned by", r"(?:vehicle|car|truck|trailer) returned",
-        r"(?:start|begin|make) a return", r"return (?:this|or (?:exchange|replace)|bottom|top|upper|lower|remittance|stub|portion|coupon|trip|flight)", r"(?:tax|income|federal|state|annual|quarterly|payroll|\d{3,4}\w?) returns?")),
-    (r"re-?fu?nd\w*|refd\b|money back|back to (?:your|the|original)\b|overpa\w+", (r"(?:non-?|not )?refundable(?: deposits?)?", r"or your money back", r"money back guarantee")),
+        r"ret(?:urn)? by:?(?= ?\d)", r"ret\.? policy", r"(?:start|begin|make) a return", r"return (?:this|or (?:exchange|replace)|bottom|top|upper|lower|remittance|stub|portion|coupon|trip|flight)", r"(?:tax|income|federal|state|annual|quarterly|payroll|\d{3,4}\w?) returns?")),
+    # what a trade sends back: old cores, empty kegs, pallets
+    (r"empties\b|empty (?:kegs?|cylinders?|tanks?|bottles?|cans|crates?|pallets?|cores?)\b|(?:cores?|kegs?|pallets?|cylinders?|crates?|shells?) (?:bank|back|received|rec'?d|rcvd|accepted|picked up|turned in|in(?=\W*(?:\d|$)))|turn-ins?\b|turned in\b", ()),
+    (r"re-?fu?nd\w*|refd\b|rfn?d\b|money back|(?:your|the) money (?:is|was|has|will|should|goes|arrives)|back to (?:your|the|original)\b|overpa\w+"
+     r"|(?:post(?:s|ed|ing)?|sent|issued|goes|going|paid|put) (?:on)?to (?:your |the |my |original |customer )*(?:card|bank|visa|master ?card|amex|discover|debit)\b", (r"receipt sent to", r"(?:non-?|not )?refundable(?: deposits?)?", r"or your money back", r"money back guarantee")),
     (r"void\w*|cancel\w*", (r"voids? (?:if|where|when|after|unless|without|in)\b", r"warranty (?:is )?void", r"voids? (?:the |your |any )?warranty", r"void(?:ed)?(?: \w+)? +-\$?\d", r"cancel (?:any ?time|at any|before|within|your (?:subscription|plan|membership))")),
     (r"declin\w*", (r"(?:plan|protection|insurance|warranty|coverage|waiver|donation|membership|offer|cdw|ldw|round ?-?up|receipt|bags?)(?: \w+)?\W+(?:was |is )?declined", r"declined (?:the )?(?:protection|insurance|coverage|warranty|waiver|plan)")),
     (r"revers(?:ed|es|ing|als?)\b|charge[ds]? ?-?backs?\b|negative\b|written off|write-?offs?", ()),
+    # money that came in
+    (r"paid you\b|we (?:pay|paid|owe) you\b|you(?:.ve| have)? (?:received|got) (?:a |the |an )?(?:payment|transfer|money|paid|\$)|(?:paid|due|owed|back|given|issued|cash) to (?:the )?customer\b"
+     r"|pay-?outs?\b|(?:your|net|seller) (?:proceeds|earnings)|earnings (?:cleared|paid|released)|buy-?backs?\b|buy ticket\b|in your favou?r\b", ()),
+    # an order that is charged when it is sent
+    (rf"(?:(?:your|this|the) (?:card|account|payment method|visa|master ?card)(?: on file)?|you)(?: will|.ll| won.?t) (?:not |only |then |now )*be {_CHARGED}|we(?: will|.ll| won.?t)? (?:not |only |then )*{_CHARGE} (?:your|this|the) (?:card|account|payment|visa)"
+     rf"|(?:payment|balance|charge|bill|{_CHARGED}) (?:is |will be |to be )?(?:taken |collected )?(?:only )?(?:when|once|until|on|at|before|upon|after) [^.]{{0,40}}?\b(?:ship\w*|dispatch\w*|sent|ready|deliver\w*|arriv\w*|approv\w*|pick ?-?up|collection|complet\w*|leaves)\b"
+     r"|(?:payment|balance) (?:is|will be|to be) (?:taken|collected) (?:on|at|in)\b|pay (?:at|on|in|upon) (?:the |our )?(?:hotel|property|pick ?-?up|store(?! or)|arrival|collection|delivery|check-?in)\b|pay (?:when|once) you\b|no payment (?:has been |was )?(?:taken|collected)|pre[ -]?orders?\b|order acknowledge?ment", (
+        r"(?:will be|is) (?:charged|billed|debited|paid|collected) (?:automatically )?(?:on|by) (?:the|its) due date", r"tax (?:is |will be )?(?:collected|charged)", r"(?:be|is|are) (?:charged|billed|debited) (?:an? |interest\b|late\b|\$?\d).{0,30}?(?:fee|interest|charge|%)", r"pre-?orders? (?:your|now|online|today|\w+ (?:by|before|for))\b", r"(?:if you|no-?shows?|damages?|smoking)\b[^.]{0,80}? (?:be|is) (?:charged|billed)\b")),
     (r"disput\w*", (r"(?:any|or|and|billing|no|fee) disputes?\b",)),
     (r"exchang\w*", (r"exchange (?:online|server|rate|or|only)\b", r"(?:heat|core|parts|foreign|cf|lb|tank|cylinder|propane|bottle) exchang\w*")),
     (r"adjust\w*|reimburs\w*|rebate\w*", (
-        r"adjustable", r"(?!(?:price|credit|invoice|bill|balance|account|billing|payment|total|order|your|the|this|an|less|after|with|was|is|were|been|sale) )[a-z]{3,} (?:cost |rate |price )?adjust(?:ed|ments?)", r"reimbursable")),
+        r"adjustable", r"(?!(?:price|credit|invoice|bill|balance|account|billing|payment|total|order|your|the|this|an|less|after|with|was|is|were|been|sale|goodwill|courtesy|customer) )[a-z]{3,} (?:cost |rate |price )?adjust(?:ed|ments?)", r"reimbursable")),
     (r"pending|upcoming|failed|holds?\b|held\b|pre-?auth\w*|temporary auth\w*|authori[sz]ation\b|next (?:invoice|bill)\b|prepa(?:y|id)\b|unsuccessful\w*|incomplete|insufficient|suspended|renews? soon|trial\b"
      r"|undone|abandoned|bounced|refused|rejected|denied|timed out|no sale\b|awaiting|expected charge|(?:card|payment|transaction) (?:not accepted|error|ended)", (
         r"authori[sz]ation (?:code|no\b|number|form)", r"authori[sz]ation\W*#?\w*\d", r"(?:to|please|we|can) hold\b", r"hold (?:harmless|onto)\b", r"(?:free|start|get|try) (?:\w+ )?trial (?:today|now)")),
-    (r"not (?:be |been |yet )?(?:a )?(?:charged?|completed|processed|approved|successful|honou?red|collected|received)\b|processed\b|(?:being|is|in) process(?:ing)?\b|unable to|(?:did|could) ?(?:not|n.t)\b|not final|(?:being|under) review(?:ed)?|you will be charged", (r"processed (?:by|through|via)\b",)),
+    (r"not (?:be |been |yet )?(?:a )?(?:charged?|billed|debited|completed|processed|approved|successful|honou?red|collected|received)\b|processed\b|(?:being|is|in) process(?:ing)?\b|unable to|(?:did|could) ?(?:not|n.t)\b|not final|(?:being|under) review(?:ed)?", (r"processed (?:by|through|via)\b",)),
     (r"scheduled", (r"auto ?-?pay is scheduled", r"(?:next|regularly) scheduled", r"scheduled (?:delivery|service|maintenance|pick ?-?up|appointment|visit)")),
     # an old bill in the sum of this one
     (r"past[ -]?due|over ?-?due|unpaid|not (?:yet )?paid|arrear\w*|ow(?:ed|ing)\b|delinquen\w+|unsettled|non-?payment|collections\b|collection (?:agency|notice)", (r"billed (?:\w+ ){0,3}in arrears",)),
@@ -113,6 +126,12 @@ _OLD = re.compile(r"(?i)past|overdue|unpaid|outstanding|prev|prior|last|(?:carri
 _STOP = re.compile(r"(?:(?!   |[.!?] ).)+")  # one sentence of a cell
 _GOES_ON = re.compile(r"(?i)(?:\b(?:an?|the|and|or|of|for|to|with|by|in|if|be|is|are|not|no|your|full|any)|,)$")
 _A_BILL = re.compile(r"(?i)^\W*(?:invoice|inv|bill)\b[^$]{0,30}\d(?: {3,}\d\d?/\d\d?/\d{2,4})? {3,}\$?[\d,]+\.\d\d$")  # another one, in the sum of this
+# "STARTER CORE 48.00", "KEG SHELL 60.00": who has nothing else on the slip brought it back. "Foam core" is a board
+_SENT_BACK = re.compile(r"(?i)^\W*(?:\d+ )?(?:(?:old|used) )?cores?\b(?! (?:charge|drill|bit|board|cable|wire|door|sample))|(?<!foam )(?<!solid )(?<!hollow )\bcores?\W*(?:   |$)|\bempties\b|\bkeg (?:shells?|deposits?)\b")
+_THING = re.compile(r"(?i)\b(?:sub ?-?total|total|tax|amount|balance)\b")
+# the total with its minus right on it, beside the card: a hotel prints a payment so, and a shop what it gave back
+_TENDER = re.compile(r"(?i)\b(?:visa|master ?card|amex|american express|discover|debit|card|paid|payment|tender\w*)\b")
+_MINUS = re.compile(r"(?<!\S)(?:[-\u2212\u2013]\$?|\$[-\u2212\u2013]|\(\$?)\d[\d,]*\.\d\d\b|\d\.\d\d[-\u2212\u2013](?!\S)")
 _COLUMN = re.compile(r"(?i)(?:date|description|details|service|item|qty|quantity|rate|price|tax|total|amount|charges?|payments?|credits?|debits?|adjustments?|balance|previous|present)")
 _PAYS = re.compile(r"(?i)\bpayments?\b|\bpaid\b|\breceived\b|\bthank")
 _CENTS = re.compile(r"\d[.,]\d\d\b")
@@ -125,6 +144,11 @@ def asks(lines: list[tuple[str, set]], total, kind: str, name: str = "") -> list
     paid = set().union(*(found for text, found in lines if _PAYS.search(text))) - {total}
     first = next((n for n, (text, _) in enumerate(lines) if _CENTS.search(text)), len(lines))
     out = []
+    if kind == "expense":
+        things = [text for text, found in lines[: next((n for n, (text, found) in enumerate(lines) if found and _THING.search(text)), 0)] if found - {0}]
+        if things and all(map(_SENT_BACK.search, things)):
+            out.append(_around(things[0], 0))
+        out += [_around(text, 0) for text, found in lines if total in found and _TENDER.search(text) and _MINUS.search(text)]
     for text, found in ((whole[a : a + 400], found) for whole, found in _sentences(lines, first) for a in range(0, len(whole), 350)):
         money = found - {0}
         if kind == "vendor_credit" and (used := _USED.search(text)):

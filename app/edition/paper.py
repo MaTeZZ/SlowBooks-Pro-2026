@@ -461,6 +461,8 @@ class _Compare:
             self.say("look", "not_shown", f"The page shows another amount than the file holds. Compare {said} with what you see on the paper.", self.amount_field())
         elif not self.printed(entry):
             self.say("look", "not_printed", f"{said} could not be found on the paper. Compare it yourself.", self.amount_field())
+        elif facts.against:
+            self.say("look", "not_printed", f"The paper says \"{checks.quote(facts.against)}\" under its total. Check that {said} is what was really paid.", self.amount_field())
         elif not paper.sure("total"):
             self.say("look", "not_printed", f"PraxeumBooks is not sure that {said} is the total. Compare it with the paper.", self.amount_field())
         elif other := self.another_total(entry):

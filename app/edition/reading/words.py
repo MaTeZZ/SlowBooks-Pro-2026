@@ -8,8 +8,10 @@ from functools import cached_property
 from app.edition.reading import Page, Word
 
 SIGNS = r"US\$|CA\$|C\$|[$€£¥]|\b(?:USD|EUR|CAD|GBP|JPY|CHF|AUD)\b"
-_BEFORE = rf"(?<![\d.,/-])(?P<minus>\(?-?)\s?(?P<sign>{SIGNS})?\s?(?P<minus2>-?)"
-_AFTER = r"(?![\d%/]|[.,]\d|\s*%)(?P<after>\s?(?:-(?!\s?[\d$])|CR\b)|\))?"
+# the minus of a web page is a sign of its own, or a dash right at the amount: "Plan \u2013 $20.00" and "$5\u2013$10" are none
+_MINUS = r"(?:[-\u2212]|(?<!\w)[\u2013\u2014](?=\S))?"
+_BEFORE = rf"(?<![\d.,/-])(?P<minus>\(?{_MINUS})\s?(?P<sign>{SIGNS})?\s?(?P<minus2>{_MINUS})"
+_AFTER = r"(?![\d%/]|[.,]\d|\s*%)(?P<after>\s?(?:[-\u2212](?!\s?[\d$])|CR\b)|\u2013(?!\S|\s?[\d$])|\))?"
 _POINT = re.compile(_BEFORE + r"(?P<number>\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2}|\d{1,3}(?:,\d{3})+|\d+,\d{2}|\d+)" + _AFTER)  # 22,33 is a point read badly
 _COMMA = re.compile(_BEFORE + r"(?P<number>\d{1,3}(?:[. \u00a0\u202f]\d{3})+,\d{2}|\d+,\d{2}|\d{1,3}(?:\.\d{3})+|\d+)" + _AFTER)
 # "$162 .38", "$1 62.38", "$ 1 6 2 . 3 8": letters set wide fall apart, and neither a piece nor the rest behind it is an amount
@@ -125,7 +127,8 @@ class Style:
             if len(digits) > 14:
                 continue
             value = Decimal(digits).scaleb(-2 if cents else 0)
-            back = "-" in m["minus"] + m["minus2"] or (m["after"] or "").strip() in ("-", ")") and ("(" in m["minus"] or "-" in m["after"])
+            after = (m["after"] or "").strip()
+            back = bool(re.search(r"[-\u2212\u2013\u2014]", m["minus"] + m["minus2"])) or after in ("-", "\u2212", "\u2013") or after == ")" and "(" in m["minus"]
             out.append((m, -value if back else value))
         return out
 

@@ -111,6 +111,7 @@ class Facts:
     account_last4: Value | None = None
     adds: bool | None = None
     more_than_one: bool = False
+    against: str = ""  # a line under a receipt's total that changes what was paid: "Card surcharge 3.00"
     # Which of them are certain. Only when there is something to say: "paid"
     # False: a bill that nobody owes any more. "shown" False: the drawn page
     # shows another total than the file stores.

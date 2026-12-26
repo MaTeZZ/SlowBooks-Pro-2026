@@ -55,7 +55,15 @@ NOT_SPENT = (
     "Your payment is still pending | Payment being reviewed | Authorization only - not captured | Preliminary amount | Estimated fare | Trip cancelled - no charge | Free trial, renews at | "
     "Subscription cancelled | We refunded the difference | Exchanged for item 8812 | Settled with store credit | Gift card balance applied | Points used: 4,250 | Charged to house | "
     "Put it on our account | Reservation deposit | Customer owes balance | Copy of receipt 8812 | Duplicate | Sample | Merchandise credit issued | Price adjustment | "
-    "Employee will be reimbursed | Chargeback notice | Disputed by cardholder | Overcharge returned"
+    "Employee will be reimbursed | Chargeback notice | Disputed by cardholder | Overcharge returned | "
+    "CORE BANK | CORES RECEIVED - THANK YOU | CORE TURN-IN | OLD CORES IN | EMPTY KEGS PICKED UP | EMPTIES | PALLETS IN | VISA RFND 4417 | TRANS TYPE: RFD | MDSE RET | DEP BACK | CR TO CARD | UNWANTED ITEM | "
+    "PAID TO CUSTOMER VISA 4417 | WE PAY YOU | Funds post to your card in 3-5 business days | Your money is on its way and arrives in 3 to 5 days | You sent these back | Goodwill adjustment | Dana Lee paid you | "
+    "You received a payment | Your payout is on the way | Fare difference in your favor | VISA 4417   -42.50 | VISA 4417   (42.50) | VISA 4417   42.50- | Visa 4417   \u2212$42.50 | "
+    "Your card will be charged when your order ships | We charge your card when your items are ready | We'll charge your card when your order ships | You won't be charged until your items ship | "
+    "You won\u2019t be charged until your items ship | We will charge this card once your proof is approved | Your payment method will not be billed before dispatch | Payment will be taken on dispatch | "
+    "Payment is collected on the day of delivery | Payment is taken at the hotel | Ships 01/09/2027. We bill your card that day. | Charged when shipped | PRE-ORDER ships in February | "
+    "This is an order acknowledgement | Scheduled pickup: pay in store | "
+    "Pay when you collect | No payment taken yet | Your account will be debited when shipped | You'll be charged at delivery"
 ).split(" | ")
 # the same on a bill: it is no bill, or not one to pay as it stands
 NOT_OWED = (
@@ -115,6 +123,10 @@ FOOT_OF_A_SLIP = (
     "Report problems with this order within 24 hours | Lost and found: ask at the front desk | How did we do? Text 55512 | Follow us on Instagram | Driver earned 100% of your tip | "
     "Suggested gratuity   15% 6.38   18% 7.65   20% 8.50 | Pump calibrated 03/2026 | Propane tanks are exchange only | Core charge is refunded when you bring back your old battery | "
     "Battery warranty: 24 months free replacement | Oil change due at 48,200 miles | Last visit 09/14/2026 | Your next appointment: 01/12/2027 at 9:30 AM | Reservation 44-1802 | "
+    "RETURN BY 01/19/2027 | Core charge   $22.00 | Core deposit   $40.00 | Foam core board   $12.00 | Preorder pies by Dec 22 | Recycle your empty cartridges and earn $2 | Turn in your old phone for up to $300 | "
+    "Your card was charged $42.50 | Paid to: Shell | Visa ending 4417 - $42.50 | Card on file: Visa ending in 4417 | We will email you when it ships | Estimated delivery Jan 4 | All proceeds go to the school | "
+    "We charge half price for no-shows | If you miss your appointment your card will be charged $25.00 | We buy used books | Bring money for the bus | Delivered to customer | Pay in store or online | Payment made at pickup | Ret. policy: see example.com | "
+    "Sales tax will be collected on delivery charges | Receipt sent to your card email | Order shipped 12/19/2026 | Payment method: Visa ending in 4417 | Curbside pickup ready 12/20/2026 | Card charged on 12/20/2026 | "
     "Check-in 12/19/2026   Check-out 12/20/2026 | Tickets are non-transferable and nonrefundable | Baggage fees are not included | This is your receipt. Please keep it. | Original receipt"
 ).split(" | ")
 FOOT_OF_A_BILL = (
@@ -135,6 +147,7 @@ FOOT_OF_A_BILL = (
     "Sign up for automatic payments and never miss a due date | Paperless billing is available | Account representative: Dana Cole | Balance is due in full 30 days from the invoice date | "
     "Early payment is appreciated | A deposit may be required for new accounts | Deposits are applied to the final invoice | Permits and inspections are billed at cost | "
     "Change orders are billed separately | Overtime was approved by your office | Meter read type: Actual | Days in billing period: 30 | Your average daily cost   $2.86 | "
+    "Your card on file will be charged on the due date. | Interest of 1.5% per month will be charged on all overdue amounts | Your account will be charged a $25.00 late fee | Payable in U.S. funds | Goods received in good order | Payment received   -$20.00 | "
     "Consumer deposit on file   $0.00 | Messages: Our office will be closed December 25"
 ).split(" | ")
 # fmt: on
@@ -162,6 +175,14 @@ def test_what_is_printed_on_everything_is_not():
 def test_of_ordinary_papers_at_most_one_in_twenty_is_asked():
     asked = {name: said for name, p in ORDINARY.items() if (said := asks(p["lines"], p["total"], p["kind"], p["vendor"]))}
     assert len(asked) <= len(ORDINARY) // 20, asked
+
+
+def test_a_slip_of_nothing_but_old_cores_was_money_back():
+    head, foot = ["NAPA", "12/20/2026"], ["Subtotal   $57.00", "Tax   $0.00", "Total   $57.00", "Visa ending 4417"]
+    for things in (["CORE BATTERY   22.00", "1 CORE STARTER   35.00"], ["STARTER CORE   57.00"], ["KEG SHELL X2   57.00"], ["OLD CORES   57.00"]):
+        assert asks([*head, *things, *foot], "57.00", "expense", "NAPA") == things[:1], things
+    for things in (["Battery   35.00", "CORE CHARGE   22.00"], ["CORE CHARGE   57.00"], ["FOAM CORE   57.00"], ["Core drill bit   57.00"]):
+        assert asks([*head, *things, *foot], "57.00", "expense", "NAPA") == [], things
 
 
 @pytest.mark.parametrize("lines, said", (
@@ -214,6 +235,18 @@ def test_it_is_one_question_and_no_bar(real):
     assert one["state"] == "needs_you" and asked["level"] == "look"
     assert asked["text"] == f'The paper says "Sale voided" and "Refund to card $42.50" and "Your money was sent back". {_TURNED["expense"]}'
     assert yes(real, seen).json()["state"] == "applied", "a person looked and said yes"
+
+
+@pytest.mark.parametrize("line", ("CARD SURCHARGE 3%   $3.00", "Rewards points   -$20.00", "CASH BACK   $25.00", "PAID   $0.00"))
+def test_what_stands_under_the_total_is_quoted(real, line):
+    one = item(real, read(real, pdf([SLIP[0], DAY, *SLIP[2:], line])))
+    assert one["state"] == "needs_you"
+    assert one["reason"] == f'The paper says "{" ".join(line.split())}" under its total. Check that $42.50 is what was really paid.'
+
+
+def test_the_number_of_a_shop_is_no_part_of_its_name(real):
+    one = item(real, read(real, pdf(["SHELL #57442", DAY, *SLIP[2:]])))
+    assert one["state"] == "ready", one["checks"]
 
 
 def test_what_another_check_says_better_is_not_said_again(real):
