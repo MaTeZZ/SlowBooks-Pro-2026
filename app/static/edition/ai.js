@@ -124,6 +124,9 @@ const EditionAIPage = {
                 ${radio('ed-ai-books', 'client', "A client's", 'You keep these books for somebody else.')}
             </fieldset>
             <div id="ed-ai-client" hidden></div>
+            <div id="ed-ai-papers" hidden><h4>Receipts, bills and statements</h4>
+                <label class="ed-switch"><input type="checkbox" role="switch" id="ed-ai-pages" data-admin aria-describedby="ed-ai-pages-help" onchange="EditionAIPage.pages(this.checked)"> Let the AI read pages the app cannot read itself</label>
+                <p id="ed-ai-pages-help" class="ed-meta"></p></div>
             <h4>Cost and the off switch</h4>
             <p id="ed-ai-month" class="ed-lead"></p>
             <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
@@ -236,6 +239,7 @@ const EditionAIPage = {
         $('#ed-ai-steps').hidden = local.allowed === false;
         if (local.server) $('#ed-ai-here').textContent = 'It looks on the server that runs PraxeumBooks.';
         if (local.scope === 'network') fill('#ed-ai-url', local.url || '');
+        EditionAIPage._drawPages(s);
         const m = s.month || {};
         fill('#ed-ai-limit', m.limit ?? '');
         $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}.`
@@ -247,6 +251,21 @@ const EditionAIPage = {
         $('#ed-ai-off-help').textContent = off.disabled ? 'An administrator can turn it on again.'
             : 'Claude Code, AI Insights and questions stop at once. Your settings are kept.';
     },
+
+    // Off until somebody turns it on: a whole page goes along, not a figure.
+    _drawPages(s) {
+        $('#ed-ai-papers').hidden = typeof s.pages !== 'boolean';
+        const box = $('#ed-ai-pages');
+        const local = s.provider === 'local';
+        box.checked = !!s.pages;
+        box.disabled = !App.isAdmin() || (!s.provider && !s.pages);
+        $('#ed-ai-pages-help').textContent = `PraxeumBooks reads most pages itself, and those are sent to nobody. ${!s.provider
+            ? 'For the rest, connect a pay-per-use key or an AI on this computer first. Your Claude plan is not used for this.'
+            : local ? 'The rest goes to your own AI, at no cost per page. It needs a model that can look at pictures.'
+                : `The rest is sent to ${s.label} as a picture, with everything that is on it. A page costs about 1 to 10 cents with most models, and counts toward the limit below.`} You still say yes to every entry.`;
+    },
+
+    pages(pages) { return EditionAIPage.save({ pages }, pages ? 'The AI may read pages now' : 'The AI reads no pages now'); },
 
     _drawClient(box, { who, date }, fill) {
         if (!box.innerHTML) box.innerHTML = EditionAIPage._clientHtml();

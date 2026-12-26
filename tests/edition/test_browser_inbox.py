@@ -56,10 +56,10 @@ def _gone(page, ref):
 # -- the menu entry --------------------------------------------------------------
 
 
-def test_the_menu_entry_is_above_dashboard_and_says_how_many_wait(open_inbox):
+def test_the_menu_entries_are_above_dashboard_and_say_how_many_wait(open_inbox):
     page = open_inbox(Inbox())
     pages = page.eval_on_selector_all("#sidebar .nav-link[data-page]", "all => all.map(a => a.dataset.page)")
-    assert pages[:2] == ["inbox", "dashboard"]
+    assert pages[:3] == ["inbox", "documents", "dashboard"]
     assert page.get_attribute(LINK, "aria-label") == "Inbox, 6 waiting"
     assert page.get_attribute(".ed-count", "data-n") == "6"
     assert "6" not in page.text_content(LINK), "the number is drawn, never text"
@@ -79,6 +79,7 @@ def test_a_role_the_server_refuses_has_no_entry(open_inbox):
     inbox.role_refused = True
     page = open_inbox(inbox)
     assert page.is_hidden(LINK)
+    assert page.is_hidden('#sidebar .nav-link[data-page="documents"]')
 
 
 def test_a_change_made_elsewhere_is_said_and_moves_nothing(open_inbox):
@@ -123,7 +124,7 @@ def test_an_empty_inbox_explains_itself(open_inbox):
     page = open_inbox(Inbox([]))
     said = " ".join(page.inner_text(".empty-state").split())
     assert said == (
-        "Nothing is waiting for you. What Claude Code prepares, and the recurring invoices "
+        "Nothing is waiting for you. What you drop here, what Claude Code prepares, and the recurring invoices "
         "you want to be asked about, wait here until you say yes."
     )
     # its link opens Settings at the AI assistant

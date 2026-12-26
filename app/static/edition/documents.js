@@ -1,0 +1,630 @@
+/* Papers: receipts, bills and statements. Taking them in at the top of the
+   Inbox, the paper beside its entry, one paper by itself, the Documents page
+   that finds any of them again, and the folder they may be saved to.
+   Reading them, and what comes of it, is the server's
+   (app/edition/documents.py). */
+
+/* The top of the Inbox: drop, choose, paste or photograph. */
+const EditionDrop = {
+    TYPES: '.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp',
+    MOST: 25 * 1024 * 1024,  // the server's own limit, said before a long upload
+    AT_ONCE: 3,
+    EVERY: 2000,  // how often the reading is asked about, in milliseconds
+    _queue: [],
+    _sending: 0,
+    _all: 0,      // files of this round, and how many of them have been sent
+    _sent: 0,
+    _said: [],    // what became of a file that is not simply taken: {name, text, ref}
+    _papers: { left: 0, most: 0, reading: false, paused: false },
+    _timer: null,
+
+    html(data) {
+        if (App.isLocked()) return '';
+        EditionDrop._count(data);
+        return `<section class="ed-drop" id="ed-drop" data-write aria-labelledby="ed-drop-h">
+            <div class="ed-drop__row"><h3 id="ed-drop-h">Drop receipts, bills or statements here</h3>
+                <button type="button" class="btn btn-primary" onclick="$('#ed-files').click()">Choose files</button>
+                <button type="button" class="btn btn-secondary ed-drop__photo" onclick="$('#ed-photo').click()">Take a photo</button></div>
+            <input type="file" id="ed-files" multiple accept="${EditionDrop.TYPES}" aria-label="Receipts, bills or statements" hidden onchange="EditionDrop.chosen(this)">
+            <input type="file" id="ed-photo" accept="image/*" capture="environment" aria-label="A photo of a receipt or bill" hidden onchange="EditionDrop.chosen(this)">
+            <p class="ed-meta">PDF, JPEG or PNG. ${EditionDrop._whereHtml()}</p>
+            <div id="ed-drop-now">${EditionDrop._nowHtml()}</div>
+            <span id="ed-drop-heard" class="visually-hidden" role="status"></span>
+        </section>`;
+    },
+
+    // Where pages are read. A server's page may be open on a phone, so "this
+    // computer" would be wrong there.
+    _whereHtml() {
+        const s = EditionAIState.now;
+        const where = s && s.pages ? EditionAIState.where() : '';
+        return where ? `PraxeumBooks reads the pages itself. One it cannot read goes to your AI. ${EditionAIState.labelHtml(where)}`
+            : 'PraxeumBooks reads the pages itself. They are not sent to anyone.';
+    },
+
+    _count(data) {
+        const p = EditionDrop._papers;
+        const open = (data.documents || []).filter(d => d.state === 'waiting' || d.state === 'reading');
+        const had = p.left;
+        p.left = open.length;
+        p.most = p.left ? Math.max(p.most, p.left) : p.most;
+        p.reading = open.some(d => d.state === 'reading');
+        p.paused = !!data.paused;
+        p.ended = had && !p.left ? p.most : p.left ? 0 : p.ended;
+        if (!p.left) p.most = 0;
+        EditionDrop._watch();
+    },
+
+    _nowHtml() {
+        const { _queue, _sending, _all, _sent, _said, _papers: p } = EditionDrop;
+        const papers = n => `${n} ${n === 1 ? 'paper' : 'papers'}`;
+        let line = '';
+        let bar = '';
+        if (_queue.length || _sending) {
+            line = `Taking in ${Math.min(_sent + 1, _all)} of ${_all}. Keep this window open.`;
+            bar = [_sent, _all];
+        } else if (p.left && p.reading) {
+            line = `Reading ${p.most - p.left + 1} of ${p.most}. You can go on working.`;
+            bar = [p.most - p.left, p.most];
+        } else if (p.left) {
+            line = `${papers(p.left)} ${p.left === 1 ? 'waits' : 'wait'} to be read.${p.paused ? ' Automation is paused.' : ''}`;
+        } else if (p.ended) {
+            line = p.ended === 1 ? 'The paper is read.' : `All ${p.ended} papers are read.`;
+        }
+        return `${line ? `<p class="ed-drop__line"><span id="ed-drop-line">${line}</span>${bar ? ` <progress aria-labelledby="ed-drop-line" value="${bar[0]}" max="${bar[1]}"></progress>` : ''}</p>` : ''}
+            ${_said.length ? `<ul class="ed-drop__said">${_said.map(s => `<li><strong>${escapeHtml(s.name)}</strong>: ${escapeHtml(s.text)}${s.ref
+                ? ` <a href="#/documents/${escapeHtml(s.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">Look at it</a>` : ''}</li>`).join('')}</ul>
+                <button type="button" class="btn btn-sm btn-secondary" onclick="EditionDrop.clear()">OK</button>` : ''}`;
+    },
+
+    // The line changes every second or two: a screen reader hears where it
+    // starts and where it ends.
+    _draw(heard) {
+        const box = $('#ed-drop-now');
+        if (!box) return;
+        const html = EditionDrop._nowHtml();
+        if (box.dataset.was !== html) { box.innerHTML = html; box.dataset.was = html; }
+        if (heard) $('#ed-drop-heard').textContent = heard;
+    },
+
+    clear() {
+        EditionDrop._said = [];
+        EditionDrop._draw();
+        $('#ed-drop button').focus({ preventScroll: true });
+    },
+
+    // -------------------------------------------------- taking files in
+
+    chosen(input) {
+        EditionDrop.take([...input.files]);
+        input.value = '';  // the same file can be chosen again
+    },
+
+    take(files) {
+        if (!files.length) return;
+        if (!EditionDrop._queue.length && !EditionDrop._sending) { EditionDrop._all = 0; EditionDrop._sent = 0; EditionDrop._said = []; }
+        EditionDrop._all += files.length;
+        EditionDrop._queue.push(...files);
+        EditionDrop._draw(`Taking in ${files.length === 1 ? 'one file' : `${files.length} files`}.`);
+        while (EditionDrop._sending < EditionDrop.AT_ONCE && EditionDrop._queue.length) EditionDrop._next();
+    },
+
+    // One request for each file, a few at a time: 200 photos in one request
+    // would show nothing until the end, and lose all of them to one fault.
+    async _next() {
+        EditionDrop._sending += 1;
+        while (EditionDrop._queue.length) {
+            await EditionDrop._send(EditionDrop._queue.shift());
+            EditionDrop._sent += 1;
+            EditionDrop._draw();
+        }
+        EditionDrop._sending -= 1;
+        if (EditionDrop._sending) return;
+        await EditionDrop._look();
+        const heard = $('#ed-drop-line');
+        EditionDrop._draw(`${heard ? heard.textContent : ''} ${EditionDrop._said.length ? `${EditionDrop._said.length} not taken as usual, see the list.` : ''}`.trim());
+    },
+
+    async _send(file) {
+        const say = (text, ref) => EditionDrop._said.push({ name: file.name, text, ref });
+        if (file.size > EditionDrop.MOST) { say('This file is larger than 25 MB. Save it smaller, or in parts.'); return; }
+        const form = new FormData();
+        form.append('file', file, file.name);
+        let r;
+        try {
+            r = await fetch('/api/edition/documents', { method: 'POST', credentials: 'same-origin', body: form });
+        } catch (err) {
+            // the program is gone: the rest would fail one by one
+            const rest = EditionDrop._queue.splice(0).length;
+            EditionDrop._sent += rest;
+            say(`PraxeumBooks stopped answering.${rest ? ` ${rest} more ${rest === 1 ? 'file was' : 'files were'} not taken in.` : ''} Start it again and drop the files again. None is taken twice.`);
+            return;
+        }
+        if (!r.ok) { say(await API.responseError(r, 'This file was not taken in')); return; }
+        const took = await r.json().catch(() => null) || {};
+        if (took.again || took.said) say(took.said || 'You already gave PraxeumBooks this one.', took.ref);
+    },
+
+    // ------------------------------------------- following the reading
+
+    // Only while something is being read and the Inbox is what is shown.
+    _watch() {
+        clearTimeout(EditionDrop._timer);
+        if (EditionDrop._papers.left) EditionDrop._timer = setTimeout(EditionDrop._look, EditionDrop.EVERY);
+    },
+
+    async _look() {
+        if (!$('#ed-drop')) return;
+        if (document.hidden) { EditionDrop._watch(); return; }
+        const r = await API.revalidate('/edition/inbox?group=open');
+        if (r.status !== 200 || !r.body) { EditionDrop._watch(); return; }
+        const had = EditionDrop._papers.left;
+        EditionDrop._count(r.body);
+        EditionDrop._draw(had && !EditionDrop._papers.left ? 'All papers are read.' : '');
+        EditionInbox.arrived(r.body);
+    },
+
+    // -------------------------------------- the whole page takes a drop
+
+    _here() {
+        const box = $('#ed-drop');
+        return box && box.offsetParent ? box : null;
+    },
+
+    over(e) {
+        const box = EditionDrop._here();
+        if (!box || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+        // without this the window would open the file and leave the app
+        e.preventDefault();
+        const may = !App.dialogOpen();
+        e.dataTransfer.dropEffect = may ? 'copy' : 'none';
+        box.classList.toggle('ed-drop--over', may);
+    },
+
+    away(e) {
+        if (e && e.relatedTarget) return;  // only from one part of the page to another
+        const box = $('#ed-drop');
+        if (box) box.classList.remove('ed-drop--over');
+    },
+
+    drop(e) {
+        const box = EditionDrop._here();
+        if (!box || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+        e.preventDefault();
+        EditionDrop.away();
+        if (App.dialogOpen()) return;
+        const folders = [...(e.dataTransfer.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(x => x && x.isDirectory).map(x => x.name);
+        EditionDrop.take([...e.dataTransfer.files].filter(f => !folders.includes(f.name)));
+        for (const name of folders) EditionDrop._said.push({ name, text: 'This is a folder. Open it, choose the files in it and drop those.' });
+        EditionDrop._draw();
+    },
+
+    // A picture copied from a mail or a screenshot. Text goes with cells
+    // copied from a sheet, and those are not a paper.
+    paste(e) {
+        const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+        if (!files.length || !EditionDrop._here() || App.dialogOpen() || e.clipboardData.getData('text/plain')) return;
+        e.preventDefault();
+        EditionDrop.take(files.map(f => (f.name === 'image.png' ? new File([f], 'Pasted picture.png', { type: f.type }) : f)));
+    },
+};
+
+/* The paper itself: its pages, larger or smaller, turned, and the place of a
+   field marked on it. One is shown at a time. */
+const EditionPaper = {
+    SIZES: [1, 1.5, 2, 3],
+    _doc: null,
+    _n: 1,
+    _size: 0,
+    _turn: 0,
+    _mark: null,
+
+    load(ref) { return API.get(`/edition/documents/${encodeURIComponent(ref)}`); },
+
+    html(doc) {
+        Object.assign(EditionPaper, { _doc: doc, _n: 1, _size: 0, _turn: 0, _mark: null });
+        const many = (doc.pages || []).length > 1;
+        const act = (label, call, text = label) => `<button type="button" class="btn btn-sm btn-secondary" ${text === label ? '' : `aria-label="${label}" title="${label}" `}onclick="EditionPaper.${call}">${text}</button>`;
+        return `<section class="ed-paper" aria-label="The paper">
+            <div class="ed-paper__bar">
+                <button type="button" class="btn btn-sm btn-secondary ed-paper__fold" aria-expanded="true" aria-controls="ed-paper-view" onclick="EditionPaper.fold(this)">Hide the paper</button>
+                ${many ? `${act('Page before', 'go(-1)', '&#8249;')}<span id="ed-paper-n" role="status"></span>${act('Next page', 'go(1)', '&#8250;')}` : ''}
+                ${act('Smaller', 'size(-1)', '&#8722;')}${act('Larger', 'size(1)', '+')}${act('Turn', 'turn()')}
+                <a href="/api/edition/documents/${encodeURIComponent(doc.ref)}/file" target="_blank" title="${escapeHtml(doc.name)}">Open the file</a></div>
+            <div id="ed-paper-view" class="ed-paper__view" tabindex="0" role="group">
+                ${(doc.pages || []).length ? `<div class="ed-paper__sheet"><div class="ed-paper__page"><img alt="" draggable="false" onerror="EditionPaper.broken()"><span class="ed-paper__mark" hidden></span></div></div>`
+                    : '<p class="ed-note">PraxeumBooks cannot show this file. Open it with "Open the file".</p>'}</div>
+        </section>`;
+    },
+
+    _page() { return (EditionPaper._doc.pages || [])[EditionPaper._n - 1]; },
+
+    // Everything in shares of the page, so nothing is measured again when
+    // the window changes its size.
+    draw() {
+        const view = $('#ed-paper-view');
+        const page = EditionPaper._doc && EditionPaper._page();
+        const sheet = view && view.querySelector('.ed-paper__sheet');
+        if (!page || !sheet) return;
+        const { _doc: doc, _n: n, _turn: turn } = EditionPaper;
+        const total = doc.pages.length;
+        const w = Number(page.width) || 612;
+        const h = Number(page.height) || 792;
+        const side = turn % 2 === 1;
+        sheet.style.width = `${EditionPaper.SIZES[EditionPaper._size] * 100}%`;
+        sheet.style.aspectRatio = side ? `${h} / ${w}` : `${w} / ${h}`;
+        const face = sheet.firstElementChild;
+        face.style.width = side ? `${(w / h) * 100}%` : '100%';
+        face.style.height = side ? `${(h / w) * 100}%` : '100%';
+        face.style.transform = `translate(-50%, -50%) rotate(${turn * 90}deg)`;
+        const img = face.querySelector('img');
+        const src = `/api/edition/documents/${encodeURIComponent(doc.ref)}/pages/${n}?width=1400`;
+        if (img.getAttribute('src') !== src) img.src = src;
+        const name = `${total > 1 ? `Page ${n} of ${total}` : 'The page'} of ${doc.name}`;
+        img.alt = name;
+        view.setAttribute('aria-label', name);
+        const at = $('#ed-paper-n');
+        if (at) at.textContent = `Page ${n} of ${total}`;
+        const m = EditionPaper._mark;
+        const mark = face.querySelector('.ed-paper__mark');
+        mark.hidden = !m || m.page !== n;
+        if (!mark.hidden) {
+            const [x0, y0, x1, y1] = m.box;
+            Object.assign(mark.style, { left: `${(x0 / w) * 100}%`, top: `${(y0 / h) * 100}%`, width: `${((x1 - x0) / w) * 100}%`, height: `${((y1 - y0) / h) * 100}%` });
+        }
+    },
+
+    broken() {
+        const view = $('#ed-paper-view');
+        if (view) view.innerHTML = '<p class="ed-note">This page cannot be shown. Try "Open the file".</p>';
+    },
+
+    go(by) {
+        const n = EditionPaper._n + by;
+        if (n < 1 || n > EditionPaper._doc.pages.length) return;
+        EditionPaper._n = n;
+        EditionPaper.draw();
+        $('#ed-paper-view').scrollTop = 0;
+    },
+
+    size(by) {
+        EditionPaper._size = Math.min(Math.max(EditionPaper._size + by, 0), EditionPaper.SIZES.length - 1);
+        EditionPaper.draw();
+        EditionPaper._see();
+    },
+
+    turn() { EditionPaper._turn = (EditionPaper._turn + 1) % 4; EditionPaper.draw(); },
+
+    // the narrow window's: there the paper lies above the entry
+    fold(button) {
+        const view = $('#ed-paper-view');
+        view.hidden = !view.hidden;
+        button.setAttribute('aria-expanded', String(!view.hidden));
+        button.textContent = view.hidden ? 'Show the paper' : 'Hide the paper';
+    },
+
+    // `place`: {page, box}, or null when it is not on the paper
+    mark(place) {
+        EditionPaper._mark = place && Array.isArray(place.box) ? place : null;
+        if (EditionPaper._mark) EditionPaper._n = place.page;
+        EditionPaper.draw();
+        EditionPaper._see();
+    },
+
+    // Only the paper's own box is scrolled: the entry stays where it is.
+    _see() {
+        const view = $('#ed-paper-view');
+        const mark = view && view.querySelector('.ed-paper__mark:not([hidden])');
+        if (!mark) return;
+        const m = mark.getBoundingClientRect();
+        const v = view.getBoundingClientRect();
+        if (m.top < v.top || m.bottom > v.bottom) view.scrollTop += m.top - v.top - v.height / 3;
+        if (m.left < v.left || m.right > v.right) view.scrollLeft += m.left - v.left - v.width / 3;
+    },
+
+    // ----------------------------- a field of the entry, on the paper
+
+    // by the last word of the field's key (cards.py)
+    NAMES: { date: 'date', due_date: 'due', bill_number: 'number', ref_number: 'number', reference: 'number', payee: 'vendor', name: 'vendor', vendor_id: 'vendor' },
+
+    // What the paper says for this field, or null. An amount is found by
+    // what it is: one line's amount may be the total, or the tax. The one a
+    // check found wrong is shown beside the total.
+    said(doc, field, wrong = false) {
+        const found = (doc && doc.fields) || {};
+        if (field.type === 'money') {
+            const units = EditionInbox._units;
+            const equal = ['total', 'subtotal', 'tax', 'tip'].map(k => found[k]).find(f => f && f.value !== null && f.value !== undefined && units(f.value) === units(field.value));
+            return equal || (wrong && found.total && found.total.text ? found.total : null);
+        }
+        const f = found[EditionPaper.NAMES[String(field.key).split('.').pop()]];
+        return f && f.text ? f : null;
+    },
+};
+
+/* One paper by itself, and the page that finds any of them. */
+const EditionDocuments = {
+    KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Credit from a vendor', statement: 'Statement', other: 'Other paper' },
+    _query: '',
+    _open: null,
+
+    title(d) {
+        if (!d.vendor) return d.name;
+        return `${d.vendor}${d.amount ? `, ${formatCurrency(d.amount)}` : ''}`;
+    },
+
+    // why a paper has no entry yet
+    why(d) {
+        if (d.why) return d.why;
+        return d.state === 'stuck' ? 'PraxeumBooks could not read this one.' : 'PraxeumBooks cannot tell what this is. Look at it and choose.';
+    },
+
+    // in the Inbox's "Needs you": it wants a person, and has no entry
+    needs(d) { return d.state === 'stuck' || d.state === 'read'; },
+
+    cardHtml(d) {
+        const name = escapeHtml(d.name);
+        const open = `href="#/documents/${escapeHtml(d.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))"`;
+        return `<li class="ed-card ed-card--look" data-ref="${escapeHtml(d.ref)}">
+            <div class="ed-card__what"><a class="ed-title" ${open}>${name}</a>
+                <div class="ed-why">${escapeHtml(EditionDocuments.why(d))}</div>
+                <div class="ed-meta">Taken in ${EditionInbox._when(d.received_at)}. Nothing is entered from it yet.</div></div>
+            <div class="ed-card__do"><a class="btn btn-primary" aria-label="Look at ${name}" ${open}>Look</a></div>
+        </li>`;
+    },
+
+    // --------------------------------------------- one paper's dialog
+
+    async view(ref) {
+        const d = await EditionPaper.load(ref);
+        EditionDocuments._open = d;
+        openModal(EditionDocuments.title(d), `<div class="ed-beside">${EditionPaper.html(d)}
+            <form id="ed-doc" class="ed-item" data-ref="${escapeHtml(d.ref)}" data-enter-submits onsubmit="EditionDocuments.submit(event)">${EditionDocuments._html(d)}</form></div>`, { wide: true });
+        EditionPaper.draw();
+    },
+
+    _html(d) {
+        const facts = Object.entries({ vendor: 'From', date: 'Date', due: 'Due', number: 'Number', subtotal: 'Before tax', tax: 'Tax', tip: 'Tip', total: 'Total' })
+            .filter(([k]) => d.fields && d.fields[k] && d.fields[k].text)
+            .map(([k, label]) => `<dt>${label}</dt><dd>${escapeHtml(d.fields[k].text)}${d.fields[k].box ? ` <button type="button" class="btn btn-sm btn-secondary" aria-label="Show on the paper: ${label}" onclick="EditionPaper.mark(EditionDocuments._open.fields.${k})">Show</button>` : ''}</dd>`).join('');
+        const from = { folder: 'your folder', assistant: 'an assistant' }[d.origin];
+        const act = (label, call, more = 'data-write') => `<button type="button" class="btn btn-secondary" ${more} onclick="EditionDocuments.${call}">${label}</button>`;
+        const waits = d.state === 'waiting' || d.state === 'reading';
+        const free = !d.item && !d.entry && !waits;
+        const main = free && (d.code === 'password' || ['stuck', 'read'].includes(d.state));
+        return `${EditionDocuments._stateHtml(d, waits)}
+            ${facts ? `<section class="ed-part"><h3>What PraxeumBooks read</h3><dl class="ed-facts">${facts}</dl></section>` : ''}
+            ${free && d.code === 'password' ? `<div class="form-group ed-part" data-write><label for="ed-doc-password">Password of this file</label>
+                <input type="password" id="ed-doc-password" autocomplete="off" aria-describedby="ed-doc-password-help">
+                <span id="ed-doc-password-help" class="ed-meta">It is used once and not kept.</span></div>` : ''}
+            ${main && d.code !== 'password' ? `<fieldset class="ed-modes" data-write><legend>What is it?</legend>${Object.entries(EditionDocuments.KINDS).filter(([k]) => k !== 'other').map(([k, label]) =>
+                `<label class="ed-mode"><input type="radio" name="ed-doc-kind" value="${k}" required${d.kind === k ? ' checked' : ''}> ${label}</label>`).join('')}
+                <span class="ed-meta">You fill in what is missing on the next screen. Nothing is entered until you say yes there.</span></fieldset>` : ''}
+            <p class="ed-part ed-meta">${escapeHtml(d.name)}. Taken in ${EditionInbox._when(d.received_at)}${from ? ` from ${from}` : ''}${d.received_by && !from ? ` by ${escapeHtml(d.received_by)}` : ''}.${d.how === 'ai' ? ' An AI read it.' : ''}</p>
+            <p id="ed-error" class="ed-error" role="alert"></p>
+            <div class="form-actions ed-actions"><button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+                ${d.can_delete && !waits ? act('Delete', 'remove(this)', 'data-destructive data-admin') : ''}
+                ${free && d.state !== 'aside' ? act('Nothing to enter', 'aside(this)') : ''}
+                ${free && d.code !== 'password' ? act('Read it again', 'again(this)') : ''}
+                ${main ? `<button type="submit" class="btn btn-primary" data-write>${d.code === 'password' ? 'Open it' : 'Enter it myself'}</button>` : ''}</div>`;
+    },
+
+    _stateHtml(d, waits) {
+        const say = (kind, html) => `<p class="note--${kind} ed-note">${html}</p>`;
+        if (d.entry) {
+            const undone = d.entry.state === 'undone';
+            // a link may lead to another page only: never what a paper says
+            const link = /^#\//.test(d.entry.hash || '') ? ` <a href="${escapeHtml(d.entry.hash)}">Open the entry</a>` : '';
+            return say(undone ? 'plain' : 'ok', `${undone ? 'Entered, then undone' : 'Entered'}: ${escapeHtml(d.entry.text)}.${link}`);
+        }
+        if (d.item) return say('caution', `It waits in your Inbox for your yes. <a href="#/inbox/${escapeHtml(d.item)}">Look at the entry</a>`);
+        if (waits) return say('plain', d.state === 'reading' ? 'PraxeumBooks is reading it now.' : 'It waits to be read.');
+        if (d.state === 'aside') return say('plain', 'Kept here. Nothing was entered from it.');
+        return say('caution', escapeHtml(EditionDocuments.why(d)));
+    },
+
+    submit(e) {
+        e.preventDefault();
+        const d = EditionDocuments._open;
+        const button = e.target.querySelector('[type="submit"]');
+        const word = $('#ed-doc-password');
+        if (word) {
+            if (!word.value) { word.focus(); return null; }
+            return EditionDocuments._do(button, 'password', { password: word.value }, 'It is open. PraxeumBooks reads it now.', 'read');
+        }
+        const kind = $('[name="ed-doc-kind"]:checked');
+        return EditionDocuments._do(button, 'enter', { kind: kind.value }, '', 'fill');
+    },
+
+    again(button) { return EditionDocuments._do(button, 'again', null, 'PraxeumBooks reads it again.', 'read'); },
+
+    aside(button) { return EditionDocuments._do(button, 'aside', null, `${EditionDocuments._open.name} is kept under Documents. Nothing was entered.`); },
+
+    async remove(button) {
+        const d = EditionDocuments._open;
+        if (!confirm(`Delete ${d.name} for good? It cannot be brought back.`)) return;
+        await Edition.working(button, async () => {
+            await API.del(`/edition/documents/${encodeURIComponent(d.ref)}`);
+            toast(`Deleted: ${d.name}`);
+            await EditionDocuments._after(d.ref);
+        });
+    },
+
+    async _do(button, what, body, said, then) {
+        const { ref } = EditionDocuments._open;
+        $('#ed-error').textContent = '';
+        await Edition.working(button, async () => {
+            let r;
+            try {
+                r = await API.post(`/edition/documents/${encodeURIComponent(ref)}/${what}`, body || {});
+            } catch (err) { $('#ed-error').textContent = err.message; return; }
+            if (then === 'fill' && r.item) { await App.navigate(`#/inbox/${r.item}`); return; }
+            if (said) toast(said);
+            await EditionDocuments._after(ref);
+        });
+    },
+
+    // The dialog closes and what lies under it is drawn again.
+    async _after(ref) {
+        closeModal();
+        if ($('#ed-open')) await EditionInbox._again(ref);
+        else await App.navigate(location.hash);
+    },
+
+    // ------------------------------------------------ the page itself
+
+    FIELDS: ['q', 'vendor', 'year', 'low', 'high', 'state'],
+
+    async render(query) {
+        const asked = Object.fromEntries(EditionDocuments.FIELDS.filter(k => query && query[k]).map(k => [k, query[k]]));
+        EditionDocuments._query = new URLSearchParams(asked).toString();
+        EditionInbox._order = [];  // an entry opened from here is not one of a row
+        const data = await API.get(`/edition/documents${EditionDocuments._query ? `?${EditionDocuments._query}` : ''}`);
+        const years = (data.years || []).map(Number);
+        const year = y => `<option value="${y}"${String(y) === String(asked.year || '') ? ' selected' : ''}>${y}</option>`;
+        const box = (key, label, more) => `<div class="form-group"><label for="ed-find-${key}">${label}</label><input id="ed-find-${key}" name="${key}" value="${escapeHtml(asked[key] || '')}" autocomplete="off" data-readonly-ok ${more}></div>`;
+        const states = [['', 'All papers'], ['stuck', 'Could not be read'], ['aside', 'Nothing to enter']];
+        return `<div class="page-header page-header--filters"><h2>Documents</h2></div>
+            <p class="ed-lead">Every receipt, bill and statement you gave PraxeumBooks. Each stays here with the entry made from it.</p>
+            <form id="ed-find" class="ed-find" data-readonly-ok onsubmit="EditionDocuments.find(event)">
+                ${box('q', 'Words on the paper', 'type="search" placeholder="toner, 10482, Shell"')}
+                ${box('vendor', 'Vendor', 'type="text"')}
+                <div class="form-group"><label for="ed-find-year">Year</label><select id="ed-find-year" name="year" data-no-search data-readonly-ok><option value="">Any</option>${years.map(year).join('')}</select></div>
+                ${box('low', 'Amount from', 'type="number" class="money" min="0" step="any"')}
+                ${box('high', 'Amount to', 'type="number" class="money" min="0" step="any"')}
+                <div class="form-group"><label for="ed-find-state">Show</label><select id="ed-find-state" name="state" data-no-search data-readonly-ok>${states.map(([v, label]) => `<option value="${v}"${v === (asked.state || '') ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
+                <div class="ed-find__do"><button type="submit" class="btn btn-primary" data-readonly-ok>Find</button>
+                    ${EditionDocuments._query ? '<a class="btn btn-secondary" href="#/documents">Show all</a>' : ''}</div>
+            </form>
+            ${data.items.length ? `<ul class="ed-cards" id="ed-found">${data.items.map(EditionDocuments._rowHtml).join('')}</ul>${EditionDocuments._moreHtml(data.next)}`
+                : `<div class="empty-state"><p>${EditionDocuments._query ? 'Nothing was found. Try fewer words, or another year.' : 'No papers yet. Drop receipts, bills or statements at the top of your <a href="#/inbox">Inbox</a>.'}</p></div>`}
+            ${years.length ? `<section class="ed-export" aria-labelledby="ed-export-h"><h3 id="ed-export-h">Take a year with you</h3>
+                <p class="ed-lead">One zip file with every paper of that year in a folder for each vendor, and a list you can open in Excel. For your accountant, or to keep.</p>
+                <div class="ed-ai-row"><label for="ed-export-year">Year</label><select id="ed-export-year" data-no-search data-readonly-ok onchange="EditionDocuments.exportYear(this.value)">${years.map(y => `<option>${y}</option>`).join('')}</select>
+                    <a id="ed-export" class="btn btn-secondary" target="_blank" href="/api/edition/documents/export?year=${years[0]}">Save ${years[0]}</a></div></section>` : ''}`;
+    },
+
+    _rowHtml(d) {
+        const [word, badge] = d.entry ? (d.entry.state === 'undone' ? ['Undone', 'badge-draft'] : ['Entered', 'badge-paid'])
+            : d.item ? ['In the Inbox', 'badge-pending']
+                : { waiting: ['Waits to be read', 'badge-draft'], reading: ['Being read', 'badge-draft'], aside: ['Nothing to enter', 'badge-draft'] }[d.state] || ['Needs you', 'badge-pending'];
+        const kind = EditionDocuments.KINDS[d.kind];
+        const name = d.vendor ? `${escapeHtml(d.name)}. ` : '';
+        return `<li class="ed-card" data-ref="${escapeHtml(d.ref)}"><div class="ed-card__what">
+            <a class="ed-title" href="#/documents/${escapeHtml(d.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(EditionDocuments.title(d))}</a> <span class="badge ${badge}">${word}</span>
+            <div class="ed-meta">${kind && d.kind !== 'other' ? `${kind}${d.date ? `, dated ${formatDate(d.date)}` : ''}. ` : ''}${name}Taken in ${EditionInbox._when(d.received_at)}.</div></div></li>`;
+    },
+
+    _moreHtml(next) {
+        return next ? `<p class="ed-more" id="ed-more"><button type="button" class="btn btn-secondary" data-readonly-ok onclick="EditionDocuments.more(this, ${Number(next)})">Show older ones</button></p>` : '';
+    },
+
+    async more(button, before) {
+        await Edition.working(button, async () => {
+            const data = await API.get(`/edition/documents?${EditionDocuments._query}${EditionDocuments._query ? '&' : ''}before=${before}`);
+            const list = $('#ed-found');
+            const had = list.children.length;
+            list.insertAdjacentHTML('beforeend', data.items.map(EditionDocuments._rowHtml).join(''));
+            $('#ed-more').outerHTML = EditionDocuments._moreHtml(data.next) || '<p id="ed-more"></p>';
+            const first = list.children[had];
+            if (first) focusFor(first.querySelector('a'), _byKeyboard());
+        });
+    },
+
+    find(e) {
+        e.preventDefault();
+        const asked = new URLSearchParams();
+        for (const k of EditionDocuments.FIELDS) {
+            const value = e.target.elements[k].value.trim();
+            if (value) asked.set(k, value);
+        }
+        return App.navigate(`#/documents${asked.toString() ? `?${asked}` : ''}`);
+    },
+
+    exportYear(year) {
+        const link = $('#ed-export');
+        link.href = `/api/edition/documents/export?year=${Number(year)}`;
+        link.textContent = `Save ${Number(year)}`;
+    },
+};
+
+/* Settings, Connections: a folder whose new files are taken in by themselves.
+   On the program's own computer only. */
+const EditionFolder = {
+    section() {
+        return `<div class="settings-section" data-group="connections" id="settings-edition-folder" hidden role="group" aria-labelledby="settings-h-edition-folder">
+            <div class="settings-h-row"><h3 id="settings-h-edition-folder">Folder for papers</h3>${hintList('Folder for papers', [
+                { id: 'ed-folder-help', text: `Save receipts, bills and statements into one folder, from a scanner, a mail or a phone that shares it.
+                PraxeumBooks takes them in while it is open, and they appear in your <a href="#/inbox">Inbox</a>.
+                It never deletes a file: one it has taken is moved into the folder <strong>Done</strong> inside it.
+                Use the folder on one computer only.` }])}</div>
+            <div id="ed-folder"></div></div>`;
+    },
+
+    async load() {
+        const section = $('#settings-edition-folder');
+        if (!section) return;
+        const r = await API.revalidate('/edition/folder');
+        const now = r.status === 200 && r.body && r.body.here ? r.body : null;
+        SettingsPage._showSection(section, !!now);
+        if (now) EditionFolder._draw(now);
+    },
+
+    _draw(f) {
+        const cloud = Number(f.waiting_in_cloud) || 0;
+        $('#ed-folder').innerHTML = `<p class="ed-note ${f.folder ? 'note--ok' : 'note--plain'}" role="status">${f.folder
+            ? `PraxeumBooks takes in what you save in <strong>${escapeHtml(f.folder)}</strong>` : 'Off. No folder is looked at.'}</p>
+            ${f.problem ? `<p class="ed-note note--caution">${escapeHtml(f.problem)}</p>` : ''}
+            ${cloud ? `<p class="ed-note note--caution">${cloud} ${cloud === 1 ? 'file is' : 'files are'} only in the cloud. In File Explorer, right-click the folder and choose "Always keep on this device".</p>` : ''}
+            <div class="ed-ai-row"><label for="ed-folder-path">Folder</label>
+                <input type="text" id="ed-folder-path" data-admin autocomplete="off" spellcheck="false" value="${escapeHtml(f.folder || f.offered || '')}" aria-describedby="ed-folder-path-help" onkeydown="EditionAIPage.enter(event, 'ed-folder-use')">
+                <button type="button" id="ed-folder-use" class="btn ${f.folder ? 'btn-secondary' : 'btn-primary'}" data-admin onclick="EditionFolder.use(this)">${f.folder ? 'Use this one instead' : 'Use this folder'}</button>
+                ${f.folder ? '<button type="button" class="btn btn-secondary" data-admin onclick="EditionFolder.stop(this)">Stop</button>' : ''}</div>
+            <p id="ed-folder-path-help" class="ed-meta">${f.folder ? 'Files it has taken in are in its folder Done.' : 'It is made if it is not there yet.'}</p>`;
+    },
+
+    async _save(button, folder, said) {
+        await Edition.working(button, async () => {
+            EditionFolder._draw(await API.put('/edition/folder', { folder }, { readOnly: true }));
+            toast(said);
+            focusFor($('#ed-folder-use'), _byKeyboard());
+        });
+    },
+
+    use(button) {
+        const path = $('#ed-folder-path').value.trim();
+        if (!path) { toast('Write the folder first.', 'error'); $('#ed-folder-path').focus(); return null; }
+        return EditionFolder._save(button, path, 'Saved. What you save there comes to your Inbox.');
+    },
+
+    stop(button) { return EditionFolder._save(button, null, 'Stopped. The files stay where they are.'); },
+};
+
+Edition.install('taking papers in', () => {
+    document.addEventListener('dragover', EditionDrop.over);
+    document.addEventListener('dragleave', EditionDrop.away);
+    document.addEventListener('drop', EditionDrop.drop);
+    document.addEventListener('paste', EditionDrop.paste);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && EditionDrop._papers.left) EditionDrop._look(); });
+});
+
+Edition.install('Documents', () => {
+    App.routes['/documents'] = { page: 'documents', label: 'Documents', render: (_id, query) => EditionDocuments.render(query) };
+    App.routes['/documents/:id'] = { page: 'documents', label: 'Document', document: true,
+        render: (ref) => App.withDocument(() => EditionDocuments.render(), () => EditionDocuments.view(ref)) };
+    FastRack.CATALOG.splice(2, 0, { id: 'edition_documents', label: 'Documents', kind: 'nav', target: '#/documents', page: 'documents', write: true });
+    // under the Inbox, and shown when it is (EditionInbox._offer)
+    $('#sidebar .nav-link[data-page="inbox"]').closest('li').insertAdjacentHTML('afterend', `<li data-write data-hidden-kind="1" hidden>
+        <a href="#/documents" class="nav-link" data-page="documents"><span class="nav-icon" aria-hidden="true">&#9636;</span>
+        Documents</a></li>`);
+});
+
+Edition.install('Settings, the folder for papers', () => {
+    Edition.afterRender(SettingsPage, root => {
+        const t = document.createElement('template');
+        t.innerHTML = EditionFolder.section();
+        root.querySelector('#settings-edition-ai').after(t.content);
+    });
+    const connections = SettingsPage.loadSwitchboard;
+    SettingsPage.loadSwitchboard = () => Promise.all([connections(), EditionFolder.load()]);
+});

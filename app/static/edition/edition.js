@@ -50,7 +50,8 @@ const EditionAI = {
                 PraxeumBooks makes an <strong>API token</strong> for it. Claude never changes your books by itself.
                 If you let it prepare work, what it prepares waits in your <a href="#/inbox">Inbox</a> until a person here says yes,
                 and is then entered under that person's name.
-                Tax IDs, Social Security numbers and bank account numbers are hidden from it, and it cannot open files such as PDFs or backups.
+                Tax IDs, Social Security numbers and bank account numbers are hidden from it. It can look at the pages of papers in your Inbox,
+                with those numbers covered, and Claude Code keeps a copy of the pages it looked at on this computer. It cannot open other files, such as backups.
                 What Claude reads from the books goes to Anthropic, under your own agreement with them.` },
                 { id: 'settings-claude-code-how', text: `Install Claude Code and sign in once. Press Connect, copy the command, paste it into a terminal
                 (PowerShell on Windows) and press Enter. Then start <code>claude</code> and ask, for example,
