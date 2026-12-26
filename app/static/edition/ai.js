@@ -90,7 +90,7 @@ const EditionAIPage = {
                 <div class="ed-ai-row"><button type="button" class="btn btn-secondary" data-admin onclick="EditionAIPage.find(this)">Find it</button>
                     <span id="ed-ai-here">It looks on this computer.</span></div>
                 <div class="ed-ai-row"><label for="ed-ai-url">Or its address, if it runs on another computer in your network</label>
-                    <input type="text" id="ed-ai-url" data-admin placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
+                    <input type="url" id="ed-ai-url" data-admin placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
                     <button type="button" id="ed-ai-look" class="btn btn-secondary" data-admin onclick="EditionAIPage.lookThere(this)">Look there</button></div>
                 <h4>2. Choose a model and try it</h4>
                 <div class="ed-ai-row"><label for="ed-ai-model">Model</label>
@@ -103,13 +103,7 @@ const EditionAIPage = {
                 ${radio('ed-ai-books', 'own', 'My own', '')}
                 ${radio('ed-ai-books', 'client', "A client's", 'You keep these books for somebody else.')}
             </fieldset>
-            <div id="ed-ai-client" hidden>
-                <p id="ed-ai-consent" class="ed-note" role="status"></p>
-                <div class="ed-ai-row"><span><label for="ed-ai-who">Who said yes</label> <input type="text" id="ed-ai-who" data-admin maxlength="120" autocomplete="off" onkeydown="EditionAIPage.enter(event, 'ed-ai-agreed')"></span>
-                    <span><label for="ed-ai-when">On</label> <input type="date" id="ed-ai-when" data-admin></span>
-                    <button type="button" id="ed-ai-agreed" class="btn btn-secondary" data-admin onclick="EditionAIPage.agreed(this)">Note the client's yes</button>
-                    <button type="button" id="ed-ai-back" class="btn btn-secondary" data-admin onclick="EditionAIPage.takenBack()">The client said no</button></div>
-            </div>
+            <div id="ed-ai-client" hidden></div>
             <h4>Cost and the off switch</h4>
             <p id="ed-ai-month" class="ed-lead"></p>
             <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
@@ -119,6 +113,15 @@ const EditionAIPage = {
             <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-ai-off" aria-describedby="ed-ai-off-help" onchange="EditionAIPage.turnOff(this.checked)"> Turn off all AI</label>
             <p id="ed-ai-off-help" class="ed-meta">Claude Code, AI Insights and questions stop at once. Your settings are kept.</p>
         </div>`;
+    },
+
+    // Drawn for a client's books only: most people never see it.
+    _clientHtml() {
+        return `<p id="ed-ai-consent" class="ed-note" role="status"></p>
+            <div class="ed-ai-row"><span><label for="ed-ai-who">Who said yes</label> <input type="text" id="ed-ai-who" data-admin maxlength="120" autocomplete="off" onkeydown="EditionAIPage.enter(event, 'ed-ai-agreed')"></span>
+                <span><label for="ed-ai-when">On</label> <input type="date" id="ed-ai-when" data-admin></span>
+                <button type="button" id="ed-ai-agreed" class="btn btn-secondary" data-admin onclick="EditionAIPage.agreed(this)">Note the client's yes</button>
+                <button type="button" id="ed-ai-back" class="btn btn-secondary" data-admin onclick="EditionAIPage.takenBack()">The client said no</button></div>`;
     },
 
     // ---------------------------------------------- what is in use, drawn
@@ -191,17 +194,11 @@ const EditionAIPage = {
 
     _drawRules(s) {
         for (const r of $$('[name="ed-ai-books"]')) r.checked = r.value === s.books;
-        $('#ed-ai-client').hidden = s.books !== 'client';
-        const { who, date } = s.consent || {};
-        const noted = $('#ed-ai-consent');
-        noted.className = `ed-note ${who ? 'note--ok' : 'note--caution'}`;
-        noted.textContent = who ? `Noted: ${who} said yes${date ? ` on ${formatDate(date)}` : ''}.`
-            : 'AI that sends the books to another company stays off until you note the client\'s yes. AI on your own computer or network works.';
         // what is being typed is not typed over
         const fill = (id, value) => { const el = $(id); if (el !== document.activeElement) el.value = value; };
-        fill('#ed-ai-who', who || '');
-        fill('#ed-ai-when', String(date || todayISO()).slice(0, 10));
-        $('#ed-ai-back').hidden = !who;
+        const client = $('#ed-ai-client');
+        client.hidden = s.books !== 'client';
+        if (!client.hidden) EditionAIPage._drawClient(client, s.consent || {}, fill);
         const local = s.local || {};
         $('#ed-ai-server').hidden = local.allowed !== false;
         $('#ed-ai-steps').hidden = local.allowed === false;
@@ -217,6 +214,17 @@ const EditionAIPage = {
         off.disabled = s.off && !App.isAdmin();
         $('#ed-ai-off-help').textContent = off.disabled ? 'An administrator can turn it on again.'
             : 'Claude Code, AI Insights and questions stop at once. Your settings are kept.';
+    },
+
+    _drawClient(box, { who, date }, fill) {
+        if (!box.innerHTML) box.innerHTML = EditionAIPage._clientHtml();
+        const noted = $('#ed-ai-consent');
+        noted.className = `ed-note ${who ? 'note--ok' : 'note--caution'}`;
+        noted.textContent = who ? `Noted: ${who} said yes${date ? ` on ${formatDate(date)}` : ''}.`
+            : 'AI that sends the books to another company stays off until you note the client\'s yes. AI on your own computer or network works.';
+        fill('#ed-ai-who', who || '');
+        fill('#ed-ai-when', String(date || todayISO()).slice(0, 10));
+        $('#ed-ai-back').hidden = !who;
     },
 
     // ------------------------------------------------- the three questions
