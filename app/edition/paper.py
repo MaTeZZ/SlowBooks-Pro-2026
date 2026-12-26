@@ -36,7 +36,7 @@ from app.services.voids import voided_transaction_ids
 
 KINDS = {"receipt": "expense", "bill": "bill", "credit": "vendor_credit"}
 PATHS = {"expense": "/api/expenses", "bill": "/api/bills", "vendor_credit": "/api/vendor-credits"}
-REFUND = "This paper is about money that came back. If it is on your card or bank account, enter it there. If the vendor owes it to you, choose \"Credit from a vendor\"."
+REFUND = "This paper is about money that came back. If it is on your card or bank account, enter it there. If the vendor owes it to you, choose \"Vendor credit\"."
 NOT_A_BILL = "This does not look like a receipt, a bill or a statement. If it is one, say which."
 # a person's word that the changed payment details are right
 CALLED = "paper.called"
@@ -368,6 +368,11 @@ class _Compare:
 
     def which_kind(self) -> None:
         kind = self.paper.kind or self.paper.facts.kind
+        if self.kind == "vendor_credit":
+            word = self.says((_PAID_BACK, _COULD), (_REFUND, _POLICY))
+        else:
+            word = next((c for line in self.paper.lines for c in line.split("   ") if _ALONE.match(c)), None) or self.says((_NOT_SPENT, _COULD), (_REFUND, _POLICY))
+        paid = self.kind == "bill" and self.paper.facts.sure.get("paid") is False
         if KINDS.get(kind) != self.kind:
             text = {
                 "bill": "The paper looks like a bill, which is paid later. This entry says it is paid.",
@@ -375,16 +380,15 @@ class _Compare:
                 "credit": "The paper looks like money that came back, and this entry says you spent it.",
             }.get(kind, "The paper does not look like a receipt or a bill.")
             self.say("look", "not_this_kind", text)
-        elif not (self.paper.kind or self.paper.sure("kind")):
+        elif not (self.paper.kind or self.paper.sure("kind") or word or paid):  # what follows says why
             self.say("look", "not_this_kind", "PraxeumBooks is not sure whether this is a receipt that is paid, a bill to pay, or something else.")
-        if self.kind == "vendor_credit":
-            if word := self.says((_PAID_BACK, _COULD), (_REFUND, _POLICY)):
-                self.say("look", "not_this_kind", f"The paper says \"{word}\". If the money was paid back to you, or the credit is used already, there is none left to use on a bill.")
-        elif word := next((c for line in self.paper.lines for c in line.split("   ") if _ALONE.match(c)), None) or self.says((_NOT_SPENT, _COULD), (_REFUND, _POLICY)):
+        if word and self.kind == "vendor_credit":
+            self.say("look", "not_this_kind", f"The paper says \"{word}\". If the money was paid back to you, or the credit is used already, there is none left to use on a bill.")
+        elif word:
             self.say("look", "not_this_kind", f"The paper says \"{_quote(word)}\". Check that this money was really spent.")
-        elif self.paper.kind and self.paper.facts.kind == "credit":
+        elif self.kind != "vendor_credit" and self.paper.kind and self.paper.facts.kind == "credit":
             self.say("look", "not_this_kind", "The paper looks like money that came back. Check that this money was really spent.")
-        if self.kind == "bill" and self.paper.facts.sure.get("paid") is False:
+        if paid:
             self.say("look", "paid", "The paper says that it is paid, all of it or a part. Check what you still owe.")
         if self.paper.facts.more_than_one or self.twice():
             self.say("look", "several", "There seems to be more than one receipt or bill on this paper. This enters one of them.")
