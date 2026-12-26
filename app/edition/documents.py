@@ -24,8 +24,10 @@ import zipfile
 import zlib
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 
 import sqlalchemy as sa
+from sqlalchemy.orm import Session
 
 from app import database
 from app.edition import cards, paper, store
@@ -37,12 +39,14 @@ from app.edition.store import proposals as P
 from app.edition.store import steps as T
 from app.edition.store import vendor_paper as V
 from app.models.attachments import Attachment
-from app.models.bills import Bill
+from app.models.bills import Bill, BillStatus
 from app.models.contacts import Vendor
 from app.models.stored_files import StoredFile
 from app.models.transactions import Transaction
-from app.models.vendor_credits import VendorCredit
-from app.services import backup_files, file_store, replace_transaction
+from app.models.vendor_credits import VendorCredit, VendorCreditStatus
+from app.services import backup_files, company_file, encryption, file_store, replace_transaction
+from app.services.upload_limits import MAX_IMPORT_BYTES
+from app.services.voids import voided_transaction_ids
 
 log = logging.getLogger("praxeumbooks.edition")
 
@@ -52,8 +56,10 @@ LARGE = 700_000  # a photo over this is kept as a smaller copy
 SIDE, NARROWEST = 2000, 1000  # its longest side; a long till receipt keeps its width
 SEARCHED = 20_000  # characters of a paper a search looks in
 TRIES = 2
+ENDED = 3  # times in one run of the app that a reader ended from outside is started again
 AI_STATEMENT = 20  # pages of one statement an AI is asked about, each several cents
 BACKUP_MOST = 20 * 1024 * 1024 * 1024
+UPSTREAMS_MOST = 1024**3  # what it was before
 FILES = StoredFile.__table__
 
 TYPES = "PraxeumBooks takes PDF files and pictures (JPEG, PNG, WebP or TIFF)."
@@ -61,6 +67,9 @@ TOO_LARGE = f"This file is larger than {MAX_BYTES // (1024 * 1024)} MB. Save it 
 STOPPED = "PraxeumBooks stopped twice while it read this file, so it was left alone. Enter it yourself, or save it as a new PDF and try that one."
 NOT_READ = "This file could not be read. Enter it yourself, or save it as a new PDF and try that one."
 NO_ROOM = "This file could not be saved. Check that there is room on the disk, and try again."
+BUSY = "PraxeumBooks is busy saving something else. Try again in a moment."
+NO_PAPER = "There is no such paper in the Inbox. list_inbox_documents says which there are."
+NOT_HERE = "There is no such paper in this company's books."
 GONE = "The file itself is not in your books any more."
 WRONG_PASSWORD = "That password does not open this PDF. Try again."
 NO_LINES = "PraxeumBooks found no lines on this statement. Your bank may offer the same month as a CSV or OFX file: import that on the bank page."
@@ -70,10 +79,15 @@ BEING_READ = "PraxeumBooks is reading this paper just now. Try again in a minute
 
 # what an entry's step makes, and the word upstream attaches files to it under
 RECORDS = {"/api/expenses": ("expense", Transaction), "/api/bills": ("bill", Bill), "/api/vendor-credits": ("vendor_credit", VendorCredit)}
+VOID = {"bill": BillStatus.VOID, "vendor_credit": VendorCreditStatus.VOID}  # an expense has no such word
 PAGES = {"expense": "expenses", "bill": "bills", "vendor_credit": "vendor-credits"}
+IN_THE_BOOKS = ("entered", "on_bank_page")
 
 _turn = threading.Lock()
+_STARTED = store.now()
 _passwords: dict = {}  # {(company, ref): it}, until the app closes: it is never written down
+_ended: dict = {}  # {(company, ref): how often its reader was ended from outside}
+_not_its_fault: set = set()  # papers left in the middle because the books were locked
 _pictures: dict = {}  # the pages drawn last
 
 
@@ -135,11 +149,17 @@ def take(data: bytes, name: str, origin: str, actor: str | None) -> dict:
         if there := _again(sha):
             return there
         raise
-    except sa.exc.OperationalError:
+    except (sa.exc.OperationalError, *company_file.errors()) as exc:
         log.exception("A paper could not be kept")
-        raise Refused(NO_ROOM, 507) from None
+        raise (Refused(BUSY, 503) if _locked(exc) else Refused(NO_ROOM, 507)) from None
     _wake()
     return {"ref": ref, "state": "waiting", "again": False}
+
+
+def _locked(exc: Exception) -> bool:
+    """Something else wrote to the books for longer than SQLite waits. It says
+    so itself where the write begins, and through SQLAlchemy after that."""
+    return isinstance(exc, (sa.exc.OperationalError, *company_file.errors())) and "is locked" in str(exc)
 
 
 def _again(sha: str) -> dict | None:
@@ -152,7 +172,8 @@ def _again(sha: str) -> dict | None:
     said = {
         "entered": "This paper is in your books already.",
         "in_inbox": "This paper is in your Inbox already.",
-        "undone": f"You had this paper on {on}, and its entry was undone.",
+        "on_bank_page": "This statement is on your bank page already.",
+        "undone": f"You had this paper on {on}, and its entry was {'voided' if item and item.says == 'voided' else 'undone'}.",
         "not_entered": f"You had this paper on {on} and said \"Not this\".",
         "aside": f"You had this paper on {on} and put it aside.",
     }.get(_shown(row, item), "PraxeumBooks has this paper already.")
@@ -177,6 +198,7 @@ def run(stopping=lambda: False) -> int:
             return 0
     done = 0
     with _turn:
+        _forget_passwords()
         link()
         _left_behind()
         while not stopping() and schedules._may_run() and (row := _claim()) is not None:
@@ -191,14 +213,17 @@ def _left_behind() -> None:
     from app.services.auth import BOOT_ID
 
     with store.read() as c:
-        rows = c.execute(sa.select(D.c.id, D.c.boot_id, D.c.started_at, D.c.tries).where(D.c.state == "reading")).all()
+        rows = c.execute(sa.select(D.c.id, D.c.ref, D.c.boot_id, D.c.started_at, D.c.tries).where(D.c.state == "reading")).all()
         several = c.dialect.name == "postgresql"  # other workers read too: theirs is left only when it is old
     for row in rows:
         if several and row.boot_id != BOOT_ID and (row.started_at or "") > _minutes_ago(10):
             continue
         values = {"state": "stuck", "why": STOPPED, "code": "stopped"} if row.tries >= TRIES else {"state": "waiting"}
+        if (_company(), row.ref) in _not_its_fault:
+            values = {"state": "waiting", "tries": max(row.tries - 1, 0)}
         with store.write() as c:
             c.execute(sa.update(D).where(D.c.id == row.id, D.c.state == "reading").values(**values))
+        _not_its_fault.discard((_company(), row.ref))
 
 
 def _claim():
@@ -219,48 +244,89 @@ def _claim():
 
 
 def let_go() -> None:
-    """The app is closing in the middle of a file: that is not the file's fault."""
+    """The app is closing in the middle of a file: that is not the file's
+    fault. Unless it has been at it for longer than any file may take: the one
+    that keeps the queue busy for ever has to come to its last try."""
+    from app.edition.proposals import _minutes_ago
+    from app.edition.reading.worker import FILE_SECONDS
     from app.services.auth import BOOT_ID
 
+    mine = sa.and_(D.c.state == "reading", D.c.boot_id == BOOT_ID, D.c.tries > 0, D.c.started_at >= _minutes_ago(FILE_SECONDS / 60))
     with store.read() as c:
-        if c is None or not c.execute(sa.select(D.c.id).where(D.c.state == "reading", D.c.boot_id == BOOT_ID)).first():
+        if c is None or not c.execute(sa.select(D.c.id).where(mine)).first():
             return
     with store.write() as c:
-        c.execute(sa.update(D).where(D.c.state == "reading", D.c.boot_id == BOOT_ID, D.c.tries > 0).values(tries=D.c.tries - 1))
+        c.execute(sa.update(D).where(mine).values(tries=D.c.tries - 1))
 
 
 def _read_one(row) -> None:
     try:
-        with store.read() as c:
-            there = _live(c, row.ref)
-        if there:  # the app stopped between the item and this row
-            return _finish(row, state="read")
-        data, password = _bytes(row.stored_file_id), _passwords.get((_company(), row.ref))
-        if data is None:
-            return _finish(row, state="stuck", why=GONE, code="gone")
-        reading = _open(data, password)
-        for page in reading.pages:
-            page.words = [w._replace(text=text) for w in page.words if (text := _print(w.text))]
-        facts, how, looks = _facts_of(reading.pages), "app", []
-        _keep_pages(row.ref, "app", {p.n: p.plain() for p in reading.pages})
-        if facts.kind != "statement" and not _proved(facts):
-            try:
-                facts, how, looks = _ask_ai(row.ref, data, reading, facts, password)
-            except Exception:  # what the app read by itself stands without it
-                log.exception("An AI could not be asked about paper %s", row.ref)
-        for name in ("vendor", "number"):
-            if v := getattr(facts, name):
-                setattr(facts, name, v._replace(printed=_print(v.printed), value=_print(v.value)) if _print(v.value) else None)
-        _keep(row, reading, facts, how, looks)
-        if row.mime in ("image/jpeg", "image/png", "image/webp") and row.kept_bytes == row.received_bytes > LARGE:
-            _keep_smaller(row, data, reading.pages[0])
-        _finish(row, state="read", why=_propose(row.ref, facts.kind))
-    except Unreadable as exc:
-        said = WRONG_PASSWORD if exc.code == "password" and _passwords.pop((_company(), row.ref), None) else exc.sentence
-        _finish(row, state="stuck", why=said, code=exc.code)
-    except Exception:
-        log.exception("Paper %s could not be read", row.ref)
-        _finish(row, state="stuck", why=NOT_READ, code="error")
+        try:
+            values = _what_became(row)
+        except Unreadable as exc:
+            values = _unread(row, exc.code, exc.sentence)
+        except Exception as exc:
+            if _locked(exc):
+                raise
+            log.exception("Paper %s could not be read", row.ref)
+            values = {"state": "stuck", "why": NOT_READ, "code": "error"}
+        if values:
+            _finish(row, **values)
+    except Exception as exc:
+        if not _locked(exc):
+            raise
+        log.warning("The books were locked, so paper %s is read again", row.ref)
+        _not_its_fault.add((_company(), row.ref))  # it cannot even be written down now: _left_behind does it
+
+
+def _what_became(row) -> dict | None:
+    """How the paper ends in the queue. None when it is not ours any more: a
+    person put it aside meanwhile, or the books were restored from a backup."""
+    with store.read() as c:
+        there = _live(c, row.ref)
+    if there:  # the app stopped between the item and this row
+        return {"state": "read"}
+    data, password = _bytes(row.stored_file_id), _password_of(row.ref)
+    if data is None:
+        return {"state": "stuck", "why": GONE, "code": "gone"}
+    reading = _open(data, password)
+    for page in reading.pages:
+        page.words = [w._replace(text=text) for w in page.words if (text := _print(w.text))]
+    found, how, looks = _facts_of(reading.pages), "app", []
+    facts, accounts, pay = found if isinstance(found, tuple) else (found, None, None)
+    _keep_pages(row.ref, "app", {p.n: p.plain() for p in reading.pages})
+    if facts.kind != "statement" and not _proved(facts):
+        try:
+            facts, how, looks = _ask_ai(row.ref, data, reading, facts, password)
+        except Exception:  # what the app read by itself stands without it
+            log.exception("An AI could not be asked about paper %s", row.ref)
+    for name in ("vendor", "number"):
+        if v := getattr(facts, name):
+            setattr(facts, name, v._replace(printed=_print(v.printed), value=_print(v.value)) if _print(v.value) else None)
+    if not _keep(row, reading, facts, how, looks, pay):
+        return None
+    if row.mime in ("image/jpeg", "image/png", "image/webp") and row.kept_bytes == row.received_bytes > LARGE:
+        _keep_smaller(row, data, reading.pages[0])
+    return {"state": "read", "why": _propose(row.ref, facts.kind, accounts)}
+
+
+def _unread(row, code: str, sentence: str) -> dict:
+    mine = _company(), row.ref
+    if code == "stopped":  # the reader was ended from outside, as a shutdown does it: that says nothing of the file
+        _ended[mine] = _ended.get(mine, 0) + 1
+        if _ended[mine] <= ENDED:
+            return {"state": "waiting", "tries": D.c.tries - 1}
+        sentence = NOT_READ
+    if code == "password" and _password_of(row.ref):
+        _forget_password(row.ref)
+        sentence = WRONG_PASSWORD
+    return {"state": "stuck", "why": sentence, "code": code}
+
+
+def _mine(row):
+    """This paper, in this reading of it. By more than its number: a backup
+    restored meanwhile gives the numbers out again."""
+    return sa.and_(D.c.id == row.id, D.c.ref == row.ref, D.c.state == "reading", D.c.started_at == row.started_at)
 
 
 def _print(text) -> str:
@@ -273,7 +339,7 @@ def _print(text) -> str:
 def _finish(row, **values) -> None:
     """Unless a person did something with it meanwhile."""
     with store.write() as c:
-        c.execute(sa.update(D).where(D.c.id == row.id, D.c.state == "reading").values(**values))
+        c.execute(sa.update(D).where(_mine(row)).values(**values))
 
 
 def _open(data: bytes, password: str | None):
@@ -285,13 +351,27 @@ def _open(data: bytes, password: str | None):
     return worker.read(data, password=password, engine=engine)
 
 
-def _facts_of(pages) -> Facts:
-    from app.edition.reading import fields
+def _facts_of(pages):
+    """(the facts, the accounts of a statement, how it asks to be paid), found
+    in the reader's process and under its clock: a page can be made so that
+    the search in it takes hours. Or the facts alone: the rest is then worked
+    out where it is asked for."""
+    from app.edition.reading import fields, worker
     from app.services.backup_service import current_company_name
+    from app.services.currency import home_currency
 
     with database.SessionLocal() as db:
         us = current_company_name(db) or ""  # stands on every bill too, and is not who it is from
-    return fields.find(pages, us)
+        home = home_currency(db)
+    return worker.facts(pages, us, home) if hasattr(worker, "facts") else fields.find(pages, us)
+
+
+def _accounts_of(ref: str) -> list | None:
+    """Of a paper that a person calls a statement, by the reader too. None:
+    none were found, or it says why when it is asked here."""
+    from app.edition.reading import worker
+
+    return worker.facts(of(ref).pages, statement=True)[1] if hasattr(worker, "facts") else None
 
 
 def _bytes(stored_file_id: int) -> bytes | None:
@@ -309,12 +389,15 @@ def _unpack(data: bytes):
 
 def _keep_pages(ref: str, how: str, pages: dict) -> None:
     with store.write() as c:
+        if c.execute(sa.select(D.c.id).where(D.c.ref == ref)).first() is None:
+            return  # deleted meanwhile, or not in the books that were restored
         c.execute(sa.delete(R).where(R.c.document == ref, R.c.how == how, sa.true() if how == "app" else R.c.page.in_(pages)))
         for n, page in pages.items():
             c.execute(sa.insert(R).values(document=ref, page=n, how=how, data=_pack(page), made_at=store.now()))
 
 
-def _keep(row, reading, facts: Facts, how: str, looks: list) -> None:
+def _keep(row, reading, facts: Facts, how: str, looks: list, pay: list | None) -> bool:
+    """Whether the paper was still there to write to."""
     from app.edition.reading import words
 
     text, room = [], SEARCHED
@@ -325,14 +408,15 @@ def _keep(row, reading, facts: Facts, how: str, looks: list) -> None:
                 room -= len(line) + 1
     vendor, number, on, total = (v.value if (v := getattr(facts, k)) else None for k in ("vendor", "number", "date", "total"))
     with store.write() as c:
-        c.execute(
-            sa.update(D).where(D.c.id == row.id)
+        done = c.execute(
+            sa.update(D).where(_mine(row))
             .values(
-                pages=reading.count, kind=facts.kind, how=how, facts=json.dumps({"facts": facts.plain(), "looks": looks}, default=str),
+                pages=reading.count, kind=facts.kind, how=how, facts=json.dumps({"facts": facts.plain(), "looks": looks, "pay": pay}, default=str),
                 vendor=vendor and str(vendor)[:200], number=number and str(number)[:100], dated=on and on.isoformat(), cents=_cents(total),
                 search=" ".join([row.name, str(vendor or ""), str(number or ""), *text]).casefold(),
             )
         )
+        return done.rowcount == 1
 
 
 def _cents(amount) -> int | None:
@@ -355,8 +439,10 @@ def _keep_smaller(row, data: bytes, page: Page) -> None:
     if len(small) >= len(data):
         return
     with store.write() as c:
-        c.execute(sa.update(FILES).where(FILES.c.id == row.stored_file_id).values(data=small, size=len(small), sha256=hashlib.sha256(small).hexdigest(), content_type="image/jpeg"))
-        c.execute(sa.update(D).where(D.c.id == row.id).values(mime="image/jpeg", kept_bytes=len(small)))
+        # only over the very file that was read: this is the one place that replaces an original
+        same = sa.and_(FILES.c.id == row.stored_file_id, FILES.c.kind == KIND, FILES.c.sha256 == row.sha256)
+        if c.execute(sa.update(FILES).where(same).values(data=small, size=len(small), sha256=hashlib.sha256(small).hexdigest(), content_type="image/jpeg")).rowcount:
+            c.execute(sa.update(D).where(D.c.ref == row.ref).values(mime="image/jpeg", kept_bytes=len(small)))
 
 
 # -- what an AI is asked -------------------------------------------------------
@@ -432,19 +518,21 @@ def _joined(found: list, own: Facts) -> tuple[Facts, str, list]:
 # -- its item ------------------------------------------------------------------
 
 
-def _propose(ref: str, kind: str) -> str | None:
+def _propose(ref: str, kind: str, accounts: list | None = None) -> str | None:
     """Put the paper's item in the Inbox. None, or why it has none."""
     from app.edition import proposals
 
     if kind == "statement":
-        return _propose_statement(ref)
+        return _propose_statement(ref, accounts)
     one = of(ref)
 
     def suggest(db, vendor, accounts):
+        """By the vendor's name alone: the words of a paper the app read by
+        itself are sent to nobody, and Settings says so."""
         try:
             from app.edition import page_ai
 
-            return page_ai.suggest_category(db, vendor, " ".join(one.lines)[:2000], accounts)
+            return page_ai.suggest_category(db, vendor, None, accounts)
         except Exception:  # it is only an idea
             log.exception("An AI could not be asked for a category")
             return None
@@ -456,24 +544,41 @@ def _propose(ref: str, kind: str) -> str | None:
     return None
 
 
-def _propose_statement(ref: str) -> str | None:
+def _propose_statement(ref: str, accounts: list | None = None) -> str | None:
     from app.edition import proposals, statements
 
-    pages, why = of(ref).pages, NO_LINES
+    pages, why, by = of(ref).pages, NO_LINES, "PraxeumBooks"
     try:
-        if statements.from_pages(ref, pages, "PraxeumBooks"):
-            return None
+        if [statements.propose(ref, one, None, by) for one in accounts] if accounts is not None else statements.from_pages(ref, pages, by):
+            return _date_statements(ref)
     except proposals.Refused as exc:
         why = str(exc)
     if 0 < len(pages) <= AI_STATEMENT:
         row = _row(ref)
         try:
-            copied = _asked(ref, _bytes(row.stored_file_id), pages, "statement", _passwords.get((_company(), ref)))
-            if len(copied) == len(pages) and statements.from_ai(ref, [got for _, got in copied], "PraxeumBooks"):
-                return None
+            copied = _asked(ref, _bytes(row.stored_file_id), pages, "statement", _password_of(ref))
+            if _row(ref).state != row.state:
+                return None  # put aside while the AI was at it, which takes minutes
+            if len(copied) == len(pages) and statements.from_ai(ref, [got for _, got in copied], by):
+                return _date_statements(ref)
         except Exception:  # the bank page still takes the bank's own file
             log.exception("An AI could not be asked about statement %s", ref)
     return why
+
+
+def _date_statements(ref: str | None = None) -> None:
+    """A statement is of the day it ends: by that it is found, and lies in the
+    right year. Without a ref, those that have no day yet."""
+    from app.edition import statements
+
+    S = statements.table.c
+    q = sa.select(S.document, sa.func.max(S.end).label("end")).join(D, D.c.ref == S.document).where(S.end.isnot(None)).group_by(S.document)
+    with store.read() as c:
+        rows = [] if c is None else c.execute(q.where(D.c.dated.is_(None) if ref is None else D.c.ref == ref)).all()
+    if rows:
+        with store.write() as c:
+            for row in rows:
+                c.execute(sa.update(D).where(D.c.ref == row.document).values(dated=row.end))
 
 
 def of(ref: str | None) -> "paper.Paper | None":
@@ -483,15 +588,32 @@ def of(ref: str | None) -> "paper.Paper | None":
         if not row:
             return None
         pages = [Page.of(_unpack(r.data)) for r in c.execute(sa.select(R).where(R.c.document == ref, R.c.how == "app").order_by(R.c.page))]
-        known = {v.vendor_id: set(json.loads(v.marks)) for v in c.execute(sa.select(V))}
         key = store._get(c, "paper_key") or ""
     kept = json.loads(row.facts) if row.facts else {}
+    pay = kept.get("pay")
     said = json.loads(row.said) if row.said else {}
     return paper.Paper(
         ref=ref, facts=Facts.of(kept["facts"]) if kept else Facts(), pages=pages, count=row.pages or max(len(pages), 1), kind=said.get("kind"), said=said,
         sha256=row.sha256, stored_file_id=row.stored_file_id, looks=kept.get("looks") or [],
-        marks={text: paper.mark(key, text) for text in paper.payment_details(pages)}, known_marks=known,
+        marks={text: paper.mark(key, text) for text in (paper.payment_details(pages) if pay is None else pay)}, known_marks=_Known(),
     )
+
+
+class _Known:
+    """{vendor: the marks of its earlier papers}, of those whose entry stands:
+    a forged bill that was undone vouches for nothing. Looked up when it is
+    asked for, and only of the vendor that is asked about."""
+
+    def get(self, vendor_id: int) -> set | None:
+        with store.read() as c:
+            kept = c and c.execute(sa.select(V.c.marks).where(V.c.vendor_id == vendor_id)).scalar()
+            by_paper = json.loads(kept or "{}")
+            if not isinstance(by_paper, dict):  # as an early version wrote it, without the papers
+                return None
+            rows = c.execute(sa.select(D.c.ref, D.c.record_type, D.c.record_id).where(D.c.record_id.isnot(None), D.c.ref.in_(by_paper))).all()
+            void = _fallen(c, {(r.record_type, r.record_id) for r in rows})
+        stand = [by_paper[r.ref] for r in rows if (r.record_type, r.record_id) not in void]
+        return set().union(*stand) if stand else None
 
 
 def person_said(c, ref: str, fields: dict, total: str | None) -> None:
@@ -523,16 +645,53 @@ def link(ref: str | None = None) -> int:
             .where(D.c.record_id.is_(None), T.c.state == "applied", T.c.template.in_(RECORDS))
             .order_by(D.c.id, P.c.id.desc())
         )
-        rows = c.execute(q if ref is None else q.where(D.c.ref == ref)).all()
+        rows = [(r.ref, one) for r in c.execute(q if ref is None else q.where(D.c.ref == ref)) if (one := _entry_of(r))]
+        void = _fallen(c, {one for _, one in rows})  # an older item's, which the paper was freed of
     done = set()
-    for row in rows:
-        made = (json.loads(row.answer or "null") or {}).get("id")
-        if made and row.ref not in done:
-            done.add(row.ref)
-            _attach(row.ref, RECORDS[row.template][0], int(made))
+    for one, entry in rows:
+        if one not in done and entry not in void:
+            done.add(one)
+            _attach(one, *entry)
     if ref is None:
         _catch_up()
+    elif (item := _items([ref]).get(ref)) and item.says != "in_inbox":
+        _forget_shared(ref)
     return len(done)
+
+
+def _entry_of(step) -> tuple | None:
+    """(expense | bill | vendor_credit, its id) that this step made."""
+    made = (json.loads(step.answer or "null") or {}).get("id")
+    return (RECORDS[step.template][0], int(made)) if made else None
+
+
+def _fallen(c, entries: set) -> set:
+    """Those of these entries, each (kind, id), that do not stand any more,
+    wherever they were voided. One that was changed lives on in the one that
+    took its place."""
+    out = set()
+    for kind, model in RECORDS.values() if entries else ():
+        t = model.__table__
+        now = {i: i for k, i in entries if k == kind}
+        for _ in range(100 if "replaced_by_id" in t.c else 0):  # changed more than once; a bill is changed in its place
+            after = _by_id(c, sa.select(t.c.id, t.c.replaced_by_id).where(t.c.replaced_by_id.isnot(None)), t, now.values())
+            if not after:
+                break
+            now = {i: after.get(n, n) for i, n in now.items()}
+        there = sa.select(t.c.id, t.c.id)
+        stand = set(_by_id(c, there.where(t.c.status != VOID[kind]) if kind in VOID else there, t, now.values()))
+        if model is Transaction:
+            with Session(bind=c, join_transaction_mode="rollback_only") as db:  # it reads, and ends nothing of c's
+                stand -= voided_transaction_ids(db, stand)
+        out |= {(kind, i) for i, n in now.items() if n not in stand}
+    return out
+
+
+def _by_id(c, query, t, ids) -> dict:
+    ids, out = sorted(set(ids)), {}
+    for n in range(0, len(ids), 500):
+        out |= {row[0]: row[1] for row in c.execute(query.where(t.c.id.in_(ids[n : n + 500])))}
+    return out
 
 
 def _attach(ref: str, kind: str, record_id: int) -> None:
@@ -558,31 +717,41 @@ def _attach(ref: str, kind: str, record_id: int) -> None:
                     file_path=f"stored_files/{row.stored_file_id}", mime_type=row.mime, file_size=row.kept_bytes, stored_file_id=row.stored_file_id,
                 )
             )
-        c.execute(
-            sa.update(D).where(D.c.ref == ref)
-            .values(record_type=kind, record_id=record_id, vendor=(name or row.vendor or "")[:200] or None, dated=on.isoformat(), cents=_cents(amount),
-                    search=row.search if (name or "").casefold() in (row.search or "") else f"{row.search} {name}".casefold())
-        )
+        c.execute(sa.update(D).where(D.c.ref == ref).values(record_type=kind, record_id=record_id, **_as_entered(row, name, on, amount)))
         if vendor_id and seen and seen.marks:
             _remember(c, vendor_id, seen)
         store.note(c, "paper_kept", ref, "system", entry=f"{kind}:{record_id}")
 
 
+def _as_entered(row, name, on, amount) -> dict:
+    """What a paper is found by, once it has an entry."""
+    known = (name or "").casefold() in (row.search or "")
+    return {
+        "vendor": (name or row.vendor or "")[:200] or None, "dated": on.isoformat(), "cents": _cents(amount),
+        "search": row.search if known else f"{row.search} {name}".casefold(),
+    }
+
+
 def _remember(c, vendor_id: int, seen) -> None:
-    """How this vendor's papers ask to be paid, now that a person said yes to one."""
+    """How this vendor's papers ask to be paid, now that a person said yes to
+    one: {paper: its marks}, so that it counts only while its entry stands."""
     if not store._get(c, "paper_key"):
         store._set(c, "paper_key", secrets.token_hex(32))
     key = store._get(c, "paper_key")
-    marks = {paper.mark(key, text) for text in seen.marks}
-    row = c.execute(sa.select(V.c.marks).where(V.c.vendor_id == vendor_id)).first()
-    every = json.dumps(sorted(marks | set(json.loads(row.marks) if row else [])))
-    c.execute(sa.delete(V).where(V.c.vendor_id == vendor_id))
-    c.execute(sa.insert(V).values(vendor_id=vendor_id, marks=every, seen_at=store.now()))
+    kept = {v.vendor_id: json.loads(v.marks) for v in c.execute(sa.select(V).where(sa.or_(V.c.vendor_id == vendor_id, V.c.marks.contains(seen.ref))))}
+    kept = {k: v for k, v in kept.items() if isinstance(v, dict)}
+    for one in kept.values():
+        one.pop(seen.ref, None)  # it was entered under another vendor before
+    kept.setdefault(vendor_id, {})[seen.ref] = sorted({paper.mark(key, text) for text in seen.marks})
+    for one, marks in kept.items():
+        c.execute(sa.delete(V).where(V.c.vendor_id == one))
+        c.execute(sa.insert(V).values(vendor_id=one, marks=json.dumps(marks), seen_at=store.now()))
 
 
 def _catch_up() -> None:
     """Entries changed on their own page: upstream voids the old one and posts
-    a new one, and the file belongs to that one now."""
+    a new one, and the file belongs to that one now. A bill is changed in its
+    place, and its paper is then found by what the bill says today."""
     found = []
     with store.read() as c:
         for kind, model in (("expense", Transaction), ("vendor_credit", VendorCredit)):
@@ -591,6 +760,30 @@ def _catch_up() -> None:
             found += [(row.ref, kind, row.replaced_by_id) for row in rows]
     for one in found:
         _follow(*one)
+    _date_statements()
+    differ = []
+    with store.read() as c:
+        for kind, model in () if c is None else (("bill", Bill), ("vendor_credit", VendorCredit)):
+            t, v = model.__table__, Vendor.__table__
+            rate = t.c.exchange_rate if "exchange_rate" in t.c else sa.literal(None)
+            q = sa.select(D.c.ref, D.c.vendor, D.c.dated, D.c.cents, D.c.search, t.c.date, t.c.total, rate.label("rate"), v.c.name.label("now"))
+            q = q.join(t, t.c.id == D.c.record_id).outerjoin(v, v.c.id == t.c.vendor_id).where(D.c.record_type == kind, t.c.status != VOID[kind])
+            for row in c.execute(q):
+                says = _as_entered(row, row.now, row.date, cards._q(Decimal(str(row.total or 0)) * Decimal(str(row.rate or 1))))
+                if any(says[k] != getattr(row, k) for k in says):
+                    differ.append((row.ref, says))
+    if differ:
+        with store.write() as c:
+            for ref, says in differ:
+                c.execute(sa.update(D).where(D.c.ref == ref).values(**says))
+
+
+def _caught_up() -> None:
+    """For a list: it is shown as it was when this cannot be done just now."""
+    try:
+        _catch_up()
+    except Exception:
+        log.exception("The papers could not be compared with their entries")
 
 
 def _follow(ref: str, kind: str, new_id: int) -> None:
@@ -612,9 +805,12 @@ def replaced(kind: str, old_id: int, new_id: int) -> None:
 
 
 def install() -> None:
-    """Three of upstream's names. Deleting the attachment of an entry must not
+    """Four of upstream's names. Deleting the attachment of an entry must not
     destroy the original, an entry that is changed takes its paper along, and
-    a company file with its papers in it outgrows the 1 GB a backup may have."""
+    a company file with its papers in it outgrows the 1 GB a backup may have
+    and the 20 MB of an accountant's copy."""
+    from app.routes import accountants_copy
+
     delete_stored, replace = file_store.delete_stored, replace_transaction.replace
     if getattr(delete_stored, "_ours", False):
         return
@@ -632,14 +828,25 @@ def install() -> None:
                 log.exception("The paper of a changed entry could not be moved")
         return answer
 
-    keep_papers._ours = replace_and_follow._ours = True
+    read_limited = accountants_copy.read_limited
+
+    async def read_copy(file, label="File"):
+        # as much as was sent: a file asked for 20 GB makes room for them first
+        sent = min(file.size or 0, BACKUP_MOST) if label == "accountant's copy" else 0
+        return await read_limited(file, label=label, max_bytes=max(sent, MAX_IMPORT_BYTES))
+
+    keep_papers._ours = replace_and_follow._ours = read_copy._ours = True
     file_store.delete_stored, replace_transaction.replace = keep_papers, replace_and_follow
+    accountants_copy.read_limited = read_copy
     larger_backups()
 
 
 def larger_backups() -> None:
     """The papers are in the company file, so its backups pass upstream's
-    limit. The launcher opens a backup before the app runs, and calls this too."""
+    limit. The launcher opens a backup before the app runs, and calls this too,
+    each time: another limit than upstream's own is somebody's choice."""
+    if backup_files.BACKUP_FILE_MAX_BYTES != UPSTREAMS_MOST:
+        return
     backup_files.TOO_LARGE_MESSAGE = backup_files.TOO_LARGE_MESSAGE.replace(
         f"{backup_files.BACKUP_FILE_MAX_BYTES // 1024**3} GB", f"{BACKUP_MOST // 1024**3} GB"
     )
@@ -653,13 +860,15 @@ def _row(ref: str):
     with store.read() as c:
         row = c and c.execute(sa.select(D).where(D.c.ref == ref)).first()
     if not row:
-        raise Refused("There is no such paper in this company's books.", 404)
+        raise Refused(NOT_HERE, 404)
     return row
 
 
 def _live(c, ref: str) -> str | None:
-    """The state of the item that stands for this paper, while there is one."""
-    return c.execute(sa.select(P.c.state).where(P.c.document == ref, P.c.state.in_((*store.OPEN, "applied")))).scalar()
+    """The state of the item that stands for this paper, while there is one.
+    An item whose entry was voided does not: the paper is free again."""
+    item = _states(c, [ref]).get(ref)
+    return item.state if item and item.says in ("in_inbox", *IN_THE_BOOKS) else None
 
 
 def _refuse_second(c, ref: str) -> None:
@@ -670,8 +879,30 @@ def _refuse_second(c, ref: str) -> None:
 
 def refuse_for_assistant(c, ref: str) -> None:
     _refuse_second(c, ref)
-    if c.execute(sa.select(D.c.state).where(D.c.ref == ref)).scalar() in ("waiting", "reading"):
+    state = c.execute(sa.select(D.c.state).where(D.c.ref == ref)).scalar()
+    if state == "aside" or _closed(c, [ref]):
+        raise Refused(NO_PAPER)  # as it is told of a page of it
+    if state in ("waiting", "reading"):
         raise Refused(BEING_READ)  # there is nothing yet to compare its figures with
+
+
+def _closed(c, refs: list) -> set:
+    """Those of these papers that are a bank statement, whoever knows it: the
+    app, a person who said so, or an item that was made of it."""
+    found = set()
+    for n in range(0, len(refs), 500):
+        some = refs[n : n + 500]
+        for row in c.execute(sa.select(D.c.ref, D.c.kind, D.c.said).where(D.c.ref.in_(some))):
+            if row.kind == "statement" or json.loads(row.said or "{}").get("kind") == "statement":
+                found.add(row.ref)
+        found.update(c.execute(sa.select(P.c.document).where(P.c.document.in_(some), P.c.kind == "statement")).scalars())
+    return found
+
+
+def closed(row) -> bool:
+    """Whether this paper is a bank statement: no AI connection sees one."""
+    with store.read() as c:
+        return c is not None and row.ref in _closed(c, [row.ref])
 
 
 def has_an_item(c, ref: str) -> None:
@@ -703,18 +934,73 @@ def again(ref: str, actor: str) -> dict:
 
 
 def aside(ref: str, actor: str) -> dict:
-    _put(_free(ref), "paper_aside", actor, state="aside")
+    """Also a paper that is being read: what the reader still says of it is
+    then left out (_mine)."""
+    row = _row(ref)
+    with store.read() as c:
+        _refuse_second(c, ref)
+    _put(row, "paper_aside", actor, state="aside")
     return get(ref)
 
 
 def password(ref: str, given: str, actor: str) -> dict:
-    """It opens the file for as long as the app runs, and is not kept."""
+    """It opens the file for as long as the app runs."""
     row = _row(ref)
-    _passwords[_company(), ref] = given
+    _keep_password(ref, given)
     if row.state == "stuck" and row.code == "password":
         _put(row, "paper_password", actor, state="waiting", tries=0, why=None, code=None)
         _wake()
     return get(ref)
+
+
+def _several(c) -> bool:
+    """Whether other processes answer for this company too (Docker's workers)."""
+    return c is not None and c.dialect.name == "postgresql"
+
+
+def _keep_password(ref: str, given: str) -> None:
+    """In this process's memory. Where several answer, each has to have it:
+    there it lies in the database under the app's own key, until the paper is
+    decided or the app starts anew."""
+    with store.read() as c:
+        several = _several(c)
+    if several:
+        with store.write() as c:
+            store._set(c, f"pass.{ref}", f"{store.now()} {encryption.encrypt(given)}")
+    else:
+        _passwords[_company(), ref] = given
+
+
+def _password_of(ref: str) -> str | None:
+    with store.read() as c:
+        if not _several(c):
+            return _passwords.get((_company(), ref))
+        kept = store._get(c, f"pass.{ref}")
+    return encryption.decrypt(kept.split(" ", 1)[1]) if kept else None
+
+
+def _forget_password(ref: str) -> None:
+    _passwords.pop((_company(), ref), None)
+    _forget_shared(ref)
+
+
+def _forget_shared(ref: str) -> None:
+    with store.read() as c:
+        kept = _several(c) and store._get(c, f"pass.{ref}")
+    if kept:
+        with store.write() as c:
+            c.execute(sa.delete(store.meta).where(store.meta.c.key == f"pass.{ref}"))
+
+
+def _forget_passwords() -> None:
+    """Those of an earlier start of the app."""
+    M = store.meta.c
+    old = sa.and_(M.key.like("pass.%"), M.value < _STARTED)
+    with store.read() as c:
+        there = _several(c) and c.execute(sa.select(M.key).where(old)).first()
+    if there:
+        with store.write() as c:
+            c.execute(sa.delete(store.meta).where(old))
 
 
 def enter(ref: str, kind: str, actor: str) -> dict:
@@ -724,7 +1010,9 @@ def enter(ref: str, kind: str, actor: str) -> dict:
         raise Refused("Say whether it is a receipt, a bill, a credit or a statement.", 422)
     _put(row, "paper_kind", actor, state="read", why=None, code=None, said=json.dumps({"kind": kind}), record_type=None, record_id=None)
     try:
-        why = _propose(ref, kind)
+        why = _propose(ref, kind, _accounts_of(ref) if kind == "statement" else None)
+    except Unreadable as exc:
+        why = exc.sentence
     except Exception:
         log.exception("Paper %s could not be made into an item", ref)
         why = NOT_READ
@@ -746,6 +1034,7 @@ def remove(ref: str, actor: str) -> None:
         c.execute(sa.delete(D).where(D.c.id == row.id))
         c.execute(sa.delete(FILES).where(FILES.c.id == row.stored_file_id, FILES.c.kind == KIND))
         store.note(c, "paper_deleted", ref, actor, name=row.name, sha256=row.sha256)
+    _forget_password(ref)
 
 
 # -- found again ---------------------------------------------------------------
@@ -755,46 +1044,91 @@ _NEEDS = sa.or_(D.c.state == "stuck", sa.and_(D.c.state == "read", sa.or_(D.c.wh
 _ITEM_SAYS = {"applied": "entered", "undone": "undone", "rejected": "not_entered"}
 
 
+class _Item(NamedTuple):
+    ref: str
+    state: str
+    says: str  # in_inbox | entered | on_bank_page | voided | undone | not_entered
+    lines: tuple = (0, 0)  # of a statement: entered, and on the bank page without a category
+
+
+def _states(c, refs: list) -> dict:
+    """{paper: the _Item to decide, else the one that stands for it in the
+    books, else its newest}. What became of an entry the entry says itself: it
+    may have been voided on its own page."""
+    items, made = [], {}
+    for n in range(0, len(refs), 500):
+        some = P.c.document.in_(refs[n : n + 500])
+        items += c.execute(sa.select(P.c.id, P.c.document, P.c.ref, P.c.state, P.c.kind).where(some)).all()
+        q = sa.select(P.c.id, T.c.template, T.c.answer).join(T, T.c.proposal_id == P.c.id)
+        for row in c.execute(q.where(some, P.c.state == "applied", T.c.state == "applied", T.c.template.in_(RECORDS))):
+            if entry := _entry_of(row):
+                made.setdefault(row.id, set()).add(entry)
+    void, best = _fallen(c, set().union(*made.values())), {}
+    for row in items:  # a statement has one for each account
+        says = _ITEM_SAYS.get(row.state, "in_inbox")
+        if says == "entered" and made.get(row.id) and made[row.id] <= void:
+            says = "voided"
+        rank = (says == "in_inbox", says == "entered", row.id)
+        if row.document not in best or rank > best[row.document][0]:
+            best[row.document] = rank, _Item(row.ref, row.state, says), row.kind
+    return {ref: item._replace(says="on_bank_page") if kind == "statement" and item.says == "entered" else item for ref, (_, item, kind) in best.items()}
+
+
 def _items(refs: list) -> dict:
-    """{paper: (ref, state) of the item to decide, else of its newest}"""
-    found = {}
+    """The same with what became of a statement's lines."""
+    from app.edition import statements
+
     with store.read() as c:
-        for n in range(0, len(refs), 500):
-            for row in c.execute(sa.select(P.c.document, P.c.ref, P.c.state).where(P.c.document.in_(refs[n : n + 500])).order_by(P.c.id)):
-                if found.get(row.document, ("", ""))[1] not in store.OPEN:  # a statement has one for each account
-                    found[row.document] = (row.ref, row.state)
+        found = {} if c is None or not refs else _states(c, refs)
+    count = getattr(statements, "waiting", lambda ref: (0, 0))
+    for ref, item in found.items():
+        if item.says == "on_bank_page":
+            lines = tuple(count(ref))
+            found[ref] = item._replace(lines=lines, says="on_bank_page" if lines[1] else "entered")
     return found
 
 
 def _shown(row, item) -> str:
-    """waiting | reading | needs_you | aside | in_inbox | entered | undone | not_entered"""
+    """waiting | reading | needs_you | aside | in_inbox | entered | on_bank_page | undone | not_entered"""
     if row.state in ("waiting", "reading", "aside"):
         return row.state
-    if row.state == "stuck" or row.why:
+    if row.state == "stuck" or row.why or item is None:
         return "needs_you"
-    return "needs_you" if item is None else _ITEM_SAYS.get(item[1], "in_inbox")
+    return "undone" if item.says == "voided" else item.says
 
 
 def _short(row, item) -> dict:
-    keep = ("ref", "name", "mime", "origin", "received_at", "received_by", "received_bytes", "kept_bytes", "why", "code", "pages", "kind", "how", "vendor", "number")
+    keep = ("ref", "name", "mime", "origin", "received_at", "received_by", "received_bytes", "kept_bytes", "code", "pages", "kind", "how", "vendor", "number")
     return {
         **{k: getattr(row, k) for k in keep},
         "state": row.state, "shown": _shown(row, item), "date": row.dated,
         "amount": None if row.cents is None else f"{Decimal(row.cents) / 100:.2f}",
-        "item": {"ref": item[0], "state": item[1]} if item else None,
+        "why": "Its entry was voided." if item and item.says == "voided" and not row.why else row.why,
+        "item": {"ref": item.ref, "state": item.state} if item else None,
+        "lines": {"entered": item.lines[0], "waiting": item.lines[1]} if item and any(item.lines) else None,
         "entry": {"kind": row.record_type, "id": row.record_id, "hash": f"#/{PAGES[row.record_type]}/{row.record_id}"} if row.record_id else None,
     }
 
 
-def listed(state=None, vendor=None, year=None, q=None, low=None, high=None, before=None, limit: int = 100) -> list[dict]:
+# one without a date is of the year it came in
+_WHEN = sa.func.coalesce(D.c.dated, D.c.received_at)
+
+
+def _of_year(year: int):
+    return sa.and_(_WHEN >= f"{year:04d}", _WHEN < f"{year + 1:04d}")
+
+
+def listed(state=None, vendor=None, year=None, q=None, low=None, high=None, before=None, limit: int = 100, only_entered: bool = False) -> list[dict]:
     """Newest first. `state` is one of the row's own, or "needs_you"."""
+    if state in (None, "read"):  # the others have no entry
+        _caught_up()
     s = sa.select(*_SHORT).order_by(D.c.id.desc()).limit(limit)
     if state:
         s = s.where(_NEEDS if state == "needs_you" else D.c.state == state)
     if vendor:
         s = s.where(sa.func.lower(D.c.vendor).contains(vendor.lower(), autoescape=True))
     if year:
-        s = s.where(D.c.dated.between(f"{year:04d}-01-01", f"{year:04d}-12-31"))
+        s = s.where(_of_year(year))
     if low is not None:
         s = s.where(D.c.cents >= _cents(low))
     if high is not None:
@@ -803,12 +1137,29 @@ def listed(state=None, vendor=None, year=None, q=None, low=None, high=None, befo
         said = D.c.search.contains(word, autoescape=True)
         amount = _amount_in(word)
         s = s.where(said if amount is None else sa.or_(said, D.c.cents == amount))
-    if before:
-        s = s.where(D.c.id < before)
+    out = []
+    while True:
+        with store.read() as c:
+            rows = [] if c is None else c.execute(s if before is None else s.where(D.c.id < before)).all()
+        items = _items([r.ref for r in rows])
+        found = [{**_short(r, items.get(r.ref)), "id": r.id} for r in rows]
+        out += [d for d in found if d["shown"] in IN_THE_BOOKS] if only_entered else found
+        if not only_entered or len(rows) < limit or len(out) >= limit:
+            return out[:limit]
+        before = rows[-1].id
+
+
+def entered(ref: str) -> bool:
+    """Whether this paper is in the books, and so for whoever may read them."""
+    return _shown(_row(ref), _items([ref]).get(ref)) in IN_THE_BOOKS
+
+
+def for_assistants() -> list[dict]:
+    """The papers an AI connection is told of."""
+    rows = [d for d in listed(limit=500) if d["shown"] in ("needs_you", "in_inbox", "waiting", "reading")]
     with store.read() as c:
-        rows = [] if c is None else c.execute(s).all()
-    items = _items([r.ref for r in rows]) if rows else {}
-    return [{**_short(r, items.get(r.ref)), "id": r.id} for r in rows]
+        hidden = set() if c is None else _closed(c, [d["ref"] for d in rows])
+    return [d for d in rows if d["ref"] not in hidden]
 
 
 def _amount_in(word: str) -> int | None:
@@ -861,7 +1212,7 @@ def get(ref: str) -> dict:
         if place and item:
             out["marks"][name] = place
     if item and out["marks"]:
-        out["marks"] = _by_field(item[0], out["marks"])
+        out["marks"] = _by_field(item.ref, out["marks"])
     return out
 
 
@@ -895,11 +1246,15 @@ def picture(ref: str, n: int, width: int = 1200) -> bytes:
     data = _bytes(row.stored_file_id)
     if data is None:
         raise Refused(GONE, 404)
-    page = page_of(ref, n)
+    page, password = page_of(ref, n), _password_of(ref)
     try:
-        drawn = worker.draw(data, n, width=width, turned=page.turned if page else 0, password=_passwords.get((_company(), ref)))
+        drawn = worker.draw(data, n, width=width, turned=page.turned if page else 0, password=password)
     except Unreadable as exc:
-        raise Refused(exc.sentence, 423 if exc.code == "password" else 422) from None
+        if exc.code != "password":
+            raise Refused(exc.sentence, 422) from None
+        if password:  # typed for a paper that was read before, so nothing has tried it until now
+            _forget_password(ref)
+        raise Refused(WRONG_PASSWORD if password else exc.sentence, 423) from None
     _pictures[key] = drawn
     for old in list(_pictures)[:-40]:
         _pictures.pop(old, None)
@@ -923,7 +1278,7 @@ def for_assistant(ref: str, n: int) -> dict:
         raise Refused("There is no such page.", 404)
     from app.edition import page_ai
 
-    return page_ai.for_assistant(data, page, name=row.name, pages=row.pages or 1, kind=row.kind, password=_passwords.get((_company(), ref)))
+    return page_ai.for_assistant(data, page, name=row.name, pages=row.pages or 1, kind="statement" if closed(row) else row.kind, password=_password_of(ref))
 
 
 def _company() -> str:
@@ -946,23 +1301,24 @@ def _for_windows(text: str | None) -> str:
 def export(year: int, out) -> int:
     """A year's papers as a zip: <year>/<vendor>/<date> <vendor> <amount>
     (REF).pdf, those nobody entered under "Not entered", and a list of all."""
+    _caught_up()
     with store.read() as c:
-        # one without a date is of the year it came in
-        when = sa.func.coalesce(D.c.dated, D.c.received_at)
-        rows = [] if c is None else c.execute(sa.select(*_SHORT, D.c.sha256, D.c.stored_file_id).where(when >= f"{year:04d}", when < f"{year + 1:04d}").order_by(when, D.c.id)).all()
-    items, lines, count = _items([r.ref for r in rows]) if rows else {}, [], 0
+        rows = [] if c is None else c.execute(sa.select(*_SHORT, D.c.sha256, D.c.stored_file_id).where(_of_year(year)).order_by(_WHEN, D.c.id)).all()
+    items, lines, count = _items([r.ref for r in rows]), [], 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         for r in rows:
-            shown = _shown(r, items.get(r.ref))
+            item = items.get(r.ref)
+            shown = _shown(r, item)
+            said = _SAID["voided" if shown == "undone" and item.says == "voided" else shown].format(item and item.lines[1])
             amount = "" if r.cents is None else f"{Decimal(r.cents) / 100:.2f}"
-            folder = _for_windows(r.vendor) if shown == "entered" else "Not entered"
+            folder = _for_windows(r.vendor) if shown in IN_THE_BOOKS else "Not entered"
             name = " ".join(p for p in (r.dated or "No date", _for_windows(r.vendor), amount, f"({r.ref})") if p)
             path, data = f"{year}/{folder}/{name}.{_ENDINGS.get(r.mime, 'jpg')}", _bytes(r.stored_file_id)
             if data is not None:
                 z.writestr(path, data)
                 count += 1
             entry = f"{r.record_type.replace('_', ' ')} {r.record_id}" if r.record_id else ""
-            lines.append([r.dated or "", r.vendor or "", amount, r.number or "", r.kind or "", _SAID[shown], entry, path if data is not None else "Missing", r.name, r.received_at, r.received_by or "", r.sha256])
+            lines.append([r.dated or "", r.vendor or "", amount, r.number or "", r.kind or "", said, entry, path if data is not None else "Missing", r.name, r.received_at, r.received_by or "", r.sha256])
         text = io.StringIO()
         sheet = csv.writer(text)
         sheet.writerow(["Date", "Vendor", "Amount", "Number", "Kind", "State", "Entry", "File", "Name when it came", "Came in", "By", "SHA-256 as it came"])
@@ -974,7 +1330,8 @@ def export(year: int, out) -> int:
 
 _SAID = {
     "waiting": "Not read yet", "reading": "Not read yet", "needs_you": "Needs a person", "aside": "Put aside", "in_inbox": "In the Inbox",
-    "entered": "Entered", "undone": "Undone", "not_entered": "Not entered",
+    "entered": "Entered", "undone": "Undone", "not_entered": "Not entered", "voided": "Its entry was voided",
+    "on_bank_page": "On the bank page, {} without a category",
 }
 
 

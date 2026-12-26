@@ -90,7 +90,7 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
         rows = [r for r in rows if r["kind"] != "statement"]
     return {
         "items": [_short(r) for r in rows],
-        "documents": documents.without_an_item() if group in ("open", "needs_you") else [],
+        "documents": documents.without_an_item() if group in ("open", "needs_you") and not _is_a_token(request) else [],
         "paused": store.setting("paused") == "1",
         "batch_most": proposals.MAX_BATCH,
         "batch_total": str(_batch_total()),

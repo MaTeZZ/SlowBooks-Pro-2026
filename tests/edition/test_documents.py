@@ -399,12 +399,28 @@ def test_the_first_screen_opens_a_large_backup_too(monkeypatch, tmp_path):
     assert seen == [documents.BACKUP_MOST]
 
 
+def test_a_limit_somebody_chose_stays(monkeypatch):
+    monkeypatch.setattr(backup_files, "BACKUP_FILE_MAX_BYTES", 1024)
+    documents.larger_backups()
+    assert backup_files.BACKUP_FILE_MAX_BYTES == 1024
+
+
+def test_a_copy_for_the_accountant_with_many_papers_can_be_opened(desk):
+    large = b"PK\x03\x04" + b"x" * (21 * 1024 * 1024)
+    answer = desk.post("/api/accountants-copy/open", files={"file": ("x.sbacopy", large)}, data={"passphrase": "p"})
+    assert answer.status_code != 413 and "too large" not in answer.text
+    assert desk.post("/api/accountants-copy/changes/preview", files={"file": ("x.json", large)}).status_code == 413, "what comes back is small"
+
+
 def test_upstream_calls_the_functions_put_in():
     """An update that takes them by another way loses papers without a word."""
     assert file_store.delete_stored._ours and replace_transaction.replace._ours
     assert backup_files.BACKUP_FILE_MAX_BYTES == documents.BACKUP_MOST and "20 GB" in backup_files.TOO_LARGE_MESSAGE
     source = lambda m: open(m.__file__, encoding="utf-8").read()  # noqa: E731
     assert "    delete_stored(db, stored)" in source(file_store)
+    from app.routes import accountants_copy
+
+    assert accountants_copy.read_limited._ours and "await read_limited(file, label=\"accountant's copy\")" in source(accountants_copy)
     from app.routes import expenses, vendor_credits
 
     for module in (expenses, vendor_credits):  # looked up when it is called

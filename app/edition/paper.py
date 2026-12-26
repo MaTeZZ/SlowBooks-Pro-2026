@@ -108,7 +108,7 @@ def prepare(paper: Paper, suggest=None) -> tuple[list, str | None]:
             steps, vendor_id = [_step("/api/vendors", {"name": payee})], "$1.id"
         account = category(db, vendor, payee, total)
         if account is None and suggest is not None and name:
-            account = _allowed(db, suggest(db, str(name), [(a.id, a.name) for a in _spending(db)]))
+            account = _allowed(db, suggest(db, str(name), _spending(db)))
         on = paper.value("date")
         body = {"vendor_id": vendor_id, "date": on and on.isoformat()}
         number = paper.value("number")

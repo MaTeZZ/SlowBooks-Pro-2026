@@ -390,12 +390,13 @@ def test_an_ais_category_is_an_idea(eyes, known, monkeypatch):  # noqa: F811
     asked = []
 
     def suggest(db, vendor, text, accounts):
-        asked.append((vendor, [name for _, name in accounts]))
+        asked.append((vendor, text, [a.name for a in accounts]))
         return known["6400"]
 
     monkeypatch.setattr(Eyes, "suggest_category", staticmethod(suggest))
     one = item(eyes, read(eyes, shell(DAY, shell="NEW SHOP")))
-    assert one["steps"][1]["body"]["expense_account_id"] == known["6400"] and "Checking" not in asked[0][1]
+    assert one["steps"][1]["body"]["expense_account_id"] == known["6400"] 
+    assert asked[0][:2] == ("NEW SHOP", None) and "Checking" not in asked[0][2]
     assert "category" in codes(one, "look") and "is only an idea" in str(one["checks"])
     monkeypatch.setattr(Eyes, "suggest_category", staticmethod(lambda *a: known["1000"]))
     two = item(eyes, read(eyes, shell(DAY, shell="OTHER SHOP")))
