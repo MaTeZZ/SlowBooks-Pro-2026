@@ -16,7 +16,6 @@ from app.main import app
 from tests.conftest import CHART_OF_ACCOUNTS
 from tests.test_served_companies import A_PW, _sign_in, served  # noqa: F401  (the fixture)
 
-LAST_MONTH = (date.today().replace(day=1) - timedelta(days=1)).isoformat()
 YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
 
 
@@ -83,28 +82,29 @@ def _last_email():
         return db.execute(sa.text("SELECT coalesce(max(id), 0) FROM email_log")).scalar()
 
 
-@pytest.fixture
-def books(served, smtp, monkeypatch):  # noqa: F811
-    """Two companies with accounts and email; signed in to the first as pat,
-    its administrator. The loop itself does not run: the tests call it."""
+def set_up(company, port):
+    """The accounts and the mail server a company needs."""
     from app.models.accounts import Account, AccountType
     from app.services.settings_service import set_setting
 
+    with database.use_company(company), database.SessionLocal() as db:
+        for a in CHART_OF_ACCOUNTS:
+            db.add(Account(account_number=a["account_number"], name=a["name"], account_type=AccountType(a["account_type"]),
+                           bank_kind=a.get("bank_kind"), detail_type=a.get("detail_type"), is_system=True, balance=0))
+        for key, value in {"smtp_host": "127.0.0.1", "smtp_port": str(port), "smtp_use_tls": "false", "smtp_from_email": "books@our.test"}.items():
+            set_setting(db, key, value)
+        db.commit()
+
+
+@pytest.fixture
+def books(served, smtp, monkeypatch):  # noqa: F811
+    """A company with accounts and email; signed in to it as pat, its
+    administrator. The loop itself does not run: the tests call it."""
     monkeypatch.setattr(daily, "_signed_in", set())
     if "(stub)" in checks.__doc__:
         monkeypatch.setattr(checks, "email_outcome", _outcome_until_checks_is_built)
         monkeypatch.setattr(checks, "last_email", _last_email)
-    for company in (None, "bravo.db"):
-        with database.use_company(company), database.SessionLocal() as db:
-            for a in CHART_OF_ACCOUNTS:
-                db.add(Account(account_number=a["account_number"], name=a["name"], account_type=AccountType(a["account_type"]),
-                               bank_kind=a.get("bank_kind"), detail_type=a.get("detail_type"), is_system=True, balance=0))
-            for key, value in {
-                "smtp_host": "127.0.0.1", "smtp_port": str(smtp.server_address[1]), "smtp_use_tls": "false",
-                "smtp_from_email": f"books@{company or 'alpha.db'}.test",
-            }.items():
-                set_setting(db, key, value)
-            db.commit()
+    set_up(None, smtp.server_address[1])
     client = TestClient(app)
     assert _sign_in(client, "pat", A_PW).status_code == 200
     client.get("/api/edition/count")  # past the gate: someone has signed in

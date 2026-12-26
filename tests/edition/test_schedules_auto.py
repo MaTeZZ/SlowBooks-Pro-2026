@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (the fixtures come from schedule_books)
 """Invoices that go out by themselves: once, within what was allowed, and
 never when something is in doubt. The app stopped at each point included."""
 
@@ -12,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 
 import app.database as database
-from app.edition import checks, daily, proposals, schedules, store
+from app.edition import daily, schedules, store
 from tests.edition.schedule_books import (  # noqa: F401  (fixtures)
     YESTERDAY, approve, books, choose, counts, inbox, ledger, rows, schedule, served, smtp, sql,
 )
@@ -76,7 +77,8 @@ def test_what_was_missed_waits_together(books, smtp, start, frequency, said, car
     choose(books, rid, "auto")
     schedules.run()
     found = inbox(books)
-    assert len(found) == cards and all(c["state"] == "ready" and said in c["note"] for c in found)
+    assert len(found) == cards and all(c["tier"] == "batch" and said in c["note"] for c in found)
+    assert found[-1]["state"] == "ready", "nothing about the oldest is unusual"
     assert smtp.mail == []
 
 
@@ -321,10 +323,12 @@ def test_stopped_in_the_middle_nothing_goes_twice(books, smtp, at, invoices, mai
 
 
 def test_each_company_has_its_own_choices_and_mail(books, smtp):
-    from tests.edition.schedule_books import A_PW, _sign_in
     from fastapi.testclient import TestClient
-    from app.main import app
 
+    from app.main import app
+    from tests.edition.schedule_books import A_PW, _sign_in, set_up
+
+    set_up("bravo.db", smtp.server_address[1])
     choose(books, schedule(books, email="a@alpha.test"), "auto")
     other = TestClient(app)
     assert _sign_in(other, "pat", A_PW, "bravo.db").status_code == 200

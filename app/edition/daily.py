@@ -54,7 +54,7 @@ def wake() -> None:
 
 def companies():
     """None is the company the app was started for. Another one on the same
-    server only once someone has opened it: to open it here would upgrade and
+    server only once a sign-in has opened it: to open it here would upgrade and
     unlock a file nobody asked for."""
     yield None
     if served_companies.enabled():

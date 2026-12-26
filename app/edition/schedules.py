@@ -88,7 +88,6 @@ def preview(recurring_id: int, occurrence: str) -> dict:
             if step == wanted:
                 invoice = db.get(Invoice, made["invoice_ids"][0])
                 return {
-                    "customer": invoice.customer.name,
                     "number": invoice.invoice_number,  # as of now; another invoice may take it first
                     "date": invoice.date.isoformat(),
                     "due_date": invoice.due_date.isoformat() if invoice.due_date else None,

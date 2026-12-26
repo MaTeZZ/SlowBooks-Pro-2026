@@ -193,8 +193,7 @@ def look_again(ref: str) -> dict:
     item = get(ref)
     if item["state"] not in WAITING:
         return item
-    left = [s for s in item["steps"] if s["state"] != "applied"]
-    card, found = looked_at(item["steps"] if len(left) == len(item["steps"]) else left, item["origin"])
+    card, found = looked_at(item["steps"], item["origin"])
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
         state, reason = "needs_you", store.RESTORED
@@ -318,7 +317,7 @@ async def _do(request, item, step, jar, closing_password):
 
     earlier = await run_in_threadpool(get, item["ref"])
     ready = fill_in(step, earlier["steps"])
-    save_id = await run_in_threadpool(_start, ready)
+    save_id = await run_in_threadpool(_start, step)
     mail = step["template"].endswith("/email")
     before = await run_in_threadpool(checks.last_email) if mail else None
     outcome = {}
@@ -358,15 +357,13 @@ def fill_in(step: dict, steps: list[dict]) -> dict:
 
 
 def _start(step: dict) -> str:
-    """The address is kept as it is sent: which invoice was emailed is read
-    from it afterwards."""
     from app.services.auth import BOOT_ID
 
     save_id = uuid.uuid4().hex
     with store.write() as c:
         c.execute(
             sa.update(T).where(T.c.id == step["id"])
-            .values(state="applying", path=step["path"], save_id=save_id, boot_id=BOOT_ID, started_at=store.now(), error=None, answer=None, records=None, status_code=None)
+            .values(state="applying", save_id=save_id, boot_id=BOOT_ID, started_at=store.now(), error=None, answer=None, records=None, status_code=None)
         )
     return save_id
 
@@ -458,7 +455,10 @@ def settle() -> None:
     for row in left:
         wrote = written_under(row.save_id)
         if row.template.endswith("/email"):
-            state, error = checks.email_outcome(row.path, None, None, since=row.started_at)
+            with store.read() as c:
+                steps = [_step(s) for s in c.execute(sa.select(T).where(T.c.proposal_id == row.proposal_id))]
+            path = fill_in(_step(row), steps)["path"]  # "$1.invoice_ids.0" is the invoice step 1 made
+            state, error = checks.email_outcome(path, None, None, since=row.started_at)
         elif wrote:
             state, error = "applied", None
         else:

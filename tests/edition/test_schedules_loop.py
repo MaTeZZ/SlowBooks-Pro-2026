@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (the fixtures come from schedule_books)
 """The loop starts with the app, looks when it is woken, outlives an error and
 stops before the app does."""
 
@@ -70,7 +71,7 @@ def test_the_switch_keeps_it_from_starting(monkeypatch):
     assert done == ["the app ends"]
 
 
-def test_the_first_sign_in_and_a_saved_choice_wake_it(books, monkeypatch):  # noqa: F811
+def test_the_first_sign_in_and_a_saved_choice_wake_it(books, monkeypatch):
     woken = []
     monkeypatch.setattr(daily, "wake", lambda: woken.append(1))
     monkeypatch.setattr(daily, "_signed_in", set())
@@ -81,10 +82,10 @@ def test_the_first_sign_in_and_a_saved_choice_wake_it(books, monkeypatch):  # no
     assert len(woken) == 2
 
 
-def test_only_a_company_somebody_opened_is_looked_at(books):  # noqa: F811
+def test_only_a_company_somebody_opened_is_looked_at(books):
     from app import database
 
-    database.forget_company_engines()  # as after a start
+    database.forget_company_engines()  # as after a start; upstream's sign-in opens them
     assert list(daily.companies()) == [None]
     with database.use_company("bravo.db"):
         database.current_engine()

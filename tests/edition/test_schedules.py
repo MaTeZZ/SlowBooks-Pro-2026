@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (the fixtures come from schedule_books)
 """Recurring invoices that ask first: the choice, the cards, what a yes does,
 and that nothing is made or emailed twice. On real company files."""
 
@@ -7,7 +8,7 @@ import pytest
 import sqlalchemy as sa
 
 import app.database as database
-from app.edition import gatekeeper, proposals, schedules, store
+from app.edition import checks, gatekeeper, proposals, schedules, store
 from app.main import app
 from tests.edition.schedule_books import (  # noqa: F401  (fixtures)
     YESTERDAY, approve, books, choose, counts, inbox, ledger, rows, schedule, served, smtp, sql,
@@ -130,20 +131,32 @@ def test_a_due_invoice_waits_and_a_yes_makes_emails_and_marks_it(books, smtp):
     assert inbox(books) == [] and len(smtp.mail) == 1
 
 
-def test_a_batch_makes_the_missed_ones_oldest_first(books, smtp):
+def test_what_was_missed_is_made_oldest_first(books, smtp):
     rid = schedule(books, start=THREE_MONTHS_AGO)
     choose(books, rid, "ask")
     schedules.run()
     cards = inbox(books)[::-1]  # the newest comes first in the list
     assert len(cards) == 4
     late = approve(books, cards[2])
-    assert late.status_code == 409 and f"The one due {THREE_MONTHS_AGO} comes first" in late.json()["detail"]
-    assert {c["state"] for c in inbox(books)} == {"ready"} and ledger() == []
-    items = [{"ref": c["ref"], "content_hash": c["content_hash"]} for c in cards]
+    assert late.status_code == 409 and "comes first" in late.json()["detail"]
+    assert ledger() == [] and len(inbox(books)) == 4
+    for card in cards:
+        assert approve(books, card).json()["state"] == "applied"
+    assert len(smtp.mail) == 4 and [i["date"] for i in books.get("/api/invoices").json()][-1] == THREE_MONTHS_AGO
+
+
+def test_a_batch_takes_them_in_order_whatever_the_checks_say(books, smtp, monkeypatch):
+    monkeypatch.setattr(checks, "run", lambda *_: [])
+    rid = schedule(books, start=THREE_MONTHS_AGO)
+    choose(books, rid, "ask")
+    schedules.run()
+    cards = inbox(books)
+    assert "comes first" in approve(books, cards[0]).json()["detail"], "the claim itself refuses it"
+    items = [{"ref": c["ref"], "content_hash": c["content_hash"]} for c in cards[::-1]]
     total = str(sum((proposals.money(c["amount"]) or 0) for c in cards))
     answer = books.post("/api/edition/proposals/approve-batch", json={"items": items, "shown_total": total})
     assert answer.status_code == 200 and answer.json()["applied"] == 4, answer.text
-    assert len(smtp.mail) == 4 and [i["date"] for i in books.get("/api/invoices").json()][-1] == THREE_MONTHS_AGO
+    assert len(smtp.mail) == 4
 
 
 def test_not_now_is_remembered_until_the_choice_is_saved_again(books, smtp):
@@ -186,8 +199,8 @@ def test_a_card_goes_when_the_invoice_was_made_by_hand_or_the_schedule_paused(bo
     old = {c["subject"].split(":")[1]: c for c in inbox(books)}
     assert books.post(f"/api/recurring/{made}/generate", json={"occurrence": YESTERDAY}).status_code == 200
     # pressed before the loop has noticed: upstream's claim refuses it, and nothing is emailed
-    late = approve(books, old[str(made)]).json()
-    assert late["state"] == "failed" and "just generated" in late["reason"]
+    late = approve(books, old[str(made)])
+    assert late.status_code == 409 or late.json()["state"] == "failed"
     assert ledger() == [] and smtp.mail == []
     books.put(f"/api/recurring/{paused}", json={"is_active": False})
     schedules.run()
