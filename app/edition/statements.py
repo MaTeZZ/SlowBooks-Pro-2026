@@ -71,6 +71,7 @@ UNCLEARED = 30  # days a check or a payment entered by hand may take to reach th
 ZERO = Decimal(0)
 IMPORT, RESTORE, MATCH, UNMATCH, ADD = (t for _, t in policy.OF_A_STATEMENT)
 WHAT_STAYS = "Part of this statement is in your books or on your bank page already and stays there, unless you undo it."
+SET_ASIDE = "Its lines are set aside on your bank page, under \"Show excluded\". \"Restore\" there brings one back."
 NO_CATEGORY = "No rule and no earlier entry of yours says what this is."
 DECISIONS = ("same", "other", "list")
 
@@ -107,7 +108,9 @@ def _as_the_app_reads(lines) -> list[dict]:
 
 # -- who a line is about -------------------------------------------------------
 
-_BANK_WORDS = re.compile(r"\b(debit|credit|card|purchase|pos|ach|visa|mastercard|recurring|autopay|online|pmt|payment|web|ppd|ccd|tel|ref|auth|trans|id|inv|on|value|foreign|the)\b")
+_BANK_WORDS = re.compile(r"\b(debit|credit|card|checkcard|checkcrd|debitcard|purchases|pur|dbt|crd|authorized|authorised|purchase|pos|ach|visa|mastercard|recurring|autopay|online|pmt|payment|web|ppd|ccd|tel|ref|auth|trans|id|inv|on|value|foreign|the)\b")
+# words that say little by themselves: "NEW YORK LIFE" is not "NEW YORK TIMES", nor one "CITY OF" another
+_VAGUE = {"new", "of", "united", "american", "first", "national", "bank", "north", "south", "san", "los", "las", "saint", "st", "and"}
 _STATES = set("al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc".split())
 _NO_NAME = re.compile(r"\b(check|cheque|transfer|xfer|zelle|venmo|cash ?app|paypal|withdrawal|deposit|atm|wire|refund|return|reversal|adjustment|payment thank you)\b", re.I)
 
@@ -119,12 +122,12 @@ def _key(text: str | None) -> str:
     words = [w for w in _BANK_WORDS.sub(" ", re.sub(r"[^\w' ]+", " ", text)).split() if not re.search(r"\d", w)]
     if len(words) > 2 and words[-1] in _STATES:
         words.pop()
-    return " ".join(words[:2])  # a third is often the town
+    return " ".join(words[: 3 if _VAGUE & set(words[:2]) else 2])  # a third is often the town
 
 
 def _alike(a: str | None, b: str | None) -> bool:
     x, y = set(_key(a).split()), set(_key(b).split())
-    return bool(x & y)
+    return bool(x & y - _VAGUE)
 
 
 def _history(db, line, most: int = 400):
@@ -135,7 +138,7 @@ def _history(db, line, most: int = 400):
     if len(key) < 4 or _NO_NAME.search(line.payee):  # "CHECK 1060" would find every other check
         return None
     way = BankTransaction.amount < 0 if line.amount < 0 else BankTransaction.amount > 0
-    rows = db.query(BankTransaction).filter(BankTransaction.transaction_id.isnot(None), way, sa.func.lower(BankTransaction.payee).contains(key.split()[0], autoescape=True))
+    rows = db.query(BankTransaction).filter(BankTransaction.transaction_id.isnot(None), way, sa.func.lower(BankTransaction.payee).contains(max(key.split(), key=len), autoescape=True))
     used, vendor = [], None
     for bt in rows.order_by(BankTransaction.date.desc(), BankTransaction.id.desc()).limit(most):
         entry = db.get(Transaction, bt.transaction_id) if _key(bt.payee) == key else None
@@ -198,11 +201,15 @@ def _on_the_bank_page(db, bank, lines, rows, fates, word, whole) -> None:
     page = db.query(BankTransaction).filter(BankTransaction.bank_account_id == bank.id, BankTransaction.date.between(first, last)).order_by(BankTransaction.id).all()
     by_id, used = {bt.import_id: bt for bt in reversed(page)}, set()
     by_undo, ours = _set_aside_by_undo(db, bank.id), _ours(db, bank.id)
-    at = {ln.n: t for ln, t in zip(lines, rows)}
+    at, back = {ln.n: t for ln, t in zip(lines, rows)}, {}
+    alike = lambda ln, bt: _alike(ln.payee, bt.payee) or _alike(ln.words, bt.description)  # noqa: E731
 
     def found(ln, bt, how):
         used.add(bt.id)
         fate = fates[ln.n]
+        if how == "on_page" and bt.match_status == "excluded" and bt.id in by_undo and not word(ln, "other"):
+            back[ln.n] = bt.id  # unless the feed's copy of it waits there, below
+            return
         if bt.match_status == "excluded" and (bt.id in by_undo or word(ln, "other")):
             fate["line_id"] = bt.id  # brought back, then as any new line
             return
@@ -233,23 +240,28 @@ def _on_the_bank_page(db, bank, lines, rows, fates, word, whole) -> None:
     def could_be(ln, bt):
         """Not when the bank itself says that these are two."""
         s, t = ours.get(bt.id), at[ln.n]
-        if s and whole.start and whole.end and s[0] and s[1] and (s[1] < whole.start or s[0] > whole.end):
-            return False  # a line of an account stands on one statement only
+        if s and whole.start and whole.end and s[0] and s[1] and not all(max(s[0], whole.start) <= on <= min(s[1], whole.end) for on in (ln.date, bt.date)):
+            return False  # a line stands on two statements only when both cover its day
         return not bank_dedupe.cannot_be_the_same_line(SOURCE, t["import_id"], t.get("check_number"), bt.import_source, bt.import_id, bt.check_number)
 
     left = [ln for ln in lines if fates[ln.n]["fate"] is None and "line_id" not in fates[ln.n] and not word(ln, "other")]
     free = [bt for bt in page if bt.id not in used]
-    alike = _pairs(left, free, lambda ln, bt: could_be(ln, bt) and (_alike(ln.payee, bt.payee) or _alike(ln.words, bt.description)))
-    for ln, bt in alike:
-        left.remove(ln)
-        free.remove(bt)
+    # the same bank says the same day of a payment each time, a feed need not
+    known = []
+    for ok in (lambda ln, bt: bt.id in ours and ln.date == bt.date, lambda ln, bt: True):
+        for ln, bt in _pairs(left, free, lambda ln, bt: ok(ln, bt) and could_be(ln, bt) and alike(ln, bt)):  # noqa: B023
+            known.append((ln, bt))
+            left.remove(ln)
+            free.remove(bt)
     # A line of the bank page within the days of a statement whose sums agree
     # has to stand on it. When only one line can be it, that is the one,
     # whatever its words.
     free = [bt for bt in free if whole.inside(bt.date)]
     close = lambda a, b: a.amount == b.amount and abs((a.date - b.date).days) <= NEAR  # noqa: E731
-    for ln, bt in [*alike, *_pairs(left, free, could_be)]:
-        if (ln, bt) in alike:
+    for ln, bt in [*known, *_pairs(left, free, could_be)]:
+        if bt.id in ours and ln.date != bt.date:
+            sure = False
+        elif (ln, bt) in known:
             sure = whole.inside(bt.date)
         else:
             sure = whole.proved and sum(close(x, bt) for x in left) == 1 and sum(close(x, ln) for x in free) == 1
@@ -260,6 +272,9 @@ def _on_the_bank_page(db, bank, lines, rows, fates, word, whole) -> None:
                 fates[ln.n]["why"] = f"Your bank page has it already: {when}."
         else:
             fates[ln.n].update(fate="ask", how="near", why=f"Your bank page has the same amount on {when}. Is it this payment?")
+    for n, i in back.items():
+        if fates[n]["fate"] is None:
+            fates[n]["line_id"] = i  # brought back, then as any new line
 
 
 # -- the entries that are there already ----------------------------------------
@@ -284,7 +299,7 @@ class _Booked:
         self.names: dict = {}  # what _history found, by name and way
         self.bills = {b.balance_due: b for b in db.query(Bill).filter(Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL)), Bill.balance_due > 0)}
         self.invoices = {i.balance_due: i for i in db.query(Invoice).filter(Invoice.status.notin_((InvoiceStatus.PAID, InvoiceStatus.VOID)), Invoice.balance_due > 0)}
-        self.undeposited = {ln.debit: t for ln, t in waiting_items(db)}
+        self.waiting = [(t.date, ln.debit) for ln, t in waiting_items(db)]  # in Undeposited Funds
         self.inbox = defaultdict(list)
         P = store.proposals.c
         for kind, amount, card in db.execute(sa.select(P.kind, P.amount, P.card).where(P.state.in_(store.OPEN), P.kind.in_(("expense", "bill", "bill_payment", "payment")), P.amount.isnot(None))):
@@ -304,17 +319,24 @@ class _Booked:
     def twice(self, line, consumed) -> str | None:
         """The question a person is asked before this line is entered as new."""
         amount, coming = abs(line.amount), line.amount > 0
-        for c in bank_matching.candidate_lines(self.db, self.bank.account_id, line.amount, line.date, UNCLEARED, consumed) if line.amount in self.amounts else ():
+        number = bank_matching._check_key(line.check_no)
+        found = bank_matching.candidate_lines(self.db, self.bank.account_id, line.amount, line.date, None if number else UNCLEARED, consumed) if line.amount in self.amounts else []
+        its_own = lambda c: bool(number) and bank_matching._check_key(c["reference"]) == number  # noqa: E731
+        for c in sorted(found, key=its_own, reverse=True):  # a check is its number's, however old
             on = date.fromisoformat(c["date"])
-            if c["days_off"] <= NEAR or on < line.date:
+            if c["days_off"] <= UNCLEARED or its_own(c):
                 line.entry = c["line_id"]
                 return f"Your books have an entry of {day(on)} for this amount{': ' + who if (who := c['payee'] or c['description']) else ''}. Is it this payment?"
         if bill := None if coming else self.bills.get(amount):
             return f"You have an open bill from {self.db.get(Vendor, bill.vendor_id).name} for this amount. Is this its payment?"
         if invoice := self.invoices.get(amount) if coming else None:
             return f"Invoice {invoice.invoice_number} to {self.db.get(Customer, invoice.customer_id).name} is open for this amount. Is this its payment?"
-        if coming and (t := self.undeposited.get(amount)):
-            return f"A customer payment of {day(t.date)} for this amount waits in Undeposited Funds. Is this its deposit?"
+        if on := next((on for on, v in self.waiting if v == amount), None) if coming else None:
+            return f"A customer payment of {day(on)} for this amount waits in Undeposited Funds. Is this its deposit?"
+        # paid in together, perhaps less the card company's fee
+        near = [v for on, v in self.waiting if -UNCLEARED <= (on - line.date).days <= NEAR] if coming else []
+        if len(near) > 1 and min(near) < amount <= sum(near):
+            return f"{len(near)} customer payments, together {money_text(sum(near))}, wait in Undeposited Funds. Is this a deposit of some of them?"
         for card in self.inbox[coming, amount]:
             if card.get("date") and abs((date.fromisoformat(card["date"]) - line.date).days) <= UNCLEARED:
                 return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment?"
@@ -416,8 +438,13 @@ def foresee(db, bank, account, words: dict, found: list) -> tuple[dict, str]:
         new = [(ln, t) for ln, t in new if fates[ln.n]["fate"] is None]
         consumed = _matched_by_the_app(db, books, *map(list, zip(*new)), fates, word) if new else set()
         for ln, _ in new:
-            if fates[ln.n]["fate"] is None:
-                _decide(db, ln, books, whole, consumed, words.get(ln.n, {}), fates[ln.n])
+            if (fate := fates[ln.n])["fate"] is None:
+                _decide(db, ln, books, whole, consumed, words.get(ln.n, {}), fate)
+                rule = bank_rules_engine.rule_for(db, ln.payee, ln.amount, ln.words) if fate["fate"] in ("ask", "list") else None
+                if rule is not None and rule.account_id:  # the import itself gives it that category
+                    fate["ruled"] = True
+                    if fate["fate"] == "list":
+                        fate["why"] += f" There it gets the category of your rule \"{rule.name}\", and is not entered."
     sent = [ln for ln in lines if fates[ln.n].get("how") == "on_page" or _is_new(fates[ln.n]) and not fates[ln.n].get("line_id")]
     text = _csv(sent)
     rows = _as_the_app_reads(sent)
@@ -454,7 +481,7 @@ def _decide(db, ln, books, whole, consumed, said, fate) -> None:
         fate.update(fate="there", how="match", entry_line=ln.entry, by_hand=True, why="You said it is the entry your books have already.")
         return
     if said.get("decision") in ("same", "list"):
-        fate.update(fate="list", how="chosen", why="It goes to your bank page without a category, as you chose.")
+        fate.update(fate="list", how="chosen", why="It only goes to your bank page, as you chose.")
         return
     if question:
         fate.update(fate="ask", how="double", why=question)
@@ -468,10 +495,13 @@ def _decide(db, ln, books, whole, consumed, said, fate) -> None:
             account_id, vendor_id, how = *before[:2], "history"
             why = f"As in your last {before[2]} entries for this name." if before[2] > 1 else "As in your last entry for this name."
     account = db.get(Account, account_id) if account_id else None
+    if how == "person" and account is not None and account.is_active is False:
+        fate.update(fate="ask", how="not_in_use", why=f"You chose {_name(db, account.id)}, which is not in use any more. Choose another category.")
+        return
     if account is None or account.is_active is False or account.id == books.bank.account_id:
-        fate.update(fate="ask", how="no_category", why=NO_CATEGORY)
+        fate.update(fate="ask", how="doubt" if ln.doubt else "no_category", why=ln.doubt or NO_CATEGORY)
         if other := books.other_account(ln):
-            fate.update(idea=other.account_id, why=f"It may be a payment between your own accounts: {other.name}.")
+            fate.update(idea=other.account_id, why=f"{ln.doubt} It may be a payment between your own accounts: {other.name}.".lstrip())
         return
     vendor = db.get(Vendor, vendor_id) if vendor_id else None
     fate.update(fate="post", how=how, why=why, account_id=account.id, vendor_id=vendor.id if vendor is not None and vendor.is_active is not False else None)
@@ -511,6 +541,7 @@ def _account(data: dict, card: bool):
     for side in ("opening", "closing"):
         if data.get(side) is not None:
             setattr(raw, side, Decimal(data[side]))
+            raw.marks.pop(side, None)
     a = paper.settle(raw, card)
     lines = []
     for ln in a.lines:
@@ -540,7 +571,9 @@ def _look(db, ref: str, data: dict, bank_id: int | None) -> dict:
     found = paper.prove(account, bank.last_four if bank else account.last4, card)
     steps, fates = [], {ln.n: _left_out(ln) or {"fate": "ask", "how": "no_account", "why": "Choose the account first."} for ln in account.lines}
     if bank is None:
-        found.insert(0, ("stop", "which_account", "Choose the account this statement is for."))
+        found.insert(0, _which_account(db, account.last4))
+    elif bank.is_active is False:
+        found.insert(0, ("stop", "inactive", f"{bank.name} is not in use any more on your Banking page. Choose the account this statement is for.", BANKING))
     elif not linked:
         found.insert(0, ("stop", "not_linked", f"{bank.name} is not linked to an account of your books yet. Link it on the Banking page first."))
     else:
@@ -553,8 +586,24 @@ def _look(db, ref: str, data: dict, bank_id: int | None) -> dict:
             found.append(("stop", "say_first", f"{_lines(waiting)} need{'s' if waiting == 1 else ''} your answer before you say yes."))
         elif not steps:
             found.append(("stop", "nothing", "Everything on this statement is in PraxeumBooks already. Press \"Not this\" to put it away."))
-    checks = [{"level": level, "code": code, "text": text} for level, code, text in found]
+    checks = [{"level": level, "code": code, "text": text, **({"links": links} if links else {})} for level, code, text, *links in found]
     return {"account": account, "bank": bank, "fates": fates, "steps": steps, "checks": checks, "card": _card(db, account, bank, fates)}
+
+
+BANKING = {"text": "Open Banking", "hash": "#/banking"}
+
+
+def _which_account(db, last4: str | None) -> tuple:
+    """Without an account on the Banking page there is none to choose, and the
+    person's first statement would end here."""
+    banks = db.query(BankAccount.last_four).filter(BankAccount.is_active.isnot(False)).all()
+    if not banks and not last4:
+        return "stop", "which_account", "You have no bank account on your Banking page yet. Add the one this statement is for, then come back.", BANKING
+    if not banks:
+        return "stop", "which_account", f"The account ending in {last4} is not on your Banking page yet. Add it there with these last four digits, then come back to this statement.", BANKING
+    if last4 and last4 not in {four for (four,) in banks}:
+        return "stop", "which_account", f"No account on your Banking page ends in {last4}. Choose the one this statement is for, or add it there with these last four digits and come back.", BANKING
+    return "stop", "which_account", "Choose the account this statement is for."
 
 
 def _beside_others(db, ref, account, bank, fates) -> list:
@@ -608,7 +657,9 @@ def _card(db, account, bank, fates) -> dict:
     ]  # fmt: skip
     waiting = sum(_is_new(f) and f["fate"] in ("ask", "list") for f in fates.values())
     if waiting:
-        lines.append(f"{_lines(waiting)} go{'es' if waiting == 1 else ''} to your bank page without a category.")
+        lines.append(f"{_lines(waiting)} only go{'es' if waiting == 1 else ''} to your bank page.")
+    if ruled := sum(_is_new(f) and bool(f.get("ruled")) for f in fates.values()):
+        lines.append(f"{ruled} of these get{'s' if ruled == 1 else ''} the category of a rule there, and {'is' if ruled == 1 else 'are'} not entered.")
     if n["there"]:
         lines.append(f"{_lines(n['there'])} {'is' if n['there'] == 1 else 'are'} there already, or left out.")
     return {
@@ -736,7 +787,14 @@ def look_again(item: dict) -> dict:
     if _begun(item):
         return item
     row = _row(item["ref"])
-    return _look_with(item, json.loads(row.data), row.bank_account_id, row)
+    data, bank_id = json.loads(row.data), row.bank_account_id
+    if bank_id is None:  # added on the Banking page since
+        db = database.SessionLocal()
+        try:
+            bank_id = _by_last4(db, data["account"]["last4"])
+        finally:
+            db.close()
+    return _look_with(item, data, bank_id, row)
 
 
 def _look_with(item: dict, data: dict, bank_id, row, actor: str | None = None) -> dict:
@@ -925,6 +983,23 @@ def at_last(ref: str, step: dict) -> tuple[dict | None, str | None]:
         db.close()
 
 
+def waiting(document_ref: str) -> tuple[int, int]:
+    """(lines of this paper that are in the books, lines that wait on the bank
+    page), as it is now, of the statements a person said yes to."""
+    B, P = BankTransaction.__table__.c, store.proposals.c
+    states: list = []
+    with store.read() as c:
+        rows = [] if c is None else c.execute(sa.select(table.c.bank_account_id, table.c.data).join(store.proposals, P.ref == table.c.ref).where(table.c.document == document_ref, P.state == "applied")).all()
+        for row in rows:
+            fates = json.loads(row.data)["fates"].values()
+            q = sa.select(B.match_status).where(B.bank_account_id == row.bank_account_id)
+            for key, column in (("line_id", B.id), ("import_id", B.import_id)):
+                ids = [f[key] for f in fates if f.get(key)]
+                for n in range(0, len(ids), 500):
+                    states += c.execute(q.where(column.in_(ids[n : n + 500]))).scalars()
+    return sum(s not in ("unmatched", "excluded") for s in states), states.count("unmatched")
+
+
 def how_it_ended(c, proposal) -> str | None:
     """What still waits, for an item that is done. Read through the open
     connection: this is asked while the answer is being written down."""
@@ -949,16 +1024,19 @@ def how_it_ended(c, proposal) -> str | None:
 
 def _to_take_back(item: dict) -> dict:
     """What undo has to do, read from the bank page and not from what was
-    planned: {"send": [(line, path, body)], "aside": [bank lines], "stays": [why]}."""
+    planned: {"send": [(line, path, body)], "aside": [bank lines], "stays": [why],
+    "copies": [(line, the feed's copy of it)]}."""
     row = _row(item["ref"])
     data = json.loads(row.data)
-    out = {"bank": row.bank_account_id, "send": [], "aside": [], "stays": []}
+    out = {"bank": row.bank_account_id, "send": [], "aside": [], "stays": [], "copies": []}
     added = {_of_line(s): {i for t, i in s["records"] if t == "transactions"} for s in item["steps"] if s["template"] == ADD}
+    gone, before = [], set(json.loads(row.set_aside or "[]"))
     db = database.SessionLocal()
     try:
         for n, fate in data["fates"].items():
             bt = _bank_line(db, row, fate) if _is_new(fate) else None
             if bt is None or bt.match_status in bank_dedupe.EXCLUDED:
+                gone += [bt] if bt is not None and bt.id in before else []  # an undo that was stopped
                 continue
             entry = db.get(Transaction, bt.transaction_id) if bt.transaction_id else None
             if bt.match_status == "added" and entry is not None and entry.id in added.get(n, ()):
@@ -973,16 +1051,32 @@ def _to_take_back(item: dict) -> dict:
                 out["stays"].append("It was entered or changed on the bank page since.")
                 continue
             out["aside"].append(bt.id)
+            gone.append(bt)
+        out["copies"] = [(line.id, bt.id) for line, bt in _copies_of(db, row.bank_account_id, gone)]
     finally:
         db.close()
     return out
+
+
+def _copies_of(db, bank_account_id: int, lines: list) -> list[tuple]:
+    """The feed's own copies of these lines, set aside because the books had
+    them. Without these lines nothing else would show that the payment is open."""
+    if not lines:
+        return []
+    B, ours = BankTransaction, _ours(db, bank_account_id)
+    first, last = min(bt.date for bt in lines) - timedelta(days=NEAR), max(bt.date for bt in lines) + timedelta(days=NEAR)
+    aside = db.query(B).filter(B.bank_account_id == bank_account_id, B.match_status == bank_dedupe.IN_BOOKS, B.date.between(first, last)).all()
+    aside = [bt for bt in aside if bt.id not in ours]
+    out = _pairs(lines, aside, lambda line, bt: line.date == bt.date or _alike(line.payee, bt.payee))
+    lines, aside = ([x for x in every if x not in {pair[k] for pair in out}] for k, every in enumerate((lines, aside)))
+    return out + _pairs(lines, aside, lambda line, bt: line.id in ours and _is_copy(line, bt, ours[line.id]))
 
 
 def can_take_back(item: dict) -> bool:
     if not any(s["state"] == "applied" for s in item["steps"]):
         return False
     plan = _to_take_back(item)
-    return bool(plan["send"] or plan["aside"])
+    return bool(plan["send"] or plan["aside"] or plan["copies"])
 
 
 async def take_back(request, item: dict, actor: str, jar) -> dict:
@@ -1008,11 +1102,16 @@ async def take_back(request, item: dict, actor: str, jar) -> dict:
         if line is not None and (answer is None or not answer.ok):
             kept.add(line)
             stays.append(answer.sentence() if answer else "PraxeumBooks does not know yet whether this was undone.")
-    aside = [i for i in plan["aside"] if i not in kept]
+    aside, copies = [i for i in plan["aside"] if i not in kept], [bt for line, bt in plan["copies"] if line not in kept]
     if aside:
         # written down first: set aside by this, not by a person, whatever happens next
         await run_in_threadpool(_note_set_aside, item["ref"], aside)
         answer = await ask(f"/api/banking/accounts/{plan['bank']}/feed/exclude-all", {"line_ids": aside})
+        if answer is None or not answer.ok:
+            stays.append(answer.sentence() if answer else "PraxeumBooks does not know yet whether this was undone.")
+            copies = []
+    for bt in copies:
+        answer = await ask(f"/api/banking/transactions/{bt}/restore", None)
         if answer is None or not answer.ok:
             stays.append(answer.sentence() if answer else "PraxeumBooks does not know yet whether this was undone.")
     await run_in_threadpool(_after_taking_back, item, actor, stays)
@@ -1030,7 +1129,7 @@ def _after_taking_back(item: dict, actor: str, stays: list[str]) -> None:
     if stays:
         values = {"reason": f"Not all of it could be undone: {_lines(len(stays))} stay{'s' if len(stays) == 1 else ''}. {stays[0]}"}
     else:
-        values = {"state": "undone", "reason": None, "open_hash": None}
+        values = {"state": "undone", "reason": SET_ASIDE, "open_hash": None}
     with store.write() as c:
         if not stays:
             c.execute(sa.update(T).where(T.c.proposal_id == item["id"], T.c.state == "applied").values(state="undone"))
@@ -1080,7 +1179,7 @@ def _card_of(ref: str, data: dict) -> bool:
 def _rule(db, payee: str, line, fate: dict) -> tuple[dict | None, str]:
     """(the rule, what it will do) or (None, why there is none)."""
     key = _key(payee)
-    if _NO_NAME.search(payee) or len(key.replace(" ", "")) < 5:
+    if _NO_NAME.search(payee) or len(key.replace(" ", "")) < 5 or not set(key.split()) - _VAGUE:
         return None, "The bank's words for this line do not say who it was, so PraxeumBooks asks each time."
     # those words as the bank writes them, with what stands between them
     m = re.search(r"\W+".join(map(re.escape, key.split())), payee, re.I)
@@ -1179,6 +1278,16 @@ def _shown(db, ln, data: dict, first, step: dict | None) -> dict:
 # -- a feed that comes after the statement -------------------------------------
 
 
+def _is_copy(line, bt, days: tuple) -> bool:
+    """Whether the feed's line can be this one of a statement of those days."""
+    start, end, proved = days
+    if bank_dedupe.cannot_be_the_same_line(bt.import_source, bt.import_id, bt.check_number, line.import_source, line.import_id, line.check_number):
+        return False
+    if proved and start and end and start <= bt.date <= end:
+        return True  # the statement holds every line of its days
+    return _alike(line.payee, bt.payee) and (end is None or bt.date <= end + timedelta(days=1))
+
+
 def _copies_set_aside(db, bank_account, rows) -> int:
     """The app set aside the lines its books have already; then those a
     statement brought, which the app does not know when the feed says another
@@ -1196,15 +1305,7 @@ def _copies_set_aside(db, bank_account, rows) -> int:
     first, last = min(bt.date for bt in waiting) - timedelta(days=2 * NEAR), max(bt.date for bt in waiting) + timedelta(days=2 * NEAR)
     page = db.query(BankTransaction).filter(BankTransaction.bank_account_id == bank_account.id, BankTransaction.date.between(first, last)).all()
     lines = [bt for bt in page if bt.id in ours and bt.match_status != "excluded"]
-
-    def copy(line, bt):
-        start, end, proved = ours[line.id]
-        if bank_dedupe.cannot_be_the_same_line(bt.import_source, bt.import_id, bt.check_number, line.import_source, line.import_id, line.check_number):
-            return False
-        if proved and start and end and start <= bt.date <= end:
-            return True  # the statement holds every line of its days
-        return _alike(line.payee, bt.payee) and (end is None or bt.date <= end + timedelta(days=1))
-
+    copy = lambda line, bt: _is_copy(line, bt, ours[line.id])  # noqa: E731
     # a copy set aside before answers for its line, or a second real payment would be taken for it
     known = [bt for bt in page if bt.id not in ours and bt.match_status == bank_dedupe.IN_BOOKS and bt not in rows]
     answered = {line.id for line, _ in _pairs(lines, known, copy)}
@@ -1216,7 +1317,32 @@ def _copies_set_aside(db, bank_account, rows) -> int:
 
 
 _apps_own = bank_dedupe.set_aside_already_in_books
+_apps_add_all = bank_matching.add_all
+LEFT_OPEN = "It may be in your books already, or it was left open on its statement. Match it, or add it by itself"
+
+
+def _add_all(db, bank_account, picks=None, only=None):
+    """"Add all" leaves out what a person was asked about, or kept off the
+    books, on a statement: the import gave it the category of a rule all the
+    same. One they gave a category themselves goes in."""
+    if only is not None or not inspect(db.connection()).has_table(table.name):
+        return _apps_add_all(db, bank_account, picks, only)
+    ids = set()
+    for (data,) in db.execute(sa.select(table.c.data).where(table.c.bank_account_id == bank_account.id)):
+        for f in json.loads(data).get("fates", {}).values():
+            if f.get("how") in ("double", "chosen", "doubt") and _is_new(f):
+                ids |= {f.get("line_id"), f.get("import_id")} - {None}
+    B = BankTransaction
+    lines = db.query(B).filter(B.bank_account_id == bank_account.id, B.match_status == "unmatched", B.category_account_id.isnot(None)).order_by(B.date, B.id).all()
+    kept = [bt for bt in lines if bt.category_rule_id is not None and ids & {bt.id, bt.import_id}]
+    if not kept:
+        return _apps_add_all(db, bank_account, picks, None)
+    left = {bt.id for bt in kept}
+    out = _apps_add_all(db, bank_account, picks, [bt.id for bt in lines if bt.id not in left])
+    out["skipped"] += [{"id": bt.id, "reason": LEFT_OPEN, "date": bt.date.isoformat(), "payee": bt.payee or bt.description or None, "amount": str(bt.amount)} for bt in kept]
+    return out
 
 
 def install() -> None:
     bank_dedupe.set_aside_already_in_books = _copies_set_aside
+    bank_matching.add_all = _add_all
