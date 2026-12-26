@@ -312,12 +312,13 @@ const EditionStatements = {
         const i = EditionInbox._item;
         if (EditionInbox._busy) return;
         EditionInbox._busy = true;
+        let now = null;
         try {
-            await API.post(`/edition/statements/${encodeURIComponent(i.ref)}/${what}`, body, { readOnly: true });
+            now = await API.post(`/edition/statements/${encodeURIComponent(i.ref)}/${what}`, body, { readOnly: true });
             EditionInbox._stale = true;
         } catch (err) { toast(err.message, 'error'); }
-        // as it is now, whatever came of it: a refusal too can mean that it changed
-        try { EditionStatements._take(i, await API.get(`/edition/statements/${encodeURIComponent(i.ref)}`)); } catch (err) { toast(err.message, 'error'); }
+        // the answer is the statement as it is now; a refusal can mean that it changed
+        try { EditionStatements._take(i, now || await API.get(`/edition/statements/${encodeURIComponent(i.ref)}`)); } catch (err) { toast(err.message, 'error'); }
         EditionInbox._busy = false;
         if (!$('#ed-item') || EditionInbox._item !== i) return;
         EditionStatements._offer = chosen;

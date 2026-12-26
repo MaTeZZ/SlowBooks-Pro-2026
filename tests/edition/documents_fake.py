@@ -311,4 +311,4 @@ class Papers(Inbox):
         s["title"] = f"Checking 4417, September 2026: {len(s['lines'])} lines, {sum(x['fate'] == 'ask' for x in s['lines'])} need you"
         s["content_hash"] = "".join(chr(ord("0") + (int(c) + 1) % 10) for c in s["content_hash"])
         next(i for i in self.items if i["kind"] == "statement")["content_hash"] = s["content_hash"]
-        return 200, {"content_hash": s["content_hash"]}
+        return 200, s
