@@ -145,7 +145,7 @@ class _Child:
             if self.ended:
                 self.proc.kill()
                 return
-            time.sleep(0.05)
+            time.sleep(0.05 if self.limited else 0.2)
 
     def _wait(self, take):
         """The clock runs only while the child works, not while the text reader does."""
