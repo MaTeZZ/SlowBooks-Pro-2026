@@ -364,6 +364,20 @@ def test_a_schedules_invoice_can_be_skipped(open_inbox):
     assert ("POST", "/schedules/3/skip", {"occurrence": "2026-12-31"}) in inbox.calls
 
 
+def test_what_a_schedule_has_to_say_is_in_the_open(open_inbox):
+    note = "Email is not set up yet. The invoice is made, but not emailed."
+    kept = {"origin": "schedule", "kind": "recurring", "subject": "recurring:3:2026-12-31"}
+    inbox = Inbox([item("NOMAL2", "Invoice: Anders Cafe, $450.00", "450.00", [], state="needs_you", reason="Look.", note=note, **kept),
+                   item("TAKEN3", "Invoice: Tide House, $90.00", "90.00", [], state="rejected", reason="It was made on the Recurring Invoices page.",
+                        decided_at="2026-12-24T19:00:00+00:00", **kept)])
+    page = open_inbox(inbox)
+    assert note in _card(page, "NOMAL2").inner_text()
+    dialog = _look(page, "NOMAL2")
+    assert dialog.locator(".note--caution", has_text=note).count() == 1 and "It wrote" not in dialog.inner_text()
+    said = _look(page, "TAKEN3").inner_text()
+    assert "It was made on the Recurring Invoices page. Decided by PraxeumBooks" in said
+
+
 # -- done ------------------------------------------------------------------------
 
 

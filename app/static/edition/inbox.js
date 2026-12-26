@@ -84,6 +84,7 @@ const EditionInbox = {
             <div class="ed-card__what">
                 ${EditionInbox._link(i)}
                 ${ready ? '' : `<div class="ed-why">${escapeHtml(EditionInbox._why(i))}</div>`}
+                ${i.origin === 'schedule' && i.note ? `<div class="ed-why">${escapeHtml(i.note)}</div>` : ''}
                 ${i.lines && i.lines.length ? `<div>${i.lines.map(escapeHtml).join(' &middot; ')}</div>` : ''}
                 <div class="ed-meta">${i.date ? `Dated ${formatDate(i.date)}. ` : ''}${EditionInbox._from(i)}</div>
             </div>
@@ -100,6 +101,9 @@ const EditionInbox = {
         const who = i.origin === 'schedule' ? `your recurring ${T('invoices')}` : escapeHtml(i.proposer || 'an assistant');
         return `Prepared by ${who}, ${EditionInbox._when(i.made_at)}.`;
     },
+
+    // PraxeumBooks takes a schedule's card back when its invoice is made or skipped elsewhere
+    _by(i) { return `Decided by ${i.decided_by || 'PraxeumBooks'}, ${EditionInbox._when(i.decided_at)}.`; },
 
     _why(i) {
         if (i.reason) return i.reason;
@@ -120,7 +124,7 @@ const EditionInbox = {
                 <div class="ed-card__what">
                     ${EditionInbox._link(i)} <span class="badge ${badge}">${word}</span>
                     ${i.reason ? `<div class="ed-why">${escapeHtml(i.reason)}</div>` : ''}
-                    <div class="ed-meta">${i.date ? `Dated ${formatDate(i.date)}. ` : ''}Decided by ${escapeHtml(i.decided_by || '')}, ${EditionInbox._when(i.decided_at)}.</div>
+                    <div class="ed-meta">${i.date ? `Dated ${formatDate(i.date)}. ` : ''}${escapeHtml(EditionInbox._by(i))}</div>
                 </div>
                 <div class="ed-card__do">${undo ? `<button type="button" class="btn btn-secondary" data-write aria-label="Undo ${escapeHtml(i.title)}" onclick="EditionInbox.undo([this.closest('[data-ref]').dataset.ref])">Undo</button>` : ''}</div>
             </li>`;
@@ -314,12 +318,13 @@ const EditionInbox = {
             }).join('')}</ol>` : '';
         openModal(i.title, `<form id="ed-item" class="ed-item" data-ref="${escapeHtml(i.ref)}" onsubmit="EditionInbox.submit(event)">
             ${EditionInbox._stateHtml(i)}
+            ${i.note && i.origin === 'schedule' ? `<p class="note--caution ed-note">${escapeHtml(i.note)}</p>` : ''}
             ${part('What it does to your books', list(card.lines) + list(card.notes, 'ed-notes'))}
             ${part('In this order', steps)}
             ${part('What was checked', EditionInbox._checksHtml(i.checks))}
             ${card.rows && card.rows.length ? `<details class="ed-part"${['ready', 'needs_you', 'failed'].includes(i.state) ? ' open' : ''}><summary>Everything in it</summary>
                 <dl class="ed-facts">${card.rows.map(r => `<dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd>`).join('')}</dl></details>` : ''}
-            <p class="ed-part">${EditionInbox._from(i)}${i.note ? ` It wrote: <q>${escapeHtml(i.note)}</q>` : ''}</p>
+            <p class="ed-part">${EditionInbox._from(i)}${i.note && i.origin !== 'schedule' ? ` It wrote: <q>${escapeHtml(i.note)}</q>` : ''}</p>
             <details class="ed-part"><summary>History</summary><ul>${i.history.map(EditionInbox._eventHtml).join('')}</ul></details>
             <div id="ed-password" class="form-group ed-part" hidden><label for="ed-password-field">Your password</label>
                 <input type="password" id="ed-password-field" autocomplete="current-password" aria-describedby="ed-password-help">
@@ -331,12 +336,12 @@ const EditionInbox = {
 
     _stateHtml(i) {
         const say = (kind, text) => `<p class="${kind} ed-note">${escapeHtml(text)}</p>`;
-        const by = `${i.decided_by || ''}, ${EditionInbox._when(i.decided_at)}`;
+        const by = EditionInbox._by(i);
         const links = EditionInbox._links(i);
         if (i.state === 'ready') return say('note--ok', 'Ready. Every check passed.');
-        if (i.state === 'applied') return say(i.reason ? 'note--alert' : 'note--ok', i.reason || `Done. Decided by ${by}.`) + links;
-        if (i.state === 'rejected') return say('note--plain', `Not this. Decided by ${by}. Nothing was entered.`);
-        if (i.state === 'undone') return say('note--plain', `Undone. It was decided by ${by}.`) + links;
+        if (i.state === 'applied') return say(i.reason ? 'note--alert' : 'note--ok', i.reason || `Done. ${by}`) + links;
+        if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by} Nothing was entered.`);
+        if (i.state === 'undone') return say('note--plain', `Undone. ${by}`) + links;
         if (i.state === 'unclear') {
             return say('note--alert', EditionInbox._why(i))
                 + '<p>Look in your books first, then say what you found. Nothing is sent again by itself.</p>' + links;
