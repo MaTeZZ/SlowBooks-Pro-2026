@@ -57,6 +57,31 @@ class Pdf:
         finally:
             page.close()
 
+    def total(self, i: int, box, pages: list[Page]):
+        """The line of page i that has the amount in `box`, as a picture; from
+        where to where the amount stands in it; and the amount alone, larger."""
+        from app.edition.reading import pictures, words
+
+        seen = next(p for p in pages if p.n == i + 1)
+        row = next(r for r in words.rows(seen) if box[0] >= r.words[0].x0 and box[2] <= r.words[-1].x1 and r.y0 <= box[1] and box[3] <= r.y1)
+        high, page, edge = max(row.y1 - row.y0, 1), self.doc[i], 60
+        w, h = page.get_size()
+        back = {0: lambda x, y: (x, y), 90: lambda x, y: (w - y, x), 180: lambda x, y: (w - x, h - y), 270: lambda x, y: (y, h - x)}[int(seen.turned)]
+
+        def cut(x0, x1, letters):
+            """Only this piece is drawn: a page may claim to be 1.4 km wide."""
+            y0, y1, k = max(0, row.y0 - 0.3 * high), min(seen.height, row.y1 + 0.3 * high), letters / high
+            (ax, ay), (bx, by) = back(x0, y0), back(x1, y1)
+            left, right, top, bottom = min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
+            im = page.render(scale=k, grayscale=True, crop=(left, h - bottom, w - right, top)).to_pil()
+            return pictures.on_white(im.rotate(seen.turned, expand=True), edge), [(x - x0) * k + edge for x in (box[0], box[2])]
+
+        try:
+            line, (x0, x1) = cut(max(0, row.words[0].x0 - high, box[0] - 40 * high), min(seen.width, box[2] + 0.3 * high), 36)
+            return line, (x0 - 10, x1 + 10), cut(max(0, box[0] - 0.3 * high), min(seen.width, box[2] + 0.3 * high), 60)[0]
+        finally:
+            page.close()
+
     def read(self, i: int):
         """(page, picture, points of the picture for one of the page).
         No picture: the words are the PDF's own and stand on the page."""
@@ -154,7 +179,8 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
         turned = _way(text, n, _shown(page))
         shown, m = _shown(page, turned), c.FS_MATRIX()
         left, right, bottom, top = (ctypes.c_double() for _ in range(4))
-        out, cur, last, high, objects = [], None, None, 0, {}
+        whole = c.FS_RECTF()  # a letter with the room its font gives it; the box above holds its ink alone
+        out, cur, last, end, high, objects = [], None, None, 0.0, 0, {}
         for i in range(n):
             u = c.FPDFText_GetUnicode(text, i)
             if 0xD800 <= u < 0xDC00:  # the first half of a letter beyond the first 65,536
@@ -170,6 +196,8 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
                 continue
             c.FPDFText_GetCharBox(text, i, left, right, bottom, top)
             x0, y0, x1, y1 = _box(shown, left.value, bottom.value, right.value, top.value)
+            c.FPDFText_GetLooseCharBox(text, i, whole)
+            from_, _, to, _ = _box(shown, whole.left, whole.bottom, whole.right, whole.top)
             obj = c.FPDFText_GetTextObject(text, i)
             key = ctypes.addressof(obj.contents) if obj else 0
             if key not in objects:
@@ -179,12 +207,15 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
             size = max(c.FPDFText_GetFontSize(text, i) * (abs(m.b * m.b + m.d * m.d) ** 0.5 or 1), 0.1)
             joins = cur and cur.mode == mode and cur.over == over and abs(y1 - cur.y1) < 0.6 * max(size, 1)
             again, last = last == (x0, y0, x1, y1), (x0, y0, x1, y1)  # one shape for several letters, as in "office"
-            if joins and (again or -0.5 * size < x0 - cur.x1 < 0.3 * max(size, 1)):
+            # Between "71." and "28" a typewriter's letters leave more white than Arial's words do: there the room counts.
+            gap, room = x0 - (cur.x1 if cur else 0), from_ - end
+            if joins and (again or -0.5 * size < gap < 0.3 * max(size, 1) or 0 < gap < 0.7 * size and abs(room) < 0.1 * size):
                 cur.text += ch
                 cur.x0, cur.y0, cur.x1, cur.y1 = min(cur.x0, x0), min(cur.y0, y0), max(cur.x1, x1), max(cur.y1, y1)
             else:
                 cur = _Word(ch, x0, y0, x1, y1, size, mode, over)
                 out.append(cur)
+            end = to
         return turned, out
     finally:
         text.close()

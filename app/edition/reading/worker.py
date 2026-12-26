@@ -2,6 +2,7 @@
 
     read(data)      every page as words with places
     draw(data, n)   one page as a JPEG for the person
+    facts(pages)    what the words say: a page of words can keep a finder busy for hours too
 
 A file of 3 kB can make the PDF library take 12 GB, crash it, or keep it busy
 for ever. So a file is only opened in a process of its own that may take 1 GB
@@ -27,14 +28,19 @@ import threading
 import time
 from pathlib import Path
 
-from app.edition.reading import Page, Reading, Unreadable
+from app.edition.reading import Facts, Page, Reading, Unreadable
 
 log = logging.getLogger("slowbooks.edition.reading")
 
 MEMORY = 1024 << 20  # bytes the child may take
 PAGE_SECONDS = 15  # without a new page
+FACTS_SECONDS = 40  # for each answer of facts(): 200 full pages take 6 on a slow day
 FILE_SECONDS = 120  # of the child's own work for a file
 PAGES = 200
+# Of a whole file, as words the app then holds: a full statement page has 1,000 of 6,000 letters.
+WORDS, LETTERS = 250_000, 1_500_000
+# Of one line and one picture the child may hand back
+LINE, PICTURE = 16 << 20, 64 << 20
 ROOT = Path(__file__).resolve().parents[3]
 # One file at a time: two would be 2 GB. Drawing has its own turn, so that a
 # person can look at a paper while a long one is read.
@@ -48,15 +54,74 @@ def read(data: bytes, *, password: str | None = None, engine: str | None = None)
     """`engine`: the text reader chosen in the settings; None lets the computer choose."""
     from app.edition.reading import ocr
 
-    pages = []
+    pages, held = [], _Held()
     with _READING, _Child({"op": "read", "password": password, "most": PAGES}, data) as child:
         count = child.answer()["pages"]
         while "done" not in (said := child.answer()):
+            if "total" in said:
+                pages[said["page"] - 1].shown = _another_amount(child, said, ocr, engine)
+                continue
             page = Page.of(said["page"])
             if "picture" in said:
                 _read_picture(child, said, page, ocr, engine)
             pages.append(page)
+            # the child counts as well, but it is the part that nobody trusts
+            held.add(page.words)
+            if len(pages) > PAGES:
+                raise Unreadable("too_big")
     return Reading(pages, count)
+
+
+class _Held:
+    """How much a file has given so far."""
+
+    words = letters = 0
+
+    def add(self, words: list) -> None:
+        self.words += len(words)
+        self.letters += sum(len(w.text) for w in words)
+        if self.words > WORDS or self.letters > LETTERS:
+            raise Unreadable("too_big")
+
+
+def facts(pages: list[Page], us: str = "", home: str = "USD", *, statement: bool = False):
+    """(Facts, the statement's accounts or None, how it says it is to be paid).
+
+    The accounts are a list of statement.Account when the paper is a statement,
+    or when a person said that it is one (`statement`). None: it is none, or
+    statement.read() refused it and says why when it is asked again.
+    Raises Unreadable, as read() does: a page may be made to take for ever."""
+    from app.edition.reading.statement import Account
+
+    data = json.dumps([p.plain() for p in pages]).encode()
+    with _READING, _Child({"op": "facts", "us": us, "home": home, "statement": statement}, data, FACTS_SECONDS) as child:
+        found = Facts.of(child.answer()["facts"])
+        said = child.answer()
+        if said.get("failed"):
+            log.warning("The lines of a statement could not be read: %s", said["failed"])
+        accounts = said["accounts"] and [Account.of(a) for a in said["accounts"]]
+        return found, accounts, child.answer()["details"]
+
+
+_CLEAN = re.compile(r"\D{0,4}(\d{1,3}(?:,\d{3})+|\d+)[.,]\d\d\D{0,3}")
+
+
+def _another_amount(child, said, ocr, engine) -> str | None:
+    """A PDF can store $108.25 and draw $908.25 with a font of its own. The
+    total is therefore read once more, as a person sees it. A text reader
+    errs too: only the same other amount, twice, in two pictures, counts."""
+    line, alone = (child.bytes(n) for n in said["pictures"])
+    seen = None
+    for png, (left, right) in ((line, said["place"]), (alone, (0, PICTURE))):
+        _, words = ocr.recognize(png, engine)
+        text = "".join(w.text for w in sorted(words, key=lambda w: w.x0) if left < (w.x0 + w.x1) / 2 < right)
+        if not _CLEAN.fullmatch(text):
+            return None
+        got, stored = (re.sub(r"\D", "", t) for t in (text, said["total"]))
+        if got == stored or got[1:] == stored or seen and got != re.sub(r"\D", "", seen):  # a $ is easily taken for an 8
+            return None
+        seen = seen or text
+    return seen
 
 
 def _read_picture(child, said, page, ocr, engine) -> None:
@@ -92,25 +157,37 @@ def draw(data: bytes, n: int, *, width: int = 1400, turned: float = 0, password:
 def _command() -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "--_read"]
-    return [sys.executable, "-m", "app.edition.reading.worker"]
+    return [_python(), "-m", "app.edition.reading.worker"]
+
+
+def _python() -> str:
+    """In a virtual environment on Windows, python.exe only starts the real
+    Python and waits. Watching its size would watch the wrong one, so the real
+    one is started, told of the environment as multiprocessing does it."""
+    if os.name == "nt" and not getattr(sys, "frozen", False):
+        return getattr(sys, "_base_executable", None) or sys.executable
+    return sys.executable
 
 
 def _environment() -> dict:
     """The child opens files from strangers, so it is not told the company
     file's key, the database's address or any other secret of the app."""
     secret = re.compile(r"KEY|SECRET|TOKEN|PASSW|DATABASE|CREDENTIAL|DSN", re.I)
-    return {k: v for k, v in os.environ.items() if not secret.search(k)}
+    out = {k: v for k, v in os.environ.items() if not secret.search(k)}
+    if _python() != sys.executable:
+        out["__PYVENV_LAUNCHER__"] = sys.executable
+    return out
 
 
 class _Child:
-    def __init__(self, ask: dict, data: bytes):
+    def __init__(self, ask: dict, data: bytes, step: float | None = None):
         if not data:
             raise Unreadable("empty")
         self.ask, self.data = ask, data
         self.ended = None  # why it was stopped here
         self.limited = True  # it said that it cannot grow past MEMORY
         self.due = None  # when the answer it is working on must have come
-        self.left = FILE_SECONDS
+        self.left, self.step = FILE_SECONDS, step or PAGE_SECONDS
 
     def __enter__(self):
         # frozen, the app's folder cannot be written to and is not needed
@@ -152,7 +229,7 @@ class _Child:
     def _wait(self, take):
         """The clock runs only while the child works, not while the text reader does."""
         start = time.monotonic()
-        self.due = start + min(PAGE_SECONDS, self.left)
+        self.due = start + min(self.step, self.left)
         try:
             return take()
         except OSError:  # it ended while it was being written to
@@ -169,15 +246,17 @@ class _Child:
         self._wait(give)  # a child that is gone is noticed at its next answer
 
     def answer(self) -> dict:
-        line = self._wait(self.proc.stdout.readline)
+        line = self._wait(lambda: self.proc.stdout.readline(LINE))
         if not line.endswith(b"\n"):
-            raise Unreadable(self._why())
+            raise Unreadable("too_big" if len(line) == LINE else self._why())
         said = json.loads(line)
         if "error" in said:
             raise Unreadable(said["error"])
         return said
 
     def bytes(self, size: int) -> bytes:
+        if not 0 <= size <= PICTURE:
+            raise Unreadable("too_big")
         data = self._wait(lambda: self.proc.stdout.read(size))
         if len(data) != size:
             raise Unreadable(self._why())
@@ -193,6 +272,9 @@ class _Child:
         log.warning("The reader stopped by itself: %s", self.ended or code)
         if self.ended:
             return self.ended
+        # Ended from outside, by a shutdown, a service's stop or Ctrl+C: no word against the file
+        if code in ((1, 0x40010004, 0xC000013A) if os.name == "nt" else (-1, -2, -15)):
+            return "stopped"
         if os.name == "nt":
             return "too_big" if code in (3, 0xE0000008, 0xC0000017, 0xC0000409, 0xC000001D, 0x80000003) else "slow" if code == 1816 else "damaged"
         return {-4: "too_big", -5: "too_big", -6: "too_big", -9: "too_big", -24: "slow"}.get(code, "damaged")
@@ -292,7 +374,7 @@ def main() -> int:
     try:
         say({"limited": limit()})
         ask = json.loads(take.readline())
-        _work(ask, take.read(ask["size"]), take, say)
+        (_find if ask["op"] == "facts" else _work)(ask, take.read(ask["size"]), take, say)
     except Unreadable as e:
         say({"error": e.code})
     except MemoryError:
@@ -302,6 +384,32 @@ def main() -> int:
     except Exception:  # a broken file breaks a library in ways nobody has listed
         say({"error": "damaged"})
     return 0
+
+
+def _find(ask: dict, data: bytes, take, say) -> None:
+    """Three answers, each with a clock of its own."""
+    from app.edition.reading import fields, statement
+
+    pages = [Page.of(p) for p in json.loads(data)]
+    found = fields.find(pages, ask["us"], ask["home"])
+    say({"facts": found.plain()})
+    accounts = failed = None
+    if ask["statement"] or found.kind == "statement":
+        try:
+            accounts = [a.plain() for a in statement.read(pages)]
+        except statement.NotRead:
+            pass
+        except MemoryError:
+            raise
+        except Exception as e:  # the paper is still there for a person, with what was found on it
+            failed = type(e).__name__
+    say({"accounts": accounts, "failed": failed})
+    # paper.py brings the app's own modules, which look for a database and for
+    # the file with the app's secrets: here there is neither
+    os.environ.update(DATABASE_URL="sqlite:///:memory:", SLOWBOOKS_ENV_FILE=os.devnull)
+    from app.edition.paper import payment_details
+
+    say({"details": payment_details(pages)})
 
 
 def _work(ask: dict, data: bytes, take, say) -> None:
@@ -319,6 +427,7 @@ def _work(ask: dict, data: bytes, take, say) -> None:
         return say({"picture": len(picture)}, picture)
 
     say({"pages": file.count})
+    held, own = _Held(), []
     for i in range(min(file.count, ask["most"])):
         try:
             page, im, scale = file.read(i)
@@ -332,6 +441,9 @@ def _work(ask: dict, data: bytes, take, say) -> None:
             if file.count == 1:
                 raise
             page, im = _lost(i), None
+        held.add(page.words)
+        if page.source == "text":
+            own.append(page)
         low, high = im.getextrema() if im else (0, 0)
         if low == high:  # the words are there, or it is one even colour: nothing to read
             say({"page": page.plain()})
@@ -345,7 +457,23 @@ def _work(ask: dict, data: bytes, take, say) -> None:
                 "size": [round(v / scale, 1) for v in size], "place": [k / scale, left / scale, top / scale],
             }, picture)
             said = json.loads(take.readline())
+    if own and held.words < 60_000 and (drawn := _proven_total(file, own)):
+        total, (line, place, alone) = drawn
+        say({"total": total.printed, "page": total.page, "place": place, "pictures": [len(line), len(alone)]}, line + alone)
     say({"done": True})
+
+
+def _proven_total(file, pages: list[Page]):
+    """The total that the file's own words prove, and how it is drawn."""
+    from app.edition.reading import fields
+
+    try:
+        found = fields.find(pages)
+        if found.adds and found.sure["total"] and re.search(r"[.,]\d\d\b", found.total.printed):
+            return found.total, file.total(found.total.page - 1, found.total.box, pages)
+    except Exception:  # the file was read; this is only a second look at it
+        pass
+    return None
 
 
 def _lost(i: int) -> Page:
