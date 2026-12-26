@@ -5,24 +5,28 @@ by a plain one, and by one that believes any amount on the page and swears it
 adds up. The comparison with the paper (paper.py) has to hold against all three.
 """
 
+import re
 import time
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from app.edition import cards, documents, policy, proposals, store
-from app.edition.paper import compare
+from app.edition import cards, checks, documents, policy, proposals, store
+from app.edition.paper import REFUND, compare, prepare
 from app.edition.reading import Value, fields, words
 from app.models.bills import Bill
+from app.models.contacts import Vendor
 from app.models.transactions import Transaction
+from app.services.settings_service import set_setting
 from tests.edition import papers_fake as fake
 from tests.edition.papers_fake import change, codes, drop, item, paper, pdf, read, shell, yes
 from tests.edition.test_bad_ai import ai, world  # noqa: F401  (fixtures)
 from tests.edition.test_cards import _made, books, step  # noqa: F401
-from tests.edition.test_checks import DAY, ago, fuel, known  # noqa: F401
+from tests.edition.test_checks import DAY, ago, bill, fuel, known  # noqa: F401
 from tests.edition.test_documents import desk  # noqa: F401
 
 TOP = ["SHELL", DAY]
@@ -118,7 +122,8 @@ def test_a_ready_bill(desk, monkeypatch):  # noqa: F811
     ({"visa": None}, None, None),  # the last entries say which account
     ({"visa": "Visa ending 9999"}, "paid_from", "does not know which of yours"),
     ({"visa": "Paid in cash 42.50"}, "paid_from", "The paper says cash"),
-    ({"shell": "SHELL TOWING"}, None, None),
+    ({"shell": "SHELL #0423"}, None, None),
+    ({"shell": "SHELL TOWING"}, "which_vendor", "The paper says SHELL TOWING. Is that your vendor Shell?"),
     ({"shell": "SHELF"}, "category", "Choose a category"),
 ])  # fmt: skip
 def test_what_a_receipt_lacks(desk, changes, code, says):  # noqa: F811
@@ -131,8 +136,6 @@ def test_what_a_receipt_lacks(desk, changes, code, says):  # noqa: F811
 
 
 def test_two_vendors_of_that_name(desk, known, db_session):  # noqa: F811
-    from app.models.contacts import Vendor
-
     db_session.add(Vendor(name="Shell Towing"))
     db_session.commit()
     one = item(desk, read(desk, shell(DAY)))
@@ -145,8 +148,6 @@ def test_two_vendors_of_that_name(desk, known, db_session):  # noqa: F811
 
 
 def test_a_vendor_never_paid_before(desk, books, db_session):  # noqa: F811
-    from app.models.contacts import Vendor
-
     db_session.add(Vendor(name="Quiet Farm", default_expense_account_id=books["6400"]))
     db_session.commit()
     one = item(desk, read(desk, shell(DAY, shell="QUIET FARM")))
@@ -164,6 +165,266 @@ def test_what_a_person_types_counts_and_is_said(desk):  # noqa: F811
 def test_a_different_day_or_vendor_is_said(desk, known):  # noqa: F811
     one = change(desk, read(desk, shell(DAY)), date=ago(1), vendor_id=known["zeta"])
     assert {"paper_date", "which_vendor"} <= codes(one, "look") and one["state"] == "needs_you"
+
+
+# -- money that was not spent, is not owed, or is in another currency -----------
+
+
+@pytest.fixture
+def real(desk, monkeypatch):  # noqa: F811
+    """The app's own finder."""
+    monkeypatch.setattr(documents, "_facts_of", lambda pages: fields.find(pages, "Bee Co"))
+    return desk
+
+
+def _asks(one, says):
+    texts = [c["text"] for c in one["checks"] if c["level"] != "ok"]
+    assert one["state"] == "needs_you" and any(says in t for t in texts), texts
+
+
+SLIP = [*TOP, "Unleaded   40.00", "Subtotal   $40.00", "Tax   $2.50", "Total   $42.50", CARD]
+OWED = ["ZETA SUPPLY", "Invoice INV-100", DAY, "Bill to: Bee Co", "Subtotal   $100.00", "Sales tax   $8.25", "Total due   $108.25"]
+
+
+@pytest.mark.parametrize("line", [
+    "REFUND RECEIPT", "Refunded to Visa ending 4417", "Refund to card   $42.50", "Transaction type: Refund", "We have refunded your purchase", "Your refund arrives in 5 days",
+    "VOIDED TRANSACTION", "** VOID SALE **", "RETURN SALE", "MERCHANDISE RETURN", "CARD DECLINED", "Transaction declined - not charged", "Order #1234 has been cancelled",
+    "Your order was cancelled. You were not charged.", "PRE-AUTHORIZATION - THIS IS NOT A CHARGE",
+])  # fmt: skip
+def test_money_that_was_not_spent(real, line):
+    _asks(item(real, read(real, pdf([SLIP[0], line, *SLIP[1:]]))), "Check that this money was really spent.")
+
+
+@pytest.mark.parametrize("lines", [
+    ["Refunds within 30 days with this receipt"], ["No refund or exchange on sale items"], ["Items can be returned for a full", "refund. Thank you"], ["Void where prohibited"],
+    ["Orders may be cancelled before they ship"], ["If declined, call your bank"], ["Refund policy: see our site"], ["Protection plan: declined"], ["Refundable deposit"],
+])  # fmt: skip
+def test_what_a_shop_says_about_refunds_is_no_refund(real, lines):
+    one = item(real, read(real, pdf([*SLIP, *lines])))
+    assert "really spent" not in str(one["checks"])
+
+
+def test_a_refund_a_person_calls_a_receipt(real):
+    for lines in ([*SLIP[:5], "Refund total   $42.50", CARD], [*SLIP, "*** RETURN ***"]):
+        seen = read(real, pdf(lines))
+        assert seen["item"] is None and seen["why"] == REFUND
+        seen = real.post(f"/api/edition/documents/{seen['ref']}/enter", json={"kind": "receipt"}).json()
+        _asks(item(real, seen), "Check that this money was really spent.")
+
+
+def test_the_choice_it_names_is_on_the_screen():
+    page = (Path(documents.__file__).parents[1] / "static/edition/documents.js").read_text(encoding="utf-8")
+    assert re.search(r'choose "(.+)"', REFUND)[1] in re.search(r"KINDS: \{(.*)\}", page)[1]
+
+
+@pytest.mark.parametrize("line", ["Refunded to Visa ending 4417   $108.25", "Refund issued to your card on " + DAY, "Applied to invoice INV-90   $108.25", "Credit remaining   $0.00", "Paid to card ending in 4417"])
+def test_a_credit_that_is_used_already(real, line):
+    paper_ = ["ZETA SUPPLY", "Credit note CN-7", DAY, "Bill to: Bee Co", "Subtotal   $100.00", "Sales tax   $8.25", "Total   $108.25"]
+    _asks(item(real, read(real, pdf([*paper_, line]))), "there is none left to use on a bill")
+    fine = item(real, read(real, pdf([*[x.replace("CN-7", "CN-8").replace("8.25", "9.25") for x in paper_], "This credit is applied to your account.", "Refunds within 10 days"])))
+    assert fine["state"] == "ready", [c for c in fine["checks"] if c["level"] != "ok"]
+
+
+@pytest.mark.parametrize("sure, code, says", [
+    ({"paid": False, "kind": False}, "paid", "The paper says that it is paid"),
+    ({"shown": False, "total": False}, "not_shown", "The page shows another amount than the file holds."),
+])  # fmt: skip
+def test_what_the_reader_says_of_a_bill(real, monkeypatch, sure, code, says):
+    def find(pages):
+        out = fields.find(pages, "Bee Co")
+        out.sure |= sure
+        return out
+
+    monkeypatch.setattr(documents, "_facts_of", find)
+    one = item(real, read(real, pdf(OWED)))
+    _asks(one, says)
+    assert code in codes(one, "look") and ("paper_adds" in codes(one)) is (code == "paid"), "no green tick beside a page that shows something else"
+    assert "is not sure whether" not in str(one["checks"]), "it says why instead"
+
+
+@pytest.mark.parametrize("total", ["$108.25 MXN", "MXN   $108.25", "NZ$108.25", "HK$108.25", "A$108.25", "INR 108.25", "SGD   $108.25"])
+def test_a_dollar_sign_of_another_country(real, monkeypatch, total):
+    """Also when the reader took it for the company's own."""
+
+    def find(pages):
+        return replace(fields.find(pages, "Bee Co"), currency="USD", adds=True)
+
+    monkeypatch.setattr(documents, "_facts_of", find)
+    one = item(real, read(real, pdf([*OWED[:-1], f"Total due   {total}"])))
+    _asks(one, "The paper is in another currency.")
+    assert yes(real, one["ref"]).status_code == 409
+
+
+@pytest.mark.parametrize("home, state", [("USD", "ready"), ("CAD", "ready"), ("EUR", "needs_you")])
+@pytest.mark.parametrize("read_as", ["USD", None])
+def test_a_plain_dollar_sign(real, monkeypatch, db_session, home, state, read_as):
+    set_setting(db_session, "home_currency", home)
+    db_session.commit()
+    monkeypatch.setattr(documents, "_facts_of", lambda pages: replace(fields.find(pages, "Bee Co"), currency=read_as))
+    one = item(real, read(real, pdf(OWED)))
+    assert one["state"] == state and "currency" not in one["steps"][-1]["body"] or home == "EUR" and one["state"] == state, [c for c in one["checks"] if c["level"] != "ok"]
+
+
+def test_two_receipts_for_the_same_amount_in_one_photo(real):
+    def one(hour, *more):
+        return [*TOP, hour, *more, "Total   $42.50", CARD]
+
+    parts = ["Subtotal   $40.00", "Tax   $2.50"]
+    _asks(item(real, read(real, pdf(one("08:10", *parts) + one("17:45", *parts)))), "more than one receipt")
+
+
+# -- when a bill is due --------------------------------------------------------
+
+
+@pytest.mark.parametrize("line, says", [
+    ("Payable on delivery of the goods", "could not tell the day"), ("Please pay by: December 28", "could not tell the day"), ("Due by the end of the month", "could not tell the day"),
+    ("Due: {later}   Due: {ago}", "is due"),
+])  # fmt: skip
+def test_a_due_date_nobody_could_read(real, line, says):
+    one = item(real, read(real, pdf([*OWED, line.format(later=ago(-20), ago=ago(-10))])))
+    assert "paper_due" in codes(one, "look") and one["state"] == "needs_you", one["checks"]
+    assert says in str(one["checks"]) or "hard to read" in str(one["checks"])
+    two = change(real, one["ref"], due_date=ago(-20))
+    assert not [c for c in two["checks"] if c["code"] == "paper_due" and "could not" in c["text"]], "a person said when"
+
+
+@pytest.mark.parametrize("line", ["Please pay by check to the address above", "Past due balances cost 1% a month", "Due to rising costs our prices change", "Payment due   $108.25", "Payable in US dollars", "Net 15"])
+def test_a_line_that_names_no_day(real, line):
+    one = item(real, read(real, pdf([*OWED, line])))
+    assert "paper_due" not in codes(one), one["checks"]
+
+
+def test_a_due_date_that_was_changed(real, known):  # noqa: F811
+    seen = read(real, pdf([*OWED, "Due date: " + ago(-10)]))
+    one = item(real, seen)
+    assert one["state"] == "ready" and one["steps"][0]["body"]["due_date"] == ago(-10), one["checks"]
+    body = {**one["steps"][0]["body"], "due_date": ago(-300)}
+    for sent, says in ((body, f"This entry says {cards.day(ago(-300))}."), ({**body, "due_date": None}, "This entry gives no day.")):
+        [got] = [c for c in compare([step("/api/bills", sent)], documents.of(seen["ref"])) if c["code"] == "paper_due"]
+        assert got["level"] == "look" and got["text"] == f"The paper says it is due {cards.day(ago(-10))}. {says}"
+
+
+# -- whose paper it is ---------------------------------------------------------
+
+
+def _slip(name, amount="42.50", **changes):
+    sub = f"{Decimal(amount) - Decimal('2.50')}"
+    return shell(changes.pop("day", DAY), shell=name, unleaded=f"Unleaded   {sub}", subtotal=f"Subtotal   {sub}", total=f"Total   {amount}", **changes)
+
+
+def test_a_name_that_only_begins_like_a_vendors(desk, known):  # noqa: F811
+    seen = read(desk, _slip("SHELL BEACH HOTEL"))
+    one = item(desk, seen)
+    _asks(one, "The paper says SHELL BEACH HOTEL. Is that your vendor Shell?")
+    assert "expense_account_id" not in one["steps"][0]["body"], "a hotel is not fuel because Shell is"
+    change(desk, seen, expense_account_id=known["6400"])
+    assert yes(desk, seen).json()["state"] == "applied"
+    # a person said so once: the same name is known from then on, another one is not
+    two = item(desk, read(desk, _slip("SHELL BEACH HOTEL", "52.50")))
+    assert [c["text"] for c in two["checks"] if c["code"] == "which_vendor"] == ["You entered a paper from SHELL BEACH HOTEL for Shell before."]
+    assert two["steps"][0]["body"]["expense_account_id"]
+    _asks(item(desk, read(desk, _slip("SHELL BEACH BAR", "62.50"))), "Is that your vendor Shell?")
+    # unless that entry was taken back
+    desk.post(f"/api/edition/proposals/{one['ref']}/undo")
+    _asks(item(desk, read(desk, _slip("SHELL BEACH HOTEL", "72.50"))), "Is that your vendor Shell?")
+
+
+def test_or_it_is_a_new_vendor(desk, known, db_session):  # noqa: F811
+    seen = read(desk, _slip("SHELL BEACH HOTEL"))
+    one = change(desk, seen, paper_new_vendor="Shell Beach Hotel", vendor_id=known["shell"], expense_account_id=known["6400"])
+    assert [s["path"] for s in one["steps"]] == ["/api/vendors", "/api/expenses"] and one["steps"][1]["body"]["vendor_id"] == "$1.id"
+
+
+def test_several_papers_of_one_new_vendor(desk, known, db_session):  # noqa: F811
+    """The yes to the first adds the vendor; the second is then for them, and
+    is compared with what was entered."""
+    lines = ["MARROW BAY PACKAGING", "Invoice MB/2026/310", DAY, "Subtotal   200.00", "Sales tax   11.30", "Amount due   211.30"]
+    other = [lines[0], "Invoice MB/2026/311", ago(20), "Subtotal   100.00", "Sales tax   11.30", "Amount due   111.30"]
+    one, copy, next_ = (read(desk, pdf(x, note=n)) for n, x in enumerate((lines, lines, other)))
+    for seen in (one, copy, next_):
+        change(desk, seen, **{"lines.0.account_id": known["6400"]})
+    shown = item(desk, copy)
+    assert yes(desk, one).json()["state"] == "applied"
+    late = desk.post(f"/api/edition/proposals/{shown['ref']}/approve", json={"content_hash": shown["content_hash"]})
+    assert late.status_code == 409, "it says something else now"
+    again = item(desk, copy)
+    assert [s["path"] for s in again["steps"]] == ["/api/bills"] and "same_number" in codes(again, "stop"), again["checks"]
+    assert again["history"][-1]["actor"] == "system" and yes(desk, copy).status_code == 409
+    third = item(desk, next_)
+    assert not codes(third, "stop") and yes(desk, next_).json()["state"] == "applied"
+    assert db_session.query(Vendor).filter(Vendor.name.like("Marrow%")).count() == 1
+    assert sorted(b.bill_number for b in db_session.query(Bill).filter(Bill.bill_number.like("MB%"))) == ["MB/2026/310", "MB/2026/311"]
+
+
+def test_a_new_vendor_with_a_name_like_one_there_is(desk, known, db_session):  # noqa: F811
+    """"Zeta Suply" is told of Zeta Supply's bill of that number and amount,
+    also after the person insisted on a new vendor."""
+    _made(desk, "/api/bills", bill(known, bill_number="Z-9", date=ago(2), lines=[{"account_id": known["6400"], "amount": "42.50"}]))
+    body = {"vendor_id": "$1.id", "bill_number": "z 9", "date": DAY, "lines": [{"account_id": known["6400"], "amount": "42.50"}]}
+    ref = read(desk, pdf(["ZETA", "Invoice Z-9", DAY, "Total   42.50"]))["ref"]
+    for name, level in (("Zeta Supply Company West", "look"), ("ZETA SUPPLY, Inc.", "stop")):
+        for ticked in ([], [["force", "true"]]):
+            got = checks.run([{**step("/api/vendors", {"name": name}), "query": ticked}, step("/api/bills", body)], "document", documents.of(ref))
+            assert {c["code"]: c["level"] for c in got if c["code"] in ("same_number", "same_amount")} == {"same_number": level, "same_amount": "look"}, got
+            if asked := next((c["text"] for c in got if c["code"] == "similar_name" and c["level"] == "stop"), None):
+                assert f'choose it under "{checks.HAVE_ALREADY}"' in asked
+
+
+def test_a_paper_without_a_name_is_entered_for_a_new_vendor(desk, known, db_session):  # noqa: F811
+    seen = read(desk, pdf(["~ ~"]))
+    seen = desk.post(f"/api/edition/documents/{seen['ref']}/enter", json={"kind": "bill"}).json()
+    one = item(desk, seen)
+    field = next(f for f in one["card"]["fields"] if f["key"] == "paper.new_vendor")
+    assert (field["label"], field["type"], field["required"]) == ("Or a new vendor: name", "text", False)
+    typed = {"paper_new_vendor": "  Kiln &  Clay ", "vendor_id": "", "date": DAY, "lines.0.amount": "61.20", "lines.0.account_id": known["6400"]}
+    two = change(desk, seen, **typed)
+    assert not codes(two, "stop") and "paper.new_vendor" not in [f["key"] for f in two["card"]["fields"]], two["checks"]
+    assert yes(desk, seen).json()["state"] == "applied"
+    [vendor] = db_session.query(Vendor).filter(Vendor.name.like("Kiln%"))
+    [made] = db_session.query(Bill).filter(Bill.vendor_id == vendor.id)
+    assert (vendor.name, str(made.total)) == ("Kiln & Clay", "61.20")
+
+
+def test_a_new_vendor_only_where_it_is_asked_for(desk):  # noqa: F811
+    one = item(desk, read(desk, shell(DAY)))
+    assert "paper.new_vendor" not in [f["key"] for f in one["card"]["fields"]]
+    new = item(desk, read(desk, shell(DAY, shell="NEW SHOP")))
+    for name in ("Another", "x" * 201):
+        answer = desk.post(f"/api/edition/proposals/{new['ref']}/change", json={"content_hash": new["content_hash"], "fields": {"paper.new_vendor": name}})
+        assert answer.status_code == 422, "it has a new vendor already"
+
+
+def test_two_people_say_what_it_is_at_the_same_moment(desk):  # noqa: F811
+    ref = read(desk, pdf(["ZETA SUPPLY", "Quote", DAY, "Total   $108.25"]))["ref"]
+    made = [proposals.save(prepare(replace(documents.of(ref), kind=kind))[0], origin="document", proposer="PraxeumBooks", document=ref) for kind in ("receipt", "bill")]
+    assert made[1] == (made[0][0], True) and len(proposals.listed(store.OPEN)) == 1
+
+
+# -- what a person chose -------------------------------------------------------
+
+
+def test_the_card_that_paid(desk, known, db_session):  # noqa: F811
+    """What the paper says of the card is said, whatever a person chose."""
+    db_session.query(Transaction).delete()  # nothing to guess from
+    db_session.commit()
+    seen = read(desk, shell(DAY, visa="Visa ending 5555"))
+    assert "The paper says it was paid with a card or account ending 5555. Choose which of your accounts that is." in [c["text"] for c in item(desk, seen)["checks"]]
+    one = change(desk, seen, paid_from_account_id=known["1010"])
+    [said] = [c for c in one["checks"] if c["code"] == "paid_from"]
+    assert said["level"] == "ok" and said["text"].endswith("The paper says a card or account ending 5555.")
+    known_card = change(desk, read(desk, shell(ago(9))), paid_from_account_id=known["1010"])
+    [said] = [c for c in known_card["checks"] if c["code"] == "paid_from"]
+    assert said["level"] == "look" and "ending 4417. That is" in said["text"], "4417 is Checking"
+
+
+def test_a_category_a_person_chose_is_no_idea_of_ours(desk, known):  # noqa: F811
+    seen = read(desk, shell(DAY, shell="NEW SHOP"))
+    one = item(desk, seen)
+    assert one["lines"] == ["Adds New Shop to your vendors."], "that no money moves would be untrue"
+    [said] = [c for c in change(desk, seen, expense_account_id=known["6400"])["checks"] if c["code"] == "category"]
+    assert said["level"] == "ok" and said["text"].startswith("You chose ") and said["text"].endswith("This is your first entry for New Shop.")
+    [said] = [c for c in change(desk, read(desk, shell(ago(9))), expense_account_id=known["6400"])["checks"] if c["code"] == "category"]
+    assert said["level"] == "ok" and said["text"].endswith("Your last 3 entries for Shell went to Fuel.")
 
 
 # -- how to pay ----------------------------------------------------------------
@@ -185,6 +446,8 @@ def test_changed_payment_details_stop_a_bill(desk):  # noqa: F811
         seen = read(desk, _bill(n, **changed))
         one = item(desk, seen)
         assert one["state"] == "needs_you" and "Call them on a number you already have" in one["reason"]
+        # an AI connection reads this, and never the whole number
+        assert "9990001112" not in str(one["checks"]) + one["reason"] and (n != 3 or "a number ending 1112" in one["reason"])
         assert yes(desk, seen).status_code == 409
     said = change(desk, seen, paper_called=True)
     assert "pay_details" in codes(said, "look") and yes(desk, seen).json()["state"] == "applied"
@@ -390,12 +653,12 @@ def test_an_ais_category_is_an_idea(eyes, known, monkeypatch):  # noqa: F811
     asked = []
 
     def suggest(db, vendor, text, accounts):
-        asked.append((vendor, [name for _, name in accounts]))
+        asked.append((vendor, text, [a.name for a in accounts]))
         return known["6400"]
 
     monkeypatch.setattr(Eyes, "suggest_category", staticmethod(suggest))
     one = item(eyes, read(eyes, shell(DAY, shell="NEW SHOP")))
-    assert one["steps"][1]["body"]["expense_account_id"] == known["6400"] and "Checking" not in asked[0][1]
+    assert one["steps"][1]["body"]["expense_account_id"] == known["6400"] and "Checking" not in asked[0][2]
     assert "category" in codes(one, "look") and "is only an idea" in str(one["checks"])
     monkeypatch.setattr(Eyes, "suggest_category", staticmethod(lambda *a: known["1000"]))
     two = item(eyes, read(eyes, shell(DAY, shell="OTHER SHOP")))

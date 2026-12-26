@@ -313,7 +313,7 @@ def _main() -> None:
     from app.services import auth
     from tests.edition import papers_fake
 
-    checks.run = lambda steps, origin: []  # what makes an item ready has tests of its own
+    checks.run = lambda steps, origin, paper=None: []  # what makes an item ready has tests of its own
     papers_fake.use(pytest.MonkeyPatch())
 
     async def once():

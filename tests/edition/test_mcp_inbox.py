@@ -217,7 +217,7 @@ def test_it_hears_what_praxeumbooks_made_of_the_item(assistant, monkeypatch):
         {"level": "stop", "code": "c", "text": "The account is closed."},
     ]
     monkeypatch.setattr(cards, "describe", lambda steps: card)
-    monkeypatch.setattr(checks, "run", lambda steps, origin: found)
+    monkeypatch.setattr(checks, "run", lambda steps, origin, paper=None: found)
     _, text = assistant.call("create_vendor", data={"name": "Shell"})
     assert text.split("\n")[1:] == [
         "It reads: Expense: Shell, $42.50 | Fuel up $42.50 | Sales tax was added.",

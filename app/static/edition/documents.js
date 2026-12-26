@@ -364,7 +364,7 @@ const EditionDocuments = {
         undone: ['Undone', 'badge-draft'],
         not_entered: ['Not entered', 'badge-draft'],
     },
-    KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Credit from a vendor', statement: 'Statement', other: 'Other paper' },
+    KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Vendor credit', statement: 'Statement', other: 'Other paper' },
     _query: '',
     _open: null,
 

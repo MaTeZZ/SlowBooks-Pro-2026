@@ -717,7 +717,8 @@ class Books:
     def effect(self, step) -> list:
         """What the step does, a line each."""
         kind, body = self.kind(step), step["body"] or {}
-        still = " No money moves." if self.amount() is None else ""  # beside another step's amount it would be untrue
+        # beside a step that moves some it would be untrue, also before its amount or category is known
+        still = " No money moves." if all(self.kind(s) in ("vendor", "customer", "item", "invoice_email", "invoice_mark_sent") for s in self.left) else ""
         if kind in ("vendor", "customer", "item"):
             return [f"Adds {body.get('name')} to your {kind}s.{still}"]
         if kind == "invoice_email":
