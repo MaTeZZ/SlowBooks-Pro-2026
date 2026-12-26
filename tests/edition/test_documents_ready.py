@@ -14,13 +14,14 @@ from types import SimpleNamespace
 import pytest
 
 from app.edition import cards, documents, policy, proposals, store
+from app.edition.paper import compare
 from app.edition.reading import Value, fields, words
 from app.models.bills import Bill
 from app.models.transactions import Transaction
 from tests.edition import papers_fake as fake
 from tests.edition.papers_fake import change, codes, drop, item, paper, pdf, read, shell, yes
 from tests.edition.test_bad_ai import ai, world  # noqa: F401  (fixtures)
-from tests.edition.test_cards import _made, books  # noqa: F401
+from tests.edition.test_cards import _made, books, step  # noqa: F401
 from tests.edition.test_checks import DAY, ago, fuel, known  # noqa: F401
 from tests.edition.test_documents import desk  # noqa: F401
 
@@ -241,6 +242,15 @@ def test_an_assistants_figures_are_compared_with_the_paper(world, assistant):  #
     assert assistant("POST", f"/api/expenses?document={unread}", json=body).json()["detail"] == documents.BEING_READ
     assert assistant("POST", "/api/expenses?document=NOSUCH", json=body).status_code == 422
     assert assistant("POST", "/api/edition/proposals", json={"steps": [{"path": "/api/expenses", "body": body}], "document": 7}).status_code == 422
+
+
+def test_a_line_for_an_item_needs_no_category(desk, known):  # noqa: F811
+    ref = read(desk, pdf(PAPERS["a bill"][0]))["ref"]
+    line = {"quantity": 1, "rate": "108.25"}
+    for more, asked in (({"item_id": known["plan"]}, False), ({}, True)):
+        body = {"vendor_id": known["zeta"], "bill_number": "INV-100", "date": DAY, "lines": [{**line, **more}]}
+        found = compare([step("/api/bills", body)], documents.of(ref))
+        assert ("needs" in {c["code"] for c in found}) is asked, found
 
 
 def test_an_assistant_sees_the_list_and_a_page_and_no_more(world, assistant, monkeypatch):  # noqa: F811

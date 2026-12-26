@@ -297,6 +297,8 @@ class _Compare:
                 continue
             if key == "vendor_id" and self.body.get("payee") or key.endswith("account_id") and "paid" not in key and vendor is not None and vendor.default_expense_account_id:
                 continue
+            if key == "lines.0.account_id" and isinstance(holder, dict) and (holder.get("item_id") or holder.get("cost_code_id")):
+                continue  # the item or the code has an account of its own
             if key.endswith("amount") and self.kind == "bill" and holder and holder.get("rate") not in (None, ""):
                 continue
             if key == "vendor_id" and len(alike := who(self.db, self.paper.value("vendor"))[1]) > 1:
