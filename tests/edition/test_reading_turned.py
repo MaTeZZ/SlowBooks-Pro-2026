@@ -25,6 +25,8 @@ BILL = ["ZETA SUPPLY", "Invoice INV-100", "12/16/2026", "Bill to: Bee Co", "Widg
 # fmt: off
 # said on a slip at the top or at the foot: this money was not spent, came back, or was paid some other way
 NOT_SPENT = (
+    "TRADE-IN | TRADED IN | E-VOUCHER | BOTTLE RETURN CASH VOUCHER | W CASH REWARDS   42.50 | MONEY ORDER | CASH ADVANCE | CARD RELOAD | GIFT RECEIPT | PAID ONLINE | TRAINING | PLEASE TRY ANOTHER CARD | CARD REMOVED TOO SOON | "
+    "QTY -1 | TOTAL   <42.50> | VISA 4417   42.50R | "
     "REFUND RECEIPT | ** VOID ** | Insurance refund | Type: RETURN | CREDIT SLIP | Refunded to Visa ending 4417 | Refund to card   $42.50 | Transaction type: Refund | We have refunded your purchase | Your refund arrives in 5 days | VOIDED TRANSACTION | "
     "** VOID SALE ** | RETURN SALE | MERCHANDISE RETURN | CARD DECLINED | Transaction declined - not charged | Order #1234 has been cancelled | Your order was cancelled. You were not charged. | "
     "PRE-AUTHORIZATION - THIS IS NOT A CHARGE | RETURN | Type   Return | SALE TYPE   RETURN | RETURN WITH RECEIPT | EXCHANGE / RETURN | Amount returned to your card ending 4417 | NOT APPROVED | "

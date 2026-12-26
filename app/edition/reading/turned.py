@@ -62,6 +62,10 @@ _MONEY = (
     # money that came in
     (r"paid you\b|we (?:pay|paid|owe) you\b|you(?:.ve| have)? (?:received|got) (?:a |the |an )?(?:payment|transfer|money|paid|\$)|(?:paid|due|owed|back|given|issued|cash) to (?:the )?customer\b"
      r"|pay-?outs?\b|(?:your|net|seller) (?:proceeds|earnings)|earnings (?:cleared|paid|released)|buy-?backs?\b|buy ticket\b|in your favou?r\b", ()),
+    # paid with something else, or money that was only moved
+    (r"trade[ -]?ins?\b|traded in\b|(?:e-?)?vouchers?\b|cash rewards?\b|money orders?\b|cash advance|re-?loads?\b|gift receipt|paid (?:online|on ?line|in (?:the )?app|by app)\b|(?:qty|quantity)\W{0,3}-\d", (
+        r"(?:we )?(?:accept|take)s? (?:\w+,? ){0,4}money orders?", r"(?:check|cheque|cash|card)s?,?(?: and| or|,)? money orders?", r"money orders? (?:only|accepted|payable|or|and)\b", r"(?:be|is|are|bills?|if) paid online", r"paid online (?:at|by|or|is|are)\b", r"(?:ask|request|need)\b[^.]{0,20} gift receipt", r"earn[^.]{0,30} cash rewards?", r"no trade[ -]?ins?")),
+    (r"try (?:another|a different|again)\b|(?:card|chip) (?:was )?removed\b|(?:insert|swipe|tap) again", (r"(?:come|visit|call)[^.]{0,30} try again",)),
     # an order that is charged when it is sent
     (rf"(?:(?:your|this|the) (?:card|account|payment method|visa|master ?card)(?: on file)?|you)(?: will|.ll| won.?t) (?:not |only |then |now )*be {_CHARGED}|we(?: will|.ll| won.?t)? (?:not |only |then )*{_CHARGE} (?:your|this|the) (?:card|account|payment|visa)"
      rf"|(?:payment|balance|charge|bill|{_CHARGED}) (?:is |will be |to be )?(?:taken |collected )?(?:only )?(?:when|once|until|on|at|before|upon|after) [^.]{{0,40}}?\b(?:ship\w*|dispatch\w*|sent|ready|deliver\w*|arriv\w*|approv\w*|pick ?-?up|collection|complet\w*|leaves)\b"
@@ -100,7 +104,7 @@ _WHOLE = (
     (r"estimate[sd]?\b|quot(?:e[sd]?|ation)\b|bid\b|proposals?\b|draft\b|pro ?-?forma", (
         r"(?:free|request a|get a|for an?(?: \w+)?|online|per(?: \w+)?) (?:estimates?|quotes?|proposal|bid)\b", r"(?:(?:per|from|see) )?(?:our |your |the )?(?:estimate|quote|quotation|proposal|bid) ?(?:no\.?|number|#|nr\.?|date|:)\W* *[\w/-]*\d[\w/-]*", r"(?:per|from|see) (?:our |your )?(?:estimate|quote|quotation|proposal|bid) (?:dated|\d)",
         r"estimates of\b", r"quoted prices?\b", r"estimated (?:tax|sales tax|delivery|arrival|read(?:ing)?|usage)", r"(?:please )?quote (?:this|the|our|your|invoice|number)")),
-    (r"copy\b|duplicate\w*|re-?print\w*|samples?\b|specimen|dup\b|practice (?:receipt|mode|sale)|demo\b|training mode|test only|test (?:transaction|receipt|mode|sale|print|invoice)\b", (r"(?:customers?|merchants?|cardholders?|guests?|clients?|store|members?|file|office|remittance|hard|keep a|a)(?:'s)? copy\b", r"copy paper")),
+    (r"copy\b|duplicate\w*|re-?print\w*|samples?\b|specimen|dup\b|practice (?:receipt|mode|sale)|demo\b|training(?: (?:mode|slip|receipt|only))?(?=\W*$)|test only|test (?:transaction|receipt|mode|sale|print|invoice)\b", (r"(?:customers?|merchants?|cardholders?|guests?|clients?|store|members?|file|office|remittance|hard|keep a|a)(?:'s)? copy\b", r"copy paper")),
     (r"not (?:an? )?(?:valid |original )*(?:bill|invoice|sale|receipt)\b|not valid (?:as|for (?:payment|expense))|do not (?:pay|honou?r|remit)|no remittance|not payable|informational|for information only|disregard|in error\b|by mistake|contested|no charge\b|for (?:your|our) records", (
         r"do not pay (?:the|by|in|with|cash|workers)\b(?! (?:bill|invoice|amount))", r"(?:keep|retain|save|print)\b[^.]{0,40}? for your records")),
     (r"remind\w*|final demand|(?:account|monthly) statement\b|statement of account|(?:second|third|2nd|3rd|final) (?:notice|copy|mailing|request)|correct(?:ed|ion)\b|revised\b|amended\b|(?:replaces|supersede[sd])\b|replaced by|replacement (?:invoice|bill|receipt)|consolidated"
@@ -156,6 +160,7 @@ _THING = re.compile(r"(?i)\b(?:sub ?-?total|total|tax|amount|balance)\b")
 # the total with its minus right on it, beside the card: a hotel prints a payment so, and a shop what it gave back
 _TENDER = re.compile(r"(?i)\b(?:visa|master ?card|amex|american express|discover|debit|card|paid|payment|tender\w*)\b")
 _MINUS = re.compile(r"(?<!\S)(?:[-\u2212\u2013]\$?|\$[-\u2212\u2013]|\(\$?)\d[\d,]*\.\d\d\b|\d\.\d\d[-\u2212\u2013](?!\S)")
+_GIVEN = re.compile(r"<\$?\d[\d,]*\.\d\d>|\d\.\d\d ?R\b")  # the minus of some tills
 _COLUMN = re.compile(r"(?i)(?:date|description|details|service|item|qty|quantity|rate|price|tax|total|amount|charges?|payments?|credits?|debits?|adjustments?|balance|previous|present)")
 _PAYS = re.compile(r"(?i)\bpayments?\b|\bpaid\b|\breceived\b|\bthank")
 _CENTS = re.compile(r"\d[.,]\d\d\b")
@@ -173,7 +178,7 @@ def asks(lines: list[tuple[str, set]], total, kind: str, name: str = "", on=None
         things = [text for text, found in lines[: next((n for n, (text, found) in enumerate(lines) if found and _THING.search(text)), 0)] if found - {0}]
         if things and all(map(_SENT_BACK.search, things)):
             out.append(_around(things[0], 0))
-        out += [_around(text, 0) for text, found in lines if total in found and _TENDER.search(text) and _MINUS.search(text)]
+        out += [_around(text, 0) for text, found in lines if total in found and (_TENDER.search(text) and _MINUS.search(text) or _GIVEN.search(text))]
     for text, found in ((whole[a : a + 400], found) for whole, found in _sentences(lines, first) for a in range(0, len(whole), 350)):
         money = found - {0}
         if kind == "vendor_credit" and (used := _USED.search(text)):
