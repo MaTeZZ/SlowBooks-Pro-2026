@@ -10,7 +10,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from app.edition import proposals, store
+from app.edition import checks, proposals, store
 from tests.edition.real_app import DAY, PASSWORD, at_once, shared_office
 
 
@@ -177,9 +177,10 @@ def test_another_programs_cookie_does_not_sign_the_step_out(office):
 
 
 @pytest.fixture
-def desk(client, unauthed_client, seed_accounts):
+def desk(client, unauthed_client, seed_accounts, monkeypatch):
     """desk.item(*steps) -> ref, desk.yes(ref) -> the answer. An error in the
     app is an answer 500 here, as in a browser."""
+    monkeypatch.setattr(checks, "run", lambda steps, origin: [])
     token = client.post("/api/tokens", json={"label": "AI assistant", "role": "bookkeeper"}).json()["token"]
     ai = {"Authorization": f"Bearer {token}"}
     person = TestClient(client.app, cookies=client.cookies, raise_server_exceptions=False)
