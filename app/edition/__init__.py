@@ -9,12 +9,12 @@ of ours as possible, so that an upstream release merges without repairs:
     H4  index.html         the scripts and styles of /static/edition/
     H7  app/services/accountants_copy.py   store.forget_in_copy, before its commit
 
-Two of upstream's modules get functions of ours in the place of their own, at
-the start, with no line changed: app.services.ai_service and
-app.routes.analytics (ai_use.install, ai_local.install).
+Three of upstream's modules get functions of ours in the place of their own, at
+the start, with no line changed: app.services.ai_service, app.routes.analytics
+and app.services.ai_actions (ai_use.install, ai_local.install, analyses.install).
 
-tests/edition/test_hooks.py fails when an update loses one of them, and test_ai_use.py when a function put in is no longer the
-one the app calls.
+tests/edition/test_hooks.py fails when an update loses one of them, and test_ai_use.py or test_analyses.py when a function put
+in is no longer the one the app calls.
 """
 
 
@@ -22,7 +22,7 @@ def install(app) -> None:
     """Called once, before app.main registers its own middleware: the edition's
     layer is then the innermost one, inside the sign-in gate and inside gzip,
     where it sees who is asking and the plain text of every answer."""
-    from app.edition import ai_local, ai_routes, ai_use, ask_routes, claude_routes, gatekeeper, layer, mcp_door, routes, schedule_routes, store
+    from app.edition import ai_local, ai_routes, ai_use, analyses, ask_routes, claude_routes, gatekeeper, layer, mcp_door, routes, schedule_routes, store
 
     app.add_exception_handler(store.NewerThanThisApp, lambda _request, exc: gatekeeper.refuse(str(exc), 503))
     app.add_middleware(layer.EditionLayer)
@@ -32,6 +32,7 @@ def install(app) -> None:
     app.include_router(ai_routes.router)
     ai_local.install()
     ai_use.install()
+    analyses.install()
     app.include_router(claude_routes.router)
     app.include_router(ask_routes.router)
     ask_routes.open_to_accountants()

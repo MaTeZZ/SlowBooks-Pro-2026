@@ -142,14 +142,15 @@ def sales_tax(db, start_date=None, end_date=None) -> dict:
 
     found = sales_tax_report(*_period(db, start_date, end_date), None, db)
     keep = ("start_date", "end_date", "basis", "total_sales", "total_taxable", "tax_on_sales", "tax_credited", "total_tax")
-    return {**{k: found[k] for k in keep if k in found}, "still_to_pay_on_the_end_date": (found.get("ledger") or {}).get("balance")}
+    ledger = found.get("ledger") or {}
+    return {**{k: found[k] for k in keep if k in found}, "paid_to_the_state_in_the_period": ledger.get("payments"), "still_to_pay_on_the_end_date": ledger.get("balance")}
 
 
-def who_owes(db, who) -> dict:
+def who_owes(db, who, day=None) -> dict:
     from app.routes.reports.payables_tax import ap_aging_report
     from app.routes.reports.receivables import ar_aging_report
 
-    today = _today()
+    today = day or _today()
     found = (ar_aging_report if who == "customers" else ap_aging_report)(db, today)
 
     def row(r):
@@ -161,7 +162,9 @@ def who_owes(db, who) -> dict:
     name = "customer_name" if who == "customers" else "vendor_name"
     return {
         "as_of_date": today.isoformat(),
-        "owed_by_customers" if who == "customers" else "owed_to_vendors": [{"name": r[name], **row(r)} for r in found["items"]],
+        "owed_by_customers" if who == "customers" else "owed_to_vendors": [
+            {"name": r[name], **row(r)} for r in sorted(found["items"], key=lambda r: -r["total"])
+        ],
         "totals": row(found["totals"]),
         "note": "Credits not used yet are taken off not_yet_due.",
     }
@@ -198,7 +201,7 @@ def offered() -> dict:
 # -- one look-up ---------------------------------------------------------------
 
 
-class BadRequest(Exception):
+class BadRequest(ValueError):
     """What is wrong with a request, in words for the model."""
 
 
@@ -407,14 +410,14 @@ def _short(value):
     return value
 
 
-def _fit(answer: dict) -> dict:
+def _fit(answer: dict, most: int = CHARACTERS, written=as_text) -> dict:
     """No more than a model can read at once, saying what was left out."""
     out = _short(answer)
     left = out.pop("left_out", 0)
     while True:
         lists = [k for k, v in out.items() if isinstance(v, list) and v]
         longest = max(lists, key=lambda k: len(out[k]), default=None)
-        if longest is None or (len(out[longest]) <= ROWS and len(as_text(out)) <= CHARACTERS):
+        if longest is None or (len(out[longest]) <= ROWS and len(written(out)) <= most):
             break
         rows = out[longest]
         keep = min(ROWS, len(rows) - max(1, len(rows) // 5))

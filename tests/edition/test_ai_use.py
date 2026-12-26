@@ -16,7 +16,7 @@ import sqlalchemy as sa
 
 from app.edition import ai_local, ai_use, store
 from app.routes import analytics
-from app.services import ai_service
+from app.services import ai_service, ai_tools
 from app.services.ai_service import AIProviderError
 from tests.edition.ai_server import LocalAI, far_away, provider_says, said
 from tests.edition.real_app import at_once, shared_office
@@ -29,11 +29,11 @@ EXTRA = {
     "cloudflare_worker": {"worker_url": "https://93.184.216.34/v1"},
     "custom": {"endpoint_url": "https://93.184.216.34/v1"},
 }
-# every address of upstream's that asks an AI something
+# every address of upstream's that asks an AI something (the one for questions
+# does not any more: test_analyses.py)
 ASKS = {
     "insights": ("post", "/api/analytics/ai-insights?force=true"),
     "analysis": ("post", "/api/analytics/ai-actions/{action}"),
-    "question": ("post", "/api/analytics/ai-query?question=How+much"),
     "test button": ("post", "/api/analytics/ai-config/test"),
     "model list": ("get", "/api/analytics/ai-models"),
     "model list, not saved": ("post", "/api/analytics/ai-models"),
@@ -374,11 +374,11 @@ def test_a_key_that_cannot_be_sent(client, far):
     ("gemini", {"candidates": [{"content": {"parts": [{"functionCall": {"name": "list_customers", "args": None}}, "x"]}}]}),
     ("openai", {"choices": [{"message": {"tool_calls": [{"function": {"name": "list_customers", "arguments": "[1"}}, 3, {"function": None}]}}]}),
 ])  # fmt: skip
-def test_a_strange_tool_call_does_not_stop_the_page(provider, body, client, seed_accounts, far):
+def test_a_strange_tool_call_does_not_stop_the_page(provider, body, client, far):
     far.answer = lambda request: httpx.Response(200, json=body)
-    use(client, provider)
-    got = ask(client, "question")
-    assert got.status_code == 200 and got.json()["tool_calls"][0]["params"] == {}
+    tools = {"list_customers": ai_tools.TOOLS["list_customers"]}
+    got = ai_service.call_with_tools(provider, KEY, "m-1", "q", tools, lambda _name, **given: {"given": given}, max_calls=1)
+    assert got["tool_calls"][0]["params"] == {}
 
 
 def test_odd_characters_and_numbers_do_not_stop_the_page(client, far):
