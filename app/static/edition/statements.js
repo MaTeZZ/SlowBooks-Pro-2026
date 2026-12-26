@@ -13,9 +13,9 @@ const EditionStatements = {
 
     // [name, what it means, its name once the statement is decided], in the page's order
     GROUPS: {
-        ask: ['Need you', 'No rule and no earlier entry of yours says what these are, or something is unusual. Say what each one was for. One you leave goes to the bank page without a category.', 'Without a category'],
+        ask: ['Need you', 'No rule and no earlier entry of yours says what these are, or something is unusual. Say what each one was for. One you leave is not entered: it only goes to the bank page.', 'Not entered'],
         post: ['Will be entered', 'With the category shown.', 'With a category'],
-        list: ['Bank page only', 'These go to the bank page without a category. You can finish them there later.', 'Bank page only'],
+        list: ['Bank page only', 'These are not entered. They wait on the bank page, and you can finish them there later.', 'Bank page only'],
         there: ['Already there', 'These are in your books or on the bank page. They are not entered twice.', 'Already there'],
     },
     // what a line lacks before a category can be of use, or never gets one
@@ -38,7 +38,7 @@ const EditionStatements = {
             if (line) EditionStatements._point(Number(line.dataset.line));
         });
         $('#ed-item').addEventListener('keydown', EditionStatements.arrows);
-        const start = !EditionStatements._may() ? '#ed-st-top .ed-note' : s.account.bank_account_id ? '#ed-st-lines [data-group="ask"] .ed-line' : '#ed-st-account';
+        const start = !EditionStatements._may() ? '#ed-st-top .ed-note' : EditionStatements._known() ? '#ed-st-lines [data-group="ask"] .ed-line' : '#ed-st-account';
         if (!paper || !$('.ed-paper__fold').offsetParent) setTimeout(() => { if ($(start)) focusFor($(start), _byKeyboard()); }, 0);
     },
 
@@ -75,6 +75,8 @@ const EditionStatements = {
     _group(l) { return EditionStatements.GROUPS[l.fate] ? l.fate : 'ask'; },
     _name(list, id) { const f = EditionStatements._lists[list].find(([v]) => v === id); return f ? f[1] : ''; },
     _day(iso) { return iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''; },
+    // whether its account can be chosen: one can be out of use by now
+    _known() { const { banks, account } = EditionStatements._s; return banks.some(b => b.id === account.bank_account_id); },
     _may() { return EditionInbox._open(EditionInbox._item) && !App.isLocked(); },
 
     // ------------------------------------------------------- what is drawn
@@ -102,13 +104,14 @@ const EditionStatements = {
         const said = i.state === 'applied' ? `<p class="${s.lines.some(l => l.error) ? 'note--caution' : 'note--ok'} ed-note" tabindex="-1">Done. ${escapeHtml(i.reason || '')}</p>`
             : !open ? EditionInbox._stateHtml(i)
             : `<p class="${stop ? 'note--alert' : count('ask') ? 'note--caution' : 'note--ok'} ed-note"><strong>${lines(s.lines.length)}: ${count('post')} will be entered, ${count('ask')} ${count('ask') === 1 ? 'needs' : 'need'} you${count('there') ? `, ${count('there')} already there` : ''}.</strong>${stop ? ` ${escapeHtml(stop.text)}` : ''}</p>`;
+        const aside = i.state === 'undone' && i.reason ? `<p class="ed-part">${escapeHtml(i.reason)}</p>` : '';
         const done = !open && i.state === 'applied' && s.reconcile;
         const dates = a.start && a.end ? `${formatDate(a.start)} to ${formatDate(a.end)}` : a.end ? `Up to ${formatDate(a.end)}` : '';
         const money = v => (v === null || v === undefined ? 'not printed' : formatCurrency(v));
-        return `${said}${done ? `<p class="ed-links"><a href="#/banking/${Number(done.account_id)}">Open the bank page</a>
+        return `${said}${aside}${done ? `<p class="ed-links"><a href="#/banking/${Number(done.account_id)}">Open the bank page</a>
                 <button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionStatements.reconcile(this)">Reconcile this statement</button></p>` : ''}
             <div class="form-group ed-part"><label for="ed-st-account">Account</label><select id="ed-st-account" data-no-search${open ? '' : ' disabled'} onchange="EditionStatements.account(this)">
-                ${a.bank_account_id ? '' : '<option value="">Choose the account...</option>'}${s.banks.map(b => `<option value="${Number(b.id)}"${b.id === a.bank_account_id ? ' selected' : ''}>${escapeHtml(b.name)}${b.last4 ? ` (ends in ${escapeHtml(b.last4)})` : ''}</option>`).join('')}</select>
+                ${EditionStatements._known() ? '' : `<option value="">${open || !a.name ? 'Choose the account...' : escapeHtml(a.name)}</option>`}${s.banks.map(b => `<option value="${Number(b.id)}"${b.id === a.bank_account_id ? ' selected' : ''}>${escapeHtml(b.name)}${b.last4 ? ` (ends in ${escapeHtml(b.last4)})` : ''}</option>`).join('')}</select>
                 ${a.last4 ? `<span class="ed-meta">The statement is for an account ending in ${escapeHtml(a.last4)}.</span>` : ''}</div>
             <p class="ed-part">${dates ? `${dates}. ` : ''}${a.card ? 'Owed at the start' : 'Opening'} ${money(a.opening)}, in ${formatCurrency(sum(1))}, out ${formatCurrency(sum(-1))}, ${a.card ? 'owed at the end' : 'closing'} ${money(a.closing)}.</p>
             ${checks ? `<section class="ed-part"><h3>What was checked</h3>${checks}</section>` : ''}`;
@@ -160,7 +163,7 @@ const EditionStatements = {
             ${l.idea && !l.account_id ? `<p>An idea: <strong>${escapeHtml(l.idea.account)}</strong> ${act('Use it', `choose(${Number(l.idea.account_id)})`)}</p>` : ''}`;
         // of what is on the bank page word for word there is no second one
         const same = l.question ? `<div class="ed-line__do ed-part">${act('Yes, it is the same', "decide('same')", 'id="ed-st-same" ')}${l.how === 'mixed_up' ? '' : act('No, another one', "decide('other')")}</div>`
-            : group === 'there' && (['opening', 'match', 'in_books'].includes(l.how) || l.decision === 'same') ? act('It is another one', "decide('other')") : '';
+            : group === 'there' && (['opening', 'match', 'in_books', 'near', 'set_aside'].includes(l.how) || l.decision === 'same') ? act('It is another one', "decide('other')") : '';
         const always = l.how === 'person' && group === 'post' ? act('Always do this?', `always(${Number(l.n)})`) : '';
         const fix = EditionStatements._fix || l.how === 'no_day';
         const correct = !fix ? act('Correct this line', 'fix()') : `<div class="form-grid" data-amount-form>
@@ -379,12 +382,24 @@ const EditionStatements = {
         await Edition.working(button, async () => {
             let id;
             try { id = (await API.post('/banking/reconciliations', EditionStatements._s.reconcile)).id; } catch (err) {
-                id = err.detail && err.detail.existing_id;  // one is open already: go on with it
+                id = err.detail && err.detail.existing_id;  // one is open already
                 if (!id) throw err;
+                await EditionStatements._moveOpen(id);
             }
             await App.navigate(`#/banking/${Number(EditionStatements._s.reconcile.account_id)}`);
             await BankingPage.showReconcileView(id);
         });
+    },
+
+    // One reconciliation is open at a time, perhaps another month's. The
+    // person says which figures it is to have, as on the Banking page.
+    async _moveOpen(id) {
+        const { reconcile: now, account } = EditionStatements._s;
+        const open = await API.get(`/banking/reconciliations/${Number(id)}/transactions`);
+        if (open.statement_date === now.statement_date && Number(open.statement_balance) === Number(now.statement_balance)) return;
+        const at = (day, balance) => `${formatDate(day)} with ${formatCurrency(balance)}`;
+        if (!confirm(`You are still reconciling ${account.name || 'this account'} up to ${at(open.statement_date, open.statement_balance)}.\n\nUse this statement's day and balance instead: ${at(now.statement_date, now.statement_balance)}? Cancel opens the other one as it is.`)) return;
+        await API.put(`/banking/reconciliations/${Number(id)}`, { statement_date: now.statement_date, statement_balance: now.statement_balance });
     },
 
     // The yes. The dialog stays and says what came of it: a line may have

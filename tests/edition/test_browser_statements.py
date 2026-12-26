@@ -241,6 +241,60 @@ def test_the_account_is_asked_for_before_the_yes(show):
     assert inbox.calls == [("POST", "/statements/STATE4/account", {"bank_account_id": 1})]
 
 
+def test_a_first_statement_says_where_to_add_the_account(show):
+    inbox = Papers()
+    inbox.statement["account"]["bank_account_id"], inbox.statement["banks"] = None, []
+    inbox.statement["checks"].insert(0, {"level": "stop", "code": "which_account", "text": "The account ending in 4417 is not on your Banking page yet.", "links": [{"text": "Open Banking", "hash": "#/banking"}]})
+    page = show(inbox)
+    assert "is not on your Banking page yet" in page.inner_text("#ed-st-top .ed-note")
+    assert page.locator('.ed-check--stop a[href="#/banking"]').inner_text() == "Open Banking"
+
+
+def test_an_account_out_of_use_is_not_shown_as_another(show):
+    """It is no choice any more, and the list must not stand on the next one."""
+    inbox = Papers()
+    inbox.statement["account"]["bank_account_id"] = 77
+    page = show(inbox)
+    assert page.evaluate("[document.activeElement.id, document.getElementById('ed-st-account').value]") == ["ed-st-account", ""]
+
+
+@pytest.mark.parametrize("how", ["near", "set_aside"])
+def test_a_line_that_is_there_already_can_be_another_one(show, how):
+    inbox = Papers()
+    inbox.statement["lines"][1].update(fate="there", how=how, why="Your bank page has it already: Sep 1, 2026.")
+    page = show(inbox)
+    page.click('[data-group="there"] summary')
+    page.click('[data-line="2"] .ed-line')
+    page.click('button:text-is("It is another one")')
+    page.wait_for_function("() => EditionStatements._line(2).fate === 'ask'")
+    assert inbox.calls[-1][2]["changes"] == [{"n": 2, "decision": "other"}]
+
+
+@pytest.mark.parametrize("open_, yes", [(("2026-08-31", 990.0), True), (("2026-08-31", 990.0), False), (("2026-09-30", 3715.69), None)])
+def test_another_months_reconciliation_is_not_opened_without_a_word(show, monkeypatch, open_, yes):
+    """One is open: August's. The person says which figures it is to have."""
+    inbox = Papers()
+    inbox.items[-1].update(state="applied", reason=None)
+    monkeypatch.setitem(API, "/api/banking/reconciliations/9/transactions", {"id": 9, "statement_date": open_[0], "statement_balance": open_[1]})
+    page = show(inbox)
+    asked, put = [], []
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if yes else d.dismiss()))
+    page.route("**/api/banking/reconciliations", lambda r: r.fulfill(status=409, json={"detail": {"message": "One is open", "existing_id": 9}}))
+    page.route("**/api/banking/reconciliations/9", lambda r: (put.append(r.request.post_data_json), r.fulfill(status=200, json={"id": 9})))
+    page.evaluate("() => { BankingPage.showReconcileView = id => { window.shown = id; }; }")
+    page.click('button:text-is("Reconcile this statement")')
+    page.wait_for_function("() => window.shown === 9")
+    assert len(asked) == (yes is not None) and put == ([{"statement_date": "2026-09-30", "statement_balance": "3715.69"}] if yes else [])
+    if asked:
+        assert "Aug 31, 2026 with $990.00" in asked[0] and "Sep 30, 2026 with $3,715.69" in asked[0]
+
+
+def test_an_undone_statement_says_where_its_lines_are(show):
+    inbox = Papers()
+    inbox.items[-1].update(state="undone", reason="Its lines are set aside on your bank page, under \"Show excluded\".")
+    assert 'under "Show excluded"' in show(inbox).inner_text("#ed-st-top")
+
+
 def test_what_does_not_add_up_cannot_be_entered(show):
     inbox = Papers()
     inbox.statement["checks"][0] = {"level": "stop", "code": "sum", "text": "The lines come to $9.00 less than the closing balance."}
@@ -263,7 +317,7 @@ def test_the_yes_says_what_came_of_it_and_the_dialog_stays(show):
     assert page.locator('#ed-item a[href="#/banking/1"]').inner_text() == "Open the bank page"
     assert page.locator("#ed-item").get_by_role("button", name="Undo").count() == 1
     assert page.locator("#ed-item [type=submit]").count() == 0
-    assert page.locator(".ed-st-group summary").all_inner_texts() == ["Without a category (3)", "With a category (4)", "Already there (1)"]
+    assert page.locator(".ed-st-group summary").all_inner_texts() == ["Not entered (3)", "With a category (4)", "Already there (1)"]
     # its lines can still be read, and not decided any more
     page.click('[data-line="3"] .ed-line')
     assert page.locator("#ed-st-category").count() == 0
