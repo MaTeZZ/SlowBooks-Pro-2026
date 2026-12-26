@@ -63,8 +63,7 @@ def one(ref: str, request: Request):
 
 @router.post("/{ref}/account")
 def account(ref: str, body: Choice, request: Request):
-    _done(statements.choose_account, ref, body.bank_account_id, _approver(request))
-    return _done(statements.get, ref)
+    return statements.shown(_done(statements.choose_account, ref, body.bank_account_id, _approver(request)))
 
 
 @router.post("/{ref}/lines")
@@ -72,8 +71,7 @@ def lines(ref: str, body: Lines, request: Request):
     actor = _approver(request)
     changes = [c.model_dump(exclude_unset=True) for c in body.changes]
     more = {"add": [a.model_dump() for a in body.add], "remove": body.remove, "opening": body.opening, "closing": body.closing}
-    _done(statements.change_lines, ref, body.content_hash, actor, changes=changes, **more)
-    return _done(statements.get, ref)
+    return statements.shown(_done(statements.change_lines, ref, body.content_hash, actor, changes=changes, **more))
 
 
 @router.post("/{ref}/always")

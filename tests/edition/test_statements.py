@@ -275,6 +275,20 @@ def test_what_the_books_may_have_is_asked_first(books, there):
     assert books.yes(ref)["state"] == "applied" and books.balance() == before + D(line[1])
 
 
+def test_two_statements_never_share_a_line(books):
+    """The bank put each line on one of them: a coffee on August 31 and one on
+    September 2 are two. One that reads the same to the letter cannot go on the
+    bank page twice, and that is said."""
+    rules_for_all(books)
+    august = date(2026, 8, 1), date(2026, 8, 31)
+    books.yes(books.statement(("2026-08-31", "-4.50", FUEL), days=august))
+    ref = books.statement(("2026-09-02", "-4.50", FUEL), opening="995.50")
+    assert fates(books.see(ref)) == [("post", "rule")]
+    seen = books.see(books.statement(("2026-08-31", "-4.50", FUEL), ("2026-09-02", "-4.50", FUEL), opening="995.50"))
+    assert fates(seen) == [("there", "on_page"), ("post", "rule")]
+    assert "1 line reads exactly like one of an earlier statement" in next(c["text"] for c in seen["checks"] if c["code"] == "earlier")
+
+
 def test_a_match_that_is_none(books):
     """The app matches by amount and day alone. A person who knows better says
     "another payment", and both are in the books."""
@@ -657,6 +671,8 @@ def test_no_ai_connection_and_no_token_gets_near_it(books, unauthed_client):
             at = f"/api/edition/statements/{ref}{path}"
             answer = unauthed_client.post(at, json=body, headers=head) if body else unauthed_client.get(at, headers=head)
             assert answer.status_code == 403, (label, path, answer.text)
+        assert unauthed_client.get(f"/api/edition/proposals/{ref}", headers=head).status_code == 403
+        assert unauthed_client.get("/api/edition/inbox", headers=head).json()["items"] == []
     assert not policy.may_read("/api/edition/statements/{ref}")
     assert all(policy.rule(method, path) is None for method, path in policy.OF_A_STATEMENT)
     head = {"Authorization": "Bearer " + books.client.post("/api/tokens", json={"label": "AI assistant (y)", "role": "bookkeeper"}).json()["token"]}
