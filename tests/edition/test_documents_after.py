@@ -174,6 +174,13 @@ def test_a_statement_whose_lines_wait_is_not_in_the_books(bank, monkeypatch):
     assert paper(bank, seen["ref"])["shown"] == "entered" and "in your books" in drop(bank, STATEMENT)["said"]
 
 
+@pytest.mark.skipif(not hasattr(statements, "waiting"), reason="statements.waiting comes with the statements' own repairs")
+def test_and_the_statement_itself_counts_them(bank):
+    seen = read(bank, STATEMENT)
+    _on_the_page(bank, seen)
+    assert paper(bank, seen["ref"])["lines"] == {"entered": 0, "waiting": 2}
+
+
 def test_a_statement_is_of_the_day_it_ends(bank):
     seen = read(bank, STATEMENT)
     assert seen["date"] == "2025-12-31"
