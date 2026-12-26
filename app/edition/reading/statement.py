@@ -2,6 +2,7 @@
 that say whether they were read right.
 
     read(pages)                       one Account for each account in the file
+    from_ai(pages)                    the same from what an AI copied off the pages
     settle(account, card)             its amounts as the books want them
     prove(account, last4, card)       [(level, code, sentence)]
 
@@ -380,20 +381,44 @@ def read(pages) -> list[Account]:
         reader.take(r)
     card = {(True, False): True, (False, True): False}.get((bool(_CARD.search(whole)), bool(_BANK.search(whole))))
     said = _about(pages, whole)
-    out = []
-    for a in reader.accounts:
-        if not a.lines and a.opening is None and a.closing is None:
-            continue
-        if len(a.lines) > MOST_LINES:
-            raise TooLong
-        if _newest_first(a.lines):
-            a.lines.reverse()  # the balances follow from the last line up
-        for n, ln in enumerate(a.lines, 1):
-            ln.n = n
-        a.card, a.said = card, said
-        fitted = settle(a, bool(card))
-        out.append(replace(fitted, card=card))
-    return out
+    return [_finished(replace(a, card=card, said=said)) for a in reader.accounts if a.lines or a.opening is not None or a.closing is not None]
+
+
+def _finished(a: Account) -> Account:
+    if len(a.lines) > MOST_LINES:
+        raise TooLong
+    if _newest_first(a.lines):
+        a.lines.reverse()  # the balances follow from the last line up
+    for n, ln in enumerate(a.lines, 1):
+        ln.n = n
+    return replace(settle(a, bool(a.card)), card=a.card)
+
+
+def from_ai(pages) -> list[Account]:
+    """What an AI copied off each page (page_ai.StatementPage), as one reading.
+    An AI can copy a wrong figure neatly: the sums are asked all the same, and
+    a day or an amount that was not found on the page is a person's to check."""
+    out: list[Account] = []
+    first = lambda a, b: a if a is not None else b  # noqa: E731
+    for p in pages:
+        value = {k: v.value if (v := getattr(p, k)) is not None else None for k in ("last4", "start", "end", "opening", "closing")}
+        if not out or value["last4"] and out[-1].last4 not in (None, value["last4"]):
+            out.append(Account())
+        a = out[-1]
+        for k in ("last4", "start", "end", "opening"):
+            setattr(a, k, first(getattr(a, k), value[k]))
+        a.card, a.closing = first(a.card, p.card), first(value["closing"], a.closing)
+        for ln in p.lines:
+            if ln.amount is None:
+                a.odd.append([ln.page, ln.words.printed if ln.words else "a line without an amount"])
+                continue
+            words = str(ln.words.value) if ln.words else ""
+            unsure = [k for k in ("date", "amount") if ln.states.get(k) != "on_page"]
+            doubt = f"An AI read this line, and its {' and '.join('day' if k == 'date' else k for k in unsure)} could not be found on the page. Compare it with the page." if unsure else ""
+            check = re.match(r"(?:check|chk|cheque) ?#? ?(\d{2,8})\b", words, re.I)
+            a.lines.append(Line(0, ln.page, ln.y or 0, ln.date.value if ln.date else None, words, words, ln.amount.value, ln.balance.value if ln.balance else None, check[1] if check else None,
+                                doubt=doubt, printed=abs(ln.amount.value), side="in" if ln.amount.value > 0 else "out"))  # fmt: skip
+    return [_finished(a) for a in out if a.lines or a.opening is not None or a.closing is not None]
 
 
 def _about(pages, whole: str) -> list:

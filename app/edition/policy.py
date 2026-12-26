@@ -47,6 +47,7 @@ OF_A_STATEMENT = {
     ("POST", "/api/bank-import/import-csv/{}"): Rule("statement", "single"),
     ("POST", "/api/banking/transactions/{}/restore"): Rule("statement_line", "single", alone=True),
     ("POST", "/api/banking/transactions/{}/match"): Rule("statement_line", "single", alone=True),
+    ("POST", "/api/banking/transactions/{}/unmatch"): Rule("statement_line", "single", alone=True),
     ("POST", "/api/banking/transactions/{}/add"): Rule("statement_line", "single", alone=True),
 }
 _STRICTER = ("batch", "single", "password")

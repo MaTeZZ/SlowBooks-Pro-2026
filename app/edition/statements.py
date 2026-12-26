@@ -56,6 +56,7 @@ table = sa.Table(
     sa.Column("bank_account_id", sa.Integer, index=True),
     sa.Column("start", sa.String(10)),
     sa.Column("end", sa.String(10)),
+    sa.Column("proved", sa.Integer),  # 1: its sums agree, so it holds every line of its days
     sa.Column("data", sa.Text, nullable=False),
     # the ids of the lines it brings to the bank page, JSON, and the bank lines
     # its undo set aside: not a person's choice, so the next try may have them
@@ -68,7 +69,7 @@ SOURCE = "csv_generic"  # what the app calls lines of such a file
 NEAR = 5  # days: a feed says the day of the purchase, a statement the day it was booked
 UNCLEARED = 30  # days a check or a payment entered by hand may take to reach the bank
 ZERO = Decimal(0)
-IMPORT, RESTORE, MATCH, ADD = (t for _, t in policy.OF_A_STATEMENT)
+IMPORT, RESTORE, MATCH, UNMATCH, ADD = (t for _, t in policy.OF_A_STATEMENT)
 WHAT_STAYS = "Part of this statement is in your books or on your bank page already and stays there, unless you undo it."
 NO_CATEGORY = "No rule and no earlier entry of yours says what this is."
 DECISIONS = ("same", "other", "list")
@@ -153,11 +154,11 @@ def _history(db, line, most: int = 400):
 
 
 def _ours(db, bank_account_id: int) -> dict[int, tuple]:
-    """{bank line: (statement, its first day, its last)} of what statements
-    brought to this account's bank page."""
+    """{bank line: (its statement's first day, its last, whether that proved
+    whole)} of what statements brought to this account's bank page."""
     t = table.c
-    rows = db.execute(sa.select(t.ref, t.start, t.end, t.import_ids).where(t.bank_account_id == bank_account_id, t.import_ids.isnot(None)).order_by(t.ref)).all()
-    whose = {i: (r.ref, r.start and date.fromisoformat(r.start), r.end and date.fromisoformat(r.end)) for r in rows for i in json.loads(r.import_ids)}
+    rows = db.execute(sa.select(t.ref, t.start, t.end, t.proved, t.import_ids).where(t.bank_account_id == bank_account_id, t.import_ids.isnot(None)).order_by(t.ref)).all()
+    whose = {i: (r.start and date.fromisoformat(r.start), r.end and date.fromisoformat(r.end), r.proved) for r in rows for i in json.loads(r.import_ids)}
     ids, out = list(whose), {}
     for n in range(0, len(ids), 500):
         q = db.query(BankTransaction.id, BankTransaction.import_id).filter(BankTransaction.bank_account_id == bank_account_id, BankTransaction.import_id.in_(ids[n : n + 500]))
@@ -226,13 +227,13 @@ def _on_the_bank_page(db, bank, lines, rows, fates, word, whole) -> None:
             continue
         found(ln, bt, "on_page")
         s = ours.get(bt.id)
-        if s and whole.start and s[2] and s[2] < whole.start:
+        if s and whole.start and s[1] and s[1] < whole.start:
             fates[ln.n]["earlier"] = True
 
     def could_be(ln, bt):
         """Not when the bank itself says that these are two."""
         s, t = ours.get(bt.id), at[ln.n]
-        if s and whole.start and whole.end and s[1] and s[2] and (s[2] < whole.start or s[1] > whole.end):
+        if s and whole.start and whole.end and s[0] and s[1] and (s[1] < whole.start or s[0] > whole.end):
             return False  # a line of an account stands on one statement only
         return not bank_dedupe.cannot_be_the_same_line(SOURCE, t["import_id"], t.get("check_number"), bt.import_source, bt.import_id, bt.check_number)
 
@@ -327,7 +328,7 @@ class _Booked:
         return None
 
 
-def _matched_by_the_app(db, bank, new, rows, fates) -> set[int]:
+def _matched_by_the_app(db, bank, new, rows, fates, word) -> set[int]:
     """What the app's own matching will do with the new lines, on rows that are
     never saved. Returns the entries it takes."""
     waiting = db.query(BankTransaction).filter(BankTransaction.bank_account_id == bank.id, BankTransaction.match_status == "unmatched")
@@ -340,8 +341,12 @@ def _matched_by_the_app(db, bank, new, rows, fates) -> set[int]:
         mine[ln.n] = BankTransaction(id=fates[ln.n].get("line_id") or 10**9 + ln.n, bank_account_id=bank.id, date=t["date"], amount=t["amount"], import_source=SOURCE, match_status="unmatched", **texts)
     bank_matching.auto_match(db, bank, [*older, *mine.values()])
     _apps_own(db, bank, list(mine.values()))
-    for n, bt in mine.items():
-        if bt.match_status == "auto":
+    for ln in new:
+        n, bt = ln.n, mine[ln.n]
+        if word(ln, "other") and bt.match_status != "unmatched":
+            # a person said it is another payment; the app will do this all the same, so it is taken back
+            fates[n]["first"] = UNMATCH if bt.match_status == "auto" else RESTORE
+        elif bt.match_status == "auto":
             entry, line = db.get(Transaction, bt.transaction_id), db.get(TransactionLine, bt.transaction_line_id)
             ticked = inspect(line).attrs.cleared.history.deleted
             what = f"{day(entry.date)}{': ' + entry.description if entry.description else ''}"
@@ -356,7 +361,8 @@ def _matched_by_the_app(db, bank, new, rows, fates) -> set[int]:
 
 class _Whole:
     def __init__(self, account, found):
-        self.start, self.end = account.start, account.end
+        days = [ln.date for ln in account.lines if ln.date and not ln.pending]
+        self.start, self.end = account.start or min(days, default=None), account.end or max(days, default=None)
         self.stopped = any(level == "stop" for level, *_ in found)
         self.balances = not any(code == "no_balances" for _, code, _ in found)
         self.proved = self.balances and not self.stopped
@@ -399,7 +405,7 @@ def foresee(db, bank, account, words: dict, found: list) -> tuple[dict, str]:
             if books.begins and ln.date <= books.begins and not word(ln, "other"):
                 fates[ln.n].update(fate="there", how="opening", why=f"Your books start with this account's balance of {day(books.begins)}, which counts it already.")
         new = [(ln, t) for ln, t in new if fates[ln.n]["fate"] is None]
-        consumed = _matched_by_the_app(db, bank, *map(list, zip(*new)), fates) if new else set()
+        consumed = _matched_by_the_app(db, bank, *map(list, zip(*new)), fates, word) if new else set()
         for ln, _ in new:
             if fates[ln.n]["fate"] is None:
                 _decide(db, ln, books, whole, consumed, words.get(ln.n, {}), fates[ln.n])
@@ -478,6 +484,8 @@ def _steps(bank_id: int, fates: dict, text: str) -> list[dict]:
     back = [_step(RESTORE, f["line_id"]) for f in fates.values() if f.get("line_id") and _is_new(f)]
     out = [*back, _step(IMPORT, bank_id, {"_file": {"name": "statement.csv", "text": text}, "mapping": MAPPING})] if text else back
     for n, f in fates.items():
+        if f.get("first"):
+            out.append(_step(f["first"], f"line-{n}"))
         if f["fate"] == "post":
             body = {"category_account_id": f["account_id"]}
             out.append(_step(ADD, f"line-{n}", body | ({"vendor_id": f["vendor_id"]} if f.get("vendor_id") else {})))
@@ -635,6 +643,11 @@ def from_pages(document_ref: str, pages, actor: str) -> list[str]:
     return [propose(document_ref, account, None, actor) for account in accounts]
 
 
+def from_ai(document_ref: str, pages, actor: str) -> list[str]:
+    """The same from what an AI copied off the pages (page_ai.StatementPage)."""
+    return [propose(document_ref, account, None, actor) for account in paper.from_ai(pages)]
+
+
 def propose(document_ref: str, account, bank_account_id: int | None, actor: str) -> str:
     """The item's ref. The same reading makes no second item while the first
     waits, whether the app was closed in between or the file came twice."""
@@ -685,6 +698,7 @@ def _kept(seen: dict, data: dict, bank_id) -> dict:
     a = seen["account"]
     return {
         "bank_account_id": bank_id, "start": a.start and a.start.isoformat(), "end": a.end and a.end.isoformat(),
+        "proved": int(not any(c["level"] == "stop" or c["code"] == "no_balances" for c in seen["checks"])),
         "data": json.dumps({**data, "fates": seen["fates"]}),
         "import_ids": json.dumps([f["import_id"] for f in seen["fates"].values() if f.get("import_id")]),
     }  # fmt: skip
@@ -893,8 +907,8 @@ def at_last(ref: str, step: dict) -> tuple[dict | None, str | None]:
         bt = _bank_line(db, row, fate)
         if bt is None:
             return None, "This line did not arrive on your bank page."
-        if bt.match_status != "unmatched":
-            return None, None  # it is in the books, or set aside: nothing is left to do
+        if (bt.match_status == "unmatched") == (step["template"] in (UNMATCH, RESTORE)):
+            return None, None  # it is where this step would bring it, or a person was faster
         if step["template"] == ADD and said.get("decision") != "other":
             bank = db.get(BankAccount, row.bank_account_id)
             if bank_matching.candidate_lines(db, bank.account_id, bt.amount, bt.date, NEAR):
@@ -1168,10 +1182,10 @@ def _copies_set_aside(db, bank_account, rows) -> int:
     lines = [bt for bt in page if bt.id in ours and bt.match_status != "excluded"]
 
     def copy(line, bt):
-        _, start, end = ours[line.id]
+        start, end, proved = ours[line.id]
         if bank_dedupe.cannot_be_the_same_line(bt.import_source, bt.import_id, bt.check_number, line.import_source, line.import_id, line.check_number):
             return False
-        if start and end and start <= bt.date <= end:
+        if proved and start and end and start <= bt.date <= end:
             return True  # the statement holds every line of its days
         return _alike(line.payee, bt.payee) and (end is None or bt.date <= end + timedelta(days=1))
 

@@ -187,6 +187,24 @@ def test_a_second_real_payment_is_no_copy(books):
     assert Counter(ln["fate"] for ln in books.see(ref)["lines"]) == {"there": 2, "post": 1}
 
 
+def test_a_feed_line_the_statement_need_not_hold(books):
+    """Without balances nothing says that the statement was read whole, and a
+    day after it says nothing at all: another name is then another payment."""
+    lost = reading(SEPTEMBER)
+    lost.closing = None
+    books.yes(statements.propose("LOST", lost, None, "admin"))
+    books.feed(("2026-09-15", "-12.00", "Blue Kettle Cafe"), ("2026-10-03", "1200.00", "Oak & Elm"))
+    assert [ln["match_status"] for ln in books.page() if ln["import_source"] == "simplefin"] == ["unmatched"] * 2
+
+
+def test_a_statement_without_its_days(books):
+    """Between its first line and its last it still holds every line."""
+    _by_the_banks_csv(books)
+    account = reading(SEPTEMBER, days=(None, None))
+    seen = books.see(statements.propose("DAYS", account, None, "admin"))
+    assert fates(seen) == [("there", "near")] * 4 and "period" in [c["code"] for c in seen["checks"]]
+
+
 def test_a_line_that_may_be_the_feeds_is_asked_about(books):
     """Alike in amount only, and more than one could be it: nothing goes in
     before a person has said."""
@@ -255,6 +273,31 @@ def test_what_the_books_may_have_is_asked_first(books, there):
     ref = books.statement(line)
     assert fates(books.say(ref, {"n": 1, "decision": "other"})) == [("post", "rule")]
     assert books.yes(ref)["state"] == "applied" and books.balance() == before + D(line[1])
+
+
+def test_a_match_that_is_none(books):
+    """The app matches by amount and day alone. A person who knows better says
+    "another payment", and both are in the books."""
+    rules_for_all(books)
+    books.spent("2026-09-03", "42.50", "A lamp")
+    ref = books.statement(("2026-09-02", "-42.50", FUEL))
+    assert fates(books.see(ref)) == [("there", "match")]
+    assert fates(books.say(ref, {"n": 1, "decision": "other"})) == [("post", "rule")]
+    assert books.yes(ref)["state"] == "applied" and books.balance() == D("-85.00")
+    assert [ln["match_status"] for ln in books.page()] == ["added"]
+    assert books.undo(ref)["state"] == "undone" and books.balance() == D("-42.50")
+
+
+def test_another_payment_of_the_same_day_and_amount(books):
+    """The app sets the second one aside by itself, as in the books already."""
+    books.feed(("2026-09-20", "-12.00", "Blue Kettle Cafe"))
+    books.post(f"/api/banking/transactions/{books.page()[0]['id']}/add", category_account_id=books.spend[0])
+    ref = books.statement(("2026-09-20", "-12.00", "MONTHLY FEE"), ("2026-09-22", "-12.00", "CITY PARKING"))
+    assert fates(books.see(ref))[0] == ("ask", "near")
+    seen = books.say(ref, {"n": 1, "decision": "other", "account_id": books.spend[1]})
+    assert fates(seen) == [("post", "person"), ("there", "near")]
+    done = books.yes(ref)
+    assert done["state"] == "applied" and done["reason"] is None and books.balance() == D("-24.00")
 
 
 def test_what_the_opening_balance_counts_is_not_entered_again(books):
@@ -639,6 +682,28 @@ def test_a_paper_with_two_accounts_makes_two_items(books):
     assert len(waiting) == 1 and "not booked it yet" in waiting[0]["why"]
     with pytest.raises(proposals.Refused, match="too long"):
         statements.from_pages("LONG", pages * 61, "admin")
+
+
+def test_what_an_ai_copied_off_the_pages(books):
+    """page_ai.StatementPage: no more is believed than its sums and the page say."""
+    from types import SimpleNamespace as NS
+
+    rules_for_all(books)
+    v = lambda value: NS(value=value, printed=str(value))  # noqa: E731
+    line = lambda page, on, words, amount, balance, found="on_page": NS(n=1, page=page, y=50.0, date=v(date(2026, 9, on)), words=v(words), amount=amount and v(D(amount)), balance=balance and v(D(balance)), states={"date": "on_page", "words": "on_page", "amount": found})  # noqa: E731
+    none = dict.fromkeys(("last4", "card", "start", "end", "opening", "closing"))
+    pages = [
+        NS(**{**none, "last4": v("4417"), "card": False, "start": v(date(2026, 9, 1)), "end": v(date(2026, 9, 30)), "opening": v(D("100"))}, lines=[line(1, 2, FUEL, "-42.50", "57.50"), line(1, 5, "MONTHLY SERVICE FEE", "-12.00", None, "near")]),
+        NS(**{**none, "closing": v(D("245.50"))}, lines=[line(2, 6, "PINE STREET DENTAL", "200.00", "245.50")]),
+    ]  # fmt: skip
+    (ref,) = statements.from_ai("AI", pages, "admin")
+    seen = books.see(ref)
+    assert fates(seen) == [("post", "rule"), ("ask", "doubt"), ("post", "rule")] and "amount could not be found on the page" in seen["lines"][1]["why"]
+    assert not [c for c in seen["checks"] if c["level"] == "stop"]
+    pages[1].lines.append(line(2, 7, "CITY PARKING", None, None))
+    pages[1].closing = v(D("240.50"))
+    (ref,) = statements.from_ai("AI 2", pages, "admin")
+    assert {"sum", "unread"} <= {c["code"] for c in books.see(ref)["checks"] if c["level"] != "ok"}
 
 
 def test_an_older_company_file_gets_the_table(books):
