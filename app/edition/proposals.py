@@ -928,11 +928,12 @@ def _undone(step_id: int) -> None:
 
 def _after_undo(item: dict, actor: str, problem: str | None, in_use: dict) -> None:
     """`in_use`: {step: why its record stays}. A vendor that other entries use
-    by now is no part of this entry any more: with the money out, it is undone."""
+    by now is no part of this entry any more: with the money out, it is undone.
+    An item that stopped halfway still waits for a "not this"."""
     with store.write() as c:
         steps = c.execute(sa.select(T).where(T.c.proposal_id == item["id"])).all()
         left = [s for s in steps if s.state == "applied" and (r := policy.rule(s.method, s.template)) and r.undo]
-        if any(s.state == "undone" for s in steps) and all(s.id in in_use for s in left):
+        if item["state"] == "applied" and any(s.state == "undone" for s in steps) and all(s.id in in_use for s in left):
             left = []
         if left:
             c.execute(sa.update(P).where(P.c.id == item["id"]).values(reason=f"Not all of it could be undone. {problem or ''}".strip()))
