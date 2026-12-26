@@ -505,7 +505,7 @@ def test_the_last_entries_for_a_name_say_the_category(books):
     books.yes(ref)
     ref = books.statement(
         ("2026-09-03", "-31.00", "RIVERBEND HARDWARE #19 REF 99821"), ("2026-09-09", "-55.00", "LUMEN PHONE CO AUTOPAY 0909"),
-        ("2026-09-12", "-20.00", "CHECK 1060", "1060"), ("2026-09-13", "31.00", "RIVERBEND HARDWARE #22 RETURN"),
+        ("2026-09-12", "-20.00", "CHECK 1060", "1060"), ("2026-09-13", "31.00", "RIVERBEND HARDWARE #22"),
     )  # fmt: skip
     seen = books.see(ref)
     # one account for the name; two different ones; a check says nobody's name; money the other way
