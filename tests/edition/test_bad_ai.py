@@ -47,7 +47,7 @@ REAL_CHECKS = checks.run  # most tests here are about the gate, and switch these
 def world(client, seed_accounts, db_session, monkeypatch):
     """One of everything an address could name, each with the id 1. Entered
     through the app for the first test, copied for the others."""
-    monkeypatch.setattr(checks, "run", lambda steps, origin: [])
+    monkeypatch.setattr(checks, "run", lambda steps, origin, paper=None: [])
     if not _made:
         before = everything(db_session)
         client.good, client.ids = _enter(client, seed_accounts)
@@ -472,7 +472,7 @@ def test_a_batch_takes_only_ready_items_within_its_limits(world, ai, db_session,
 
     small, large = propose(amount="10.00"), propose(amount="9995.00")
     single, password = propose("/api/vendors"), propose("/api/journal")
-    monkeypatch.setattr(checks, "run", lambda steps, origin: [{"level": "look", "code": "x", "text": "Look."}] if steps[0]["body"].get("payee") == "New" else [])
+    monkeypatch.setattr(checks, "run", lambda steps, origin, paper=None: [{"level": "look", "code": "x", "text": "Look."}] if steps[0]["body"].get("payee") == "New" else [])
     look = propose(amount="11.00", payee="New")
     with nothing_changes(db_session):
         assert yes([small, single], "10.00").status_code == 409  # one at a time

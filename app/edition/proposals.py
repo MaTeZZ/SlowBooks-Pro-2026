@@ -97,7 +97,7 @@ def looked_at(steps: list[dict], origin: str, document: str | None = None) -> tu
         seen = documents.of(document)
         printed = paper.compare(steps, seen) if document or origin == "document" else []
         asked_for = any(c["code"] == "needs" for c in printed)
-        found = printed + [c for c in checks.run(steps, origin) if not (asked_for and c["code"] == "refused")] + unseen
+        found = printed + [c for c in checks.run(steps, origin, seen) if not (asked_for and c["code"] == "refused")] + unseen
         if seen:
             if card.get("amount") is None and (total := seen.value("total")):  # the entry has none until its category is chosen
                 card["title"] += f", {cards.money_text(total)}"
@@ -192,8 +192,11 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     kind = min((r.kind for r in rules), key=lambda k: (k != "void", k in ("vendor", "customer", "item")))
     try:
         with store.write() as c:
-            if document and token_hash:  # here, where nobody else can add one in between
-                documents.refuse_for_assistant(c, document)
+            if document:  # here, where nobody else can add one in between
+                if token_hash:
+                    documents.refuse_for_assistant(c, document)
+                elif live := documents._live(c, document):  # two people said what it is at the same moment
+                    return c.execute(sa.select(P.c.ref).where(P.c.document == document, P.c.state == live).order_by(P.c.id.desc())).scalar(), True
             made = c.execute(
                 sa.insert(P).values(
                     ref=ref, origin=origin, proposer=proposer, token_hash=token_hash, kind=kind, tier=tier,
@@ -288,8 +291,10 @@ def look_again(ref: str) -> dict:
         return item
     if item["kind"] == "statement":
         return statements.look_again(item)
+    asked = [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
+    item = _with_vendor_added_since(item)
     card, found = looked_at(item["steps"], item["origin"], item["document"])
-    found += [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
+    found += asked
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
         state, reason = "needs_you", store.RESTORED
@@ -306,6 +311,26 @@ def look_again(ref: str) -> dict:
     return item
 
 
+def _with_vendor_added_since(item: dict) -> dict:
+    """Several papers of one new vendor: the yes to the first adds them, and
+    the others are then for that vendor, not for a second one of that name.
+    The checks for what was entered before need the vendor too."""
+    new = next((s for s in item["steps"] if s["template"] == "/api/vendors"), None)
+    if not item["document"] or new is None or ["force", "true"] in new["query"] or any(s["state"] not in ("waiting", "failed") for s in item["steps"]):
+        return item
+    db = database.SessionLocal()
+    try:
+        there = paper.named(db, str(new["body"].get("name") or ""))
+    finally:
+        db.close()
+    if there is None:
+        return item
+    try:
+        return change(item["ref"], seen_hash(item), paper.with_known_vendor(item["steps"], there), "system")
+    except Refused:  # it was changed a moment ago, or another item says just that
+        return get(item["ref"])
+
+
 def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: dict | None = None) -> dict:
     """The person's own correction. What was approved before no longer is.
     `typed` is what they filled in, which counts for more than a reading."""
@@ -317,7 +342,7 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
         raise Refused(TAKEN_BACK)
     # what is in the books already stays as it was sent; the others keep
     # their ids, so that the item is not taken for a copy of itself
-    steps = [old if old["state"] == "applied" else {**s, "id": old["id"], "position": old["position"]} for s, old in zip(steps, item["steps"])]
+    steps = [old if old["state"] == "applied" else {**s, "id": old["id"], "position": old["position"]} for s, old in zip(steps, item["steps"])] + steps[len(item["steps"]) :]
     begun = sum(s["state"] == "applied" for s in item["steps"])
     if item["document"] and typed:
         with store.write() as c:

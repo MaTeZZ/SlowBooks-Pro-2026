@@ -480,6 +480,7 @@ def test_a_page_of_the_list(archive):
 
 def test_an_entry_is_found_by_the_name_it_was_entered_under(desk, known, db_session):  # noqa: F811
     seen = read(desk, pdf(["ZETA", *BILL[1:]]))
+    change(desk, seen, **{"lines.0.account_id": known["6400"]})
     yes(desk, seen)
     assert paper(desk, seen["ref"])["vendor"] == "Zeta Supply" and documents.listed(q="supply")
 

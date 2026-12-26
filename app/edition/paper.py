@@ -16,27 +16,32 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from decimal import Decimal, InvalidOperation
 
+import sqlalchemy as sa
+
 from app import database
-from app.edition import cards, checks
+from app.edition import cards, checks, store
 from app.edition.cards import ZERO, day, money_text
 from app.edition.reading import Facts, Page
 from app.models.accounts import Account, AccountType
 from app.models.attachments import Attachment
 from app.models.banking import BankAccount
+from app.models.bills import Bill, BillStatus
 from app.models.contacts import Vendor
 from app.models.stored_files import StoredFile
 from app.models.transactions import Transaction
+from app.models.vendor_credits import VendorCredit, VendorCreditStatus
 from app.services.name_case import normalize_name
 from app.services.possible_duplicates import payee_words, similar_payees
 from app.services.voids import voided_transaction_ids
 
 KINDS = {"receipt": "expense", "bill": "bill", "credit": "vendor_credit"}
 PATHS = {"expense": "/api/expenses", "bill": "/api/bills", "vendor_credit": "/api/vendor-credits"}
-REFUND = "This paper is about money that came back. If it is on your card or bank account, enter it there. If the vendor owes it to you, choose \"Vendor credit\"."
+REFUND = "This paper is about money that came back. If it is on your card or bank account, enter it there. If the vendor owes it to you, choose \"Credit from a vendor\"."
 NOT_A_BILL = "This does not look like a receipt, a bill or a statement. If it is one, say which."
 # a person's word that the changed payment details are right
 CALLED = "paper.called"
 KNOWN_VENDOR = "paper.vendor_id"
+NEW_VENDOR = "paper.new_vendor"
 
 
 @dataclass
@@ -106,9 +111,12 @@ def prepare(paper: Paper, suggest=None) -> tuple[list, str | None]:
         if vendor is None and name and not alike:
             payee = normalize_name(str(name))[:200]
             steps, vendor_id = [_step("/api/vendors", {"name": payee})], "$1.id"
-        account = category(db, vendor, payee, total)
+        if vendor is not None and not is_name_of(db, paper, vendor):
+            account = category(db, None, str(name), total)  # whose it is, a person has to say first
+        else:
+            account = category(db, vendor, payee, total)
         if account is None and suggest is not None and name:
-            account = _allowed(db, suggest(db, str(name), [(a.id, a.name) for a in _spending(db)]))
+            account = _allowed(db, suggest(db, str(name), _spending(db)))
         on = paper.value("date")
         body = {"vendor_id": vendor_id, "date": on and on.isoformat()}
         number = paper.value("number")
@@ -152,6 +160,40 @@ def who(db, name) -> tuple[Vendor | None, list]:
     same = [v for v in alike if payee_words(v.name) == payee_words(str(name))]
     one = alike if len(alike) == 1 else same
     return (one[0] if len(one) == 1 else None), alike
+
+
+def is_name_of(db, paper: Paper, vendor: Vendor) -> bool:
+    """Whether the printed name is this vendor's own, or a person entered a
+    paper with that name for them before. "Shell Beach Hotel" only begins
+    like Shell."""
+    words = payee_words(str(paper.value("vendor") or ""))
+    if words == payee_words(vendor.name):
+        return True
+    D = store.documents
+    with store.read() as c:
+        q = sa.select(D.c.facts, D.c.record_type, D.c.record_id).where(D.c.record_id.isnot(None), D.c.vendor == vendor.name[:200], D.c.ref != paper.ref)
+        rows = [] if c is None else c.execute(q.order_by(D.c.id.desc()).limit(200)).all()
+    for row in rows:
+        name = (json.loads(row.facts or "{}").get("facts") or {}).get("vendor")
+        if name and words and payee_words(str(name[1])) == words and _stands(db, row.record_type, row.record_id, vendor.id):
+            return True
+    return False
+
+
+def _stands(db, kind: str, record_id: int, vendor_id: int) -> bool:
+    if kind == "expense":
+        t = db.get(Transaction, record_id)
+        return t is not None and t.source_id == vendor_id and t.id not in voided_transaction_ids(db, [t.id])
+    model, void = {"bill": (Bill, BillStatus.VOID), "vendor_credit": (VendorCredit, VendorCreditStatus.VOID)}.get(kind, (None, None))
+    record = model and db.get(model, record_id)
+    return record is not None and record.vendor_id == vendor_id and record.status != void
+
+
+def named(db, name: str) -> int | None:
+    """The one vendor with this very name, spelled as people spell it."""
+    words = payee_words(name)
+    same = [v.id for v in db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)) if words and payee_words(v.name) == words]
+    return same[0] if len(same) == 1 else None
 
 
 def category(db, vendor, payee, amount) -> int | None:
@@ -215,14 +257,28 @@ def _foreign(db, paper: Paper) -> str | None:
     from app.services.currency import home_currency
 
     home, printed = home_currency(db), paper.facts.currency
-    if printed:
-        return None if printed == home else printed if printed.isupper() else "another currency"
-    named = {m if m.isalpha() else _SIGNS[m] for line in paper.lines for m in _CURRENCY.findall(line)}
-    return "another currency" if named - {home} else None
+    if printed == "USD" and home in _DOLLARS and not any(re.search(r"\bUSD\b|\bUS\$", line) for line in paper.lines):
+        printed = home  # it was a plain "$"
+    if printed and printed != home:
+        return printed if re.fullmatch("[A-Z]{3}", printed) else "another currency"
+    if printed:  # a reader that took any "$" for the company's own is not believed beside "$1,160.00 MXN"
+        said = [_named(line) for line, found in paper.amounts if paper.value("total") in found]
+        return "another currency" if any(names - {home} and home not in names for names in said) else None
+    others = set().union(*map(_named, paper.lines)) - {home}
+    return "another currency" if others or home not in _DOLLARS and any("$" in line for line in paper.lines) else None
 
 
-_SIGNS = {"€": "EUR", "£": "GBP", "¥": "JPY"}
-_CURRENCY = re.compile(r"[€£¥]|\b(?:EUR|GBP|JPY|CAD|AUD|CHF|MXN|USD)\b")
+def _named(line: str) -> set:
+    """The currencies a line names. A plain "$" names none."""
+    return {_SIGNS.get(m, m) for m in _CURRENCY.findall(line)}
+
+
+_DOLLARS = {"USD", "CAD", "AUD", "NZD", "HKD", "SGD", "TWD", "MXN", "CLP", "COP", "ARS"}
+_SIGNS = {"€": "EUR", "£": "GBP", "¥": "JPY", "A$": "AUD", "AU$": "AUD", "C$": "CAD", "CA$": "CAD", "NZ$": "NZD", "HK$": "HKD", "S$": "SGD", "MX$": "MXN", "R$": "BRL", "NT$": "TWD"}
+_CURRENCY = re.compile(
+    r"[€£¥]|(?<![A-Za-z])(?:AU?|CA?|NZ|HK|S|MX|R|NT)\$"
+    r"|\b(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|MXN|NZD|HKD|SGD|INR|CNY|SEK|NOK|DKK|PLN|CZK|HUF|BRL|ZAR|KRW|THB|TWD)\b"
+)
 
 
 # -- how it compares -----------------------------------------------------------
@@ -269,6 +325,8 @@ class _Compare:
         self.vendor()
         self.amount()
         self.date()
+        if self.kind == "bill":
+            self.due()
         self.number()
         if self.kind == "expense":
             self.source()
@@ -303,6 +361,8 @@ class _Compare:
                 continue
             if key == "vendor_id" and len(alike := who(self.db, self.paper.value("vendor"))[1]) > 1:
                 self.say("stop", "needs", f"Several vendors could be meant: {', '.join(v.name for v in alike[:3])}. Choose one.", f"body.{key}")
+            elif key == "paid_from_account_id" and (last4 := self.paper.value("account_last4")):
+                self.say("stop", "needs", f"The paper says it was paid with a card or account ending {last4}. Choose which of your accounts that is.", f"body.{key}")
             else:
                 self.say("stop", "needs", f"Choose {words}." if "account" in key else f"PraxeumBooks could not read {words}. Look at the paper and fill it in.", f"body.{key}")
 
@@ -317,10 +377,40 @@ class _Compare:
             self.say("look", "not_this_kind", text)
         elif not (self.paper.kind or self.paper.sure("kind")):
             self.say("look", "not_this_kind", "PraxeumBooks is not sure whether this is a receipt that is paid, a bill to pay, or something else.")
-        if self.kind != "vendor_credit" and (word := next((c for line in self.paper.lines for c in line.split("   ") if _NOT_SPENT.match(c)), None)):
-            self.say("look", "not_this_kind", f"The paper says \"{' '.join(word.split())}\". Check that this money was really spent.")
-        if self.paper.facts.more_than_one:
+        if self.kind == "vendor_credit":
+            if word := self.says((_PAID_BACK, _COULD), (_REFUND, _POLICY)):
+                self.say("look", "not_this_kind", f"The paper says \"{word}\". If the money was paid back to you, or the credit is used already, there is none left to use on a bill.")
+        elif word := next((c for line in self.paper.lines for c in line.split("   ") if _ALONE.match(c)), None) or self.says((_NOT_SPENT, _COULD), (_REFUND, _POLICY)):
+            self.say("look", "not_this_kind", f"The paper says \"{_quote(word)}\". Check that this money was really spent.")
+        elif self.paper.kind and self.paper.facts.kind == "credit":
+            self.say("look", "not_this_kind", "The paper looks like money that came back. Check that this money was really spent.")
+        if self.kind == "bill" and self.paper.facts.sure.get("paid") is False:
+            self.say("look", "paid", "The paper says that it is paid, all of it or a part. Check what you still owe.")
+        if self.paper.facts.more_than_one or self.twice():
             self.say("look", "several", "There seems to be more than one receipt or bill on this paper. This enters one of them.")
+
+    def says(self, *pairs) -> str | None:
+        """The first line that says it happened. "Refunds within 30 days" and
+        "may be cancelled" are said on papers of money that was spent. A
+        sentence that goes on in the next line is read as one."""
+        lines = ["", *self.paper.lines, ""]
+        for before, line, after in zip(lines, lines[1:], lines[2:]):
+            whole = " ".join(([before] if line[:1].islower() else []) + [line] + ([after] if after[:1].islower() else []))
+            if any(word.search(line) and not but.search(whole) for word, but in pairs):
+                return _quote(line)
+        return None
+
+    def twice(self) -> bool:
+        """Two receipts for the same amount in one photo: nothing but the
+        second one's own lines says so."""
+        printed, vendor = self.paper.value("total"), self.paper.facts.vendor
+        subs = [line for line, found in self.paper.amounts if found and _SUBTOTAL.match(line)]
+        if len(subs) > 1:
+            return True
+        if self.kind != "expense" or vendor is None:  # the slip to send back with a bill has both again
+            return False
+        heads = sum(" ".join(line.split()) == " ".join(vendor.printed.split()) for line in self.paper.lines)
+        return heads > 1 and sum(printed in found and bool(re.match(r"(?i)\W*total\b", line)) for line, found in self.paper.amounts) > 1
 
     def vendor(self) -> None:
         printed = self.paper.value("vendor")
@@ -341,8 +431,11 @@ class _Compare:
             self.say("look", "which_vendor", f"More than one vendor could be meant: {others}.", "body.vendor_id")
         elif not self.paper.sure("vendor"):
             self.say("look", "which_vendor", f"The name was hard to read. PraxeumBooks took it for {name}.", "body.vendor_id")
+        elif party.id and not is_name_of(self.db, self.paper, party):
+            self.say("look", "which_vendor", f"The paper says {printed}. Is that your vendor {name}?", "body.vendor_id")
         elif party.id:
-            self.say("ok", "which_vendor", f"{name} is the one vendor of yours that has the name on the paper.")
+            before = payee_words(str(printed)) != payee_words(name)
+            self.say("ok", "which_vendor", f"You entered a paper from {printed} for {name} before." if before else f"{name} is the one vendor of yours that has the name on the paper.")
 
     def amount(self) -> None:
         paper, facts = self.paper, self.paper.facts
@@ -364,10 +457,12 @@ class _Compare:
         elif printed != entry:
             text = f"The paper says {money_text(printed)}. This entry comes to {money_text(entry)}."
             self.say("look" if self.right_as_typed(entry) else "stop", "paper_total", text, self.amount_field())
+        elif facts.sure.get("shown") is False:
+            self.say("look", "not_shown", f"The page shows another amount than the file holds. Compare {said} with what you see on the paper.", self.amount_field())
         elif not self.printed(entry):
             self.say("look", "not_printed", f"{said} could not be found on the paper. Compare it yourself.", self.amount_field())
         elif not paper.sure("total"):
-            self.say("look", "not_printed", f"The total was hard to read. Compare {said} with the paper.", self.amount_field())
+            self.say("look", "not_printed", f"PraxeumBooks is not sure that {said} is the total. Compare it with the paper.", self.amount_field())
         elif other := self.another_total(entry):
             self.say("look", "paper_total", f"The paper also says \"{other}\". Check which amount is the one to enter.", self.amount_field())
         elif any(_LEFT_OPEN.match(line) for line in paper.lines):
@@ -376,7 +471,7 @@ class _Compare:
             self.say("look", "paper_adds", f"Nothing on the paper adds up to {said}, so the total has no proof. Compare it yourself.", self.amount_field())
         if facts.adds is False:
             self.say("look", "paper_adds", f"The amounts on the paper do not add up to its total{f' of {money_text(printed)}' if printed is not None else ''}. Look at each of them.", self.amount_field())
-        if not any(c["code"] in ("paper_total", "not_printed", "paper_adds") for c in self.found):
+        if not any(c["code"] in ("paper_total", "not_shown", "not_printed", "paper_adds") for c in self.found):
             self.say("ok", "paper_adds", f"The amounts on the paper add up to {said}, as in this entry.")
 
     def amount_field(self) -> str:
@@ -418,6 +513,21 @@ class _Compare:
         elif not self.paper.sure("date"):
             self.say("look", "paper_date", f"The date was hard to read. Compare {day(given)} with the paper.", "body.date")
 
+    def due(self) -> None:
+        """A bill without a day gets 30, and is then paid late."""
+        printed, given = self.paper.value("due"), self.body.get("due_date")
+        if self.paper.facts.more_than_one:
+            return  # whose day it is nobody can tell
+        entry = f"This entry says {day(given)}." if given else "This entry gives no day."
+        if printed is not None and str(given) != printed.isoformat():
+            self.say("look", "paper_due", f"The paper says it is due {day(printed)}. {entry}", "body.due_date")
+        elif given and self.typed("due_date"):
+            return
+        elif printed is not None and not self.paper.sure("due"):
+            self.say("look", "paper_due", f"The due date was hard to read. Compare {day(printed)} with the paper.", "body.due_date")
+        elif printed is None and (line := next((x for x in self.paper.lines if any(_DUE.search(c) and not _NOT_DUE.search(c) for c in x.split("   "))), None)):
+            self.say("look", "paper_due", f"The paper says \"{_quote(line)}\", and PraxeumBooks could not tell the day. Check when it is due.", "body.due_date")
+
     def number(self) -> None:
         key = {"bill": "bill_number", "vendor_credit": "ref_number"}.get(self.kind)
         if key is None:
@@ -441,8 +551,8 @@ class _Compare:
         right, place = known == chosen.id, "body.paid_from_account_id"
         if how == "card" and right:
             self.say("ok", "paid_from", f"The paper says it was paid with the card or account ending {last4}, which is {name}.")
-        elif self.typed("paid_from_account_id"):
-            self.say("ok", "paid_from", f"You chose {name}.")
+        elif self.typed("paid_from_account_id") and how != "card":
+            self.say("ok", "paid_from", f"You chose {name}." + (f" The paper says a card or account ending {last4}." if last4 else ""))
         elif how == "card":
             self.say("look", "paid_from", f"The paper says it was paid with the card or account ending {last4}. That is {self.books.name(self.db.get(Account, known))}, not {name}.", place)
         elif last4:
@@ -465,7 +575,10 @@ class _Compare:
         if known is None:
             self.say("look", "pay_details", f"This is the first paper from {party.name} here that says how to pay them. Check that you know these payment details.")
         elif new := [text for text, mark in self.paper.marks.items() if mark not in known]:
-            text = f"The payment details differ from the earlier papers of {party.name} ({new[0]}). Call them on a number you already have, not one from this paper."
+            # the whole number is on the paper beside it, and an AI connection reads this sentence
+            digits = "" if "@" in new[0] or _PLACE.fullmatch(new[0]) else re.sub(r"\D", "", (_DIGITS.search(new[0]) or [""])[0])
+            shown = f"a number ending {digits[-4:]}" if digits else new[0]
+            text = f"The payment details differ from the earlier papers of {party.name} ({shown}). Call them on a number you already have, not one from this paper."
             if str(self.paper.said.get(CALLED)).lower() == "true":
                 self.say("look", "pay_details", f"The payment details differ from the earlier papers of {party.name}. You said that they are right.", CALLED)
             else:
@@ -499,9 +612,37 @@ class _Compare:
 
 _A_TOTAL = re.compile(r"(?i)\btotal|\b(amount|balance|sum) (is )?(due|owed|payable)|\bplease pay\b|\bpay this amount\b|\bbalance\b")
 _LEFT_OPEN = re.compile(r"(?i)[\W_]*(tip|gratuity|total|grand total)[\W_]*$")
+_SUBTOTAL = re.compile(r"(?i)\W*sub\s*-?\s*total\b")
 # a word that stands by itself and makes the whole paper something else
-_NOT_SPENT = re.compile(r"(?i)\W*(refund(ed)?|returned?|void(ed)?|cancell?ed|declined)\W*$")
+_ALONE = re.compile(r"(?i)\W*(refund(ed)?|returned?|void(ed)?|cancell?ed|declined)\W*$")
+# the same in a sentence, that this money did not go or came back
+_NOT_SPENT = re.compile(
+    r"(?i)\b(refunded|voided|cancell?ed|declined|reversed)\b|\bnot (been )?(a )?charged?\b|\byour refund\b|\brefund (receipt|issued|processed|approved|completed?|sent|to)\b"
+    r"|\breturn(ed)? (sale|receipt|merchandise|transaction)\b|\bmerchandise return\b"
+)
+_COULD = re.compile(
+    r"(?i)\b(if|unless|may|can|cannot|must|shall|only)\b|\bnot (be )?refunded\b|\bitems (are|will)\b|\bfor (your|a) refund\b|\bcancell?ed \w{4,}s\b"
+    r"|\b(tax|vat|gst) not charged\b|\b(insurance|coverage|protection|warranty|waiver|donation)\b.{0,30}\bdeclined"
+)
+_REFUND = re.compile(r"(?i)\b(refund|void|reversal|pre-?authori[sz]ation)\b")
+_POLICY = re.compile(_COULD.pattern + r"|\bwithin\b|\bdays?\b|\bpolicy\b|\b(no|for( an?| the| your)?|cash|full|or|any)( (cash|full))? refund|\brefund( or|/|,)|\brefund requires?\b|\bvoid (after|where)\b")
+_PAID_BACK = re.compile(
+    r"(?i)\brefunded\b|\brefund (issued|processed|approved|completed?|sent|to)\b|\bapplied (to|against)\b(?! (your |the |a )?(account|next|future))"
+    r"|\b(visa|master ?card|amex|american express|discover|card)\b.{0,20}(\bending|[x*•]{2}|\.{3}).{0,8}\d{4}\b|(?<!previous )(?<!opening )\b(credit|balance|remaining)\b.{0,40}\b0[.,]00\b"
+)
+# when it is to be paid; a label over an amount says nothing of the day
+_DUE = re.compile(
+    r"(?i)\bdue\b(?! to\b)|\bpay by\b(?! (an? |your )?(check|cheque|card|ach|wire|mail|phone|bank|cash|credit|debit|zelle|paypal|venmo|online))"
+    r"|\bpayable (on|within|upon|in(?! (us|u\.s\.|usd|euros?|eur|full)\b))\b"
+)
+_NOT_DUE = re.compile(r"(?i)\b(total|amount|balance|payment|now|sum|tax|charges|change) due\b\W*((usd|eur|gbp|cad|aud)\b\W*)?(\d|$)|\bpast due\b|\bover ?due\b|\blate\b|\bafter\b|\bif\b")
 _NO_TOTAL = re.compile(r"(?i)\bsav(ed|ings?)\b|\bpoints?\b|\bitems?\b|\bhours?\b|\btax\b|\brewards?\b|\bdiscounts?\b|\bchange\b")
+
+
+def _quote(line: str) -> str:
+    """A line in a sentence of ours, and of a long number only its end."""
+    plain = " ".join(line.split())
+    return re.sub(r"\d(?:[ -]?\d){8,}", lambda m: "..." + m[0][-4:], plain[:100])
 
 
 # -- how to pay, as printed ----------------------------------------------------
@@ -509,6 +650,7 @@ _NO_TOTAL = re.compile(r"(?i)\bsav(ed|ings?)\b|\bpoints?\b|\bitems?\b|\bhours?\b
 _BANK = re.compile(r"(?i)\b(routing|aba|ach|wire|iban|swift|bic|sort code|bank transfer|direct deposit)\b")
 _NUMBERED = re.compile(r"(?i)\b(routing|aba|ach|iban|swift|bic|sort code|account|acct)\b")
 _LONG = re.compile(r"(?<![\w*])[A-Z]{0,4}\d(?:[ -]?[A-Z0-9]){5,33}(?!\w)")
+_DIGITS = re.compile(r"\d(?:[ .()-]*\d){5,}")
 _WALLET = re.compile(r"(?i)\b(zelle|paypal|venmo|cash ?app)\b.*?([\w.+-]+@[\w-]+\.[\w.-]+|[@$][\w-]{2,}|paypal\.me/[\w-]+|\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4})")
 _TO = re.compile(r"(?i)\b(remit(tance)?( (payment|address))?( to)?|mail (your )?(payment|checks?) to|(checks?|payments?) (is |are )?payable to|pay to)\b")
 _PLACE = re.compile(r"(?i)\bp\.? ?o\.? ?box \d+\b|\b[A-Z]{2}\s+\d{5}(-\d{4})?\b")
@@ -564,7 +706,9 @@ def extra_fields(steps: list, found: list) -> list:
     """Fields of the card that are not part of the entry."""
     out = []
     if any(s["template"] == "/api/vendors" and s.get("state") != "applied" for s in steps):
-        out.append({"key": KNOWN_VENDOR, "label": "Or a vendor you have already", "type": "vendor", "value": None, "required": False})
+        out.append({"key": KNOWN_VENDOR, "label": checks.HAVE_ALREADY, "type": "vendor", "value": None, "required": False})
+    elif all(s.get("state") != "applied" for s in steps) and any(c["code"] in ("needs", "which_vendor") and c["level"] != "ok" and str(c.get("field")).endswith(".body.vendor_id") for c in found):
+        out.append({"key": NEW_VENDOR, "label": "Or a new vendor: name", "type": "text", "value": None, "required": False})
     if any(c.get("field") == CALLED for c in found):
         said = not any(c["level"] == "stop" and c.get("field") == CALLED for c in found)
         out.append({"key": CALLED, "label": "I called them, and these payment details are right", "type": "yesno", "value": said, "required": False})
@@ -575,5 +719,30 @@ def with_known_vendor(steps: list, vendor_id: int) -> list:
     """The same entry for a vendor that is there, without the new one."""
     if not str(vendor_id).isdigit():
         raise cards.BadField("Choose the vendor from the list.")
-    text = json.dumps([s for s in steps if s["template"] != "/api/vendors"]).replace('"$1.id"', str(int(vendor_id)))
-    return [{**s, "position": n} for n, s in enumerate(json.loads(text), 1)]
+    new = next((n for n, s in enumerate(steps, 1) if s["template"] == "/api/vendors"), 0)
+    return _moved([s for s in steps if s["template"] != "/api/vendors"], lambda n: None if n == new else n - (n > new > 0), int(vendor_id))
+
+
+def with_new_vendor(steps: list, name: str) -> list:
+    """The same entry for a vendor who is added first: with_known_vendor the
+    other way round."""
+    name = " ".join(str(name).split())
+    if not name or len(name) > 200:
+        raise cards.BadField("Type the new vendor's name, in 200 letters at most.")
+    main = next((n for n, s in enumerate(steps) if s["template"] in PATHS.values()), None)
+    if main is None or any(s["template"] == "/api/vendors" or s.get("state") == "applied" for s in steps):
+        raise cards.BadField("A new vendor cannot be added to this item.")
+    later = _moved(steps, lambda n: n + 1)
+    later[main]["body"] = {k: v for k, v in later[main]["body"].items() if k != "payee"} | {"vendor_id": "$1.id"}
+    return [{**_step("/api/vendors", {"name": name}), "state": "waiting", "position": 1}, *({**s, "position": n} for n, s in enumerate(later, 2))]
+
+
+def _moved(steps: list, to, vendor_id: int | None = None) -> list:
+    """The steps in their new places, and what they name of each other too."""
+    from app.edition.proposals import _with_refs
+
+    def look_up(m):
+        n = to(int(m[1]))
+        return vendor_id if n is None else f"${n}.{m[2]}"
+
+    return [{**_with_refs(s, look_up), "position": n} for n, s in enumerate(steps, 1)]

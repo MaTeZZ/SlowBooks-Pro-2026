@@ -280,10 +280,15 @@ async def change(ref: str, body: Change, request: Request):
         shown = {f["key"]: f["value"] for f in item["card"].get("fields") or []}
         typed = {k: v for k, v in body.fields.items() if str(shown.get(k)) != str(v)}
         # what a person says of the paper itself is no field of the entry
-        entry, known = {k: v for k, v in body.fields.items() if not (item["document"] and k in (paper.CALLED, paper.KNOWN_VENDOR))}, body.fields.get(paper.KNOWN_VENDOR)
+        entry = {k: v for k, v in body.fields.items() if not (item["document"] and k in (paper.CALLED, paper.KNOWN_VENDOR, paper.NEW_VENDOR))}
+        known, new = (body.fields.get(k) if item["document"] else None for k in (paper.KNOWN_VENDOR, paper.NEW_VENDOR))
+        if new := str(new or "").strip():  # instead of one from the list, which may stay empty then
+            entry = {k: v for k, v in entry.items() if not k.endswith((".body.vendor_id", ".body.payee"))}
         try:
             steps = await run_in_threadpool(cards.with_fields, item["steps"], entry)
-            if item["document"] and known not in (None, ""):
+            if new:
+                steps = paper.with_new_vendor(steps, new)
+            elif known not in (None, ""):
                 steps = paper.with_known_vendor(steps, known)
         except cards.BadField as exc:
             raise HTTPException(422, str(exc)) from None
