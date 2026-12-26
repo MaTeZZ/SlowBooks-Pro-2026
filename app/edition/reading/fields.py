@@ -260,7 +260,7 @@ def _vendor(paper: _Paper, us: str) -> tuple[Value | None, bool]:
             box = line.box(a, b)
             beside, before = before, text
             name = text.strip(" *-_|~—=,'\"")
-            if _SOMEBODY_ELSE.fullmatch(beside) or _NOBODY.fullmatch(name):
+            if len(name) > 100 or _SOMEBODY_ELSE.fullmatch(beside) or _NOBODY.fullmatch(name):
                 continue
             if _CUSTOMER.search(text.strip()):
                 customers.append(box)
@@ -633,7 +633,7 @@ def _is_ours(x: Amount, currency: str | None) -> bool:
 
 
 # a sign of money and figures, or figures with a hole before their cents. "$5/lb" and "$1.50 per page" are prices of something.
-_LIKE_MONEY = re.compile(r"[$€£¥] ?[\w.,]*\d[\w.,]*(?![\w.,]| ?(?:[/%-]|(?:per|an?|each|million|billion|off)\b))|(?<![\w.,/-])\d+ [.,] ?\d ?\d(?!\d)", re.I)
+_LIKE_MONEY = re.compile(r"[$€£¥] ?[\w.,]{0,30}\d[\w.,]{0,30}(?![\w.,]| ?(?:[/%-]|(?:per|an?|each|million|billion|off)\b))|(?<![\w.,/-])\d+ [.,] ?\d ?\d(?!\d)", re.I)
 
 
 def _is_torn(paper: _Paper, i: int) -> bool:
