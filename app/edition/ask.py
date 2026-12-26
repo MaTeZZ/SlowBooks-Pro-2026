@@ -142,7 +142,8 @@ def _ask(config: dict, instructions: str, question: str, history: list) -> tuple
 
 
 def _tidy(text: str) -> str:
-    text = _TURNS_TEXT.sub("", text).replace("\x00", "").strip()
+    # half a character, as a server that cuts an answer off sends it, cannot be written
+    text = _TURNS_TEXT.sub("", text).replace("\x00", "").encode("utf-8", "ignore").decode("utf-8").strip()
     return text if len(text) <= LONGEST else f"{text[:LONGEST].rstrip()}...\n\n{CUT}"
 
 
@@ -364,11 +365,16 @@ def _arguments(given) -> dict:
 
 # -- the figures in an answer --------------------------------------------------
 
-# 1,234.56 or 1234.56, and 1.234,56 as other languages write it
-_NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})*,\d\d(?!\d)|\d+(?:\.\d+)?"
-_CURRENCY = r"(?:US\$|[$€£¥]|\b(?:USD|EUR|GBP|CAD|AUD)\b)"
+# 1,234.56 or 1234.56, and as other languages write it: 1.234,56 and 1 234,56
+# (a plain space only before a decimal comma: "in 2026 120") and 1'234.56
+_THIN = "\u00a0\u202f\u2009'\u2019"
+_NUMBER = (
+    rf"\d{{1,3}}(?:[{_THIN}]\d{{3}})+(?:[.,]\d\d)?(?!\d)|\d{{1,3}}(?: \d{{3}})+,\d\d(?!\d)"
+    r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})*,\d\d(?!\d)|\d+(?:\.\d+)?"
+)
+_CURRENCY = r"(?:US\$|[$€£¥]|\b(?:USD|EUR|GBP|CAD|AUD)(?![A-Za-z]))"
 _AMOUNT = re.compile(
-    rf"(?P<before>{_CURRENCY})?\s?(?P<between>[-\u2212(]?)(?<![\d.,/])(?P<number>{_NUMBER})(?![\d/]|[.,]\d)"
+    rf"(?P<before>{_CURRENCY})?\s?(?P<between>[-\u2212(]?)(?<![\d.,/])(?P<number>{_NUMBER})(?!\d|/\d|[.,]\d)"
     r"(?P<times>\s?(?:k|m|thousand|million)\b)?(?P<after>\s?(?:%|percent\b|dollars?\b|euros?\b|USD\b|EUR\b|GBP\b|CAD\b|AUD\b|€|£))?",
     re.I,
 )
@@ -382,12 +388,13 @@ def unknown_amounts(text: str, answers: list) -> list[str]:
     Only the answers' own numbers count, never one inside a text: a
     description in the books is written by whoever sent the bill."""
     known: set[float] = set()
+    counts: set[float] = set()
     for one in answers:
-        _numbers(one, known)
+        _numbers(one, known, counts)
     out = []
     # ** is how an answer sets its totals in bold
     for m in _AMOUNT.finditer(text.replace("**", "")):
-        number, after = m["number"], (m["after"] or "").strip()
+        number, after = re.sub(f"[ {_THIN}]", "", m["number"]), (m["after"] or "").strip()
         if re.search(r",\d\d$", number):
             number = number.replace(".", "").replace(",", ".")
         places = len(number.partition(".")[2])
@@ -396,15 +403,20 @@ def unknown_amounts(text: str, answers: list) -> list[str]:
         if not (m["before"] or after or "," in number or places == 2):
             continue  # a count, a year, an invoice's number
         value = float(number.replace(",", ""))
+        if not (m["before"] or after or places) and value in counts:
+            continue  # "1,204 customers"
         times = _TIMES.get((m["times"] or "").strip().lower(), 1)
-        if any(abs(k / times - value) <= 0.5 * 10**-places + 1e-9 for k in known):
+        read = [(value, places)]
+        if re.fullmatch(r"\d{1,3}\.\d{3}", number):  # "1.713 €" is 1713 in half of Europe
+            read.append((float(number.replace(".", "")), 0))
+        if any(abs(k / times - v) <= 0.5 * 10**-p + 1e-9 for k in known for v, p in read):
             continue
         if (shown := m[0].strip()) not in out:
             out.append(shown)
     return out
 
 
-def _numbers(value, into: set) -> None:
+def _numbers(value, into: set, counts: set) -> None:
     if isinstance(value, bool) or value is None:
         return
     if isinstance(value, (int, float)):
@@ -412,7 +424,9 @@ def _numbers(value, into: set) -> None:
     elif isinstance(value, dict):
         for k, v in value.items():
             if k not in ("id", "account_id", "count"):  # not money
-                _numbers(v, into)
+                _numbers(v, into, counts)
+            elif k == "count" and isinstance(v, int):
+                counts.add(float(v))
     elif isinstance(value, list):
         for v in value:
-            _numbers(v, into)
+            _numbers(v, into, counts)

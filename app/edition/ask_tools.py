@@ -43,10 +43,10 @@ KEPT = {
     "search_bills": "Bills from vendors: number, date, due date, total, what is still owed, status, and totals of all that match. What was paid straight from the bank or a card is not here: see search_transactions.",
     "search_payments": "Payments received from customers, with totals of all that match.",
     "search_bill_payments": "Payments made on vendors' bills, with totals of all that match.",
-    "search_transactions": "Every entry in the books whose description or reference has a text in it (a payee's name is in the description), with its amount, and totals for each kind of entry. A bill and the payment of that bill are two entries: do not add them together.",
+    "search_transactions": "Every entry in the books whose description or reference has a text in it (a payee's name is in the description), with its amount, and totals for each kind of entry. An invoice's entry names its number and customer, not what was sold: a product's name finds only what the stock sold had cost (cost_of_goods_sold), never the sales. A bill and the payment of that bill are two entries: do not add them together.",
     "list_customers": "Customers, with what each owes now. Below zero: they have a credit.",
     "list_vendors": "Vendors, with what is owed to each now. Below zero: a credit with them.",
-    "list_accounts": "The accounts, with the balance of those that have one (bank, cards, loans, equity). For income and expenses use profit_and_loss.",
+    "list_accounts": "The accounts, with the balance of those that have one (cards, loans, equity). For what is in the bank use balance_sheet, for income and expenses profit_and_loss.",
     "get_account_balance": "One account's balance, by its account_id from list_accounts.",
 }
 _PERIOD = {
@@ -141,9 +141,16 @@ def sales_tax(db, start_date=None, end_date=None) -> dict:
     from app.routes.reports.payables_tax import sales_tax_report
 
     found = sales_tax_report(*_period(db, start_date, end_date), None, db)
+    today = _today()
+    owed_today = (sales_tax_report(today, today, None, db).get("ledger") or {}).get("balance")
     keep = ("start_date", "end_date", "basis", "total_sales", "total_taxable", "tax_on_sales", "tax_credited", "total_tax")
     ledger = found.get("ledger") or {}
-    return {**{k: found[k] for k in keep if k in found}, "paid_to_the_state_in_the_period": ledger.get("payments"), "still_to_pay_on_the_end_date": ledger.get("balance")}
+    return {
+        **{k: found[k] for k in keep if k in found},
+        "paid_to_the_state_in_the_period": ledger.get("payments"),
+        "owed_to_the_state_in_all_on_the_end_date": ledger.get("balance"),
+        "owed_to_the_state_today": owed_today,
+    }
 
 
 def who_owes(db, who, day=None) -> dict:
@@ -178,8 +185,8 @@ OWN = {
     "profit_and_loss": (profit_and_loss, "The Profit & Loss report for a period: income, costs and expenses by account (category), and the net income (the profit). For what was earned or spent, in all or on one category.", _PERIOD, []),
     "balance_sheet": (balance_sheet, "The Balance Sheet report on a day: what the business has (bank accounts too), what it owes, and the owner's equity.", _DAY, []),
     "sales_by_customer": (sales_by_customer, "Sales to each customer in a period, the largest first, after credit memos and before sales tax.", _PERIOD, []),
-    "sales_tax": (sales_tax, "Sales tax charged in a period, and what of it is still to be paid to the state.", _PERIOD, []),
-    "who_owes": (who_owes, "Who owes the business money now, or whom it owes, by name and by how late.", {"who": {"type": "string", "enum": ["customers", "vendors"], "description": "customers: who owes us. vendors: whom we owe."}}, ["who"]),
+    "sales_tax": (sales_tax, "Sales tax charged in a period; what was owed to the state in all, earlier periods included, on its last day; and what is owed today.", _PERIOD, []),
+    "who_owes": (who_owes, "Who owes the business money now, or whom it owes, by name and by how late, the largest first.", {"who": {"type": "string", "enum": ["customers", "vendors"], "description": "customers: who owes us. vendors: whom we owe."}}, ["who"]),
 }  # fmt: skip
 
 
@@ -191,7 +198,7 @@ def offered() -> dict:
             continue
         shape = json.loads(json.dumps(ai_tools.TOOLS[name]["parameters"]))
         if "limit" in shape["properties"]:
-            shape["properties"]["limit"]["description"] = f"Most rows to show, 1 to {ROWS}. Totals count them all."
+            shape["properties"]["limit"]["description"] = f"Most rows to show, 1 to {ROWS}." + (" Totals count them all." if name.startswith("search_") else "")
         out[name] = {"name": name, "description": words, "parameters": shape}
     for name, (_, words, takes, needs) in OWN.items():
         out[name] = {"name": name, "description": words, "parameters": {"type": "object", "properties": takes, "required": needs}}
@@ -323,8 +330,11 @@ def _upstreams(db, name: str, args: dict) -> dict:
     rows = found.get("results", [found] if "balance" in found else [])
     if len(rows) > MOST:
         raise BadRequest(f"More than {MOST} match. Ask for a shorter period or one name.")
+    asked = next((args[k] for k in ("customer_name", "vendor_name", "name_filter") if args.get(k)), None)
+    if asked and not rows and (hint := _by_company(db, name, asked)):
+        found["hint"] = hint
     if name in _DOCUMENTS:
-        found["totals"] = _documents(db, name, rows)
+        found.update(_documents(db, name, rows, asked))
     elif name == "search_transactions":
         found["totals_by_kind"] = _entries(db, rows)
     elif name in ("list_accounts", "get_account_balance"):
@@ -333,6 +343,7 @@ def _upstreams(db, name: str, args: dict) -> dict:
                 # since the books began: no one means that by "advertising"
                 row["balance"] = None
                 row["note"] = "Ask profit_and_loss for a period."
+        found.setdefault("note", "All entries, also those dated after today, on the accrual basis. For a balance on a day use balance_sheet.")
     if name in _DOCUMENTS or name == "search_transactions":
         found["period"] = f"{args.get('start_date', 'the first entry')} to {args.get('end_date', 'the last entry')}"
     if len(rows) > show:
@@ -341,9 +352,20 @@ def _upstreams(db, name: str, args: dict) -> dict:
     return found
 
 
-def _documents(db, name: str, rows: list) -> dict:
+def _by_company(db, name: str, asked: str) -> str | None:
+    """Upstream looks at the name only, and many are known by their company."""
+    from app.models.contacts import Customer, Vendor
+
+    who = Customer if name in ("list_customers", "search_invoices", "search_payments") else Vendor
+    if db.scalar(sa.select(who.id).where(who.name.icontains(asked, autoescape=True)).limit(1)):
+        return None
+    names = db.scalars(sa.select(who.name).where(who.company.icontains(asked, autoescape=True)).order_by(who.name).limit(5)).all()
+    return f"No name matches, but a company does. Ask with this name: {', or '.join(names)}." if names else None
+
+
+def _documents(db, name: str, rows: list, asked: str | None) -> dict:
     """Puts due date, currency and "void" on each row; the totals of the rest
-    in the company's own currency."""
+    in the company's own currency, and of each name when several match."""
     from importlib import import_module
 
     from app.services.currency import home_currency, to_home
@@ -352,7 +374,7 @@ def _documents(db, name: str, rows: list) -> dict:
     module, cls = where.split(".")
     model = getattr(import_module(f"app.models.{module}"), cls)
     records = {r.id: r for r in db.scalars(sa.select(model).where(model.id.in_([r["id"] for r in rows])))}
-    home, totals = home_currency(db), dict.fromkeys(amounts, 0)
+    home, by_name = home_currency(db), {}
     for row in rows:
         record = records[row["id"]]
         if getattr(record, "is_voided", False):
@@ -361,15 +383,34 @@ def _documents(db, name: str, rows: list) -> dict:
             row["due_date"] = record.due_date.isoformat()
         if record.currency and record.currency != home:
             row["currency"] = record.currency
+        own = by_name.setdefault(row.get("customer_name") or row.get("vendor_name"), dict.fromkeys(amounts, 0))
         if row.get("status") not in not_counted:
             for key in amounts:
-                totals[key] += to_home(getattr(record, key) or 0, record.exchange_rate or 1)
-    return {**{k: float(v) for k, v in totals.items()}, "currency": home, "not_counted": " and ".join(not_counted)}
+                own[key] += to_home(getattr(record, key) or 0, record.exchange_rate or 1)
+
+    def added(of) -> dict:
+        return {k: float(sum(own[k] for own in of)) for k in amounts}
+
+    out = {"totals": {**added(by_name.values()), "currency": home, "not_counted": " and ".join(not_counted)}}
+    if asked is None or not by_name:
+        return out
+    exact = [own for who, own in by_name.items() if (who or "").strip().casefold() == asked.casefold()]
+    if len(by_name) == 1:
+        if not exact:  # "Ann" finds Joanna too
+            out["totals"]["note"] = f"Of {next(iter(by_name))}, the only name found."
+        return out
+    if exact:
+        out["totals"].update(added(exact), note=f"Of {asked} alone. Other names that have this in them are in totals_by_name.")
+    else:
+        out["totals"]["note"] = f"Of {len(by_name)} names together. Say which: totals_by_name has each one."
+    out["totals_by_name"] = sorted(({"name": who, **added([own])} for who, own in by_name.items()), key=lambda r: -r[amounts[0]])
+    return out
 
 
 def _entries(db, rows: list) -> dict:
     """Puts its amount on each entry; the totals by kind, void ones left out."""
     from app.models.transactions import TransactionLine
+    from app.services.inventory_service import RESIDUE_MARK
     from app.services.voids import voided_transaction_ids
 
     ids = [r["id"] for r in rows]
@@ -382,7 +423,13 @@ def _entries(db, rows: list) -> dict:
         ).all()
     )
     void, totals = voided_transaction_ids(db, ids), {}
+    stock, void_stock = _stock_entries(db, ids)
+    void |= void_stock
     for row in rows:
+        if row["id"] in stock:
+            row["source_type"] = stock[row["id"]]
+        elif RESIDUE_MARK in (row["description"] or "") and not str(row["source_type"]).endswith("_void"):
+            row["source_type"] = "stock_value_adjustment"
         amount = amounts.get(row["id"]) or 0
         kind = str(row["source_type"] or "journal")
         row["amount"] = float(amount)
@@ -391,6 +438,24 @@ def _entries(db, rows: list) -> dict:
         else:
             totals[kind] = totals.get(kind, 0) + amount
     return {k: float(v) for k, v in totals.items()}
+
+
+def _stock_entries(db, ids: list) -> tuple[dict, set]:
+    """({entry: its kind}, the void ones). An invoice or credit memo of stock
+    items posts a second entry under the same source, with what they had cost."""
+    from app.models.credit_memos import CreditMemo, CreditMemoStatus
+    from app.models.invoices import Invoice, InvoiceStatus
+    from app.models.items import InventoryMovement as Moved
+
+    kinds = {"invoice": "cost_of_goods_sold", "invoice_edit": "cost_of_goods_returned", "credit_memo": "cost_of_goods_returned"}
+    found = db.execute(
+        sa.select(Moved.transaction_id, Moved.source_type, Invoice.status, CreditMemo.status)
+        .outerjoin(Invoice, sa.and_(Moved.source_type != "credit_memo", Invoice.id == Moved.source_id))
+        .outerjoin(CreditMemo, sa.and_(Moved.source_type == "credit_memo", CreditMemo.id == Moved.source_id))
+        .where(Moved.transaction_id.in_(ids), Moved.source_type.in_(kinds))
+    ).all()
+    void = {entry for entry, _, sold, returned in found if sold == InvoiceStatus.VOID or returned == CreditMemoStatus.VOID}
+    return {entry: kinds[source] for entry, source, *_ in found}, void
 
 
 # -- its size ------------------------------------------------------------------
@@ -424,5 +489,6 @@ def _fit(answer: dict, most: int = CHARACTERS, written=as_text) -> dict:
         out[longest] = rows[:keep]
         left += len(rows) - keep
     if left:
-        out["left_out"] = f"{left} more rows are not shown. The totals count them."
+        counted = any(k.startswith("total") for k in out)
+        out["left_out"] = f"{left} more rows are not shown. " + ("The totals count them." if counted else "Ask with a name or a higher limit.")
     return out

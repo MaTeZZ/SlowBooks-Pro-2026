@@ -116,7 +116,7 @@ def test_sales_tax(either):
         for k in ("basis", "total_sales", "total_taxable", "tax_on_sales", "tax_credited", "total_tax"):
             assert told[k] == report[k]
         assert told["paid_to_the_state_in_the_period"] == report["ledger"]["payments"]
-        assert told["still_to_pay_on_the_end_date"] == report["ledger"]["balance"]
+        assert told["owed_to_the_state_in_all_on_the_end_date"] == report["ledger"]["balance"]
 
 
 @pytest.mark.parametrize("aging, unpaid, path, name", [
@@ -162,8 +162,20 @@ def test_the_figures_by_hand(shop):
     assert [r["balance_due"] for r in analysis(shop, "unpaid_bills", year)["results"]] == [40.0, 12.0], "no draft of 5,000"
     paid = analysis(shop, "recent_payments", year)
     assert (paid["total"], paid["count"], paid["voided_and_not_counted"]) == (500 + 220 + 50.0, 3, 1)
-    assert analysis(shop, "sales_tax", last)["still_to_pay_on_the_end_date"] == 20.0
-    assert analysis(shop, "sales_tax", year)["still_to_pay_on_the_end_date"] == 5.0
+    assert analysis(shop, "sales_tax", last)["owed_to_the_state_in_all_on_the_end_date"] == 20.0
+    assert analysis(shop, "sales_tax", last)["owed_to_the_state_today"] == 5.0, "15 of it were paid this year"
+    assert analysis(shop, "sales_tax", year)["owed_to_the_state_in_all_on_the_end_date"] == 5.0
+
+
+def test_each_answer_says_where_it_was_made(shop):
+    """The page may have been drawn while another AI was in use."""
+    paths = ("ai-insights", "ai-actions/top_customers")
+    year = PERIODS["this year"]
+    assert [sent(shop, path, year)[0]["where_text"] for path in paths] == ["Sent to OpenAI"] * 2
+    config = {"provider": "custom", "model": "m", "api_key": "sk-0", "endpoint_url": "https://93.184.216.34/v1"}
+    assert shop.client.put("/api/analytics/ai-config", json=config).status_code == 200
+    for _ in range(2):  # the second time, the kept Insights
+        assert [sent(shop, path, year)[0]["where_text"] for path in paths] == ["Sent to 93.184.216.34"] * 2
 
 
 def test_a_long_list_is_cut_at_a_row_and_keeps_the_largest_and_the_total(shop, db_session):

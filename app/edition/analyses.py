@@ -13,7 +13,7 @@ import json
 from dataclasses import replace
 from datetime import date, timedelta
 
-from app.edition import ask_tools, masking
+from app.edition import ai_use, ask_tools, masking
 from app.services import ai_actions, ai_service
 
 ASK_INSTEAD = 'Questions are not answered at this address any more. Ask in the box "Ask about your books" on the Inbox page.'
@@ -185,7 +185,7 @@ RUNNERS = {
     "recent_payments": (_payments, "Customer payments received during the period. Voided ones are left out."),
     "pl_analysis": (_profit_and_loss, f"The Profit & Loss report for the period, {_BASIS}."),
     "balance_sheet": (_balance_sheet, f"The Balance Sheet report on the last day of the period, {_BASIS}, with the accounting-equation check."),
-    "sales_tax": (_sales_tax, f"Sales tax for the period, {_BASIS}: the Sales Tax report. What is still to be paid counts everything up to the last day of the period."),
+    "sales_tax": (_sales_tax, f"Sales tax for the period, {_BASIS}: the Sales Tax report. What is owed to the state counts everything up to the day named, earlier periods included."),
 }  # fmt: skip
 
 
@@ -283,6 +283,12 @@ def _trend(db, today: date) -> dict:
 # -- in the place of upstream's ------------------------------------------------
 
 
+def _said_where(answer: dict, provider: str, named: dict) -> dict:
+    """With where the books' words went for this very answer: the AI in use may
+    have been changed since the page was drawn."""
+    return {**answer, "where_text": ai_use.where_text(provider, named.get("endpoint_url"), named.get("worker_url"))}
+
+
 def install() -> None:
     from fastapi import HTTPException
 
@@ -294,7 +300,7 @@ def install() -> None:
         if key in ai_actions.ACTIONS:
             ai_actions.ACTIONS[key] = replace(ai_actions.ACTIONS[key], runner=_ready(figures), framing=framing, uses_period=True)
 
-    build, generate = ai_service.build_insights_prompt, analytics.ai_generate_insights
+    build, generate, run = ai_service.build_insights_prompt, analytics.ai_generate_insights, analytics.ai_run_action
 
     @functools.wraps(build)
     def build_insights_prompt(dashboard, company_name=""):
@@ -310,13 +316,18 @@ def install() -> None:
     def ai_generate_insights(*, dashboard, **named):
         with ask_tools._reading() as db:
             dashboard = insights(db, dashboard)
-        return generate(dashboard=dashboard, **named)
+        return _said_where(generate(dashboard=dashboard, **named), named["provider_key"], named)
+
+    @functools.wraps(run)
+    def ai_run_action(**named):
+        return _said_where(run(**named), named["provider"], named)
 
     def call_with_tools(**_asked):
         raise HTTPException(410, ASK_INSTEAD)
 
     ai_service.build_insights_prompt = build_insights_prompt
     analytics.ai_generate_insights = ai_generate_insights
+    analytics.ai_run_action = ai_run_action
     # The end of POST /api/analytics/ai-query, which no page uses. What
     # upstream asks first (signed in, an AI chosen) it still asks.
     analytics.call_with_tools = call_with_tools

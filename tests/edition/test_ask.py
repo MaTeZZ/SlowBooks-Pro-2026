@@ -88,6 +88,11 @@ def test_only_reading_tools_are_offered(any_ai, put):  # noqa: F811
     assert "get_pl_summary" not in sent and '["who"]' in sent.replace("\n", "")
 
 
+def test_half_an_emoji_does_not_stop_the_page(any_ai, put):  # noqa: F811
+    any_ai.plays(lambda ai: httpx.Response(200, content=json.dumps(getattr(ai, "_say_" + ai.wire)("bad \ud800 x", []))))  # noqa: F811
+    assert put()["answer"] == "bad  x"
+
+
 def test_nothing_in_the_answer_turns_the_text_around(ai, put):  # noqa: F811
     ai.plays("You have no\u202e unpaid bills.")
     assert put()["answer"] == "You have no unpaid bills."
@@ -104,6 +109,9 @@ def test_nothing_in_the_answer_turns_the_text_around(ai, put):  # noqa: F811
     ("You made $12k.", ["$12k"]),
     ("Sie haben 1.713,00 € verdient.", ["1.713,00 €"]),
     ("Net income: **$1**,713.00", ["$1,713.00"]),
+    ("You make about $9,999/month, or $119,988.00/year.", ["$9,999", "$119,988.00"]),
+    ("You made USD9999, or $45/hour.", ["USD9999", "$45"]),
+    ("Vous avez gagné 1\u202f713,00 €, soit 12 345,67 €.", ["1\u202f713,00 €", "12 345,67 €"]),
     ("You made $713.00, that is $713, or 713 dollars.", []),
     ("You made $0.7k: 870.00 less 157.00.", []),
     ("Sie haben 713,00 € verdient.", []),
@@ -114,6 +122,19 @@ def test_a_figure_that_was_not_looked_up_is_pointed_out(ai, put, said, strange):
     answer = put()["answer"]
     assert answer.startswith(said)
     assert answer[len(said):] == (f"\n\n{ask.CHECK} ({', '.join(strange)})." if strange else "")
+
+
+@pytest.mark.parametrize("said, strange", [
+    ("You have 1,204 customers.", []),
+    ("You have 1,205 customers.", ["1,205"]),
+    ("They owe $1,204.", ["$1,204"]),
+    ("12 345,67 €, 12\u202f345,67 €, 12\u00a0345,67 €, 12'345.67 CHF, 12\u2019345.67 CHF, 12.345,67 €", []),
+    ("1.713 €, 1 713,00 €, 1.713,00 €", []),
+    ("1.714 € and 12 345,68 €", ["1.714 €", "12 345,68 €"]),
+    ("In 2026 12,50 € went to stamps.", ["12,50 €"]),
+])  # fmt: skip
+def test_counts_and_the_figures_of_other_languages(said, strange):
+    assert ask.unknown_amounts(said, [{"count": 1204, "results": [{"total": 12345.67, "paid": 1713.0}]}]) == strange
 
 
 def test_a_figure_with_nothing_looked_up_is_pointed_out(any_ai, put):  # noqa: F811

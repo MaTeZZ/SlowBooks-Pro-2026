@@ -2,13 +2,14 @@
 sample company's figures are worked out by hand in ask_books.py's comments."""
 
 import json
+from datetime import date, timedelta
 
 import pytest
 
 from app import database
 from app.edition import ask_tools
 from app.services import ai_tools
-from tests.edition.ask_books import THIS, books  # noqa: F401
+from tests.edition.ask_books import LAST, THIS, books  # noqa: F401
 
 YEAR = {"start_date": f"{THIS}-01-01", "end_date": f"{THIS}-12-31"}
 
@@ -60,7 +61,49 @@ def test_sales_tax_is_the_reports(books):  # noqa: F811
                lines=[{"description": "Part", "quantity": 1, "rate": 100, "is_taxable": True}])  # fmt: skip
     told, report = look("sales_tax", **YEAR), books.get("/api/reports/sales-tax", **YEAR)
     assert told["total_tax"] == report["total_tax"] == 10.0
-    assert told["still_to_pay_on_the_end_date"] == report["ledger"]["balance"] == 10.0
+    assert told["owed_to_the_state_in_all_on_the_end_date"] == report["ledger"]["balance"] == 10.0
+
+
+def test_sales_tax_paid_since_is_not_owed(books):  # noqa: F811
+    for day in (f"{LAST}-12-05", f"{THIS}-02-05"):
+        books.post("/api/invoices", customer_id=books.ann, date=day, tax_rate="0.10", lines=[{"description": "Part", "quantity": 1, "rate": 100, "is_taxable": True}])
+    books.post("/api/reports/sales-tax/pay", amount=20, date=f"{THIS}-04-10", pay_from_account_id=books.account["1000"])
+    told = look("sales_tax", start_date=f"{THIS}-01-01", end_date=f"{THIS}-03-31")
+    assert (told["total_tax"], told["owed_to_the_state_in_all_on_the_end_date"], told["owed_to_the_state_today"]) == (10.0, 20.0, 0.0)
+
+
+def test_what_stock_had_cost_is_not_what_it_was_sold_for(books):  # noqa: F811
+    widget = books.post("/api/items", name="Widget", item_type="product", rate=100, cost=60, track_inventory=True, quantity_on_hand=50)["id"]
+
+    def sold(quantity, path="/api/invoices", **more):
+        return books.post(path, customer_id=books.bob, date=f"{THIS}-06-01", lines=[{"item_id": widget, "description": "Widget", "quantity": quantity, "rate": 100}], **more)
+
+    kept, wrong = sold(10), sold(1)
+    books.post(f"/api/invoices/{wrong['id']}/void")
+    sold(1, "/api/credit-memos", original_invoice_id=kept["id"])
+    back = sold(1, "/api/credit-memos", original_invoice_id=kept["id"])
+    books.post(f"/api/credit-memos/{back['id']}/void")
+    named = look("search_transactions", description="Widget")
+    assert named["totals_by_kind"] == {"cost_of_goods_sold": 600.0, "item_opening": 3000.0}
+    assert [r["amount"] for r in named["results"] if r.get("void")] == [60.0, 60.0], "the void sale's cost, and its reversal"
+    june = look("search_transactions", start_date=f"{THIS}-06-01", end_date=f"{THIS}-06-01")["totals_by_kind"]
+    assert june == {"invoice": 1000.0, "cost_of_goods_sold": 600.0, "credit_memo": 100.0, "cost_of_goods_returned": 60.0}
+    # fewer sold than was written, and then more
+    for quantity in (7, 8):
+        line = {"item_id": widget, "description": "Widget", "quantity": quantity, "rate": 100}
+        assert books.client.put(f"/api/invoices/{kept['id']}", json={"lines": [line]}).status_code == 200
+    june = look("search_transactions", start_date=f"{THIS}-06-01", end_date=f"{THIS}-06-01")["totals_by_kind"]
+    assert june["invoice"] == 800.0 and "invoice_edit" not in june
+    assert (june["cost_of_goods_sold"], june["cost_of_goods_returned"]) == (660.0, 240.0)
+
+
+def test_what_the_stock_itself_is_worth_anew_is_no_sale(books):  # noqa: F811
+    """Sold before it was bought, and bought dearer: the bill posts the rest."""
+    part = books.post("/api/items", name="Bolt", item_type="product", rate=100, cost=60, track_inventory=True)["id"]
+    books.post("/api/invoices", customer_id=books.bob, date=f"{THIS}-06-01", lines=[{"item_id": part, "description": "Bolt", "quantity": 1, "rate": 100}])
+    books.post("/api/bills", vendor_id=books.zeta, date=f"{THIS}-06-02", lines=[{"item_id": part, "description": "Bolt", "quantity": 1, "rate": 75}])
+    kinds = look("search_transactions", start_date=f"{THIS}-06-01", end_date=f"{THIS}-06-02")["totals_by_kind"]
+    assert kinds["bill"] == 75.0 and kinds["stock_value_adjustment"] == 15.0
 
 
 def test_a_search_says_what_is_void_and_foreign_and_adds_up_the_rest(books):  # noqa: F811
@@ -73,6 +116,66 @@ def test_a_search_says_what_is_void_and_foreign_and_adds_up_the_rest(books):  # 
     paid = look("search_payments", customer_name="Ann", **YEAR)
     assert paid["totals"]["amount"] == 500.0, "the voided payment is not counted"
     assert [r.get("status") for r in paid["results"]] == ["void", None]
+
+
+def test_a_total_for_one_name_is_not_somebody_elses(books):  # noqa: F811
+    people = {n: books.post("/api/customers", name=n)["id"] for n in ("Ann", "Joanna Smith", "Hannah")}
+    books.invoice(people["Ann"], f"{THIS}-05-01", 120)
+    books.invoice(people["Joanna Smith"], f"{THIS}-05-02", 1000)
+    told = look("search_invoices", customer_name="ann", **YEAR)
+    assert (told["totals"]["total"], told["totals"]["balance_due"]) == (120.0, 120.0) and "ann alone" in told["totals"]["note"]
+    assert {r["name"]: r["total"] for r in told["totals_by_name"]} == {"Joanna Smith": 1000.0, "Ann's Bakery": 500.0, "Ann": 120.0}
+    assert told["totals_by_name"][0]["name"] == "Joanna Smith", "the largest first"
+    told = look("search_invoices", customer_name="an", **YEAR)
+    assert told["totals"]["total"] == 1620.0 and "3 names together" in told["totals"]["note"] and len(told["totals_by_name"]) == 3
+    told = look("search_invoices", customer_name="joan", **YEAR)
+    assert told["totals"]["note"] == "Of Joanna Smith, the only name found." and "totals_by_name" not in told
+    void = books.invoice(people["Hannah"], f"{THIS}-05-03", 9)
+    books.post(f"/api/invoices/{void['id']}/void")
+    books.invoice(books.post("/api/customers", name="Hannah Lee")["id"], f"{THIS}-05-04", 70)
+    assert look("search_invoices", customer_name="Hannah")["totals"]["total"] == 0.0, "all of hers is void"
+    assert "note" not in look("search_invoices", customer_name="Bob Builders")["totals"]
+    assert "totals_by_name" not in look("search_invoices", **YEAR), "nobody asked for one"
+
+
+@pytest.mark.parametrize("tool, field, path", [
+    ("search_invoices", "customer_name", "customers"), ("search_payments", "customer_name", "customers"), ("list_customers", "name_filter", "customers"),
+    ("search_bills", "vendor_name", "vendors"), ("search_bill_payments", "vendor_name", "vendors"), ("list_vendors", "name_filter", "vendors"),
+])  # fmt: skip
+def test_a_company_is_found_by_the_name_it_is_kept_under(books, tool, field, path):  # noqa: F811
+    books.post(f"/api/{path}", name="Lee, Pat", company="Sunrise 100% Bakery")
+    assert "Ask with this name: Lee, Pat." in look(tool, **{field: "sunrise"})["hint"]
+    for nobody in ("Nobody", "100_"):
+        assert "hint" not in look(tool, **{field: nobody}), nobody
+    assert "hint" not in look(tool, **{field: "Lee"}), "the name is right, and there is nothing"
+
+
+def test_the_largest_debt_is_shown_however_many_there_are(books, db_session):  # noqa: F811
+    from app.models.contacts import Customer
+    from app.models.invoices import Invoice, InvoiceStatus
+
+    day = date(THIS, 5, 1)
+    for n in range(170):
+        db_session.add(Customer(id=1000 + n, name=f"Customer {n:03}"))
+    db_session.add(Customer(id=2000, name="Zed Holdings"))
+    db_session.flush()
+    for n, (who, owed) in enumerate([(1000 + n, 10) for n in range(170)] + [(2000, 9000)]):
+        db_session.add(Invoice(invoice_number=f"L{n}", customer_id=who, date=day, due_date=day, status=InvoiceStatus.SENT, subtotal=owed, total=owed, balance_due=owed))
+    db_session.commit()
+    told = look("who_owes", who="customers")
+    assert told["owed_by_customers"][0]["name"] == "Zed Holdings" and "The totals count them." in told["left_out"]
+    assert "the largest first" in ask_tools.offered()["who_owes"]["description"]
+
+
+def test_a_balance_says_what_it_counts(books):  # noqa: F811
+    ahead = (date.today() + timedelta(days=40)).isoformat()
+    books.post("/api/expenses", date=ahead, expense_account_id=books.account["6000"], paid_from_account_id=books.account["1000"], amount="333", payee="Later")
+    told = look("list_accounts", account_type="asset")
+    assert next(r["balance"] for r in told["results"] if r["account_number"] == "1000") == -438.0
+    assert {"account": "1000 - Checking", "amount": -105.0} in look("balance_sheet")["assets"]
+    for one in (told, look("get_account_balance", account_id=books.account["1000"])):
+        assert "after today" in one["note"] and "balance_sheet" in one["note"]
+    assert "profit_and_loss" in look("get_account_balance", account_id=books.account["6000"])["note"]
 
 
 def test_entries_have_amounts_and_a_total_for_each_kind(books):  # noqa: F811
@@ -145,8 +248,9 @@ def test_a_long_answer_is_cut_and_says_so(books, db_session):  # noqa: F811
     db_session.commit()
     told = look("list_vendors", limit=200)
     assert len(ask_tools.as_text(told)) <= ask_tools.CHARACTERS
-    assert told["left_out"] == f"{452 - len(told['results'])} more rows are not shown. The totals count them."
+    assert told["left_out"] == f"{452 - len(told['results'])} more rows are not shown. Ask with a name or a higher limit.", "it has no totals"
     assert told["count"] == 452
+    assert look("search_bills", limit=1)["left_out"].endswith("The totals count them.")
 
 
 def test_numbers_that_are_nobodys_business_stay_here(books):  # noqa: F811
