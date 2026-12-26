@@ -533,6 +533,8 @@ def _amounts(paper: _Paper, out: Facts) -> None:
             out.adds, sure = None, False
             if tips:
                 out.total = None
+        # "Balance due   $ 7 9 . 0 0": nobody could say how much, but it is asked for under this total
+        sure = sure and not any(_is_torn(paper, i) for i in range(total.at, len(paper.lines)))
         out.sure |= {"subtotal": True, "tax": True, "tip": True, "total": sure}
         return
 
@@ -613,6 +615,16 @@ def _is_ours(x: Amount, currency: str | None) -> bool:
     """An amount with cents in the paper's own money: "EUR 1,104.00" under a total in dollars is there for information."""
     named = re.search(r"[A-Z]{3}|[€£¥]", x.printed)
     return bool(re.search(r"[.,]\d\d\b", x.printed)) and (named is None or named[0] == currency)
+
+
+# a sign of money and figures, or figures with a hole before their cents. "$5/lb" and "$1.50 per page" are prices of something.
+_LIKE_MONEY = re.compile(r"[$€£¥] ?[\w.,]*\d[\w.,]*(?![\w.,]| ?(?:[/%-]|(?:per|an?|each|million|billion|off)\b))|(?<![\w.,/-])\d+ [.,] ?\d ?\d(?!\d)", re.I)
+
+
+def _is_torn(paper: _Paper, i: int) -> bool:
+    """Whether the line has what looks like an amount and gives none."""
+    whole = [m.span() for m, _ in paper.style.money(paper.texts[i])]
+    return any(all(m.end() <= a or b <= m.start() for a, b in whole) for m in _LIKE_MONEY.finditer(paper.texts[i]))
 
 
 _ASKS_FOR = re.compile(r"\bplease (send|pay|remit)\b|\byou owe\b|\byour (share|portion|responsibility)\b|^\W*pay (only )?\$", re.I)

@@ -56,7 +56,7 @@ def test_lines_keep_a_label_and_its_amount_together():
     ("Tax 8.25% 6.54", ["6.54"]), ("8.25 % of it", []), ("10/05/2026 555-0142 14.207 3.459", []), ("Qty 2 185.00", ["185.00"]), ("Total $1,200", ["1200"]),
     ("1635", []), ("Part 24", []), ("22,33 read badly", ["22.33"]), ("1.2.3 and 10.10.2026", []), ("£00.50", []), ("7.00 T", ["7.00"]), ("99.99.", ["99.99"]),
     # set wide, an amount falls apart: no piece of it is one
-    ("Total $162 .38", []), ("Total $162 38", []), ("Total due $1 62.38", []), ("$ 1 6 2 . 3 8", []), ("$1,1 90.75", []), ("$162   38.00", ["162", "38.00"]), ("$20.00 2 $40.00", ["20.00", "40.00"]),
+    ("Total $162 .38", []), ("Total $162 38", []), ("Total due $1 62.38", []), ("$ 1 6 2 . 3 8", []), ("$1,1 90.75", []), ("$162   38.00", ["162", "38.00"]), ("Total $162³⁸", []), ("Total $162.38¹", ["162.38"]), ("$20.00 2 $40.00", ["20.00", "40.00"]),
 ))
 def test_what_counts_as_an_amount(line, amounts):
     style = words.Style([line, "0.01 0.02 0.03"])
@@ -121,6 +121,16 @@ def test_amounts_set_so_wide_that_they_fall_apart_prove_nothing():
     for parts in (("$150 .00", "$12 .38", "$162 .38"), ("$1 50.00", "$1 2.38", "$1 62.38"), ("$ 1 5 0 . 0 0", "$ 1 2 . 3 8", "$ 1 6 2 . 3 8")):
         got = find("Zeta Supply", "Invoice", *zip(("Subtotal", "Tax", "Total due"), parts))
         assert got.total is None and not got.sure["total"], parts
+
+
+@pytest.mark.parametrize("more, sure", (
+    (("B A L A N C E D U E", "$ 7 9 9 . 0 0"), False), (("Balance due", "$683.15.1"), False), (("Please pay", "$683.151"), False), (("Please pay", "683 .15"), False), (("To pay", "6 8 3 . 1 5"), False), (("Pay", "$6 83.15"), False),
+    (("Late fee", "$5/day"), True), ("Copies are $.15 each", True), ("Amount enclosed $ ________", True), ("Call 12. 30 days a month", True), ("We have paid $2.5 million to artists", True),
+))
+def test_an_amount_under_the_total_that_nobody_can_read(more, sure):
+    """Dropped without a word, it left the smaller sum above it proven."""
+    f = find(*BILL, more)
+    assert (f.total.value, f.sure["total"]) == (D("671.15"), sure)
 
 
 def test_a_photo_without_any_cents_is_for_a_person_to_look_at():

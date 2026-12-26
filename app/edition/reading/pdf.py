@@ -181,7 +181,7 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
         left, right, bottom, top, foot_x, foot_y = (ctypes.c_double() for _ in range(6))
         whole = c.FS_RECTF()  # a letter with the room its font gives it; the box above holds its ink alone
         out, cur, last, end, high, objects = [], None, None, 0.0, 0, {}
-        cents, base, big = None, 0.0, 0.0  # the word that raised figures are being added to; where its others stand, and their size
+        host, base, big = None, 0.0, 0.0  # the word behind which small raised figures stand; where its others stand, and their size
         for i in range(n):
             u = c.FPDFText_GetUnicode(text, i)
             if 0xD800 <= u < 0xDC00:  # the first half of a letter beyond the first 65,536
@@ -208,17 +208,28 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
             size = max(c.FPDFText_GetFontSize(text, i) * (abs(m.b * m.b + m.d * m.d) ** 0.5 or 1), 0.1)
             c.FPDFText_GetCharOrigin(text, i, foot_x, foot_y)  # not its ink: in Georgia a 7 hangs lower than a 1
             foot = _box(shown, foot_x.value, foot_y.value, foot_x.value, foot_y.value)[1]
-            # $162 with a small raised 38 behind it is $162.38, never $16,238. PDFium may see a new line there: not `cur`.
+            # $162 with a small raised 38 behind it is $162.38, never $16,238. One figure alone, or one behind cents, is the mark
+            # of a footnote: a word of its own, so that $95.90 stays an amount. PDFium may see a new line there: not `cur`.
             was = out[-1] if out else None
             if (
-                was and ch.isdigit() and (was is cents or re.search(r"\d\.?$", was.text)) and was.mode == mode and was.over == over
+                was and ch.isdigit() and (host or re.search(r"\d\.?$", was.text)) and was.mode == mode and was.over == over
                 and size < 1.05 * big and 0.12 * big < base - foot < 0.7 * big and -0.5 * size < x0 - was.x1 < 0.3 * big
             ):
-                was.text += ch if was is cents or was.text[-1] == "." else "." + ch
-                was.x0, was.y0, was.x1, was.y1 = min(was.x0, x0), min(was.y0, y0), max(was.x1, x1), max(was.y1, y1)
-                cur, cents, end, last = was, was, to, (x0, y0, x1, y1)
+                if host is None:
+                    host = was
+                    out.append(cur := _Word(ch, x0, y0, x1, y1, size, mode, over))
+                elif len(was.text) == 1 and not re.search(r"[.,]\d\d\.?$", host.text):
+                    out.pop()
+                    host.text += ("" if host.text[-1] == "." else ".") + was.text + ch
+                    host.x0, host.y0, host.x1, host.y1 = min(host.x0, was.x0, x0), min(host.y0, was.y0, y0), max(host.x1, was.x1, x1), max(host.y1, was.y1, y1)
+                    cur, host = host, None
+                else:
+                    was.text += ch
+                    was.x0, was.y0, was.x1, was.y1 = min(was.x0, x0), min(was.y0, y0), max(was.x1, x1), max(was.y1, y1)
+                    cur = was
+                end, last = to, (x0, y0, x1, y1)
                 continue
-            cents, base, big = None, foot, size
+            host, base, big = None, foot, size
             joins = cur and cur.mode == mode and cur.over == over and abs(y1 - cur.y1) < 0.6 * max(size, 1)
             again, last = last == (x0, y0, x1, y1), (x0, y0, x1, y1)  # one shape for several letters, as in "office"
             # Between "71." and "28" a typewriter's letters leave more white than Arial's words do: there the room counts.

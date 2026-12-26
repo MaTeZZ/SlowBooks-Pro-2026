@@ -13,7 +13,7 @@ _AFTER = r"(?![\d%/]|[.,]\d|\s*%)(?P<after>\s?(?:-(?!\s?[\d$])|CR\b)|\))?"
 _POINT = re.compile(_BEFORE + r"(?P<number>\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2}|\d{1,3}(?:,\d{3})+|\d+,\d{2}|\d+)" + _AFTER)  # 22,33 is a point read badly
 _COMMA = re.compile(_BEFORE + r"(?P<number>\d{1,3}(?:[. \u00a0\u202f]\d{3})+,\d{2}|\d+,\d{2}|\d{1,3}(?:\.\d{3})+|\d+)" + _AFTER)
 # "$162 .38", "$1 62.38", "$ 1 6 2 . 3 8": letters set wide fall apart, and neither a piece nor the rest behind it is an amount
-_TORN, _REST = re.compile(r" ?[.,]? ?\d"), re.compile(r"[$€£¥] ?\d(?: ?[\d,])* $")
+_TORN, _REST = re.compile(r" ?[.,]? ?\d|[⁰¹²³⁴-⁹]"), re.compile(r"[$€£¥] ?\d(?: ?[\d,])* $")
 _DECIMALS = {",": re.compile(r"\d,\d{2}(?![\d,])"), ".": re.compile(r"\d\.\d{2}(?!\d)")}
 
 
