@@ -82,6 +82,8 @@ def test_connect_shows_the_command_once_and_disconnect_revokes(browser):
             r'http://\S+/api/mcp --header "Authorization: Bearer sbp_\S+"',
             command,
         ), command
+        # the first time, the name may be another company's
+        assert page.is_hidden("#claude-code-again")
         _says(page, "is connected: it only reads")
         assert made == [("POST", "/tokens", {"label": LABEL, "role": "readonly"})]
         page.get_by_role("button", name=f"Disconnect {LABEL}").click()
@@ -90,6 +92,10 @@ def test_connect_shows_the_command_once_and_disconnect_revokes(browser):
             ".textContent.includes('is connected')"
         )
         assert page.evaluate("document.getElementById('claude-code-reveal').hidden")
+        # Claude Code still has the name: it refuses the command until it is removed
+        page.get_by_role("button", name="Connect Claude Code").click()
+        page.wait_for_selector("#claude-code-again")
+        assert "claude mcp remove --scope user praxeumbooks" in page.inner_text("#claude-code-again")
     finally:
         page.close()
 
