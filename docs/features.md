@@ -503,7 +503,20 @@ curl -f -H "$H" http://localhost:3001/api/analytics/export.pdf > snapshot.pdf
 
 ### AI assistant (Claude Code)
 
-**Settings → Connections → AI assistant (Claude Code)** connects Claude Code on your computer, signed in with your own Claude plan, to this company's books. An administrator chooses whether Claude may make changes (a bookkeeper token) or only read, presses **Connect Claude Code**, and pastes the command shown into a terminal. PraxeumBooks must be open. There is no service in between: Claude Code speaks the Model Context Protocol straight to `/api/mcp` in PraxeumBooks, with an API token of its own (`AI assistant (Claude Code)`). Each thing Claude does is an ordinary API request under that token, so its role, the closing date and validation apply and every change is in the audit log. It can never reach settings, users or a restore. New connections only read unless you choose otherwise; Claude Code is told to ask before every change; tax IDs, Social Security numbers and bank numbers in the app's fields are hidden from it. **Disconnect** revokes the token at once. What Claude reads goes to Anthropic under your own agreement with them.
+**Settings → Connections → AI assistant (Claude Code)** connects Claude Code on your computer, signed in with your own Claude plan, to this company's books. An administrator chooses whether Claude may only read, or read and prepare work for the Inbox, presses **Connect Claude Code**, and pastes the command shown into a terminal. PraxeumBooks must be open. There is no service in between: Claude Code speaks the Model Context Protocol straight to `/api/mcp` in PraxeumBooks, with an API token of its own (`AI assistant (Claude Code)`). Claude never changes the books: what it prepares waits in the Inbox, and is entered under the name of the person who says yes. Tax IDs, Social Security numbers and bank numbers are hidden from it, and it cannot open files such as PDFs or backups. A connection made before the Inbox existed prepares work too, instead of posting. **Disconnect** revokes the token at once. What Claude reads goes to Anthropic under your own agreement with them.
+
+### Inbox
+
+**Inbox**, at the top of the menu, holds what an AI assistant or a schedule has prepared. Nothing in it is in the books yet. Each item says in plain words what it does to the books, and PraxeumBooks checks it first: duplicates, closed periods, accounts and totals that do not fit.
+
+- **Ready** items passed every check. **Yes to all** approves up to 25 of them with one yes, up to a total an administrator sets under **Limits** ($10,000 at first).
+- **Needs you** items say why. Payments, voids and journal entries are always approved one at a time, with your password.
+- **Change** corrects an item, **Not this** turns it down, and **Undo** in the **Done** list voids what was entered.
+- **Pause all automation** stops the schedules and the assistants. What is in the Inbox can still be decided.
+
+### Recurring invoices on their date
+
+On **Recurring Invoices** and **Memorized Transactions**, a button on each recurring invoice chooses what happens on its date: **Only when I press** (nothing by itself, as before), **Prepare and ask me** (it waits in the Inbox; a yes makes and emails it), or **Create and send without asking**. The last one takes your password, an email address, the most an invoice may come to, and a date after which it asks again. It also asks again, in the Inbox, when the schedule, the price or the address changed, when an email did not go out, or after a restore. PraxeumBooks has to be open: what came due while it was closed is looked at when somebody signs in.
 
 The upstream project's Connect to AI assistant and Switchboard, which go through its own relay, are not part of the Beeon.net edition, and the app never contacts the relay.
 
