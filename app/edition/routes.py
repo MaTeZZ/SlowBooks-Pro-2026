@@ -60,6 +60,7 @@ def count(request: Request):
     """The number beside Inbox in the menu."""
     if request.session.get("role") not in ("admin", "bookkeeper"):
         raise HTTPException(403, "Your role does not approve entries.")
+    proposals.settle()  # after a crash this is the first to ask
     return {**(n := proposals.waiting()), "waiting": n["ready"] + n["needs_you"]}
 
 
@@ -140,7 +141,8 @@ class Resolution(StrictModel):
 
 
 def _batch_total() -> Decimal:
-    return proposals.money(store.setting("batch_total")) or proposals.BATCH_TOTAL
+    chosen = proposals.money(store.setting("batch_total"))
+    return proposals.BATCH_TOTAL if chosen is None else chosen  # 0 is a choice
 
 
 def _check_password(request: Request, item: dict, given: str | None) -> None:

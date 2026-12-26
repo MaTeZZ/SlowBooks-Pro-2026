@@ -73,6 +73,16 @@ def find(app, method: str, path: str):
     return None, None
 
 
+def never(app, method: str, path: str) -> str | None:
+    """Why no AI connection's request for this reaches the app, or None."""
+    if path == "/api/mcp":  # the door: each tool's own request comes back here
+        return None
+    if method not in ("GET", "HEAD", "OPTIONS"):
+        return NOT_YET
+    template, _ = find(app, "GET", path)
+    return None if policy.may_read(template) else NOT_READ
+
+
 # -- the connection ------------------------------------------------------------
 
 
@@ -134,13 +144,15 @@ async def judge(request):
         return await _judge(request, principal)
     except store.NewerThanThisApp as exc:
         return refuse(str(exc), 503)
+    except RecursionError:
+        return refuse("The body is nested too deeply.", 400)
     except Exception:
         log.exception("The Inbox gate refused a request it could not judge")
         return refuse(CLOSED, 503)
 
 
 async def _judge(request, principal):
-    from app.services import auth
+    from app.services import accountants_copy, auth
 
     method, path = request.method, request.scope["path"]
     if path == "/api/mcp":
@@ -148,8 +160,10 @@ async def _judge(request, principal):
     if await run_in_threadpool(auth.restore_under_way):
         return refuse(RESTORING, 503)
     if method in ("GET", "HEAD", "OPTIONS"):
-        template, _ = find(request.app, "GET", path)
-        return None if policy.may_read(template) else refuse(NOT_READ)
+        why = never(request.app, method, path)
+        return refuse(why) if why else None
+    if await run_in_threadpool(accountants_copy.mode):
+        return refuse("An accountant's copy has no Inbox.")
     hashed = token_hash(request)
     if await run_in_threadpool(scope_of, hashed, principal) != "propose":
         return refuse(ONLY_READS)
@@ -219,10 +233,12 @@ async def _body(request):
 
     try:
         body = json.loads(raw.decode("utf-8"), parse_constant=never)
-        json.dumps(body).encode("utf-8")
+        # an item is shown beside others, so what cannot be written out stays out
+        text = json.dumps(body, allow_nan=False, ensure_ascii=False)
+        text.encode("utf-8")
     except (ValueError, RecursionError):
         return None, refuse("The body is not valid JSON.", 400)
-    if masking.HIDDEN in json.dumps(body, ensure_ascii=False):
+    if masking.HIDDEN in text:
         return None, refuse(masking.HIDDEN_SENT, 400)
     return body, None
 
@@ -324,6 +340,12 @@ async def check_step(app, method, path, query, body, request=None, before: int =
         dict(query).get("occurrence") or (isinstance(body, dict) and body.get("occurrence"))
     ):
         return None, refuse('Say which installment: {"occurrence": "YYYY-MM-DD"}, the schedule\'s next_due.', 422)
+    # 1, 01 and +1 are one invoice: one address for it, so that it is one item
+    # and the card looks up the record the app will take
+    path = "/".join(
+        str(values[t[1:-1]]) if t.startswith("{") and not _REF_IN.fullmatch(p) else p if t.startswith("{") else t
+        for t, p in zip(template.split("/"), path.split("/"))
+    )
     return {
         "method": method,
         "template": template,

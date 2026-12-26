@@ -14,6 +14,8 @@ People signed in and ordinary integration tokens are not affected.
 import json
 import re
 
+from app.services.api_token_service import AI_TOKEN_PREFIX, is_ai_label
+
 HIDDEN = "[hidden from AI]"
 HIDDEN_SENT = (
     f"A value reading {HIDDEN} is a tax ID or bank number this connection does "
@@ -26,7 +28,7 @@ NOT_FOR_AI = (
 UNREADABLE = "This answer could not be checked for tax IDs and bank numbers, so it was not sent."
 MAX_ANSWER = 32 * 1024 * 1024
 # What every AI connection's token is called; a person can add to it.
-AI_LABEL = "AI assistant"
+AI_LABEL = AI_TOKEN_PREFIX
 
 # Never shown to an AI, whatever the token's role. `account_number` alone is
 # the chart of accounts' own number (1000 Checking), so it counts as a bank's
@@ -43,13 +45,14 @@ _NAMED_IN_TEXT = re.compile(
     r"(?:\d[ -]?){7,16}\d",
     re.I,
 )
-# A row of a change list names its field beside the value: {"field": "ssn", "new": "..."}
-_NAMES_A_FIELD = ("field", "field_name", "key", "name", "column")
+# A row of a change list names its field beside the value: {"field": "ssn", "new": "..."},
+# and so does an Inbox card's: {"key": "1.body.tax_id", ...}, {"label": "Tax ID", "value": "..."}
+_NAMES_A_FIELD = ("field", "field_name", "key", "name", "column", "label")
 
 
 def is_ai(principal) -> bool:
     """Whether a request's token (request.state.token_principal) is an AI's."""
-    return bool(principal) and str(principal.get("label") or "").startswith(AI_LABEL)
+    return bool(principal) and is_ai_label(principal.get("label"))
 
 
 def hide(value, key: str = "", beside_routing: bool = False):
@@ -57,13 +60,17 @@ def hide(value, key: str = "", beside_routing: bool = False):
     if isinstance(value, dict):
         routing = any("routing_number" in str(k).lower() for k in value)
         about = next((str(value[k]) for k in _NAMES_A_FIELD if isinstance(value.get(k), str)), "")
+        about = about.rsplit(".", 1)[-1]
+        if "label" in value and "value" in value:
+            about = about.replace(" ", "_")
         if _SECRET_FIELD.search(about) and " " not in about:
             return {
                 k: HIDDEN if isinstance(v, str) and k not in _NAMES_A_FIELD and re.search(r"\d{4}", v)
                 else hide(v, str(k))
                 for k, v in value.items()
             }
-        return {k: hide(v, str(k), routing) for k, v in value.items()}
+        bank = "account_number" in about.lower()
+        return {k: hide(v, about if bank and k not in _NAMES_A_FIELD else str(k), routing) for k, v in value.items()}
     if isinstance(value, list):
         return [hide(v, key, beside_routing) for v in value]
     if isinstance(value, bool) or value in (None, ""):
