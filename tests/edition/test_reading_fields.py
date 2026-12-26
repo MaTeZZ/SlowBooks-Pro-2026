@@ -136,6 +136,11 @@ def test_taxes_shipping_discount_and_tip_are_part_of_the_sum(more, total):
     assert (str(f.total.value), f.adds, f.sure["total"]) == (total, True, True)
 
 
+def test_a_subtotal_read_badly_is_not_needed_when_the_lines_add_up():
+    f = find("Quince & Barrow", ("Notebook", "7.00"), ("Atlas, used", "24.00"), ("Postcards", "4.50"), ("Sub Total", "39.50"), ("State Tax", "2.93"), ("Balance Due", "38.43"), source="picture")
+    assert (f.total.value, f.subtotal, f.adds) == (D("38.43"), None, True)
+
+
 def test_two_taxes_are_one_with_both_as_printed():
     f = find("MAPLE & TERN CAFE", ("Subtotal", "63.40"), ("GST 5%", "3.17"), ("PST 7%", "4.44"), ("Total CAD", "$71.01"))
     assert (f.tax.printed, f.tax.value, f.currency) == ("3.17 + 4.44", D("7.61"), "CAD")
@@ -307,7 +312,7 @@ def test_junk_never_raises():
 
 # What must stay right. Numbers of right fields only go up; a wrong amount stays at none.
 # Measured with Tesseract 5.3.4 on photos and scans, 41 papers with 43 receipts and bills.
-PHOTOS = {"vendor": 40, "date": 36, "number": 36, "due": 43, "currency": 41, "subtotal": 32, "tax": 33, "tip": 42, "total": 35, "kind": 41}
+PHOTOS = {"vendor": 40, "date": 36, "number": 36, "due": 43, "currency": 41, "subtotal": 32, "tax": 34, "tip": 42, "total": 35, "kind": 41}
 PDFS = {"vendor": 43, "date": 41, "number": 43, "due": 42, "currency": 43, "subtotal": 42, "tax": 43, "tip": 45, "total": 42, "kind": 43}
 
 
@@ -325,7 +330,7 @@ def counted(answers, read, floors, proven):
 
 def test_what_a_text_reader_saw_on_photos_and_scans():
     answers, read = measure.seen(HERE / "papers" / "seen.json")
-    counted(answers, read, PHOTOS, 26)
+    counted(answers, read, PHOTOS, 27)
 
 
 def test_the_made_up_pdfs_from_file_to_facts(tmp_path):
