@@ -9,6 +9,7 @@ import time
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -75,7 +76,7 @@ def test_ready_is_the_papers_total_whatever_the_finder_says(desk, monkeypatch, w
     assert printed, "a paper without amounts tries nothing"
     ways = [("the app's", lambda pages: fields.find(pages)), ("a plain one", fake.find), *((f"believes {a}", _believes(a)) for a in printed)]
     # what no comparison with words can tell is left to the finder and says so here
-    trusted = {"another currency", "money back", "a quote", "a bank statement", "two receipts", "no total at all", "it does not add up"}
+    trusted = {"another currency", "two currencies", "money back", "a quote", "a bank statement", "two receipts", "no total at all", "it does not add up"}
     for n, (who, find) in enumerate(ways):
         if who.startswith("believes") and what in trusted:
             continue
@@ -340,6 +341,33 @@ def test_an_ai_that_takes_another_amount(eyes, monkeypatch):
     texts = [c["text"] for c in one["checks"] if c["level"] != "ok"]
     assert one["amount"] == "40.00" and one["state"] == "needs_you"
     assert "PraxeumBooks took $42.50 for the total, and the AI took $40.00." in texts
+
+
+def test_a_statement_nobody_could_read_goes_to_the_ai_page_by_page(eyes, monkeypatch):
+    from app.edition import statements
+
+    asked, given = [], []
+
+    def read_(cfg, data, page, kind, password=None):
+        asked.append((page.n, kind))
+        if kind == "receipt":
+            got = Eyes.check({"total": "1.00"}, page)
+            got.kind = "statement"
+            return got
+        if page.n == 2 and len(asked) <= 4:
+            raise Eyes.Unread("cut")
+        return SimpleNamespace(raw={"lines": page.n})
+
+    monkeypatch.setattr(Eyes, "read", staticmethod(read_))
+    monkeypatch.setattr(Eyes, "check", classmethod(lambda cls, raw, page, kind="receipt": SimpleNamespace(raw=raw, kind="statement")))
+    monkeypatch.setattr(statements, "from_pages", lambda ref, pages, actor: [])
+    monkeypatch.setattr(statements, "from_ai", lambda ref, pages, actor: given.append([p.raw["lines"] for p in pages]) or ["MADE22"])
+    seen = read(eyes, pdf(["blurred"], ["blurred too"]))
+    assert asked == [(1, "receipt"), (2, "receipt"), (1, "statement"), (2, "statement")] and given == [], "half a statement proves nothing"
+    assert seen["kind"] == "statement" and seen["why"] == documents.NO_LINES
+    eyes.post(f"/api/edition/documents/{seen['ref']}/again")
+    documents.run()
+    assert asked[4:] == [(2, "statement")] and given == [[1, 2]], "what was paid for is not asked again"
 
 
 def test_an_ai_that_breaks_costs_only_itself(eyes, monkeypatch):

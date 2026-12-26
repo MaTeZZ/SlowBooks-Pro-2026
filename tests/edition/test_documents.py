@@ -324,6 +324,14 @@ def test_a_large_photo_is_kept_smaller_and_known_by_the_file_that_came(desk, mon
         assert asked[-1] == (width, 0), (wide, high, turned)
         assert (seen["received_bytes"], seen["kept_bytes"]) == (len(data), 9)
         assert drop(desk, data)["again"] is True
+    # read again, it is not made smaller once more; and of a fax no page is lost
+    before = len(asked)
+    desk.post(f"/api/edition/documents/{seen['ref']}/aside")
+    desk.post(f"/api/edition/documents/{seen['ref']}/again")
+    documents.run()
+    read(desk, b"II*\0" + b"x" * 2000, "fax.tif")
+    assert len(asked) == before
+    db_session.query(StoredFile).filter(StoredFile.original_name == "fax.tif").delete()
     assert {len(r.data) for r in db_session.query(StoredFile).filter(StoredFile.kind == documents.KIND)} == {9}
 
 

@@ -52,6 +52,7 @@ LARGE = 700_000  # a photo over this is kept as a smaller copy
 SIDE, NARROWEST = 2000, 1000  # its longest side; a long till receipt keeps its width
 SEARCHED = 20_000  # characters of a paper a search looks in
 TRIES = 2
+AI_STATEMENT = 20  # pages of one statement an AI is asked about, each several cents
 BACKUP_MOST = 20 * 1024 * 1024 * 1024
 FILES = StoredFile.__table__
 
@@ -230,7 +231,9 @@ def let_go() -> None:
 
 def _read_one(row) -> None:
     try:
-        if _live(row.ref):  # the app stopped between the item and this row
+        with store.read() as c:
+            there = _live(c, row.ref)
+        if there:  # the app stopped between the item and this row
             return _finish(row, state="read")
         data, password = _bytes(row.stored_file_id), _passwords.get((_company(), row.ref))
         if data is None:
@@ -249,7 +252,7 @@ def _read_one(row) -> None:
             if v := getattr(facts, name):
                 setattr(facts, name, v._replace(printed=_print(v.printed), value=_print(v.value)) if _print(v.value) else None)
         _keep(row, reading, facts, how, looks)
-        if row.mime != "application/pdf" and row.received_bytes > LARGE:
+        if row.mime in ("image/jpeg", "image/png", "image/webp") and row.kept_bytes == row.received_bytes > LARGE:
             _keep_smaller(row, data, reading.pages[0])
         _finish(row, state="read", why=_propose(row.ref, facts.kind))
     except Unreadable as exc:
@@ -306,7 +309,7 @@ def _unpack(data: bytes):
 
 def _keep_pages(ref: str, how: str, pages: dict) -> None:
     with store.write() as c:
-        c.execute(sa.delete(R).where(R.c.document == ref, R.c.how == how, R.c.page.in_(pages) if how == "ai" else sa.true()))
+        c.execute(sa.delete(R).where(R.c.document == ref, R.c.how == how, sa.true() if how == "app" else R.c.page.in_(pages)))
         for n, page in pages.items():
             c.execute(sa.insert(R).values(document=ref, page=n, how=how, data=_pack(page), made_at=store.now()))
 
@@ -345,7 +348,10 @@ def _keep_smaller(row, data: bytes, page: Page) -> None:
     if 45 < page.turned % 180 < 135:  # its places are for the page turned upright
         wide, high = high, wide
     width = max(SIDE if wide >= high else round(SIDE * wide / high), min(NARROWEST, round(wide)))
-    small = worker.draw(data, 1, width=width)
+    try:
+        small = worker.draw(data, 1, width=width)
+    except Unreadable:
+        return  # it was read, and stays as it is
     if len(small) >= len(data):
         return
     with store.write() as c:
@@ -360,30 +366,42 @@ def _proved(facts: Facts) -> bool:
     return facts.adds is True and all(getattr(facts, k) is not None and facts.sure.get(k) for k in ("vendor", "date", "total"))
 
 
-def _ask_ai(ref: str, data: bytes, reading, facts: Facts, password) -> tuple[Facts, str, list]:
-    """What the app could not prove by itself, asked of the person's AI, when
-    they let it look at pages: the first page and the last, once each."""
+def _asked(ref: str, data: bytes, pages: list, kind: str, password) -> list:
+    """[(page, what the person's AI read on it)], when they let one look at
+    pages. Each is asked and paid for once: what came back is kept."""
     from app.edition import page_ai
     from app.routes import analytics
 
+    how = "ai_lines" if kind == "statement" else "ai"
     with store.read() as c:
-        paid = {r.page: _unpack(r.data) for r in c.execute(sa.select(R).where(R.c.document == ref, R.c.how == "ai"))}
+        paid = {r.page: _unpack(r.data) for r in c.execute(sa.select(R).where(R.c.document == ref, R.c.how == how))}
     with database.SessionLocal() as db:
         cfg = analytics._read_ai_config(db)
     found = []
-    for page in {p.n: p for p in reading.pages[:1] + reading.pages[-1:]}.values():
+    for page in pages:
         if page.n in paid:
-            found.append((page, page_ai.check(paid[page.n], page)))
+            found.append((page, page_ai.check(paid[page.n], page, kind)))
             continue
         if page_ai.not_now(cfg):
-            continue
+            break
         try:
-            got = page_ai.read(cfg, data, page, "receipt", password=password)
+            got = page_ai.read(cfg, data, page, kind, password=password)
         except page_ai.Unread as exc:
             log.info("An AI did not read page %s of paper %s: %s", page.n, ref, exc.code)
+            if kind == "statement":
+                break  # the rest proves nothing without it, and costs as much
             continue
-        _keep_pages(ref, "ai", {page.n: got.raw})
+        _keep_pages(ref, how, {page.n: got.raw})
         found.append((page, got))
+    return found
+
+
+def _ask_ai(ref: str, data: bytes, reading, facts: Facts, password) -> tuple[Facts, str, list]:
+    """What the app could not prove by itself: the first page and the last."""
+    pages = {p.n: p for p in reading.pages[:1] + reading.pages[-1:]}
+    found = _asked(ref, data, list(pages.values()), "receipt", password)
+    if found and found[0][1].kind == "statement":
+        return Facts(kind="statement"), "ai", []
     if not any(got.total.value is not None for _, got in found):
         return facts, "app", []
     return _joined(found, facts)
@@ -441,11 +459,21 @@ def _propose(ref: str, kind: str) -> str | None:
 def _propose_statement(ref: str) -> str | None:
     from app.edition import proposals, statements
 
+    pages, why = of(ref).pages, NO_LINES
     try:
-        made = statements.from_pages(ref, of(ref).pages, "PraxeumBooks")
+        if statements.from_pages(ref, pages, "PraxeumBooks"):
+            return None
     except proposals.Refused as exc:
-        return str(exc)
-    return None if made else NO_LINES
+        why = str(exc)
+    if 0 < len(pages) <= AI_STATEMENT:
+        row = _row(ref)
+        try:
+            copied = _asked(ref, _bytes(row.stored_file_id), pages, "statement", _passwords.get((_company(), ref)))
+            if len(copied) == len(pages) and statements.from_ai(ref, [got for _, got in copied], "PraxeumBooks"):
+                return None
+        except Exception:  # the bank page still takes the bank's own file
+            log.exception("An AI could not be asked about statement %s", ref)
+    return why
 
 
 def of(ref: str | None) -> "paper.Paper | None":
@@ -623,22 +651,20 @@ def _row(ref: str):
     return row
 
 
-def _live(ref: str) -> str | None:
+def _live(c, ref: str) -> str | None:
     """The state of the item that stands for this paper, while there is one."""
-    with store.read() as c:
-        rows = c.execute(sa.select(P.c.state).where(P.c.document == ref, P.c.state.in_((*store.OPEN, "applied")))).all()
-    return rows[0][0] if rows else None
+    return c.execute(sa.select(P.c.state).where(P.c.document == ref, P.c.state.in_((*store.OPEN, "applied")))).scalar()
 
 
-def refuse_second(ref: str) -> None:
+def _refuse_second(c, ref: str) -> None:
     """One paper is one entry, whoever proposes it."""
-    if live := _live(ref):
+    if live := _live(c, ref):
         raise Refused(DECIDED if live == "applied" else IN_INBOX)
 
 
-def refuse_for_assistant(ref: str) -> None:
-    refuse_second(ref)
-    if _row(ref).state in ("waiting", "reading"):
+def refuse_for_assistant(c, ref: str) -> None:
+    _refuse_second(c, ref)
+    if c.execute(sa.select(D.c.state).where(D.c.ref == ref)).scalar() in ("waiting", "reading"):
         raise Refused(BEING_READ)  # there is nothing yet to compare its figures with
 
 
@@ -649,7 +675,8 @@ def has_an_item(c, ref: str) -> None:
 
 def _free(ref: str):
     row = _row(ref)
-    refuse_second(ref)
+    with store.read() as c:
+        _refuse_second(c, ref)
     if row.state == "reading":
         raise Refused(BEING_READ)
     return row

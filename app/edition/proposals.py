@@ -184,11 +184,6 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
             waiting = sa.select(sa.func.count()).where(P.c.token_hash == token_hash, P.c.state.in_(WAITING))
             if c.execute(waiting).scalar() >= MAX_OPEN:
                 raise Refused(f"The Inbox already has {MAX_OPEN} items from this connection. Ask the person to go through them first.", 429)
-    if document and token_hash:
-        try:
-            documents.refuse_for_assistant(document)
-        except documents.Refused as exc:
-            raise Refused(str(exc)) from None
     steps, card, found = in_order(steps, origin, document)
     content = hash_of(steps)
     state, reason = judge(tier, found)
@@ -197,6 +192,8 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     kind = min((r.kind for r in rules), key=lambda k: (k != "void", k in ("vendor", "customer", "item")))
     try:
         with store.write() as c:
+            if document and token_hash:  # here, where nobody else can add one in between
+                documents.refuse_for_assistant(c, document)
             made = c.execute(
                 sa.insert(P).values(
                     ref=ref, origin=origin, proposer=proposer, token_hash=token_hash, kind=kind, tier=tier,
@@ -208,6 +205,8 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
             if document:
                 documents.has_an_item(c, document)
             store.note(c, "proposed", ref, proposer, origin=origin, kind=kind, content=content)
+    except documents.Refused as exc:
+        raise Refused(str(exc)) from None
     except sa.exc.IntegrityError:  # the same request a moment ago
         with store.read() as c:
             there = c and c.execute(sa.select(P.c.ref).where(P.c.open_hash == _open_hash(content, document))).first()
