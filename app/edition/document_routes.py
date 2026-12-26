@@ -26,12 +26,18 @@ def _said(exc: documents.Refused) -> HTTPException:
     return HTTPException(exc.status, str(exc))
 
 
-def _reader(request: Request) -> None:
-    """Whoever may read the books may look at their papers, signed in."""
+def _reader(request: Request, ref: str | None = None) -> bool:
+    """Whoever may read the books may look at their papers, signed in. One
+    that is not in the books is for those who decide on it: it can be a pay
+    stub that was dropped by mistake. True for them."""
     if getattr(request.state, "token_principal", None) is not None:
         raise HTTPException(403, "Only a person signed in to PraxeumBooks can open this.")
     if request.session.get("authenticated") is not True or not request.session.get("user_id"):
         raise HTTPException(401, "Sign in again to see your papers.")
+    decides = request.session.get("role") in ("admin", "bookkeeper")
+    if ref and not decides and not _do(documents.entered, ref):
+        raise HTTPException(404, documents.NOT_HERE)
+    return decides
 
 
 def _is_ai(request: Request) -> bool:
@@ -62,11 +68,10 @@ def listing(
     before: int | None = Query(None, ge=1),
 ):
     if _is_ai(request):
-        rows = [d for d in documents.listed(limit=500) if d["shown"] in ("needs_you", "in_inbox", "waiting", "reading") and d["kind"] != "statement"]
         keep = ("ref", "name", "kind", "vendor", "number", "date", "amount", "pages", "shown", "why", "item")
-        return {"documents": [{k: d[k] for k in keep} for d in rows[:100]]}
-    _reader(request)
-    rows = documents.listed(state, vendor, year, q, low, high, before)
+        return {"documents": [{k: d[k] for k in keep} for d in documents.for_assistants()[:100]]}
+    decides = _reader(request)
+    rows = documents.listed(state, vendor, year, q, low, high, before, only_entered=not decides)
     return {"documents": rows, "next": rows[-1]["id"] if len(rows) == 100 else None, "kept": documents.size()}
 
 
@@ -90,7 +95,7 @@ def export(request: Request, year: int):
 
 @router.get("/documents/{ref}")
 def one(ref: str, request: Request):
-    _reader(request)
+    _reader(request, ref)
     return _do(documents.get, ref)
 
 
@@ -98,7 +103,7 @@ def one(ref: str, request: Request):
 def page(ref: str, n: int, request: Request, width: int = 1200):
     if _is_ai(request):
         return _for_ai(ref, n)
-    _reader(request)
+    _reader(request, ref)
     return Response(_do(documents.picture, ref, n, width), media_type="image/jpeg", headers=PRIVATE)
 
 
@@ -111,7 +116,7 @@ def _for_ai(ref: str, n: int):
 
 @router.get("/documents/{ref}/file")
 def file(ref: str, request: Request):
-    _reader(request)
+    _reader(request, ref)
     data, name, mime = _do(documents.original, ref)
     return Response(data, media_type=mime, headers={**PRIVATE, "Content-Disposition": content_disposition(name, "attachment")})
 

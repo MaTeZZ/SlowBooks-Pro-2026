@@ -279,6 +279,10 @@ def _bring_up_to_date(c) -> None:
     if found > SCHEMA:
         raise NewerThanThisApp
     if found < SCHEMA:
+        if c.dialect.name == "postgresql":  # its other workers come here at the same moment
+            c.exec_driver_sql(f"SELECT pg_advisory_xact_lock({_LOCK})")
+            if int(_get(c, "schema", "0") or 0) >= SCHEMA:
+                return
         # additive only: tables, and columns that may be empty
         MD.create_all(c)
         for table in MD.sorted_tables:

@@ -9,10 +9,11 @@ of ours as possible, so that an upstream release merges without repairs:
     H4  index.html         the scripts and styles of /static/edition/
     H7  app/services/accountants_copy.py   store.forget_in_copy, before its commit
 
-Seven of upstream's modules get functions of ours in the place of their own, at
+Eight of upstream's modules get functions of ours in the place of their own, at
 the start, with no line changed: app.services.ai_service, app.routes.analytics
 and app.services.ai_actions (ai_use.install, ai_local.install, analyses.install),
-app.services.file_store, replace_transaction, backup_files (documents.install),
+app.services.file_store, replace_transaction, backup_files and
+app.routes.accountants_copy (documents.install),
 and bank_dedupe (statements.install).
 
 tests/edition/test_hooks.py fails when an update loses one of them, and test_ai_use.py, test_analyses.py, test_documents.py or test_statements_contract.py when a function put

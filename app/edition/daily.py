@@ -153,17 +153,28 @@ class Runner:
         return bool((await asyncio.wait({self._task}, timeout=STOP_SECONDS))[0])
 
 
+def let_go() -> None:
+    """The app is about to end: the papers being read are not to blame."""
+    from app.edition import documents
+
+    for company in companies():
+        try:
+            with database.use_company(company):
+                documents.let_go()
+        except Exception:  # the file is read again, and has one try less
+            log.exception("A paper of %s was left in the middle", company or "the company")
+
+
 async def _stop() -> None:
     global _runner, _reader
-    from app.edition import documents
 
     schedules, papers, _runner, _reader = _runner, _reader, None, None
     ended = await asyncio.gather(*(r.stop() for r in (papers, schedules) if r is not None))
     if papers is not None and not ended[0]:
         try:
-            await asyncio.wait_for(asyncio.to_thread(documents.let_go), 2)
-        except Exception:  # the file is read again, and has one try less
-            log.exception("A paper was left in the middle")
+            await asyncio.wait_for(asyncio.to_thread(let_go), 2)
+        except asyncio.TimeoutError:
+            log.warning("A paper was left in the middle")
 
 
 async def with_the_app(app, scope, receive, send):

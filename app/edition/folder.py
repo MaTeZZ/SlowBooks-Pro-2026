@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from datetime import date
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from app.services import company_service, served_companies
 log = logging.getLogger("praxeumbooks.edition")
 
 EVERY = 5  # seconds between two looks
+STILL = 60  # seconds a file without an end mark must not have changed
 DONE = "Done"
 KINDS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic"}
 MOST = 200  # files taken in at one look
@@ -183,7 +185,7 @@ def look(stopping=lambda: False) -> int:
                 taken += _take(Path(path), size)
             except documents.Refused as exc:
                 why = str(exc)
-                if exc.status != 507:  # the disk may have room again
+                if exc.status not in (503, 507):  # the books are free in a moment, and the disk may have room again
                     _refused[path, size, when] = why
             except OSError:  # another program still holds it: at the next look
                 continue
@@ -215,21 +217,28 @@ def _ready(folder: Path) -> tuple[list, int]:
 def _take(path: Path, size: int) -> int:
     if size > documents.MAX_BYTES:
         raise documents.Refused(documents.TOO_LARGE, 413)
+    before = os.stat(path)
     data = path.read_bytes()
-    if not _whole(data):
+    if not _whole(data, before.st_mtime):
         return 0  # still being copied, with its size set beforehand
     documents.take(data, path.name, "folder", "the folder")
-    _put_away(path)  # it is safe in the books; after a crash in between its hash is known
+    now = os.stat(path)
+    if (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns):  # else a scanner wrote its next paper under the same name
+        _put_away(path)  # it is safe in the books; after a crash in between its hash is known
     return 1
 
 
-def _whole(data: bytes) -> bool:
-    if data.startswith(b"%PDF-"):
+def _whole(data: bytes, changed: float) -> bool:
+    if b"%PDF-" in data[:1024]:
         return b"%%EOF" in data[-2048:]
     if data.startswith(b"\xff\xd8"):
         return b"\xff\xd9" in data[-65536:]
     if data.startswith(b"\x89PNG"):
         return b"IEND" in data[-64:]
+    if data[:4] == b"RIFF":
+        return len(data) >= 8 + int.from_bytes(data[4:8], "little")
+    if data[:4] in (b"II*\0", b"MM\0*") and abs(time.time() - changed) < STILL:
+        return False  # nothing in it says where it ends
     return bool(data.strip(b"\0"))
 
 

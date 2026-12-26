@@ -1,5 +1,6 @@
 """The watched folder: what is taken, when, and where it goes."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -74,14 +75,14 @@ def _settings():
 
 
 @pytest.mark.parametrize("path, says", [
-    ("/", "a whole drive"), ("{home}", "home folder"), ("{home}/Downloads", "Everything in Downloads"), ("{home}/Documents", "Everything in Documents"),
+    ("{drive}", "a whole drive"), ("{home}", "home folder"), ("{home}/Downloads", "Everything in Downloads"), ("{home}/Documents", "Everything in Documents"),
     ("{data}", "keeps your books"), ("{data}/companies", "keeps your books"), ("{data}/..", "keeps your books"), ("papers", "whole path"),
     ("{home}/other/sub", "Another of your companies"), ("{home}/other", "Another of your companies"), ("{home}/file.txt", "cannot open or make"),
 ])  # fmt: skip
 def test_folders_that_are_not_taken(desk, path, says):
     (desk.home / "file.txt").write_text("x")
     (desk.data / "edition-folders.json").write_text(json.dumps({"bravo.db": {"path": str(desk.home / "other"), "on": False}}))
-    answer = put(desk, path=path.format(home=desk.home, data=desk.data))
+    answer = put(desk, path=path.format(home=desk.home, data=desk.data, drive=Path.cwd().anchor))
     assert answer.status_code == 422 and says in answer.json()["detail"]
     assert folder.watched() is False
 
@@ -124,6 +125,52 @@ def test_a_file_that_grows_and_a_copy_that_was_cut_off(desk, watched):
     assert looks(3) == 0 and lies(watched) == ["slow.pdf"], "it stands still and its end is missing"
     slow.write_bytes(DATA)
     assert looks() == 1
+
+
+def test_the_next_scan_under_the_same_name_is_a_paper_of_its_own(desk, watched, monkeypatch):
+    """A scanner that always writes scan.pdf, in the moment between the books and the move."""
+    one, two = DATA, pdf(["ZETA", "Total   990.00"])
+    (watched / "scan.pdf").write_bytes(one)
+    take = documents.take
+
+    def slow(*a):
+        took = take(*a)
+        (watched / "scan.pdf").write_bytes(two)
+        return took
+
+    folder.look()
+    with monkeypatch.context() as m:
+        m.setattr(documents, "take", slow)
+        assert folder.look() == 1 and lies(watched) == ["scan.pdf"]
+    assert looks() == 1 and len(documents.listed()) == 2
+    done = watched / "Done" / str(fake.date.today().year)
+    assert [p.name for p in done.iterdir()] == ["scan.pdf"] and (done / "scan.pdf").read_bytes() == two
+
+
+def test_a_picture_that_does_not_say_where_it_ends(desk, watched, monkeypatch):
+    """A slow copy that stands still for two looks."""
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.effect_noise((300, 400), 50).save(out, "TIFF")
+    tiff, webp = out.getvalue(), b"RIFF" + (400).to_bytes(4, "little") + b"WEBP" + b"x" * 396
+    (watched / "scan.tif").write_bytes(tiff[: len(tiff) // 2])
+    (watched / "photo.webp").write_bytes(webp[:200])
+    assert looks(4) == 0 and documents.listed() == []
+    (watched / "scan.tif").write_bytes(tiff)
+    (watched / "photo.webp").write_bytes(webp)
+    assert looks() == 1, "the one says how long it is"
+    os.utime(watched / "scan.tif", (0, os.stat(watched / "scan.tif").st_mtime - folder.STILL - 1))
+    assert looks() == 1
+    assert sorted((d["name"], d["received_bytes"]) for d in documents.listed()) == [("photo.webp", len(webp)), ("scan.tif", len(tiff))]
+
+
+def test_books_that_are_locked_are_no_fault_of_the_file(desk, watched, monkeypatch):
+    (watched / "a.pdf").write_bytes(DATA)
+    with monkeypatch.context() as m:
+        m.setattr(documents, "take", lambda *a: (_ for _ in ()).throw(documents.Refused(documents.BUSY, 503)))
+        assert looks(3) == 0 and folder.state()["problems"][0]["why"] == documents.BUSY
+    assert folder.look() == 1
 
 
 def test_what_is_left_alone(desk, watched):
