@@ -371,7 +371,7 @@ def _name(label: str) -> str | None:
 def _sorted_amounts(paper: _Paper):
     """Every line's amount under what its label calls it; "" is a line without a known label: a thing bought."""
     out = {name: [] for name in ("", "skip", "sub", "tax", "tip", "less", "more", "due", "paid", "total")}
-    open_ = []  # labels of a tip or a total with nothing readable beside them
+    open_ = []  # labels of a tip, a total or a coupon with nothing readable beside them
     twice = False
     taken = set()  # lines that are the amount of a label above them
     heading = re.compile(r"\b(description|qty|quantity|rate|price|unit)\b", re.I)
@@ -390,7 +390,7 @@ def _sorted_amounts(paper: _Paper):
             continue
         for a, b, text in paper.cells(i):
             name = _name(text)
-            if name not in ("sub", "tax", "tip", "due", "total") or re.search(r"\d", text) or len(text.split()) > 5:
+            if name not in ("sub", "tax", "tip", "due", "total", "less") or re.search(r"\d", text) or len(text.split()) > 5:
                 continue
             under = next(((j, c, below, got) for j, c, _, below in paper.under(i, a, b, 1) if (got := paper.style.money(below))), None)
             if under and not re.search(r"\w", under[2][: under[3][0][0].start()]):
@@ -398,7 +398,7 @@ def _sorted_amounts(paper: _Paper):
                 m, value = got[-1]
                 out[name].append(Amount(j, value, m[0].strip(), paper.lines[j], c + m.start(), c + m.end()))
                 taken.add(j)
-            elif name in ("tip", "total", "due") and not re.search(r"\d{4}|\d[/.-]\d", line.text):
+            elif name in ("tip", "total", "due", "less") and not re.search(r"\d{4}|\d[/-]\d|\d\.\d+\.\d", line.text):
                 open_.append((i, name))
     out[""] = [x for x in out[""] if x.at not in taken]
     return out, open_, twice

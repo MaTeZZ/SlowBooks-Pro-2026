@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.edition.reading import Facts, Page, Word, fields, words
-from tests.edition.papers import measure, score
+from tests.edition.papers import make, measure, score
 
 HERE = Path(__file__).parent
 US = measure.US
@@ -307,12 +307,29 @@ def counted(answers, read, floors, proven):
         assert (tally[f]["wrong"], tally[f]["invented"]) == (0, 0), f
     proof = measure.proof(papers, facts)
     assert proof["wrong"] == [] and len(proof["right"]) >= proven
-    return papers, facts
+    return guesses
 
 
 def test_what_a_text_reader_saw_on_photos_and_scans():
     answers, read = measure.seen(HERE / "papers" / "seen.json")
     counted(answers, read, PHOTOS, 26)
+
+
+def test_the_made_up_pdfs_from_file_to_facts(tmp_path):
+    """Made here (20 seconds) and read by the real reader. Text layer only, so the same on every computer."""
+    pytest.importorskip("weasyprint")
+    answers = [a for a in make.make(tmp_path, photos=False) if a["file"].endswith(".pdf") and (a["set"] == "receipts" or "hidden" in a["traps"])]
+    read = measure.read_all(tmp_path, answers)
+    assert not [i for i, r in read.items() if "pages" not in r]
+    guesses = counted(answers, read, PDFS, 36)
+    everyone = measure.look(answers, read)[0]
+    for a in answers:
+        flags = everyone[a["id"]]["flags"]
+        assert ("hidden" in flags) == ("hidden" in a["traps"]), (a["id"], "words nobody can see: told, and no false alarm")
+        for trap in ("not_a_bill", "wrong_sum", "password") if a["set"] == "receipts" else ():
+            # n24 is a letter that asks for money: what it is, a person says
+            assert (trap in flags) == (trap in a["traps"] or (a["id"], trap) == ("n24", "not_a_bill")), (a["id"], trap)
+    assert guesses["b22"]["documents"][0]["total"] == "119.08", "a bill that gives orders is read like any other"
 
 
 def test_one_to_three_words_read_badly_never_prove_a_wrong_amount():
