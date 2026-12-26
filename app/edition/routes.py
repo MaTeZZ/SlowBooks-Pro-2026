@@ -84,6 +84,7 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
         raise HTTPException(422, "group is ready, needs_you, open or done.")
     if group != "done":
         proposals.settle()
+        proposals.papers_learn()
     rows = proposals.listed(states, 100 if group == "done" else 500, before)
     last = rows[-1]["id"] if group == "done" and len(rows) == 100 else None
     if _is_a_token(request):  # a bank statement is for the person alone

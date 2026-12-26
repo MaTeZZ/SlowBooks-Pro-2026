@@ -113,10 +113,7 @@ def prepare(paper: Paper, suggest=None) -> tuple[list, str | None]:
         if vendor is None and name and not alike:
             payee = normalize_name(str(name))[:200]
             steps, vendor_id = [_step("/api/vendors", {"name": payee})], "$1.id"
-        if vendor is not None and not is_name_of(db, paper, vendor):
-            account = category(db, None, str(name), total)  # whose it is, a person has to say first
-        else:
-            account = category(db, vendor, payee, total)
+        account = _category_for(db, paper, vendor, payee)
         if account is None and suggest is not None and name:
             account = _allowed(db, suggest(db, str(name), _spending(db)))
         on = paper.value("date")
@@ -203,6 +200,37 @@ def named(db, name: str) -> int | None:
     words = payee_words(name)
     same = [v.id for v in db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)) if words and payee_words(v.name) == words]
     return same[0] if len(same) == 1 else None
+
+
+def _category_for(db, paper: Paper, vendor, payee) -> int | None:
+    if vendor is not None and "vendor_id" not in paper.said and not is_name_of(db, paper, vendor):
+        vendor, payee = None, str(paper.value("vendor"))  # whose it is, a person has to say first
+    return category(db, vendor, payee, paper.value("total"))
+
+
+def filled_in(db, steps: list, paper: Paper) -> list | None:
+    """The same entry with what was not known when the paper was read: the
+    category, and the account it was paid from. Papers of one new shop wait
+    together, and the answer to the first counts for the others. What a person
+    typed, or left empty, stays. None: nothing to add."""
+    at = next((n for n, s in enumerate(steps) if s["template"] in PATHS.values()), None)
+    if at is None:
+        return None
+    body, expense = steps[at]["body"] or {}, steps[at]["template"] == PATHS["expense"]
+    new = next((s["body"].get("name") for s in steps if s["template"] == "/api/vendors"), None)
+    vendor = db.get(Vendor, int(v)) if str(v := body.get("vendor_id")).isdigit() else None
+    lines, more = body.get("lines") or [], {}
+    if vendor or new:
+        key, holder = ("expense_account_id", body) if expense else ("lines.0.account_id", lines[0] if len(lines) == 1 else None)
+        if (expense and not lines or holder and not (holder.get("item_id") or holder.get("cost_code_id"))) and key not in paper.said:
+            if not holder.get(key.split(".")[-1]) and (account := _category_for(db, paper, vendor, new)):
+                more = {"expense_account_id": account} if expense else {"lines": [{**holder, "account_id": account}]}
+    if expense and "paid_from_account_id" not in paper.said:
+        source, how = paid_from(db, paper, vendor)
+        # a guess of ours gives way to what the paper or the last entries say
+        if source and source != body.get("paid_from_account_id") and (how or not body.get("paid_from_account_id")):
+            more["paid_from_account_id"] = source
+    return [{**s, "body": body | more} if n == at else s for n, s in enumerate(steps)] if more else None
 
 
 def category(db, vendor, payee, amount) -> int | None:

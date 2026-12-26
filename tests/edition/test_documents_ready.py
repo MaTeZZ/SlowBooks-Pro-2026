@@ -18,6 +18,7 @@ import pytest
 from app.edition import cards, checks, documents, policy, proposals, store
 from app.edition.paper import REFUND, compare, prepare
 from app.edition.reading import Value, fields, words
+from app.models.banking import BankAccount
 from app.models.bills import Bill
 from app.models.contacts import Vendor
 from app.models.transactions import Transaction
@@ -401,6 +402,41 @@ def test_several_papers_of_one_new_vendor(desk, known, db_session):  # noqa: F81
     assert not codes(third, "stop") and yes(desk, next_).json()["state"] == "applied"
     assert db_session.query(Vendor).filter(Vendor.name.like("Marrow%")).count() == 1
     assert sorted(b.bill_number for b in db_session.query(Bill).filter(Bill.bill_number.like("MB%"))) == ["MB/2026/310", "MB/2026/311"]
+
+
+def test_the_answer_to_one_paper_counts_for_the_others_that_wait(desk, known, db_session):  # noqa: F811
+    """Seven receipts of one new shop asked seven times for the category."""
+    one, two, typed, left = (read(desk, _slip("TIMBER AND TOOL", f"{n}2.50", day=ago(n))) for n in (1, 2, 3, 4))
+    change(desk, typed, expense_account_id=known["6400"])
+    change(desk, one, expense_account_id=known["fuel"])
+    assert yes(desk, one).json()["state"] == "applied"
+    # in the list, before anybody opened them
+    there = {i["ref"]: i for i in desk.get("/api/edition/inbox").json()["items"]}
+    assert [there[seen["item"]["ref"]]["state"] for seen in (two, left)] == ["ready"] * 2, [there[two["item"]["ref"]]["reason"]]
+    assert item(desk, two)["steps"][0]["body"]["expense_account_id"] == known["fuel"]
+    assert item(desk, typed)["steps"][0]["body"]["expense_account_id"] == known["6400"], "a person chose that"
+    # a bill has its category on its line; what a person emptied stays empty
+    lines = lambda n: ["OAK MILL", f"Invoice K-{n}", ago(n), "Subtotal   100.00", "Sales tax   8.25", "Amount due   108.25"]  # noqa: E731
+    one, two, left = (read(desk, pdf(lines(n))) for n in (1, 12, 24))
+    change(desk, left, **{"lines.0.account_id": known["6400"]})
+    change(desk, left, **{"lines.0.account_id": None})
+    change(desk, one, **{"lines.0.account_id": known["fuel"]})
+    assert yes(desk, one).json()["state"] == "applied"
+    assert item(desk, two)["state"] == "ready", item(desk, two)["checks"]
+    assert not item(desk, left)["steps"][0]["body"]["lines"][0].get("account_id")
+
+
+def test_an_account_added_on_the_banking_page_answers_the_papers_that_name_it(desk, known, db_session, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(proposals, "_digits_seen", {})
+    seen, chosen = read(desk, shell(ago(1), visa="Visa ending 0092")), read(desk, shell(ago(9), visa="Visa ending 0093"))
+    change(desk, chosen, paid_from_account_id=known["1010"])
+    state = lambda s: next(i for i in desk.get("/api/edition/inbox").json()["items"] if i["ref"] == s["item"]["ref"])["state"]  # noqa: E731
+    assert (state(seen), state(chosen)) == ("needs_you", "ready")
+    db_session.add_all([BankAccount(name="Card", account_id=known["1010"], last_four="0092"), BankAccount(name="Other", account_id=known["1000"], last_four="0093")])
+    db_session.commit()
+    assert (state(seen), state(chosen)) == ("ready", "needs_you")
+    assert item(desk, seen)["steps"][0]["body"]["paid_from_account_id"] == known["1010"]
+    assert item(desk, chosen)["steps"][0]["body"]["paid_from_account_id"] == known["1010"], "a person chose that, and is asked"
 
 
 def test_a_new_vendor_with_a_name_like_one_there_is(desk, known, db_session):  # noqa: F811

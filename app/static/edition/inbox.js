@@ -592,7 +592,7 @@ const EditionInbox = {
         if (i.state === 'ready') return say('note--ok', 'Ready. Every check passed.');
         if (i.state === 'applied') return say(i.reason ? 'note--alert' : 'note--ok', i.reason || `Done. ${by}`) + links;
         if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by}${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`) + links;
-        if (i.state === 'undone') return say('note--plain', `Undone. ${by}`) + links;
+        if (i.state === 'undone') return say('note--plain', `Undone. ${i.reason ? `${i.reason} ` : ''}${by}`) + links;
         if (i.state === 'unclear') {
             // the invoice is in the books whether or not its email went out
             const find = i.steps.some(EditionInbox._mailUnclear) ? 'Find out whether the customer has the email' : 'Look in your books first';

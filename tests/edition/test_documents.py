@@ -280,6 +280,24 @@ def test_entered_again_after_an_undo_it_belongs_to_the_new_entry(desk):
     assert [len(alone(desk, f"/api/attachments/expense/{i}")) for i in (old, now)] == [1, 1]
 
 
+def test_an_undo_of_a_new_vendors_first_paper_when_the_vendor_is_in_use(desk, known, db_session):  # noqa: F811
+    """The money was out, and the paper went on as "Entered" and could not be entered again."""
+    one, two = (read(desk, shell(ago(n), shell="RIVERBEND HARDWARE #22")) for n in (1, 12))
+    for seen in (one, two):
+        change(desk, seen, expense_account_id=known["6400"])
+        assert yes(desk, seen).json()["state"] == "applied"
+    at = f"/api/edition/proposals/{one['item']['ref']}"
+    back = desk.post(f"{at}/undo").json()
+    assert (back["state"], back["reason"]) == ("undone", "Riverbend Hardware #22 is used by other entries, so it stays.")
+    assert [s["state"] for s in desk.get(at).json()["steps"]] == ["applied", "undone"] and desk.get(at).json()["can_undo"] is False
+    assert paper(desk, one["ref"])["shown"] == "undone" and paper(desk, two["ref"])["shown"] == "entered"
+    assert desk.post(f"/api/edition/documents/{one['ref']}/again").status_code == 200
+    documents.run()
+    fresh = item(desk, paper(desk, one["ref"]))
+    assert [s["path"] for s in fresh["steps"]] == ["/api/expenses"] and yes(desk, paper(desk, one["ref"])).json()["state"] == "applied"
+    assert db_session.query(Vendor).filter(Vendor.name.like("Riverbend%")).count() == 1
+
+
 def test_two_papers_that_say_the_same_are_two_items(desk):
     one, two = read(desk, shell(DAY)), read(desk, shell(DAY, count=1, note="another file"))
     assert one["item"]["ref"] != two["item"]["ref"]
