@@ -127,7 +127,7 @@ const EditionAIPage = {
             <h4>Cost and the off switch</h4>
             <p id="ed-ai-month" class="ed-lead"></p>
             <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
-                <input type="number" class="money" id="ed-ai-limit" data-admin min="0" step="any" aria-describedby="ed-ai-limit-help" onchange="EditionAIPage.limit(this)">
+                <input type="number" class="money" id="ed-ai-limit" data-admin step="any" aria-describedby="ed-ai-limit-help" onchange="EditionAIPage.limit(this)">
                 <span id="ed-ai-limit-help" class="ed-meta">0 means nothing that costs money is asked. Your Claude plan is not part of this.</span></div>
             <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-ai-off" aria-describedby="ed-ai-off-help" onchange="EditionAIPage.turnOff(this.checked)"> Turn off all AI</label>
             <p id="ed-ai-off-help" class="ed-meta">Claude Code, AI Insights and questions stop at once. Your settings are kept.</p>
@@ -495,8 +495,8 @@ Edition.install('Settings, AI', () => {
     SettingsPage._renderAiConfig = function (cfg) {
         cfg.providers = (cfg.providers || []).filter(p => p.key !== 'local');
         if (!cfg.provider || cfg.provider === 'local') Object.assign(cfg, { provider: cfg.api_key_provider || '', model: '', has_api_key: !!cfg.api_key_provider });
-        // in the Settings form this button was locked with the form
-        return form.call(this, cfg).replace('id="ai-settings-models-refresh"', '$& data-write');
+        // in the Settings form these were locked with the form
+        return form.call(this, cfg).replace(/ data-admin(?=[\s>])/g, '$& data-write');
     };
     // where the chosen company gives out keys, in the open: it is the first step
     const follow = SettingsPage._aiHintFollow;
@@ -520,7 +520,7 @@ Edition.install('Settings, AI', () => {
     // saved by the key form's own buttons, or by "Use this AI": the person
     // stays on the part they are at
     window.addEventListener('slowbooks:books-changed', e => {
-        if (!e.detail || !/^\/analytics\/ai-config/.test(e.detail.path || '') || !$('#settings-edition-ai')) return;
+        if (!/^\/analytics\/ai-config/.test(e.detail?.path || '') || !$('#settings-edition-ai')) return;
         EditionAIPage._look = $('[name="ed-ai-choice"]:checked')?.value || null;
         EditionAIPage.load();
     });

@@ -255,6 +255,7 @@ class Client:
 
     def __init__(self, theirs: httpx.Client, seconds: float):
         self._theirs, self._seconds = theirs, seconds
+        self._transport = theirs._transport  # upstream's test looks here for the certificates it trusts
 
     def __enter__(self):
         self._theirs.__enter__()
