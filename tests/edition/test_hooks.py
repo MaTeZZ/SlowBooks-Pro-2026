@@ -21,10 +21,10 @@ def test_h3_the_ai_door_opens_for_every_role():
     assert not _role_allows("readonly", "POST", "/api/vendors")
 
 
-def test_h4_the_page_loads_the_editions_script():
-    """After app.js, whose routes it adds to, and before bootstrap.js, which starts the app.
-    What it does there: tests/edition/test_browser_claude_code.py."""
+def test_h4_the_page_loads_the_editions_scripts():
+    """After app.js, whose routes they add to, and before bootstrap.js, which starts the app.
+    What they do there: tests/edition/test_browser_*.py."""
     page = (Path(__file__).resolve().parents[2] / "index.html").read_text(encoding="utf-8")
-    at = [page.index(f'src="/static/{name}"') for name in ("js/app.js", "edition/edition.js", "js/bootstrap.js")]
+    at = [page.index(f'src="/static/{name}"') for name in ("js/app.js", "edition/edition.js", "edition/schedules.js", "edition/inbox.js", "js/bootstrap.js")]
     assert at == sorted(at)
     assert 'href="/static/edition/edition.css"' in page

@@ -37,3 +37,94 @@
     flex: 1;
     word-break: break-all;
 }
+/* a schedule's choice, on the lists of schedules */
+[data-schedule] { text-align: left; }
+.ed-connection { margin: 0 0 8px; }
+.ed-connection .btn { margin: 2px 0 2px 4px; }
+
+/* The number on the Inbox entry: drawn from data-n, so the entry's own text
+   stays "Inbox" wherever the app reads it. */
+.ed-count {
+    margin-left: auto;
+    min-width: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--qb-gold);
+    color: #1a1a28;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+}
+.ed-count[hidden] { display: none; }
+.ed-count::after { content: attr(data-n); content: attr(data-n) / ""; }
+
+/* The Inbox */
+.ed-tools { align-items: center; gap: 12px; }
+.ed-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.ed-switch.hidden { display: none; }
+.ed-tabs { display: flex; gap: 16px; margin: 0 2px 12px; border-bottom: 1px solid var(--panel-border); }
+.ed-tabs a { padding: 6px 2px; font-size: 12px; text-decoration: none; border-bottom: 3px solid transparent; }
+.ed-tabs a[aria-current] { font-weight: 700; border-bottom-color: var(--qb-gold); }
+.ed-note { margin: 0 0 12px; padding: 8px 12px; font-size: 12px; line-height: 1.5; }
+.ed-note[hidden] { display: none; }
+.ed-group { margin-bottom: 20px; }
+.ed-group h3 { font-size: 13px; color: var(--qb-navy); }
+.ed-lead { margin: 2px 0 8px; font-size: 12px; color: var(--text-secondary); }
+.ed-batch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 8px 12px;
+    border: 1px solid var(--panel-border);
+    border-bottom: 0;
+    background: var(--gray-50);
+    font-size: 12px;
+}
+.ed-batch label { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; }
+.ed-batch #ed-sum { flex: 1 1 180px; }
+.ed-cards { list-style: none; margin: 0; padding: 0; border: 1px solid var(--panel-border); background: var(--panel-bg); }
+.ed-card { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.5; }
+.ed-card + .ed-card { border-top: 1px solid var(--panel-border); }
+.ed-card--look { border-left: 4px solid var(--warning); }
+.ed-pick { flex: none; margin-top: 3px; }
+.ed-card__what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ed-card__do { flex: none; display: flex; gap: 6px; }
+.ed-card__do .btn { text-decoration: none; }
+.ed-title { font-size: 13px; font-weight: 700; }
+.ed-why { color: var(--text-warning); }
+.ed-meta { font-size: 11px; color: var(--text-muted); }
+.ed-more { margin-top: 12px; text-align: center; }
+@media (max-width: 700px) {
+    .ed-card { flex-wrap: wrap; }
+    .ed-card__do { width: 100%; }
+    .ed-card__do .btn { flex: 1; justify-content: center; padding: 7px 12px; }
+    .ed-actions { flex-wrap: wrap; }
+    .ed-actions .btn { flex: 1 0 40%; justify-content: center; padding: 7px 12px; }
+}
+
+/* One item, and a schedule's choice */
+.ed-item, #ed-schedule { font-size: 12px; line-height: 1.5; }
+.ed-part { margin: 0 0 12px; }
+.ed-part[hidden] { display: none; }
+.ed-part h3, .ed-part > summary { font-size: 12px; font-weight: 700; color: var(--qb-navy); }
+.ed-part > summary { cursor: pointer; }
+.ed-part ul, .ed-part ol { margin: 4px 0 0 18px; padding: 0; }
+.ed-part ul.ed-checks { margin-left: 0; list-style: none; }
+.ed-checks li { display: flex; gap: 8px; }
+.ed-mark { flex: none; width: 14px; font-weight: 700; text-align: center; }
+.ed-check--ok .ed-mark { color: var(--text-success); }
+.ed-check--look .ed-mark { color: var(--text-warning); }
+.ed-check--stop .ed-mark { color: var(--text-danger); }
+.ed-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 14px; margin: 6px 0 0; }
+.ed-facts dt { color: var(--text-secondary); }
+.ed-facts dd { margin: 0; overflow-wrap: anywhere; }
+.ed-links { margin: 0 0 12px; }
+.ed-links a { margin-right: 14px; }
+.ed-error { margin: 0; color: var(--text-danger); font-weight: 700; }
+.ed-modes, #ed-auto { border: 0; margin: 0 0 12px; padding: 0; min-width: 0; }
+#ed-auto[hidden] { display: none; }
+.ed-modes legend, #ed-auto legend { margin-bottom: 4px; font-weight: 700; color: var(--qb-navy); }
+.ed-mode { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
+.ed-mode input { margin-top: 3px; }

@@ -503,6 +503,8 @@ async def undo(request, ref: str, actor: str, *, jar=None) -> dict:
         item = await run_in_threadpool(get, ref)
         if item["state"] != "applied":
             raise Refused("Only an item that is done can be undone.")
+        if not any((r := policy.rule(s["method"], s["template"])) and r.undo for s in item["steps"]):
+            raise Refused("This cannot be undone here. Open the entry to change or void it.")
         jar = jar or replay.Jar(request)
         problem = None
         for step in reversed(item["steps"]):

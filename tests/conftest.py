@@ -855,3 +855,44 @@ def _relay_available_for_its_own_tests(request, monkeypatch):
         from app.services import switchboard_link
 
         monkeypatch.setattr(switchboard_link, "RELAY_AVAILABLE", True)
+
+
+# The edition's own scripts and styles are held to every rule upstream's
+# tests hold app/static/js and app/static/css to: a test that lists
+# js/*.js or css/*.css there is given app/static/edition/ too. At import,
+# before any test module makes its list.
+import glob as _glob_module  # noqa: E402
+import sys  # noqa: E402
+import pathlib as _pathlib  # noqa: E402
+
+_STATIC = _pathlib.Path(__file__).resolve().parents[1] / "app" / "static"
+_LISTED = {("js", "*.js"), ("css", "*.css")}
+
+
+def _with_edition(real):
+    def listed(self, pattern, *args, **kwargs):
+        found = list(real(self, pattern, *args, **kwargs))
+        # one test opens what it lists by name, in js/ alone
+        if sys._getframe(1).f_globals.get("__name__") == "tests.test_data_entry_prefs":
+            return iter(found)
+        if (self.name, str(pattern)) in _LISTED and self.resolve().parent == _STATIC:
+            found += real(_STATIC / "edition", pattern)
+        return iter(found)
+
+    return listed
+
+
+_pathlib.Path.glob = _with_edition(_pathlib.Path.glob)
+_pathlib.Path.rglob = _with_edition(_pathlib.Path.rglob)
+_real_glob = _glob_module.glob
+
+
+def _glob_with_edition(pathname, *args, **kwargs):
+    found = _real_glob(pathname, *args, **kwargs)
+    here = _pathlib.Path(str(pathname))
+    if (here.parent.name, here.name) in _LISTED and here.parent.parent == _STATIC:
+        found += _real_glob(str(_STATIC / "edition" / here.name))
+    return found
+
+
+_glob_module.glob = _glob_with_edition
