@@ -6,7 +6,7 @@ import io
 import json
 import re
 from functools import lru_cache
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageFont
 
