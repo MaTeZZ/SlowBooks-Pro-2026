@@ -16,6 +16,7 @@ WINDOWS_INSTALL = "irm https://claude.ai/install.ps1 | iex"
 class AI:
     def __init__(self, provider="", model="", **more):
         self.off, self.books, self.consent, self.limit, self.spent, self.pages = False, "own", None, "25", "1.24", False
+        self.assistant_photos, self.page_cost = False, "A page costs about 2 cents."
         self.config = {"provider": provider, "model": model, "cloudflare_account_id": "", "worker_url": "", "endpoint_url": "",
                        "has_api_key": bool(provider and provider != "local"), "api_key_provider": provider if provider != "local" else "openai"}
         self.local = {"url": "", "scope": "computer", "server": False, "allowed": True}
@@ -51,7 +52,7 @@ class AI:
             ready, why = False, "These are a client's books. Note the client's yes first."
         return {"off": self.off, "books": self.books, "consent": self.consent, "provider": provider, "model": model, "label": label, "restored": self.restored,
                 "where": where, "where_text": text, "month": {"spent": self.spent, "limit": f"{float(self.limit):.2f}", "requests": 14, "estimated": False},
-                "ready": ready, "pages": self.pages, "why": "" if ready else why, "providers": [*KEYED, LOCAL], "local": self.local, "admin": True}
+                "ready": ready, "pages": self.pages, "assistant_photos": self.assistant_photos, "page_cost": self.page_cost, "why": "" if ready else why, "providers": [*KEYED, LOCAL], "local": self.local, "admin": True}
 
     def handle(self, route):
         req, path = route.request, urlsplit(route.request.url).path.removeprefix("/api")

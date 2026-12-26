@@ -503,7 +503,7 @@ const EditionDocuments = {
         const asked = Object.fromEntries(EditionDocuments.FIELDS.filter(k => query && query[k]).map(k => [k, query[k]]));
         EditionDocuments._query = new URLSearchParams(asked).toString();
         EditionInbox._order = [];  // an entry opened from here is not one of a row
-        const data = await API.get(`/edition/documents${EditionDocuments._query ? `?${EditionDocuments._query}` : ''}`);
+        const data = await API.get(`/edition/documents?${EditionDocuments._query}`);
         const now = new Date().getFullYear();
         const years = Array.from({ length: 8 }, (_, n) => now - n);  // as long as tax papers are kept
         const { files = 0, bytes = 0 } = data.kept || {};
@@ -516,8 +516,8 @@ const EditionDocuments = {
                 ${box('q', 'Words on the paper', 'type="search" placeholder="toner, 10482, Shell"')}
                 ${box('vendor', 'Vendor', 'type="text"')}
                 <div class="form-group"><label for="ed-find-year">Year</label><select id="ed-find-year" name="year" data-no-search data-readonly-ok><option value="">Any</option>${years.map(year).join('')}</select></div>
-                ${box('low', 'Amount from', 'type="number" class="money" min="0" step="any"')}
-                ${box('high', 'Amount to', 'type="number" class="money" min="0" step="any"')}
+                ${box('low', 'Amount from', 'type="number" class="money" step="any"')}
+                ${box('high', 'Amount to', 'type="number" class="money" step="any"')}
                 <div class="form-group"><label for="ed-find-state">Show</label><select id="ed-find-state" name="state" data-no-search data-readonly-ok>${states.map(([v, label]) => `<option value="${v}"${v === (asked.state || '') ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
                 <div class="ed-find__do"><button type="submit" class="btn btn-primary" data-readonly-ok>Find</button>
                     ${EditionDocuments._query ? '<a class="btn btn-secondary" href="#/documents">Show all</a>' : ''}</div>
@@ -547,7 +547,7 @@ const EditionDocuments = {
 
     async more(button, before) {
         await Edition.working(button, async () => {
-            const data = await API.get(`/edition/documents?${EditionDocuments._query}${EditionDocuments._query ? '&' : ''}before=${before}`);
+            const data = await API.get(`/edition/documents?before=${before}&${EditionDocuments._query}`);
             const list = $('#ed-found');
             const had = list.children.length;
             list.insertAdjacentHTML('beforeend', data.documents.map(EditionDocuments._rowHtml).join(''));

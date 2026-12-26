@@ -603,7 +603,7 @@ def test_a_server_offers_no_folder(open_settings):
 
 @pytest.mark.parametrize("ai, may, said", [
     ({}, False, "connect a pay-per-use key or an AI on this computer first. Your Claude plan is not used for this."),
-    (dict(provider="anthropic", model="claude-sonnet-5-6"), True, "sent to Anthropic Claude as a picture, with everything that is on it. A page costs about 1 to 10 cents"),
+    (dict(provider="anthropic", model="claude-sonnet-5-6"), True, "sent to Anthropic Claude as a picture, with everything that is on it. A page costs about 2 cents. It counts toward the limit below."),
     (dict(provider="local", model="qwen3:14b"), True, "goes to your own AI, at no cost per page."),
 ])
 def test_an_ai_reads_pages_only_when_it_was_let(open_settings, ai, may, said):
@@ -617,6 +617,18 @@ def test_an_ai_reads_pages_only_when_it_was_let(open_settings, ai, may, said):
         box.check()
         page.evaluate(SETTLE)
         assert ("PUT", "/edition/ai", {"pages": True}) in ai.calls and box.is_checked()
+
+
+def test_claude_code_sees_uncovered_photos_only_when_it_was_let(open_settings):
+    ai = AI()
+    page = open_settings(Papers(), ai)
+    _settings(page, "settings-edition-ai")
+    assert page.is_hidden("#ed-ai-photos"), "nobody asks for it before Claude Code is connected"
+    page.evaluate("() => { EditionAI.live = true; EditionAIPage.draw(); }")
+    assert not page.is_checked("#ed-ai-photos")
+    page.check("#ed-ai-photos")
+    page.evaluate(SETTLE)
+    assert ("PUT", "/edition/ai", {"assistant_photos": True}) in ai.calls
 
 
 def test_a_bookkeeper_does_not_let_an_ai_read_pages(open_settings):

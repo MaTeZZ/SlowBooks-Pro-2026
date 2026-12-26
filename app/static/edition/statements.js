@@ -11,12 +11,12 @@ const EditionStatements = {
     _offer: null,   // the line a person just chose a category for
     _lists: null,
 
-    // [name, what it means, in the page's order]
+    // [name, what it means, its name once the statement is decided], in the page's order
     GROUPS: {
-        ask: ['Need you', 'Say what each one was for. One you leave goes to the bank page without a category.'],
-        post: ['Will be entered', 'With the category shown.'],
-        list: ['Bank page only', 'These go to the bank page without a category. You can finish them there later.'],
-        there: ['Already there', 'These are in your books or on the bank page. They are not entered twice.'],
+        ask: ['Need you', 'Say what each one was for. One you leave goes to the bank page without a category.', 'Without a category'],
+        post: ['Will be entered', 'With the category shown.', 'With a category'],
+        list: ['Bank page only', 'These go to the bank page without a category. You can finish them there later.', 'Bank page only'],
+        there: ['Already there', 'These are in your books or on the bank page. They are not entered twice.', 'Already there'],
     },
     // what a line lacks before a category can be of use, or never gets one
     NO_CATEGORY: ['no_day', 'unreadable', 'no_account', 'closed', 'unproved'],
@@ -117,10 +117,11 @@ const EditionStatements = {
     _groupHtml(key) {
         const lines = EditionStatements._s.lines.filter(l => EditionStatements._group(l) === key);
         if (!lines.length) return '';
-        const [name, means] = EditionStatements.GROUPS[key];
+        const may = EditionStatements._may();
+        const [name, means, after] = EditionStatements.GROUPS[key];
         const shut = key === 'there' && !lines.some(l => l.n === EditionStatements._open);
-        return `<details class="ed-part ed-st-group" data-group="${key}"${shut ? '' : ' open'}><summary>${name} (${lines.length})</summary>
-            <p class="ed-lead">${EditionStatements._may() ? means : ''}</p>
+        return `<details class="ed-part ed-st-group" data-group="${key}"${shut ? '' : ' open'}><summary>${may ? name : after} (${lines.length})</summary>
+            ${may ? `<p class="ed-lead">${means}</p>` : ''}
             <ul class="ed-lines">${lines.map(EditionStatements._lineHtml).join('')}</ul></details>`;
     },
 
@@ -129,7 +130,7 @@ const EditionStatements = {
     _lineHtml(l) {
         const open = l.n === EditionStatements._open;
         const category = l.account_id ? escapeHtml(EditionStatements._name('accounts', l.account_id) || l.account) : '';
-        const why = l.error || (open || ['ask', 'there'].includes(EditionStatements._group(l)) ? l.why : '');
+        const why = l.error || (EditionStatements._may() && (open || ['ask', 'there'].includes(EditionStatements._group(l))) ? l.why : '');
         return `<li data-line="${Number(l.n)}"${open ? ' class="ed-line--open"' : ''}>
             <button type="button" class="ed-line" data-readonly-ok aria-expanded="${open}" onclick="EditionStatements.toggle(${Number(l.n)})">
                 <span class="ed-line__day">${EditionStatements._day(l.date)}</span>

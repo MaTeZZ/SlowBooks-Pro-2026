@@ -167,6 +167,7 @@
     text-transform: none;
 }
 .ed-ai-quiet { margin: 2px 0 8px; }
+#ed-ai-papers .ed-meta { margin: 0 0 8px; }
 
 /* The question box on the Inbox, and its answers */
 .ed-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; font-size: 12px; }
@@ -195,7 +196,10 @@
 .ed-drop__row h3 { font-size: 13px; color: var(--qb-navy); }
 .ed-drop p { margin: 0; }
 .ed-drop__line { padding-top: 8px; font-weight: 700; }
-.ed-drop__line progress { width: 140px; height: 10px; margin-left: 8px; vertical-align: middle; accent-color: var(--qb-gold); }
+.ed-drop__line progress { width: 140px; height: 8px; margin-left: 8px; vertical-align: middle; -webkit-appearance: none; appearance: none; border: 1px solid var(--panel-border); background: var(--gray-50); }
+.ed-drop__line progress::-webkit-progress-bar { background: var(--gray-50); }
+.ed-drop__line progress::-webkit-progress-value { background: var(--qb-gold); }
+.ed-drop__line progress::-moz-progress-bar { background: var(--qb-gold); }
 .ed-drop__said { margin: 8px 0 6px 18px; padding: 0; overflow-wrap: anywhere; }
 /* a phone or a tablet has a camera to hand; a desk has files */
 .ed-drop__photo { display: none; }
@@ -275,6 +279,7 @@
 .ed-line__do { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ed-line__do .form-grid { flex: 1 0 100%; }
 #modal-body .ed-st-next { margin-top: 12px; }
+#modal-body .ed-item .form-grid + .btn { margin-top: 6px; }
 .ed-st-said { position: sticky; top: 36px; z-index: 3; }
 @media (max-width: 700px) {
     .ed-line { grid-template-columns: 48px minmax(0, 1fr) max-content; }

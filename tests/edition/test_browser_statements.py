@@ -225,6 +225,7 @@ def test_the_yes_says_what_came_of_it_and_the_dialog_stays(show):
     assert page.locator('#ed-item a[href="#/banking/1"]').inner_text() == "Open the bank page"
     assert page.locator("#ed-item").get_by_role("button", name="Undo").count() == 1
     assert page.locator("#ed-item [type=submit]").count() == 0
+    assert page.locator(".ed-st-group summary").all_inner_texts() == ["Without a category (3)", "With a category (4)", "Already there (1)"]
     # its lines can still be read, and not decided any more
     page.click('[data-line="3"] .ed-line')
     assert page.locator("#ed-st-category").count() == 0

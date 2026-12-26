@@ -126,11 +126,13 @@ const EditionAIPage = {
             <div id="ed-ai-client" hidden></div>
             <div id="ed-ai-papers" hidden><h4>Receipts, bills and statements</h4>
                 <label class="ed-switch"><input type="checkbox" role="switch" id="ed-ai-pages" data-admin aria-describedby="ed-ai-pages-help" onchange="EditionAIPage.pages(this.checked)"> Let the AI read pages the app cannot read itself</label>
-                <p id="ed-ai-pages-help" class="ed-meta"></p></div>
+                <p id="ed-ai-pages-help" class="ed-meta"></p>
+                <div id="ed-ai-photos-row" hidden><label class="ed-switch"><input type="checkbox" role="switch" id="ed-ai-photos" data-admin aria-describedby="ed-ai-photos-help" onchange="EditionAIPage.photos(this.checked)"> Let Claude Code see pages whose numbers cannot be covered</label>
+                <p id="ed-ai-photos-help" class="ed-meta">Bank and tax numbers are covered before Claude Code sees a page. On a photo without words PraxeumBooks cannot tell where they are, so such a page is not shown to it unless you allow it here.</p></div></div>
             <h4>Cost and the off switch</h4>
             <p id="ed-ai-month" class="ed-lead"></p>
             <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
-                <input type="number" class="money" id="ed-ai-limit" data-admin min="0" step="any" aria-describedby="ed-ai-limit-help" onchange="EditionAIPage.limit(this)">
+                <input type="number" class="money" id="ed-ai-limit" data-admin step="any" aria-describedby="ed-ai-limit-help" onchange="EditionAIPage.limit(this)">
                 <span id="ed-ai-limit-help" class="ed-meta">0 means nothing that costs money is asked. Your Claude plan is not part of this.</span></div>
             <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-ai-off" aria-describedby="ed-ai-off-help" onchange="EditionAIPage.turnOff(this.checked)"> Turn off all AI</label>
             <p id="ed-ai-off-help" class="ed-meta">Claude Code, AI Insights and questions stop at once. Your settings are kept.</p>
@@ -252,18 +254,23 @@ const EditionAIPage = {
             : 'Claude Code, AI Insights and questions stop at once. Your settings are kept.';
     },
 
-    // Off until somebody turns it on: a whole page goes along, not a figure.
+    // Off until somebody turns them on: a whole page goes along, not a figure.
     _drawPages(s) {
         $('#ed-ai-papers').hidden = typeof s.pages !== 'boolean';
         const box = $('#ed-ai-pages');
         const local = s.provider === 'local';
         box.checked = !!s.pages;
         box.disabled = !App.isAdmin() || (!s.provider && !s.pages);
+        $('#ed-ai-photos-row').hidden = !EditionAI.live || typeof s.assistant_photos !== 'boolean';
+        $('#ed-ai-photos').checked = !!s.assistant_photos;
+        $('#ed-ai-photos').disabled = !App.isAdmin();
         $('#ed-ai-pages-help').textContent = `PraxeumBooks reads most pages itself, and those are sent to nobody. ${!s.provider
             ? 'For the rest, connect a pay-per-use key or an AI on this computer first. Your Claude plan is not used for this.'
             : local ? 'The rest goes to your own AI, at no cost per page. It needs a model that can look at pictures.'
-                : `The rest is sent to ${s.label} as a picture, with everything that is on it. A page costs about 1 to 10 cents with most models, and counts toward the limit below.`} You still say yes to every entry.`;
+                : `The rest is sent to ${s.label} as a picture, with everything that is on it. ${s.page_cost || 'A page costs about 1 to 10 cents with most models.'} It counts toward the limit below.`} You still say yes to every entry.`;
     },
+
+    photos(allowed) { return EditionAIPage.save({ assistant_photos: allowed }, allowed ? 'Claude Code may see them now' : 'Claude Code does not see them now'); },
 
     pages(pages) { return EditionAIPage.save({ pages }, pages ? 'The AI may read pages now' : 'The AI reads no pages now'); },
 
