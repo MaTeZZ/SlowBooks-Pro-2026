@@ -290,7 +290,7 @@ class Papers(Inbox):
                     s["removed"] = [x for x in s["removed"] if x["n"] != c["n"]]
                     continue
                 line = next(x for x in s["lines"] if x["n"] == c["n"])
-                if "account_id" in c:
+                if c.get("account_id"):
                     line.update(account_id=c["account_id"], account=NAMES[c["account_id"]], fate="post", how="person", why="You chose this category.")
                 elif "decision" in c:
                     fate, how = {"same": ("there", "match"), "list": ("list", "chosen")}.get(c["decision"], ("ask", "no_category"))

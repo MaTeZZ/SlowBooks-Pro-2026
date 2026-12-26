@@ -132,6 +132,27 @@ def test_a_line_can_stay_on_the_bank_page_or_be_the_same_payment(show):
     assert [c[2]["changes"] for c in inbox.calls] == [[{"n": 4, "decision": "list"}], [{"n": 5, "decision": "same"}]]
 
 
+def test_a_line_left_without_a_category_can_get_one_after_all(show):
+    inbox = Papers()
+    inbox.statement["lines"][3].update(fate="list", how="chosen", decision="list", why="It goes to your bank page without a category, as you chose.")
+    page = show(inbox)
+    page.click('[data-line="4"] .ed-line')
+    assert page.locator('button:text-is("Bank page only")').count() == 0
+    _choose(page, "meals")
+    _now_open(page, 5)
+    assert inbox.calls[0][2]["changes"] == [{"n": 4, "account_id": 8, "decision": None}]
+
+
+def test_what_was_checked_follows_each_change(show):
+    inbox = Papers()
+    page = show(inbox)
+    inbox.statement["checks"] = [{"level": "stop", "code": "sum", "text": "The lines come to $18.00 more than the closing balance."}]
+    page.click('[data-line="4"] .ed-line')
+    _choose(page, "meals")
+    _now_open(page, 5)
+    assert "$18.00 more" in page.inner_text(".ed-check--stop") and page.is_disabled("#ed-item [type=submit]")
+
+
 def test_a_wrongly_read_line_can_be_put_right(show):
     inbox = Papers()
     page = show(inbox)

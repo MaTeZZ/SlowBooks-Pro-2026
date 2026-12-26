@@ -81,11 +81,8 @@ const EditionStatements = {
 
     _html() {
         const i = EditionInbox._item;
-        const s = EditionStatements._s;
         const groups = Object.keys(EditionStatements.GROUPS).map(EditionStatements._groupHtml).join('');
-        const checks = EditionInbox._checksHtml(s.checks);
         return `${EditionInbox._lastHtml()}<div id="ed-st-top">${EditionStatements._topHtml()}</div>
-            ${checks ? `<section class="ed-part"><h3>What was checked</h3>${checks}</section>` : ''}
             <p id="ed-st-said" class="ed-note note--plain ed-st-said" role="status" hidden></p>
             <div id="ed-st-lines">${groups}</div>
             ${EditionStatements._may() ? `<details class="ed-part"><summary>Something was read wrong</summary>${EditionStatements._wrongHtml()}</details>` : ''}
@@ -100,6 +97,7 @@ const EditionStatements = {
         const count = g => s.lines.filter(l => EditionStatements._group(l) === g).length;
         const lines = n => `${n} ${n === 1 ? 'line' : 'lines'}`;
         const sum = sign => s.lines.reduce((t, l) => t + (Math.sign(Number(l.amount)) === sign ? EditionInbox._units(l.amount) : 0), 0) / 10000;
+        const checks = EditionInbox._checksHtml(s.checks);
         const stop = s.checks.find(c => c.level === 'stop');
         const said = !open ? EditionInbox._stateHtml(i)
             : `<p class="${stop ? 'note--alert' : count('ask') ? 'note--caution' : 'note--ok'} ed-note"><strong>${lines(s.lines.length)}: ${count('post')} will be entered, ${count('ask')} ${count('ask') === 1 ? 'needs' : 'need'} you${count('there') ? `, ${count('there')} already there` : ''}.</strong>${stop ? ` ${escapeHtml(stop.text)}` : ''}</p>`;
@@ -111,7 +109,8 @@ const EditionStatements = {
             <div class="form-group ed-part"><label for="ed-st-account">Account</label><select id="ed-st-account" data-no-search${open ? '' : ' disabled'} onchange="EditionStatements.account(this)">
                 ${a.bank_account_id ? '' : '<option value="">Choose the account...</option>'}${s.banks.map(b => `<option value="${Number(b.id)}"${b.id === a.bank_account_id ? ' selected' : ''}>${escapeHtml(b.name)}${b.last4 ? ` (ends in ${escapeHtml(b.last4)})` : ''}</option>`).join('')}</select>
                 ${a.last4 ? `<span class="ed-meta">The statement is for an account ending in ${escapeHtml(a.last4)}.</span>` : ''}</div>
-            <p class="ed-part">${dates ? `${dates}. ` : ''}${a.card ? 'Owed at the start' : 'Opening'} ${money(a.opening)}, in ${formatCurrency(sum(1))}, out ${formatCurrency(sum(-1))}, ${a.card ? 'owed at the end' : 'closing'} ${money(a.closing)}.</p>`;
+            <p class="ed-part">${dates ? `${dates}. ` : ''}${a.card ? 'Owed at the start' : 'Opening'} ${money(a.opening)}, in ${formatCurrency(sum(1))}, out ${formatCurrency(sum(-1))}, ${a.card ? 'owed at the end' : 'closing'} ${money(a.closing)}.</p>
+            ${checks ? `<section class="ed-part"><h3>What was checked</h3>${checks}</section>` : ''}`;
     },
 
     _groupHtml(key) {
@@ -154,13 +153,12 @@ const EditionStatements = {
         if (!EditionStatements._may()) return `<div class="ed-line__edit">${words}${was}</div>`;
         const pick = group === 'there' || l.question || EditionStatements.NO_CATEGORY.includes(l.how) ? '' : `<div class="form-group"><label for="ed-st-category">${Number(l.amount) < 0 ? 'What was it for?' : 'Where did it come from?'}</label>
                 ${EditionStatements._selectHtml('ed-st-category', 'accounts', l.account_id, 'Choose a category...')}
-                </div>
+</div>
             ${l.idea && !l.account_id ? `<p>An idea: <strong>${escapeHtml(l.idea.account)}</strong> ${act('Use it', `choose(${Number(l.idea.account_id)})`)}</p>` : ''}`;
         // of what is on the bank page word for word there is no second one
         const same = l.question ? `<div class="ed-line__do ed-part">${act('Yes, it is the same', "decide('same')", 'id="ed-st-same" ')}${l.how === 'mixed_up' ? '' : act('No, another one', "decide('other')")}</div>`
             : group === 'there' && (['opening', 'match', 'in_books'].includes(l.how) || l.decision === 'same') ? act('It is another one', "decide('other')") : '';
         const always = l.how === 'person' && group === 'post' ? act('Always do this?', `always(${Number(l.n)})`) : '';
-        const back = l.decision === 'list' ? act('Give it a category after all', 'decide(null)') : '';
         const fix = EditionStatements._fix || l.how === 'no_day';
         const correct = !fix ? act('Correct this line', 'fix()') : `<div class="form-grid" data-amount-form>
                 <div class="form-group"><label for="ed-st-date">Date</label><input type="date" id="ed-st-date" value="${escapeHtml(l.date || '')}"></div>
@@ -169,7 +167,7 @@ const EditionStatements = {
                 <div class="form-group"><label for="ed-st-vendor">Vendor in your books</label>${EditionStatements._selectHtml('ed-st-vendor', 'vendors', l.vendor_id, 'None')}</div></div>
             ${act('Save the line', 'saveLine(this)')} ${act('This line is not on the page', 'remove()')}`;
         return `<div class="ed-line__edit" onkeydown="EditionStatements.keys(event)">${words}${was}${same}${pick}
-            <div class="ed-line__do">${$('.ed-paper') && l.page ? '<button type="button" class="btn btn-sm btn-secondary ed-paper__fold" data-readonly-ok onclick="EditionPaper.show()">Show it on the page</button>' : ''} ${always} ${back} ${pick && !back ? act('Bank page only', "decide('list')", 'title="Leave it on the bank page without a category" ') : ''} ${correct}</div></div>`;
+            <div class="ed-line__do">${$('.ed-paper') && l.page ? '<button type="button" class="btn btn-sm btn-secondary ed-paper__fold" data-readonly-ok onclick="EditionPaper.show()">Show it on the page</button>' : ''} ${always} ${pick && group !== 'list' ? act('Bank page only', "decide('list')", 'title="Leave it on the bank page without a category" ') : ''} ${correct}</div></div>`;
     },
 
     // Under one roof what a person can put right about the reading itself.
@@ -250,8 +248,11 @@ const EditionStatements = {
 
     choose(account) {
         const n = EditionStatements._open;
-        if (!account) return EditionStatements.decide('list');
-        return EditionStatements._change([{ n, account_id: account }], n);
+        const { how, decision } = EditionStatements._line(n);
+        // emptied: the person's own choice goes, else the line stays without one
+        if (!account) return how === 'person' ? EditionStatements._change([{ n, account_id: null }]) : EditionStatements.decide('list');
+        // "bank page only" would win over a category chosen after it
+        return EditionStatements._change([{ n, account_id: account, ...(decision === 'list' ? { decision: null } : {}) }], n);
     },
 
     decide(decision) { return EditionStatements._change([{ n: EditionStatements._open, decision }]); },
