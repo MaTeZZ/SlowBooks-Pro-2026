@@ -73,7 +73,7 @@ class AI:
         if path == "/edition/ai/claude-code":
             return 200, self.code
         if path == "/edition/ai/local/find":
-            return 200, {"found": self.found, "server": False}
+            return 200, self.found
         if path == "/edition/ai/local/test":
             return self.test
         if path == "/edition/ask":

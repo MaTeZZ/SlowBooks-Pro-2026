@@ -55,13 +55,10 @@ const EditionAIPage = {
         none: ['No AI', 'Your books, schedules and checks work as before.', 'No cost.', 'Nothing is sent.'],
     },
 
-    // The boxes here save themselves. They belong to no form (form="..." names
-    // none), so Save Settings neither sends them nor calls them unsaved.
-    OWN: 'form="ed-ai-none"',
-
+    // It stands outside the Settings form, as Bank Feeds does: its boxes save
+    // themselves, and Save Settings neither sends them nor calls them unsaved.
     section() {
-        const { OWN } = EditionAIPage;
-        const radio = (name, value, title, text) => `<label class="ed-mode"><input type="radio" name="${name}" value="${value}" ${OWN} data-admin onchange="EditionAIPage.${name === 'ed-ai-choice' ? 'choose' : 'books'}(this.value)">
+        const radio = (name, value, title, text) => `<label class="ed-mode"><input type="radio" name="${name}" value="${value}" data-admin onchange="EditionAIPage.${name === 'ed-ai-choice' ? 'choose' : 'books'}(this.value)">
             <span><strong>${title}</strong>${text ? `<br>${text}` : ''}</span></label>`;
         return `<div class="settings-section" data-group="connections" id="settings-edition-ai" role="group" aria-labelledby="settings-h-edition-ai">
             <div class="settings-h-row"><h3 id="settings-h-edition-ai">AI</h3>${hintList('AI', [
@@ -94,7 +91,7 @@ const EditionAIPage = {
                 <div class="ed-ai-row"><button type="button" class="btn btn-secondary" data-admin onclick="EditionAIPage.find(this)">Find it</button>
                     <span id="ed-ai-here">It looks on this computer.</span></div>
                 <div class="ed-ai-row"><label for="ed-ai-url">Or its address, if it runs on another computer in your network</label>
-                    <input type="text" id="ed-ai-url" data-admin ${OWN} placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
+                    <input type="text" id="ed-ai-url" data-admin placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
                     <button type="button" id="ed-ai-look" class="btn btn-secondary" data-admin onclick="EditionAIPage.lookThere(this)">Look there</button></div>
                 <h4>2. Choose a model and try it</h4>
                 <div class="ed-ai-row"><label for="ed-ai-model">Model</label>
@@ -109,18 +106,18 @@ const EditionAIPage = {
             </fieldset>
             <div id="ed-ai-client" hidden>
                 <p id="ed-ai-consent" class="ed-note" role="status"></p>
-                <div class="ed-ai-row"><span><label for="ed-ai-who">Who said yes</label> <input type="text" id="ed-ai-who" data-admin ${OWN} maxlength="120" autocomplete="off" onkeydown="EditionAIPage.enter(event, 'ed-ai-agreed')"></span>
-                    <span><label for="ed-ai-when">On</label> <input type="date" id="ed-ai-when" data-admin ${OWN}></span>
+                <div class="ed-ai-row"><span><label for="ed-ai-who">Who said yes</label> <input type="text" id="ed-ai-who" data-admin maxlength="120" autocomplete="off" onkeydown="EditionAIPage.enter(event, 'ed-ai-agreed')"></span>
+                    <span><label for="ed-ai-when">On</label> <input type="date" id="ed-ai-when" data-admin></span>
                     <button type="button" id="ed-ai-agreed" class="btn btn-secondary" data-admin onclick="EditionAIPage.agreed(this)">Note the client's yes</button>
                     <button type="button" id="ed-ai-back" class="btn btn-secondary" data-admin onclick="EditionAIPage.takenBack()">The client said no</button></div>
             </div>
             <h4>Cost and the off switch</h4>
             <p id="ed-ai-month" class="ed-lead"></p>
             <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
-                <input type="number" class="money" id="ed-ai-limit" data-admin ${OWN} min="0" step="any" aria-describedby="ed-ai-limit-help" onkeydown="EditionAIPage.enter(event, 'ed-ai-limit-save')">
+                <input type="number" class="money" id="ed-ai-limit" data-admin min="0" step="any" aria-describedby="ed-ai-limit-help" onkeydown="EditionAIPage.enter(event, 'ed-ai-limit-save')">
                 <button type="button" id="ed-ai-limit-save" class="btn btn-secondary" data-admin onclick="EditionAIPage.limit(this)">Save the limit</button>
                 <span id="ed-ai-limit-help" class="ed-meta">0 means nothing that costs money is asked. Your Claude plan is not part of this.</span></div>
-            <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-ai-off" ${OWN} aria-describedby="ed-ai-off-help" onchange="EditionAIPage.turnOff(this.checked)"> Turn off all AI</label>
+            <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-ai-off" aria-describedby="ed-ai-off-help" onchange="EditionAIPage.turnOff(this.checked)"> Turn off all AI</label>
             <p id="ed-ai-off-help" class="ed-meta">Claude Code, AI Insights and questions stop at once. Your settings are kept.</p>
         </div>`;
     },
@@ -327,8 +324,7 @@ const EditionAIPage = {
 
     async find(button) {
         await Edition.working(button, async () => {
-            const { found } = await API.get('/edition/ai/local/find');
-            EditionAIPage._offer(found, 'computer',
+            EditionAIPage._offer(await API.get('/edition/ai/local/find'), 'computer',
                 'Nothing was found. Start your AI program, make sure its local server is on, then press Find it again.');
         });
     },
@@ -401,6 +397,7 @@ const EditionAIPage = {
 Edition.install('Settings, AI', () => {
     Edition.afterRender(SettingsPage, root => {
         EditionAIPage._look = null;
+        // Bank Feeds: the first of its group, and outside the Settings form
         const first = root.querySelector('.settings-section[data-group="connections"]');
         const t = document.createElement('template');
         t.innerHTML = EditionAIPage.section();

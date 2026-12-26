@@ -160,6 +160,7 @@ def test_nothing_here_is_part_of_save_settings(settings):
     page.fill("#ed-ai-who", "Ana Ruiz")
     page.fill("#ed-ai-limit", "40")
     assert page.evaluate("SettingsPage.isDirty()") is False
+    assert page.evaluate("!!document.querySelector('#settings-edition-ai').closest('form')") is False
     assert [k for k in page.evaluate("Object.keys(SettingsPage._formData())") if k.startswith("ed-")] == []
 
 
@@ -242,10 +243,10 @@ def test_four_lines_each_a_tick_or_what_to_do(settings):
 def test_they_are_checked_again_when_the_person_comes_back(settings):
     ai = AI()
     page = settings(ai, "claude")
-    page.focus("#ed-cc-lines button")
+    page.evaluate("() => { const b = document.querySelector('#ed-cc-lines button'); b.focus(); b.dataset.same = '1'; }")
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     page.evaluate(SETTLE)
-    assert page.evaluate("document.activeElement.textContent") == "Copy", "nothing changed: nothing was drawn"
+    assert page.evaluate("document.activeElement.dataset.same") == "1", "nothing changed: nothing was drawn"
     ai.code["lines"][2] = {"key": "signed_in", "ok": True, "text": "Claude Code says you are signed in."}
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     page.wait_for_function("() => document.getElementById('ed-cc-lines').innerText.includes('says you are signed in')")
