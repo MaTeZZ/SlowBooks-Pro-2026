@@ -105,6 +105,10 @@ BUILD_MODULES_FILE = _app_modules.write(
 )
 datas += [(BUILD_MODULES_FILE, "app")]
 print(f"PraxeumBooks build names {len(APP_MODULES)} modules of the app")
+# The edition reads PDFs with PDFium: its hook brings the library, this the licences that go with it.
+from PyInstaller.utils.hooks import copy_metadata  # noqa: E402
+
+datas += copy_metadata("pypdfium2")
 # certifi's cacert.pem: httpx loads it itself, and app/tls_trust.py points
 # OpenSSL's default at it, because the bundled libcrypto's compiled-in CA
 # folder is the build machine's (NEW-265). PyInstaller's certifi hook

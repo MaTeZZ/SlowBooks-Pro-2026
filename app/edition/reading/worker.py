@@ -1,0 +1,355 @@
+"""The process that opens a stranger's file, and the app's side of it.
+
+    read(data)      every page as words with places
+    draw(data, n)   one page as a JPEG for the person
+
+A file of 3 kB can make the PDF library take 12 GB, crash it, or keep it busy
+for ever. So a file is only opened in a process of its own that may take 1 GB
+of memory and is stopped when it is slow. What goes wrong there ends that
+process and never the app.
+
+The child reads one line (what to do) and the file from its standard input
+and answers with lines of JSON, a picture's bytes right after its line. Pages
+that are pictures come back drawn; their text is read here, by the text
+reader of Windows or macOS or by Tesseract (ocr.py).
+
+    python -m app.edition.reading.worker      the child, from source
+    PraxeumBooks.exe --_read                  the child, in the packaged app
+"""
+
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from app.edition.reading import Page, Reading, Unreadable
+
+log = logging.getLogger("slowbooks.edition.reading")
+
+MEMORY = 1024 << 20  # bytes the child may take
+PAGE_SECONDS = 15  # without a new page
+FILE_SECONDS = 120  # of the child's own work for a file
+PAGES = 200
+ROOT = Path(__file__).resolve().parents[3]
+# One file at a time: two would be 2 GB. Drawing has its own turn, so that a
+# person can look at a paper while a long one is read.
+_READING, _DRAWING = threading.Lock(), threading.Lock()
+
+
+# -- the app's side ------------------------------------------------------------
+
+
+def read(data: bytes, *, password: str | None = None, engine: str | None = None) -> Reading:
+    """`engine`: the text reader chosen in the settings; None lets the computer choose."""
+    from app.edition.reading import ocr
+
+    pages = []
+    with _READING, _Child({"op": "read", "password": password, "most": PAGES}, data) as child:
+        count = child.answer()["pages"]
+        while "done" not in (said := child.answer()):
+            page = Page.of(said["page"])
+            if "picture" in said:
+                _read_picture(child, said, page, ocr, engine)
+            pages.append(page)
+    return Reading(pages, count)
+
+
+def _read_picture(child, said, page, ocr, engine) -> None:
+    """A page that is a picture. When few sensible words come out it may lie
+    on its side or on its head, so it is asked for again, turned."""
+    best = -1.0
+    for quarter in (270, 180, 90, None):
+        name, words = ocr.recognize(child.bytes(said["picture"]), engine)
+        if name == "none":
+            page.ocr = page.ocr or name
+            break
+        if (worth := ocr.worth(words)) > best:
+            best, page.ocr = worth, name
+            page.turned, (page.width, page.height) = said["turned"], said["size"]
+            scale, left, top = said["place"]
+            page.words = [w._replace(x0=w.x0 * scale + left, y0=w.y0 * scale + top, x1=w.x1 * scale + left, y1=w.y1 * scale + top) for w in words]
+        if quarter is None or best >= ocr.ENOUGH:
+            break
+        child.say({"turn": quarter})
+        said = child.answer()
+    child.say({"next": True})
+
+
+def draw(data: bytes, n: int, *, width: int = 1400, turned: float = 0, password: str | None = None) -> bytes:
+    """Page n (from 1) as a JPEG, `turned` as the page's words are."""
+    ask = {"op": "draw", "password": password, "page": n, "width": min(max(int(width), 50), 4000), "turned": float(turned)}
+    with _DRAWING, _Child(ask, data) as child:
+        return child.bytes(child.answer()["picture"])
+
+
+def _command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--_read"]
+    return [sys.executable, "-m", "app.edition.reading.worker"]
+
+
+def _environment() -> dict:
+    """The child opens files from strangers, so it is not told the company
+    file's key, the database's address or any other secret of the app."""
+    secret = re.compile(r"KEY|SECRET|TOKEN|PASSW|DATABASE|CREDENTIAL|DSN", re.I)
+    return {k: v for k, v in os.environ.items() if not secret.search(k)}
+
+
+class _Child:
+    def __init__(self, ask: dict, data: bytes):
+        if not data:
+            raise Unreadable("empty")
+        self.ask, self.data = ask, data
+        self.ended = None  # why it was stopped here
+        self.limited = True  # it said that it cannot grow past MEMORY
+        self.due = None  # when the answer it is working on must have come
+        self.left = FILE_SECONDS
+
+    def __enter__(self):
+        # frozen, the app's folder cannot be written to and is not needed
+        self.proc = subprocess.Popen(
+            _command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_environment(),
+            cwd=None if getattr(sys, "frozen", False) else ROOT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        threading.Thread(target=self._watch, daemon=True).start()
+        try:
+            self.limited = self.answer()["limited"]
+            self.say({**self.ask, "size": len(self.data)}, self.data)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.due = None
+        self.proc.kill()
+        self.proc.wait()
+        for pipe in (self.proc.stdin, self.proc.stdout):
+            try:
+                pipe.close()
+            except OSError:  # what was still to be written has nobody to read it
+                pass
+
+    def _watch(self):
+        while self.proc.poll() is None:
+            due = self.due
+            if due and time.monotonic() > due:
+                self.ended = "slow"
+            elif not self.limited and size_of(self.proc) > MEMORY:
+                self.ended = "too_big"
+            if self.ended:
+                self.proc.kill()
+                return
+            time.sleep(0.05 if self.limited else 0.2)
+
+    def _wait(self, take):
+        """The clock runs only while the child works, not while the text reader does."""
+        start = time.monotonic()
+        self.due = start + min(PAGE_SECONDS, self.left)
+        try:
+            return take()
+        except OSError:  # it ended while it was being written to
+            return b""
+        finally:
+            self.due = None
+            self.left = max(0.0, self.left - (time.monotonic() - start))
+
+    def say(self, what: dict, data: bytes = b"") -> None:
+        def give():
+            self.proc.stdin.write(json.dumps(what).encode() + b"\n" + data)
+            self.proc.stdin.flush()
+
+        self._wait(give)  # a child that is gone is noticed at its next answer
+
+    def answer(self) -> dict:
+        line = self._wait(self.proc.stdout.readline)
+        if not line.endswith(b"\n"):
+            raise Unreadable(self._why())
+        said = json.loads(line)
+        if "error" in said:
+            raise Unreadable(said["error"])
+        return said
+
+    def bytes(self, size: int) -> bytes:
+        data = self._wait(lambda: self.proc.stdout.read(size))
+        if len(data) != size:
+            raise Unreadable(self._why())
+        return data
+
+    def _why(self) -> str:
+        """It ended without a word. The PDF library stops the process when it
+        gets no more memory: a trap or an abort, on Windows its own code."""
+        try:
+            code = self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            code = None
+        log.warning("The reader stopped by itself: %s", self.ended or code)
+        if self.ended:
+            return self.ended
+        if os.name == "nt":
+            return "too_big" if code in (3, 0xE0000008, 0xC0000017, 0xC0000409, 0xC000001D, 0x80000003) else "slow" if code == 1816 else "damaged"
+        return {-4: "too_big", -5: "too_big", -6: "too_big", -9: "too_big", -24: "slow"}.get(code, "damaged")
+
+
+def size_of(proc) -> int:
+    """The memory a child has taken, in bytes; 0 when it cannot be told. Only
+    asked about a child that could not limit itself (macOS does not let it)."""
+    if os.name != "nt":
+        try:
+            return int(subprocess.run(["ps", "-o", "rss=", "-p", str(proc.pid)], capture_output=True, timeout=5).stdout or 0) * 1024
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 0
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+            (n, ctypes.c_size_t) for n in ("peak_set", "set", "a", "b", "c", "d", "taken", "peak_taken")
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    found = Counters(cb=ctypes.sizeof(Counters))
+    return found.taken if kernel.K32GetProcessMemoryInfo(int(proc._handle), ctypes.byref(found), found.cb) else 0
+
+
+# -- the child -----------------------------------------------------------------
+
+
+def limit() -> bool:
+    """Take no more than MEMORY, and end by itself after a while: nobody is
+    left to stop it when the app is ended meanwhile. False when this system
+    does not allow it; the app then watches the size instead."""
+    try:
+        return _limit_windows() if os.name == "nt" else _limit_unix()
+    except Exception:
+        return False
+
+
+def _limit_unix() -> bool:
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_CPU, (2 * FILE_SECONDS, 2 * FILE_SECONDS))
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+    # macOS takes the number and does not keep to it
+    return sys.platform.startswith("linux")
+
+
+def _limit_windows() -> bool:
+    """A job object the process puts itself into."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):  # JOBOBJECT_BASIC_LIMIT_INFORMATION
+        _fields_ = [
+            ("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD),
+            ("min_set", ctypes.c_size_t), ("max_set", ctypes.c_size_t), ("processes", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD),
+        ]
+
+    class Extended(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [
+            ("basic", Basic), ("io", ctypes.c_uint64 * 6), ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+            ("peak_process", ctypes.c_size_t), ("peak_job", ctypes.c_size_t),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job, limits = kernel.CreateJobObjectW(None, None), Extended()
+    # its memory, its time (in 100 ns), and no error window that waits for a click
+    limits.basic.flags = 0x100 | 0x2 | 0x400
+    limits.basic.process_time = 2 * FILE_SECONDS * 10_000_000
+    limits.process_memory = MEMORY
+    extended = 9  # JobObjectExtendedLimitInformation
+    return bool(
+        job
+        and kernel.SetInformationJobObject(job, extended, ctypes.byref(limits), ctypes.sizeof(limits))
+        and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())
+    )
+
+
+def main() -> int:
+    # The numbers of the pipes, not sys.stdin: a Windows program without a
+    # console has no sys.stdin, and text would change the bytes.
+    take, give = open(0, "rb", closefd=False), open(1, "wb", closefd=False)
+
+    def say(what: dict, data: bytes = b"") -> None:
+        give.write(json.dumps(what).encode() + b"\n" + data)
+        give.flush()
+
+    try:
+        say({"limited": limit()})
+        ask = json.loads(take.readline())
+        _work(ask, take.read(ask["size"]), take, say)
+    except Unreadable as e:
+        say({"error": e.code})
+    except MemoryError:
+        say({"error": "too_big"})
+    except OSError:  # the app has ended or wants no more
+        return 1
+    except Exception:  # a broken file breaks a library in ways nobody has listed
+        say({"error": "damaged"})
+    return 0
+
+
+def _work(ask: dict, data: bytes, take, say) -> None:
+    from app.edition.reading import pdf, pictures
+
+    file = pdf.Pdf(data, ask.get("password")) if b"%PDF-" in data[:1024] else pictures.Pictures(data)
+    if not file.count:
+        raise Unreadable("empty")
+    if ask["op"] == "draw":
+        i = ask["page"] - 1
+        if not 0 <= i < file.count:
+            raise Unreadable("damaged")
+        im = file.picture(i, width=ask["width"]) if isinstance(file, pdf.Pdf) else file.picture(i, "RGB")
+        picture = pictures.jpeg(im, ask["width"], ask["turned"])
+        return say({"picture": len(picture)}, picture)
+
+    say({"pages": file.count})
+    for i in range(min(file.count, ask["most"])):
+        try:
+            page, im, scale = file.read(i)
+        except Unreadable as e:
+            if e.code != "damaged" or file.count == 1:
+                raise
+            page, im = _lost(i), None
+        except (MemoryError, OSError):
+            raise
+        except Exception:
+            if file.count == 1:
+                raise
+            page, im = _lost(i), None
+        low, high = im.getextrema() if im else (0, 0)
+        if low == high:  # the words are there, or it is one even colour: nothing to read
+            say({"page": page.plain()})
+            continue
+        said = {"turn": 0}
+        while "turn" in said:
+            flat, turned, size, (k, left, top) = pictures.ready(im, said["turn"])
+            picture = pictures.png(flat)
+            say({
+                "page": page.plain(), "picture": len(picture), "turned": turned % 360,
+                "size": [round(v / scale, 1) for v in size], "place": [k / scale, left / scale, top / scale],
+            }, picture)
+            said = json.loads(take.readline())
+    say({"done": True})
+
+
+def _lost(i: int) -> Page:
+    """One broken page of a longer file: it is there, and nobody could read it."""
+    return Page(i + 1, 612, 792, "scan", ocr="none")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

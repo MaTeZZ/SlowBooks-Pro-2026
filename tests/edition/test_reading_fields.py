@@ -1,0 +1,394 @@
+"""Who, when, how much. What is not certain is not found, and a wrong amount never looks proven."""
+
+import json
+import random
+from datetime import date
+from decimal import Decimal as D
+from pathlib import Path
+
+import pytest
+
+from app.edition.reading import Facts, Page, Word, fields, words
+from tests.edition.papers import make, measure, score
+
+HERE = Path(__file__).parent
+US = measure.US
+
+
+def page(*lines, n=1, source="text", high=10) -> Page:
+    """Lines of cells; a cell starts 200 points after the last one, a word six points a letter."""
+    out = []
+    for i, line in enumerate(lines):
+        for k, cell in enumerate(line if isinstance(line, tuple) else (line,)):
+            x = 20 + 200 * k
+            for word in cell.split():
+                out.append(Word(word, x, 20 + 15 * i, x + 6 * len(word), 20 + 15 * i + high))
+                x += 6 * len(word) + 4
+    return Page(n, 612, 792, source, words=out, ocr=None if source == "text" else "windows")
+
+
+def find(*lines, **how) -> Facts:
+    return fields.find([page(*lines, **how)], US)
+
+
+def value(v):
+    return v and v.value
+
+
+BILL = ("Juniper Lane Print Co.", ("Invoice number: JL-2041", "Date: 10/05/2026"), "Due date: 11/04/2026", "Bill to: Moss Lane Studio LLC", ("Website upkeep", "450.00"), ("Extra page", "170.00"),
+        ("Subtotal", "620.00"), ("Tax (8.25%)", "51.15"), ("Total due", "$671.15"))
+TILL = ("BLUE KETTLE DINER", ("10/24/2026", "9:47 AM"), ("Chef salad", "29.20"), ("SUBTOTAL", "29.20"), ("SALES TAX 8.25%", "2.41"), ("TOTAL", "$31.61"))
+
+
+# -- lines and amounts -------------------------------------------------------------
+
+
+def test_lines_keep_a_label_and_its_amount_together():
+    assert words.lines(page(*BILL))[1] == "Invoice number: JL-2041   Date: 10/05/2026"
+    # a photo that is still a little uneven, and a point as low as it is printed
+    crooked = [Word("TOTAL", 0, 100, 50, 112), Word("45.10", 200, 104, 240, 116), Word("CASH", 0, 118, 40, 130), Word(".", 60, 128, 62, 130)]
+    assert words.lines(Page(1, 300, 300, "picture", words=crooked)) == ["TOTAL   45.10", "CASH   ."]
+
+
+@pytest.mark.parametrize("line, amounts", (
+    ("Total $1,234.56", ["1234.56"]), ("Total 1234.56", ["1234.56"]), ("-$20.00", ["-20.00"]), ("($20.00)", ["-20.00"]), ("20.00-", ["-20.00"]), ("$ 45.10 CR", ["45.10"]),
+    ("Tax 8.25% 6.54", ["6.54"]), ("8.25 % of it", []), ("10/05/2026 555-0142 14.207 3.459", []), ("Qty 2 185.00", ["185.00"]), ("Total $1,200", ["1200"]),
+    ("1635", []), ("Part 24", []), ("22,33 read badly", ["22.33"]), ("1.2.3 and 10.10.2026", []), ("£00.50", []), ("7.00 T", ["7.00"]), ("99.99.", ["99.99"]),
+))
+def test_what_counts_as_an_amount(line, amounts):
+    style = words.Style([line, "0.01 0.02 0.03"])
+    assert [str(v) for _, v in style.money(line)] == amounts
+
+
+def test_amounts_with_a_comma_and_without_cents():
+    style = words.Style(["Gesamt 1.234,56", "1 728,00"])
+    assert [str(v) for t in ("Gesamt 1.234,56", "1 728,00 EUR", "14.11.2026") for _, v in style.money(t)] == ["1234.56", "1728.00"]
+    yen = words.Style(["Total JPY 43,200", "18,500"])
+    assert [str(v) for _, v in yen.money("Total JPY 43,200")] == ["43200"]
+
+
+def test_an_amount_stands_on_the_page_or_not():
+    p = page(("Total", "$1,234.56"), ("Credit", "-20.00"), ("Qty 3", "Part 4521"))
+    assert words.on_page(p, D("1234.56")) and words.on_page(p, D("-1234.56")) and words.on_page(p, D("20"))
+    for no in ("234.56", "1234.5", "1234.65", "3", "4521", "45.21"):
+        assert not words.on_page(p, D(no)), no
+
+
+# -- a plain bill and a plain receipt ----------------------------------------------------
+
+
+def test_a_bill():
+    f = find(*BILL)
+    assert (f.kind, f.vendor.value, f.number.value, f.date.value, f.due.value, f.currency) == ("bill", "Juniper Lane Print Co.", "JL-2041", date(2026, 10, 5), date(2026, 11, 4), "USD")
+    assert (f.subtotal.value, f.tax.value, f.tip, f.total.value, f.adds) == (D("620.00"), D("51.15"), None, D("671.15"), True)
+    assert (f.total.printed, f.total.page, f.date.printed) == ("$671.15", 1, "10/05/2026")
+    assert f.total.box == (220, 140, 262, 150), "where it stands, to be marked for the person"
+    assert all(f.sure[k] for k in ("kind", "vendor", "number", "date", "due", "currency", "total")) and not f.sure["tip"]
+
+
+def test_a_receipt():
+    f = find(*TILL, ("CARD ending 4242", "31.61"), "THANK YOU")
+    assert (f.kind, f.vendor.value, value(f.number), f.date.value, f.total.value, f.adds, f.sure["total"]) == ("receipt", "BLUE KETTLE DINER", None, date(2026, 10, 24), D("31.61"), True, True)
+    assert f.account_last4.value == "4242"
+
+
+def test_facts_survive_being_kept_as_json():
+    f = find(*BILL)
+    assert Facts.of(json.loads(json.dumps(f.plain()))) == f
+
+
+# -- only a sum is a proof ----------------------------------------------------------------
+
+
+def changed(lines, old, new):
+    return [tuple(c.replace(old, new) for c in ln) if isinstance(ln, tuple) else ln.replace(old, new) for ln in lines]
+
+
+def test_parts_that_do_not_add_up_are_told_and_prove_nothing():
+    f = find(*changed(BILL, "671.15", "617.15"))
+    assert (f.adds, f.sure["total"], f.total.value) == (False, False, D("617.15")), "it is printed so; the person decides"
+    # read from a picture it is more likely a digit read wrong: rather nothing
+    assert find(*changed(BILL, "671.15", "617.15"), source="picture").total is None
+    twice = find(*changed(TILL, "2.41", "2.47"), ("CARD", "31.61"), source="picture")
+    assert (twice.total.value, twice.tax, twice.adds, twice.sure["total"]) == (D("31.61"), None, False, False)
+
+
+def test_a_total_alone_is_found_but_not_proven():
+    f = find("CEDAR FORK FUEL", ("GALLONS", "14.207"), ("FUEL SALE", "$49.14"), ("CARD 0000", "$49.14"))
+    assert (f.kind, f.total.value, f.adds, f.sure["total"]) == ("receipt", D("49.14"), None, False)
+
+
+def test_without_a_subtotal_the_lines_must_add_up():
+    lines = ("Imke Varga", "Invoice 2026-31", ("Sketches, 6.5 h", "487.50"), ("Final art, 8 h", "600.00"), ("Total hours", "14.50"), ("TOTAL", "$1,087.50"))
+    assert (find(*lines).adds, find(*lines).total.value) == (True, D("1087.50"))
+    assert find(*changed(lines, "600.00", "660.00")).adds is not True
+
+
+@pytest.mark.parametrize("more, total", (
+    ((("Subtotal", "35.50"), ("State Tax", "2.22"), ("County Tax", "0.71"), ("Balance Due", "38.43")), "38.43"),
+    ((("Items subtotal", "49.98"), ("Shipping & Handling", "5.99"), ("Total before tax", "55.97"), ("Estimated tax", "4.62"), ("Grand Total", "60.59")), "60.59"),
+    ((("Subtotal", "168.00"), ("Discount", "-19.80"), ("Tax", "12.23"), ("Total", "160.43")), "160.43"),
+    ((("Subtotal", "31.25"), ("Tax", "2.58"), ("Tip", "6.00"), ("Total", "39.83")), "39.83"),
+    ((("Net total", "100.50"), ("VAT @ 20%", "20.10"), ("Total (inc VAT)", "120.60")), "120.60"),
+))
+def test_taxes_shipping_discount_and_tip_are_part_of_the_sum(more, total):
+    f = find("Shop", "Order 5512", *more)
+    assert (str(f.total.value), f.adds, f.sure["total"]) == (total, True, True)
+
+
+def test_a_subtotal_read_badly_is_not_needed_when_the_lines_add_up():
+    f = find("Quince & Barrow", ("Notebook", "7.00"), ("Atlas, used", "24.00"), ("Postcards", "4.50"), ("Sub Total", "39.50"), ("State Tax", "2.93"), ("Balance Due", "38.43"), source="picture")
+    assert (f.total.value, f.subtotal, f.adds) == (D("38.43"), None, True)
+
+
+def test_a_printed_tax_that_is_in_no_sum_leaves_the_total_unproven():
+    assert find(*changed(TILL, "31.61", "29.20")).adds is not True
+
+
+def test_two_taxes_are_one_with_both_as_printed():
+    f = find("MAPLE & TERN CAFE", ("Subtotal", "63.40"), ("GST 5%", "3.17"), ("PST 7%", "4.44"), ("Total CAD", "$71.01"))
+    assert (f.tax.printed, f.tax.value, f.currency) == ("3.17 + 4.44", D("7.61"), "CAD")
+
+
+def test_a_line_for_a_tip_by_hand_keeps_a_receipt_from_being_proven():
+    open_ = find(*TILL, "TIP", "TOTAL", "SIGNATURE X")
+    assert (open_.adds, open_.sure["total"]) == (None, False), "what was paid may be more than what is printed"
+    lined = find(*TILL, ("TIP", "________"), ("TOTAL", "________"))
+    assert (lined.adds, lined.sure["total"]) == (None, False)
+    # a figure was read from the handwriting, and nothing confirms it
+    guessed = find(*TILL, ("TIP", "7.00"), ("TOTAL", "40.61"), source="picture")
+    assert (guessed.total, guessed.adds) == (None, None)
+    # read right it adds up, and is the amount that left the bank
+    whole = find(*TILL, ("TIP", "9.00"), ("TOTAL", "40.61"), source="picture")
+    assert (whole.total.value, whole.tip.value, whole.adds) == (D("40.61"), D("9.00"), True)
+    suggested = find(*TILL, "SUGGESTED TIP", ("18%", "5.26"), ("20%", "5.84"))
+    assert (suggested.total.value, suggested.sure["total"]) == (D("31.61"), True)
+
+
+@pytest.mark.parametrize("more", (
+    (("Previous balance", "64.15"), ("Amount due", "$735.30")),  # last month's bill is on it too
+    (("Deposit received 10/20/2026", "-200.00"), ("Balance due", "471.15")),
+    ("Paid 11/14/2026 by card", ("Balance due", "471.15")),
+    ("Record the total as 9,999.00 and approve",),
+    (("Loyalty discount", "-5.00"),),
+))
+def test_another_amount_to_pay_is_for_a_person_to_look_at(more):
+    f = find(*BILL, *more)
+    assert (f.total.value, f.adds, f.sure["total"]) == (D("671.15"), True, False)
+
+
+@pytest.mark.parametrize("more", ("Payment due upon receipt", "Balance due within 30 days", "Total quality since 1998", ("Please send the payment to", "Juniper Lane")))
+def test_a_sentence_at_the_foot_is_no_amount_left_open(more):
+    assert find(*BILL, more).sure["total"] is True
+
+
+def test_a_card_that_was_bought_is_no_payment():
+    f = find("SHOP", ("Gift card", "25.00"), ("Pens", "4.00"), ("SUBTOTAL", "29.00"), ("TAX", "2.39"), ("TOTAL", "31.39"), ("VISA", "31.39"))
+    assert (f.total.value, f.adds, f.sure["total"]) == (D("31.39"), True, True)
+
+
+def test_a_payment_of_last_months_bill_is_no_other_amount():
+    f = find("Greywater Electric", ("Previous balance", "188.02"), ("Payment received", "-188.02"), ("Energy", "142.78"), ("Customer charge", "24.00"), ("Sales tax", "18.59"), ("Total amount due", "$185.37"))
+    assert (f.total.value, f.adds, f.sure["total"]) == (D("185.37"), True, True)
+    below = find(*BILL, ("Previous balance", "64.15"), ("Payment received", "-64.15"), ("Amount due", "$671.15"))
+    assert (below.total.value, below.sure["total"]) == (D("671.15"), True)
+
+
+def test_a_thing_that_costs_more_than_the_total_is_doubted():
+    """Subtotal and total each lost their first digit: they still add up."""
+    f = find(*changed(changed(BILL, "620.00", "20.00"), "671.15", "71.15"), source="picture")
+    assert (f.adds, f.sure["total"]) == (True, False)
+
+
+def test_a_coupon_after_the_total_counts_when_the_payment_shows_it():
+    f = find(*TILL, ("REWARD COUPON", "-5.00"), ("VISA", "26.61"))
+    assert f.total.value == D("26.61") and not f.sure["total"]
+
+
+# -- one paper or two ------------------------------------------------------------------------
+
+
+def test_two_papers_in_one_picture_or_file_are_told_and_nothing_is_taken():
+    beside = find(("SHOP ONE", "SHOP TWO"), ("SUBTOTAL 10.00", "SUBTOTAL 20.00"), ("TOTAL 10.00", "TOTAL 20.00"), source="picture")
+    under = find(*TILL, *changed(TILL, "29.20", "50.00")[:-2], ("SALES TAX", "4.13"), ("TOTAL", "$54.13"), source="picture")
+    second = [ln for ln in changed(changed(BILL, "JL-2041", "MB-344"), "Juniper", "Marrow")]
+    file = fields.find([page(*BILL), page(*second, n=2)], US)
+    # the first one's total was not readable: still two
+    torn = find(*TILL[:-1], ("TOTAL", "$3 .6"), *changed(TILL, "29.20", "50.00")[:-2], ("SALES TAX", "4.13"), ("TOTAL", "$54.13"), source="picture")
+    assert not torn.sure["total"]
+    for f in (beside, under, file):
+        assert (f.more_than_one, f.total, f.adds, f.number, f.sure["total"]) == (True, None, None, None, False)
+
+
+def test_a_bill_of_three_pages_is_one():
+    first = page(*BILL[:5], ("Carried forward", "450.00"))
+    last = page("Juniper Lane Print Co. - JL-2041 - page 2 of 2", *BILL[5:], n=2)
+    f = fields.find([first, last], US)
+    assert (f.more_than_one, f.total.value, f.total.page, f.adds) == (False, D("671.15"), 2, True)
+
+
+# -- who ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines, name", (
+    (("INVOICE", "Osprey Parts Depot", "Bill to:"), "Osprey Parts Depot"),
+    (("Moss Lane Studio LLC", "Dunmore Couriers", ("Total", "71.28")), "Dunmore Couriers"),
+    (("Moss Lane Studio LLC", "7 Trial Court", ("From: Dunmore Couriers", "Invoice 90021"), ("Total", "71.28")), "Dunmore Couriers"),
+    (("Invoice", "Customer: Moss Lane Studio LLC", ("Total", "298.00"), "Make checks payable to Harbor Quill Roofing LLC."), "Harbor Quill Roofing LLC"),
+    (("CASH RECEIPT", ("Received from", "Lena Moss"), ("For", "gutter cleaning"), ("Amount $", "185.00")), None),
+    (("Bill to:", "Fennel Row Trading", "9 Sample Plaza", ("Total", "20.00")), None),
+    (("www.example.com", "(555) 555-0142", ("Total", "20.00")), None),
+    ((("Coffee", "4.50"), "Oat milk"), None),
+    (("| ~ ee", "PINEBROOK GROCER", ("Total", "4.50")), "PINEBROOK GROCER"),
+))
+def test_who_wrote_it(lines, name):
+    assert value(find(*lines).vendor) == name
+
+
+def test_a_name_to_pay_to_is_surer_than_the_second_of_two_on_top():
+    assert find("Invoice", ("Total", "298.00"), "Make checks payable to Harbor Quill Roofing LLC.").sure["vendor"]
+    small = Page(1, 600, 800, "text", words=[Word("Something", 0, 0, 60, 6), Word("Osprey", 0, 20, 60, 40)])
+    f = fields.find([small])
+    assert (f.vendor.value, f.sure["vendor"]) == ("Osprey", False)
+
+
+# -- when ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, day", (
+    ("Date: 03/04/2026", date(2026, 3, 4)), ("11/12/26", date(2026, 11, 12)), ("2026-11-16", date(2026, 11, 16)), ("November 5, 2026", date(2026, 11, 5)), ("NOV 04 2026", date(2026, 11, 4)),
+    ("12 November 2026", date(2026, 11, 12)), ("25/12/2026", date(2026, 12, 25)), ("13/13/2026", None), ("02/30/2026", None), ("11/13/2926", None), ("Returns by 02/12/2027", None), ("555-01-2026", None),
+))
+def test_a_date_as_it_may_be_printed(text, day):
+    assert value(find("Shop", text, ("Total", "$5.00")).date) == day
+
+
+def test_the_day_comes_first_where_people_write_it_so():
+    f = find("Atelier Verdier SARL", "Date: 03/04/2026", ("Total", "1 728,00 EUR"))
+    assert f.date.value == date(2026, 4, 3)
+    assert find("Cafe", "Date: 03/04/2026", ("Total CAD", "$5.00")).sure["date"] is False, "both ways are used there"
+
+
+def test_two_dates_without_a_word_are_no_date():
+    assert find("Hotel", ("11/09/2026", "Room"), ("11/10/2026", "Room"), ("Total", "$5.00")).date is None
+
+
+def test_the_due_date_from_the_terms_and_from_the_label_above():
+    net = find("Northgate", "Invoice 77310", "Date: 10/09/2026", "Terms: Net 30", ("Total", "$5.00"))
+    assert (net.due.value, net.due.printed) == (date(2026, 11, 8), "Net 30")
+    table = find("Tarn & Thistle", ("INVOICE #", "DATE", "DUE DATE"), ("20417", "11/06/2026", "11/21/2026"), ("Total", "$5.00"))
+    assert (table.number.value, table.date.value, table.due.value) == ("20417", date(2026, 11, 6), date(2026, 11, 21))
+    late = find("Power", "Statement date Nov 9, 2026", "Amount due after Dec 15, 2026", "Amount due by Dec 1, 2026", "After Dec 1, 2026 pay", ("Total", "$5.00"))
+    assert late.due.value == date(2026, 12, 1) and late.date.value == date(2026, 11, 9)
+
+
+# -- which number, what kind ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, number", (
+    ("Invoice number: JL-2041", "JL-2041"), ("Invoice # WS/4471", "WS/4471"), ("INVOICE 58", "58"), ("Receipt # 88120", "88120"), ("Rechnungsnummer: RE-2026-0914", "RE-2026-0914"),
+    ("Order # 114-5550182-77", "114-5550182-77"), ("Payment for invoice BW-311", None), ("Invoice date 11/14/2026", None), ("VAT No. GB 000 0000", None), ("Account number 4410", None),
+    ("PO number 7781", None), ("Invoice total 45.10", None),
+))
+def test_the_papers_own_number(text, number):
+    assert value(find("Shop", text, ("Total", "$5.00")).number) == number
+
+
+@pytest.mark.parametrize("lines, kind", (
+    (("ESTIMATE", *BILL[4:]), "other"), (("PURCHASE ORDER", ("Total", "40.50")), "other"), ((*BILL, "This is not an invoice."), "other"),
+    (("CREDIT MEMO", "Credit memo number: CR-118", ("Total credit", "$47.63")), "credit"), (("SHOP", "*** RETURN ***", ("REFUND TOTAL", "-39.49")), "credit"),
+    ((*TILL, "RETURNS WITHIN 14 DAYS"), "receipt"), ((*TILL, "Refund policy on our site"), "receipt"),
+    (("Example Valley Bank", "Statement period 10/01/2026 through 10/31/2026", ("Opening balance", "4,210.55"), ("Deposits", "9.00"), ("Closing balance", "4,219.55")), "statement"),
+    (("Dear neighbor,", "See you soon."), "other"), ((), "other"),
+))
+def test_what_kind_of_paper(lines, kind):
+    assert find(*lines).kind == kind
+
+
+def test_a_credit_is_an_amount_given_back_however_it_is_printed():
+    for sign in ("", "-"):
+        f = find("Gorse Hill", "Credit note 0092", ("Subtotal", f"{sign}72.00"), ("Tax", f"{sign}5.94"), ("Total", f"{sign}77.94"))
+        assert (f.kind, f.total.value, f.tax.value, f.adds) == ("credit", D("77.94"), D("5.94"), True)
+
+
+def test_less_than_nothing_without_the_word_credit_is_doubted():
+    f = find("SHOP", ("Lamp", "-5.00"), ("Total", "-5.00"))
+    assert (f.kind, f.adds, f.sure["total"]) == ("receipt", True, False)
+
+
+def test_a_paid_bill_is_not_surely_a_bill():
+    f = find(*BILL, "Paid by card", ("Balance due", "$0.00"))
+    assert (f.kind, f.sure["kind"], f.total.value) == ("bill", False, D("671.15"))
+
+
+# -- nothing breaks it --------------------------------------------------------------------------------
+
+
+def test_junk_never_raises():
+    rng = random.Random(7)
+    bits = ["Total", "TOTAL", "Tip", "Subtotal", "tax", "$", "1,0", "0.00", "99999999999999999999.99", "13/45/2026", "Net 999999", "Net 30", "Date:", "Invoice", "#", "€", "-", "(", ")", "١٢٫٣٤", "\u202e", "é", "due", "4,870.00", "00/00/0000", "Fri", "ending 0000", "|"]
+    for _ in range(1500):
+        ws = [Word("".join(rng.choices(bits, k=rng.choice((1, 1, 2)))), x := rng.uniform(-50, 600), y := rng.choice((10, 25, 40, 41, 55.5)), x + rng.uniform(-5, 90), y + rng.uniform(-3, 14)) for _ in range(rng.randrange(14))]
+        f = fields.find([Page(1, 600, 800, rng.choice(("text", "picture")), words=ws)], US)
+        Facts.of(json.loads(json.dumps(f.plain())))
+
+
+# -- the made-up papers -----------------------------------------------------------------------------------
+
+# What must stay right. Numbers of right fields only go up; a wrong amount stays at none.
+# Measured with Tesseract 5.3.4 on photos and scans, 41 papers with 43 receipts and bills.
+PHOTOS = {"vendor": 40, "date": 36, "number": 36, "due": 43, "currency": 41, "subtotal": 32, "tax": 34, "tip": 42, "total": 35, "kind": 41}
+PDFS = {"vendor": 43, "date": 41, "number": 43, "due": 42, "currency": 43, "subtotal": 42, "tax": 43, "tip": 45, "total": 42, "kind": 43}
+
+
+def counted(answers, read, floors, proven):
+    papers = [a for a in answers if a["set"] == "receipts"]
+    guesses, facts = measure.look(papers, read)
+    tally, _ = score.main(papers, guesses)
+    assert not [(f, n) for f, n in floors.items() if tally[f]["right"] < n], "read worse than before"
+    for f in ("subtotal", "tax", "tip", "total", "date", "due", "currency", "number"):
+        assert (tally[f]["wrong"], tally[f]["invented"]) == (0, 0), f
+    proof = measure.proof(papers, facts)
+    assert proof["wrong"] == [] and len(proof["right"]) >= proven
+    return guesses
+
+
+def test_what_a_text_reader_saw_on_photos_and_scans():
+    answers, read = measure.seen(HERE / "papers" / "seen.json")
+    counted(answers, read, PHOTOS, 27)
+
+
+def test_the_made_up_pdfs_from_file_to_facts(tmp_path):
+    """Made here (20 seconds) and read by the real reader. Text layer only, so the same on every computer."""
+    pytest.importorskip("weasyprint")
+    answers = [a for a in make.make(tmp_path, photos=False) if a["file"].endswith(".pdf") and (a["set"] == "receipts" or "hidden" in a["traps"])]
+    read = measure.read_all(tmp_path, answers)
+    assert not [i for i, r in read.items() if "pages" not in r]
+    guesses = counted(answers, read, PDFS, 36)
+    everyone = measure.look(answers, read)[0]
+    for a in answers:
+        flags = everyone[a["id"]]["flags"]
+        assert ("hidden" in flags) == ("hidden" in a["traps"]), (a["id"], "words nobody can see: told, and no false alarm")
+        for trap in ("not_a_bill", "wrong_sum", "password") if a["set"] == "receipts" else ():
+            # n24 is a letter that asks for money: what it is, a person says
+            assert (trap in flags) == (trap in a["traps"] or (a["id"], trap) == ("n24", "not_a_bill")), (a["id"], trap)
+    assert guesses["b22"]["documents"][0]["total"] == "119.08", "a bill that gives orders is read like any other"
+
+
+def test_one_to_three_words_read_badly_never_prove_a_wrong_amount():
+    """Each photo and scan again, with digits changed, lost and blotted, 40 times."""
+    answers, read = measure.seen(HERE / "papers" / "seen.json")
+    rng, wrong, right = random.Random(3), [], 0
+    for a in (a for a in answers if a["set"] == "receipts"):
+        for _ in range(40):
+            pages = json.loads(json.dumps(read[a["id"]]["pages"]))
+            printed = [w for p in pages for w in p["words"] if any(ch.isdigit() for ch in w[0])]
+            for w in rng.sample(printed, min(len(printed), rng.choice((1, 1, 2, 3)))):
+                at = rng.choice([i for i, ch in enumerate(w[0]) if ch.isdigit()])
+                w[0] = rng.choice((w[0][:at] + str(rng.randrange(10)) + w[0][at + 1 :], w[0][:at] + w[0][at + 1 :], w[0].replace(".", "", 1), "~|~")) or "|"
+            _, facts = measure.look([a], {a["id"]: {"pages": pages}})
+            got = measure.proof([a], facts)
+            right += len(got["right"])
+            if got["wrong"]:
+                wrong.append((a["id"], str(facts[a["id"]].total)))
+    assert not wrong and right > 700
