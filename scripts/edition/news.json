@@ -2,10 +2,10 @@
   "number": 2,
   "title": "Drop in receipts, bills and bank statements",
   "items": [
-    "Drop receipts, bills and PDF bank statements on the Inbox page. PraxeumBooks reads them on your computer, prepares the entries and waits for your yes. Nothing is entered by itself.",
+    "Drop receipts, bills and PDF bank statements on the Inbox page. PraxeumBooks reads them on your own computer or server, prepares the entries and waits for your yes. Nothing is entered by itself.",
     "An amount counts only when it is printed on the paper. If something is not sure, the Inbox says what, and shows the entry beside the page it came from.",
-    "A bank statement must add up from its opening to its closing balance before a line can be entered. Lines that are in your books already are left out.",
+    "A bank statement must add up from its opening to its closing balance before a line can be entered. Lines that are in your books already are left out. Lines without a category wait on your bank page.",
     "Every paper is kept in your company file with its entry, and is part of your backups. The new Documents page finds it again by words, vendor, year or amount.",
-    "If you want, an AI of your choice can read the pages the computer cannot. This is off until you turn it on in Settings, Connections, AI."
+    "If you want, an AI of your choice can read the pages the computer cannot. This is off until you turn it on in Settings, Connections, AI. Claude Code, once you connect it, can look at the receipts and bills in your Inbox."
   ]
 }
