@@ -18,6 +18,7 @@ reader of Windows or macOS or by Tesseract (ocr.py).
     PraxeumBooks.exe --_read                  the child, in the packaged app
 """
 
+import errno
 import json
 import logging
 import os
@@ -276,8 +277,8 @@ class _Child:
         if code in ((1, 0x40010004, 0xC000013A) if os.name == "nt" else (-1, -2, -15)):
             return "stopped"
         if os.name == "nt":
-            return "too_big" if code in (3, 0xE0000008, 0xC0000017, 0xC0000409, 0xC000001D, 0x80000003) else "slow" if code == 1816 else "damaged"
-        return {-4: "too_big", -5: "too_big", -6: "too_big", -9: "too_big", -24: "slow"}.get(code, "damaged")
+            return "too_big" if code in (OWN, 3, 0xE0000008, 0xC0000017, 0xC0000409, 0xC000001D, 0x80000003) else "slow" if code == 1816 else "damaged"
+        return {OWN: "too_big", -4: "too_big", -5: "too_big", -6: "too_big", -9: "too_big", -24: "slow"}.get(code, "damaged")
 
 
 def size_of(proc) -> int:
@@ -362,7 +363,21 @@ def _limit_windows() -> bool:
     )
 
 
+OWN = 4  # the child ends by itself and could not say why. Never 1: that is how Windows ends a process from outside
+
+
 def main() -> int:
+    try:
+        return _main()
+    except Exception:  # not even the answer could be written
+        return OWN
+
+
+def _no_memory(e: OSError) -> bool:
+    return e.errno == errno.ENOMEM or getattr(e, "winerror", None) in (8, 14, 1450, 1455)
+
+
+def _main() -> int:
     # The numbers of the pipes, not sys.stdin: a Windows program without a
     # console has no sys.stdin, and text would change the bytes.
     take, give = open(0, "rb", closefd=False), open(1, "wb", closefd=False)
@@ -380,8 +395,8 @@ def main() -> int:
         say({"error": e.code})
     except MemoryError:
         say({"error": "too_big"})
-    except OSError:  # the app has ended or wants no more
-        return 1
+    except OSError as e:  # when the app has ended or wants no more, nobody hears this either
+        say({"error": "too_big" if _no_memory(e) else "damaged"})
     except Exception:  # a broken file breaks a library in ways nobody has listed
         say({"error": "damaged"})
     return 0

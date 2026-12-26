@@ -504,6 +504,10 @@ def test_the_size_of_a_child_is_known(monkeypatch):
     ("import time; time.sleep(60)", "slow"),  # never begins
     ("import sys, time; sys.stdout.write('{\"limited\": true}\\n'); sys.stdout.flush(); time.sleep(60)", "slow"),  # does not take the file
     ("import os; os._exit(7)", "damaged"),
+    # its own end has a number of its own: on Windows 1 is the sign that somebody else ended it
+    ("worker._work = lambda *a: (_ for _ in ()).throw(OSError(12, 'no memory')); import sys; sys.exit(worker.main())", "too_big"),
+    ("worker._work = lambda *a: (_ for _ in ()).throw(OSError(5, 'broken')); import sys; sys.exit(worker.main())", "damaged"),
+    ("import sys; worker._main = lambda: [][1]; sys.exit(worker.main())", "too_big"),
     # a shutdown, a service's stop or Ctrl+C ends the reader too, a moment before the app: no word against the file
     ("import os; os._exit(1)" if os.name == "nt" else "import os; os.kill(os.getpid(), 15)", "stopped"),
     ("import os; os._exit(0xC000013A - (1 << 32))" if os.name == "nt" else "import os, signal; signal.signal(2, signal.SIG_DFL); os.kill(os.getpid(), 2)", "stopped"),
