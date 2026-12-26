@@ -119,7 +119,7 @@ const EditionInbox = {
     arrived(data) {
         const list = $('#ed-open');
         if (!list || EditionInbox._busy || EditionInbox._mark(data) === EditionInbox._seen) return;
-        if (App.dialogOpen() || list.matches(':hover') || list.contains(document.activeElement)) {
+        if (App.dialogOpen() || (list.matches(':hover') && $('.ed-card', list)) || list.contains(document.activeElement)) {
             if (App.dialogOpen()) EditionInbox._stale = true;
             EditionInbox._news(-1);
             return;
