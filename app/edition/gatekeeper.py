@@ -1,0 +1,334 @@
+"""H2: what an AI connection's request may do.
+
+An AI connection is an API token whose name starts "AI assistant" (upstream
+keeps that name from being changed away). It reads, and it proposes: a write
+it sends is saved to the Inbox and answered 202, and nothing in the books
+changes until a person signed in says yes. There is no exception and no
+setting: a program that should post by itself gets an ordinary API token.
+
+The gate fails closed. An error here refuses the request.
+"""
+
+import hashlib
+import json
+import logging
+import re
+
+import sqlalchemy as sa
+from fastapi.dependencies.utils import request_body_to_args, request_params_to_args
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import iter_route_contexts
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+
+from app.edition import masking, policy, store
+
+log = logging.getLogger("praxeumbooks.edition")
+
+MAX_BODY = 256 * 1024
+MAX_DRAIN = 4 * 1024 * 1024  # read this much of a body that is too large before answering
+MAX_OPEN = 200  # items one connection may have waiting
+MAX_STEPS = 10
+
+NOT_READ = "An AI connection cannot read this. The person can open it in PraxeumBooks."
+NOT_YET = (
+    "This is not available to an AI connection. The person can do it in PraxeumBooks."
+)
+ONLY_READS = (
+    "This AI connection only reads the books. An administrator can let it propose "
+    "changes: Settings, Connections, AI assistant."
+)
+CLOSED = "The Inbox cannot take this just now. Nothing was changed. Try again in a minute."
+RESTORING = "The books are being restored from a backup. Try again in a few minutes."
+_REF_IN = re.compile(r"\$(\d+)\.([A-Za-z_]+(?:\.(?:\d+|[A-Za-z_]+))*)")
+_routes: tuple | None = None
+
+
+def refuse(detail: str, status: int = 403) -> JSONResponse:
+    return JSONResponse({"detail": detail}, status)
+
+
+def token_hash(request) -> str:
+    bearer = (request.headers.get("authorization") or "")[7:].strip()
+    return hashlib.sha256(bearer.encode("utf-8")).hexdigest()
+
+
+def _table(app) -> list:
+    """(pattern, methods, template, route) of every route, in the app's order."""
+    global _routes
+    if _routes is None or _routes[0] is not app or _routes[1] != len(app.routes):
+        rows = [
+            (rc.path_regex, rc.methods or set(), rc.path, rc)
+            for rc in iter_route_contexts(app.routes)
+            if getattr(rc, "path_regex", None) is not None
+        ]
+        _routes = (app, len(app.routes), rows)
+    return _routes[2]
+
+
+def find(app, method: str, path: str):
+    for pattern, methods, template, route in _table(app):
+        if pattern.match(path) and (not methods or method in methods):
+            return template, route
+    return None, None
+
+
+# -- the connection ------------------------------------------------------------
+
+
+def scope_of(hashed: str, principal: dict) -> str:
+    """propose | read. A token made for reading only stays so; every other AI
+    token proposes, one from before the Inbox, or from a restored backup,
+    included: it is noted here and its role taken down to read-only, so that
+    it could not post even if this gate were lost."""
+    with store.read() as c:
+        row = c and c.execute(
+            sa.select(store.ai_connections.c.scope).where(
+                store.ai_connections.c.token_hash == hashed
+            )
+        ).first()
+    if row is None and principal["role"] == "readonly":
+        return "read"
+    if row is None or principal["role"] != "readonly" or _granted(principal):
+        with store.write() as c:
+            put_on_the_inbox(c, hashed, principal.get("label"))
+    return "propose"
+
+
+def _granted(principal: dict) -> bool:
+    return any(v for k, v in principal.items() if k.startswith("allow_"))
+
+
+def put_on_the_inbox(c, hashed: str, actor: str | None) -> None:
+    token = c.execute(
+        sa.text("SELECT id FROM api_tokens WHERE token_hash = :h"), {"h": hashed}
+    ).first()
+    if token is None:
+        return
+    c.execute(
+        sa.text(
+            "UPDATE api_tokens SET role = 'readonly', allow_backups = :no, "
+            "allow_payroll = :no, allow_imports = :no, allow_tax_forms = :no "
+            "WHERE token_hash = :h"
+        ),
+        {"h": hashed, "no": False},
+    )
+    known = sa.select(store.ai_connections).where(store.ai_connections.c.token_hash == hashed)
+    if c.execute(known).first() is None:
+        c.execute(
+            sa.insert(store.ai_connections).values(
+                token_hash=hashed, token_id=token[0], scope="propose", made_by=actor, made_at=store.now()
+            )
+        )
+        store.note(c, "connection", None, actor, scope="propose")
+
+
+# -- one request ---------------------------------------------------------------
+
+
+async def judge(request):
+    principal = getattr(request.state, "token_principal", None)
+    if not masking.is_ai(principal):
+        return None
+    try:
+        return await _judge(request, principal)
+    except store.NewerThanThisApp as exc:
+        return refuse(str(exc), 503)
+    except Exception:
+        log.exception("The Inbox gate refused a request it could not judge")
+        return refuse(CLOSED, 503)
+
+
+async def _judge(request, principal):
+    from app.services import auth
+
+    method, path = request.method, request.scope["path"]
+    if path == "/api/mcp":
+        return None
+    if await run_in_threadpool(auth.restore_under_way):
+        return refuse(RESTORING, 503)
+    if method in ("GET", "HEAD", "OPTIONS"):
+        template, _ = find(request.app, "GET", path)
+        return None if policy.may_read(template) else refuse(NOT_READ)
+    hashed = token_hash(request)
+    if await run_in_threadpool(scope_of, hashed, principal) != "propose":
+        return refuse(ONLY_READS)
+    if path != request.url.path:
+        return refuse(NOT_YET)  # an address with odd characters in it
+    linked = (method, path) == ("POST", "/api/edition/proposals")
+    template, route = find(request.app, method, path)
+    if not linked and policy.rule(method, template) is None:
+        return refuse(NOT_YET)
+    body, bad = await _body(request)
+    if bad is not None:
+        return bad
+    if linked:
+        steps, note, bad = await _linked(request.app, body)
+    else:
+        step, bad = await check_step(
+            request.app, method, path, request.query_params.multi_items(), body, request
+        )
+        steps, note = [step], None
+    if bad is not None:
+        return bad
+
+    from app.edition import proposals
+
+    try:
+        ref, again = await run_in_threadpool(
+            proposals.save,
+            steps,
+            origin="ai",
+            proposer=principal["label"],
+            token_hash=hashed,
+            note=note,
+        )
+    except proposals.Refused as exc:
+        return refuse(str(exc), exc.status)
+    said = "It was already there: nothing was added." if again else "Nothing has been posted."
+    return JSONResponse(
+        {
+            "held": True,
+            "item": ref,
+            "message": f"Saved to the Inbox as item {ref}. {said} A person approves it in PraxeumBooks.",
+        },
+        202,
+    )
+
+
+async def _body(request):
+    """(the parsed body or None, a refusal or None)."""
+    size, parts = 0, []
+    async for part in request.stream():
+        size += len(part)
+        if size <= MAX_BODY:
+            parts.append(part)
+        elif size > MAX_DRAIN:
+            break
+    if size > MAX_BODY:
+        return None, refuse("That is too large for one item.", 413)
+    raw = b"".join(parts)
+    if not raw:
+        return None, None
+    kind = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if kind != "application/json":
+        return None, refuse("Send application/json. Files are dropped into the Inbox by the person.", 415)
+
+    def never(name):
+        raise ValueError(name)
+
+    try:
+        body = json.loads(raw.decode("utf-8"), parse_constant=never)
+        json.dumps(body).encode("utf-8")
+    except (ValueError, RecursionError):
+        return None, refuse("The body is not valid JSON.", 400)
+    if masking.HIDDEN in json.dumps(body, ensure_ascii=False):
+        return None, refuse(masking.HIDDEN_SENT, 400)
+    return body, None
+
+
+async def _linked(app, body):
+    """{"steps": [{"method", "path", "query"?, "body"?}], "note"?}: several
+    changes as one item. "$1.id" stands for the id of what step 1 makes."""
+    wrong = 'Send {"steps": [{"method": "POST", "path": "/api/...", "body": {...}}], "note": "why"}.'
+    if not isinstance(body, dict) or not isinstance(body.get("steps"), list):
+        return None, None, refuse(wrong, 422)
+    given, note = body["steps"], body.get("note")
+    if not 1 <= len(given) <= MAX_STEPS or (note is not None and not isinstance(note, str)):
+        return None, None, refuse(f"{wrong} An item has 1 to {MAX_STEPS} steps.", 422)
+    steps = []
+    for n, one in enumerate(given, 1):
+        if not isinstance(one, dict) or not isinstance(one.get("path"), str):
+            return None, None, refuse(f"Step {n}: {wrong}", 422)
+        query = one.get("query") or {}
+        if not isinstance(query, dict):
+            return None, None, refuse(f"Step {n}: query is an object of names and values.", 422)
+        step, bad = await check_step(
+            app, str(one.get("method") or "POST").upper(), one["path"],
+            [(str(k), str(v)) for k, v in query.items()], one.get("body"), None, before=n - 1,
+        )
+        if bad is not None:
+            return None, None, bad
+        steps.append(step)
+    return steps, (note or "")[:1000] or None, None
+
+
+# -- one step's shape ----------------------------------------------------------
+
+
+class _ShapeOf:
+    """What upstream's own 422 answer needs of a request."""
+
+    def __init__(self, app, method, path):
+        self.app, self.method = app, method
+        self.scope = {"type": "http", "path": path, "method": method, "headers": [], "query_string": b""}
+        self.headers, self.state = {}, type("S", (), {})()
+
+
+def _stand_ins(value, before: int, bad: list):
+    """`value` with 1 in place of each "$n.id", for the shape check."""
+    if isinstance(value, dict):
+        return {k: _stand_ins(v, before, bad) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_stand_ins(v, before, bad) for v in value]
+    if isinstance(value, str) and "$" in value:
+        whole = _REF_IN.fullmatch(value)
+        if whole:
+            if not 1 <= int(whole.group(1)) <= before:
+                bad.append(value)
+            return 1
+    return value
+
+
+async def check_step(app, method, path, query, body, request=None, before: int = 0):
+    """(the step as it is kept, a refusal or None). The same checks of shape
+    the app makes, so an assistant hears at once what is wrong with a request."""
+    wrong: list = []
+    plain_path = "/".join(str(_stand_ins(p, before, wrong)) for p in path.split("/"))
+    template, route = find(app, method, plain_path)
+    rule = policy.rule(method, template)
+    if rule is None:
+        return None, refuse(NOT_YET)
+    asked = []
+    query = [(k, v) for k, v in query if not (k in policy.ANSWERS_IN_QUERY and asked.append(k) is None)]
+    if isinstance(body, dict):
+        asked += [k for k in body if k in policy.ANSWERS_IN_BODY and body[k]]
+        body = {k: v for k, v in body.items() if k not in policy.ANSWERS_IN_BODY}
+    shape = _stand_ins(body, before, wrong)
+    if wrong:
+        return None, refuse(f"{wrong[0]} points to a step that does not come before this one.", 422)
+    params = route.path_regex.match(plain_path).groupdict()
+    d = route.dependant
+    known = {f.alias for f in d.query_params}
+    if any(k not in known for k, _ in query):
+        return None, refuse(f"This takes no query named {next(k for k, _ in query if k not in known)}.", 422)
+    from starlette.datastructures import QueryParams
+
+    values, errors = request_params_to_args(d.path_params, params)
+    errors = list(errors) + list(request_params_to_args(d.query_params, QueryParams(query))[1])
+    if route.body_field is not None:
+        errors += (
+            await request_body_to_args(
+                body_fields=d.body_params,
+                received_body=shape,
+                embed_body_fields=getattr(route, "_embed_body_fields", False),
+            )
+        )[1]
+    elif body not in (None, {}):
+        return None, refuse("This takes no body.", 422)
+    if errors:
+        answer = app.exception_handlers[RequestValidationError]
+        shown = request or _ShapeOf(app, method, plain_path)
+        return None, await answer(shown, RequestValidationError(errors, body=shape))
+    if policy.bare(template) == "/api/recurring/{}/generate" and not (
+        dict(query).get("occurrence") or (isinstance(body, dict) and body.get("occurrence"))
+    ):
+        return None, refuse('Say which installment: {"occurrence": "YYYY-MM-DD"}, the schedule\'s next_due.', 422)
+    return {
+        "method": method,
+        "template": template,
+        "path": path,
+        "query": [list(q) for q in query],
+        "body": body,
+        "asked": asked,
+    }, None

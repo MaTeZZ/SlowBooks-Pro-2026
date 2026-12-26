@@ -1819,6 +1819,9 @@ async def _require_session(request: Request, call_next):
             or (allow_imports and _under(path, "/api/migration"))
             or (allow_tax_forms and _is_token_tax_form_route(request.method, path))
         )
+        held = await edition.gate(request, path)
+        if held is not None:
+            return held
 
     # A signed-in person's own preferences (#480: Enter moves between
     # fields, the decimal point; the dashboard's order) are theirs to set

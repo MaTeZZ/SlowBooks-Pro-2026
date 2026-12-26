@@ -1,0 +1,46 @@
+"""The edition's one layer in the app (H1): innermost, inside the sign-in gate
+and inside gzip. It hides numbers from an AI (masking), and it marks what an
+approved item writes, so the change log says which item and which save."""
+
+from contextvars import ContextVar
+
+from sqlalchemy import event
+from sqlalchemy.orm import Session
+from starlette.responses import JSONResponse
+
+from app.edition import masking
+from app.services import audit, served_companies
+from app.services.request_context import acting_source
+
+# {"ref", "save_id", "company"} while an approved step runs
+REPLAY: ContextVar[dict | None] = ContextVar("edition_replay", default=None)
+SCOPE_KEY = "edition.replay"  # in the ASGI scope: no request from outside can carry it
+
+
+class EditionLayer:
+    def __init__(self, app):
+        self.app = app
+        self.masked = masking.HideFromAI(app)
+
+    async def __call__(self, scope, receive, send):
+        mark = scope.get(SCOPE_KEY) if scope["type"] == "http" else None
+        if mark is None:
+            return await self.masked(scope, receive, send)
+        if (served_companies.current_file() or "") != mark["company"]:
+            refusal = JSONResponse({"detail": "This item belongs to another company."}, 409)
+            return await refusal(scope, receive, send)
+        replay = REPLAY.set(mark)
+        source = acting_source.set(f"inbox:{mark['ref']}")
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            acting_source.reset(source)
+            REPLAY.reset(replay)
+
+
+@event.listens_for(Session, "before_flush")
+def _use_the_steps_own_save_id(session, _context, _instances):
+    """Everything an approved step writes carries the id chosen for it."""
+    mark = REPLAY.get()
+    if mark is not None:
+        session.info[audit.SAVE_ID_KEY] = mark["save_id"]

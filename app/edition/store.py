@@ -1,0 +1,304 @@
+"""The edition's own records: tables named edition_* inside the company file.
+
+Inside, so that a backup, a restore, encryption and a copy of the file carry
+them without any code of ours, on SQLite and Postgres alike. They are made on
+the first write, by this module: never by Alembic and never on upstream's
+Base, so upstream's database version stays the only one. A company that does
+not use the Inbox keeps a file like any other.
+
+Rules that upstream's backup, restore and upgrade depend on: no foreign key to
+one of upstream's tables, no trigger, no view.
+"""
+
+import json
+import secrets
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+import sqlalchemy as sa
+
+from app import database
+
+SCHEMA = 1
+MD = sa.MetaData()
+_LOCK = 7264099  # the advisory lock on Postgres; upstream uses 7264013
+
+meta = sa.Table(
+    "edition_meta",
+    MD,
+    sa.Column("key", sa.String(60), primary_key=True),
+    sa.Column("value", sa.Text),
+)
+# One row per AI connection that reads and proposes, by its token's hash: a
+# label can be changed and the row's id says nothing after a restore.
+ai_connections = sa.Table(
+    "edition_ai_connections",
+    MD,
+    sa.Column("token_hash", sa.String(64), primary_key=True),
+    sa.Column("token_id", sa.Integer, nullable=False),
+    sa.Column("scope", sa.String(12), nullable=False),  # propose
+    sa.Column("made_by", sa.String(100)),
+    sa.Column("made_at", sa.String(32), nullable=False),
+)
+proposals = sa.Table(
+    "edition_proposals",
+    MD,
+    sa.Column("id", sa.Integer, primary_key=True),
+    # what a message calls it: an id comes round again after a restore
+    sa.Column("ref", sa.String(12), nullable=False, unique=True),
+    sa.Column("origin", sa.String(12), nullable=False),  # ai | schedule | document
+    sa.Column("proposer", sa.String(120)),  # the connection's label, or a username
+    sa.Column("token_hash", sa.String(64)),
+    sa.Column("kind", sa.String(30), nullable=False),
+    sa.Column("tier", sa.String(10), nullable=False),  # batch | single | password
+    sa.Column("state", sa.String(12), nullable=False, index=True),
+    sa.Column("reason", sa.Text),  # why it needs a person, in one sentence
+    sa.Column("note", sa.Text),  # the proposer's own words
+    sa.Column("card", sa.Text),  # cards.describe(), JSON
+    sa.Column("checks", sa.Text),  # checks.run(), JSON
+    sa.Column("amount", sa.String(24)),
+    sa.Column("content_hash", sa.String(64), nullable=False),
+    # the content's hash while the item is open, then NULL: one open item for
+    # the same request, however often an assistant sends it
+    sa.Column("open_hash", sa.String(64), unique=True),
+    sa.Column("subject", sa.String(80), index=True),  # e.g. recurring:12:2026-12-31
+    sa.Column("batch", sa.String(12), index=True),
+    sa.Column("made_at", sa.String(32), nullable=False),
+    sa.Column("decided_at", sa.String(32)),
+    sa.Column("decided_by", sa.String(100)),
+    sqlite_autoincrement=True,
+)
+steps = sa.Table(
+    "edition_steps",
+    MD,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("proposal_id", sa.Integer, nullable=False, index=True),
+    sa.Column("position", sa.Integer, nullable=False),  # from 1
+    sa.Column("method", sa.String(8), nullable=False),
+    sa.Column("template", sa.String(200), nullable=False),
+    sa.Column("path", sa.String(400), nullable=False),
+    sa.Column("query", sa.Text),  # JSON list of pairs
+    sa.Column("body", sa.Text),  # JSON
+    sa.Column("state", sa.String(10), nullable=False),  # waiting applying applied failed unclear undone
+    # The audit log's id for everything this step writes, chosen before it is
+    # sent: finding it there afterwards is the proof that the step was done.
+    sa.Column("save_id", sa.String(32)),
+    sa.Column("boot_id", sa.String(32)),
+    sa.Column("started_at", sa.String(32)),
+    sa.Column("status_code", sa.Integer),
+    sa.Column("answer", sa.Text),  # the answer's own fields later steps use, JSON
+    sa.Column("records", sa.Text),  # [[table, id], ...]
+    sa.Column("error", sa.Text),
+    sqlite_autoincrement=True,
+)
+evidence = sa.Table(
+    "edition_evidence",
+    MD,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("at", sa.String(32), nullable=False),
+    sa.Column("event", sa.String(30), nullable=False),
+    sa.Column("ref", sa.String(12), index=True),
+    sa.Column("actor", sa.String(120)),
+    sa.Column("data", sa.Text),
+    sqlite_autoincrement=True,
+)
+schedule_rules = sa.Table(
+    "edition_schedule_rules",
+    MD,
+    sa.Column("recurring_id", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("mode", sa.String(8), nullable=False),  # press | ask | auto
+    sa.Column("max_amount", sa.String(24)),
+    sa.Column("ends_on", sa.String(10)),
+    sa.Column("recipient", sa.Text),
+    sa.Column("cc", sa.Text),
+    sa.Column("base_url", sa.Text),
+    sa.Column("content_hash", sa.String(64)),
+    sa.Column("suspended", sa.Text),  # why "auto" asks for now
+    sa.Column("set_by", sa.String(100)),
+    sa.Column("set_at", sa.String(32)),
+)
+sent_ledger = sa.Table(
+    "edition_sent_ledger",
+    MD,
+    sa.Column("key", sa.String(80), primary_key=True),  # recurring:12:2026-12-31
+    sa.Column("recurring_id", sa.Integer, nullable=False),
+    sa.Column("occurrence", sa.String(10), nullable=False),
+    # making -> made -> sending -> sent | failed | unclear
+    sa.Column("state", sa.String(10), nullable=False),
+    sa.Column("invoice_id", sa.Integer),
+    sa.Column("recipient", sa.Text),
+    sa.Column("origin", sa.String(8), nullable=False),  # card | auto
+    sa.Column("day", sa.String(10), nullable=False),  # the local date, for the daily limit
+    sa.Column("amount", sa.String(24)),
+    sa.Column("detail", sa.Text),
+    sa.Column("boot_id", sa.String(32)),
+    sa.Column("started_at", sa.String(32), nullable=False),
+    sa.Column("finished_at", sa.String(32)),
+)
+
+OPEN = ("ready", "needs_you", "applying", "unclear", "failed")
+_REF = "23456789ABCDEFGHJKMNPQRSTVWXYZ"  # nothing that reads as something else
+
+
+class NewerThanThisApp(Exception):
+    """A later version of the edition wrote this file's records."""
+
+    def __str__(self):
+        return (
+            "A newer version of PraxeumBooks has used this company's Inbox. "
+            "Update PraxeumBooks to use it here too. Your books are not affected."
+        )
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def new_ref() -> str:
+    return "".join(secrets.choice(_REF) for _ in range(6))
+
+
+def _there(c) -> bool:
+    return sa.inspect(c).has_table("edition_meta")
+
+
+def _get(c, key: str, default=None):
+    row = c.execute(sa.select(meta.c.value).where(meta.c.key == key)).first()
+    return default if row is None else row[0]
+
+
+def _set(c, key: str, value) -> None:
+    if c.execute(sa.update(meta).where(meta.c.key == key).values(value=value)).rowcount == 0:
+        c.execute(sa.insert(meta).values(key=key, value=value))
+
+
+def _restore_mark(c) -> str:
+    return (
+        c.execute(
+            sa.text("SELECT value FROM settings WHERE key = 'sign_in_restore_mark'")
+        ).scalar()
+        or ""
+    )
+
+
+def _bring_up_to_date(c) -> None:
+    if not _there(c):
+        if c.dialect.name == "postgresql":
+            c.exec_driver_sql(f"SELECT pg_advisory_xact_lock({_LOCK})")
+        MD.create_all(c)
+        if _get(c, "schema") is None:
+            _set(c, "schema", str(SCHEMA))
+            _set(c, "restore_mark", _restore_mark(c))
+        return
+    found = int(_get(c, "schema", "0") or 0)
+    if found > SCHEMA:
+        raise NewerThanThisApp
+    if found < SCHEMA:
+        # additive steps only, each guarded by the version it brings
+        MD.create_all(c)
+        _set(c, "schema", str(SCHEMA))
+
+
+RESTORED = "The books were restored from a backup since this was prepared."
+
+
+def _notice_a_restore(c) -> None:
+    """Upstream writes a new mark into every restored company, and into a
+    backup opened as a company of its own. What was under way then is not
+    known now, and nothing goes out by itself until a person says so."""
+    mark = _restore_mark(c)
+    if mark == (_get(c, "restore_mark") or ""):
+        return
+    c.execute(
+        sa.update(proposals)
+        .where(proposals.c.state == "applying")
+        .values(state="unclear", reason=RESTORED)
+    )
+    c.execute(
+        sa.update(proposals)
+        .where(proposals.c.state == "ready")
+        .values(state="needs_you", reason=RESTORED)
+    )
+    c.execute(
+        sa.update(schedule_rules)
+        .where(schedule_rules.c.mode == "auto")
+        .values(suspended=RESTORED)
+    )
+    _set(c, "restore_mark", mark)
+    _set(c, "restored_at", now())
+    note(c, "restored", None, "system")
+
+
+@contextmanager
+def write():
+    """Core statements on the company this work is for, committed on leaving.
+
+    Never hold this open while the app is asked to do something: SQLite has
+    one write lock, and the app would wait for it and fail."""
+    s = database.SessionLocal()  # looked up now: it follows the company
+    try:
+        database.begin_write(s)
+        c = s.connection()
+        _bring_up_to_date(c)
+        _notice_a_restore(c)
+        yield c
+        s.commit()
+    except BaseException:
+        s.rollback()
+        raise
+    finally:
+        s.close()
+
+
+@contextmanager
+def read():
+    """The same for reading. Yields None for a company with no records yet."""
+    s = database.SessionLocal()
+    try:
+        c = s.connection()
+        if not _there(c):
+            yield None
+            return
+        if int(_get(c, "schema", "0") or 0) > SCHEMA:
+            raise NewerThanThisApp
+        if _restore_mark(c) != (_get(c, "restore_mark") or ""):
+            s.close()
+            with write() as w:
+                yield w
+            return
+        yield c
+    finally:
+        s.close()
+
+
+def note(c, event: str, ref: str | None, actor: str | None, **data) -> None:
+    """One line of evidence: who did what to which item."""
+    c.execute(
+        sa.insert(evidence).values(
+            at=now(),
+            event=event,
+            ref=ref,
+            actor=actor,
+            data=json.dumps(data, default=str) if data else None,
+        )
+    )
+
+
+def setting(key: str, default=None):
+    with read() as c:
+        return default if c is None else _get(c, f"set.{key}", default)
+
+
+def save_setting(key: str, value, actor: str) -> None:
+    with write() as c:
+        _set(c, f"set.{key}", None if value is None else str(value))
+        note(c, "setting", None, actor, key=key, value=value)
+
+
+def forget_in_copy(cur) -> None:
+    """An accountant's copy leaves without the Inbox (H7, accountants_copy)."""
+    names = cur.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'edition\\_%' ESCAPE '\\'"
+    ).fetchall()
+    for (name,) in names:
+        cur.execute(f'DROP TABLE "{name}"')

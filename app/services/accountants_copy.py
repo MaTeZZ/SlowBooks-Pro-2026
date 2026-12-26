@@ -43,6 +43,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.services.terminology import said
+from app.edition import store as edition_store
 from app.models.accountants_copies import AccountantsCopy
 from app.models.accounts import Account
 from app.models.transactions import Transaction
@@ -260,6 +261,7 @@ def _strip_owner(plain_db: Path, copy: dict) -> None:
         ):
             cur.execute("DELETE FROM settings WHERE key = ?", (key,))
             cur.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (key, value))
+        edition_store.forget_in_copy(cur)
         conn.commit()
     finally:
         conn.close()

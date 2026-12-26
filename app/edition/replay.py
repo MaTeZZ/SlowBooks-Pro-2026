@@ -1,0 +1,128 @@
+"""An approved step, sent through the whole app as the person who approved it.
+
+In the same process, the way upstream prints its own sheets
+(app/routes/print_tokens.py): the sign-in, the role, the closing date,
+validation and the change log all apply, and there is no address to get wrong.
+"""
+
+import asyncio
+import json
+from http.cookies import SimpleCookie
+
+from app.edition.layer import SCOPE_KEY
+
+TIMEOUT = 120.0
+_FORWARD = {b"host", b"user-agent", b"accept-language", b"x-company-id"}
+CLOSING_PASSWORD = b"x-closing-date-password"
+_NEVER = ("/api/edition", "/api/mcp", "/api/auth", "/api/tokens", "/api/users")
+_running: set = set()
+
+
+class Answer:
+    def __init__(self, status: int, headers: list, body: bytes):
+        self.status, self.body = status, body
+        self.headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in headers}
+        self.cookies = [v for k, v in headers if k.lower() == b"set-cookie"]
+        try:
+            self.json = json.loads(body) if body else None
+        except ValueError:
+            self.json = None
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    def sentence(self) -> str:
+        """Why it was refused, in the app's own words."""
+        detail = self.json.get("detail") if isinstance(self.json, dict) else None
+        if isinstance(detail, dict):
+            detail = detail.get("message")
+        if isinstance(detail, list):
+            detail = " ".join(str(d.get("message") or d.get("msg") or "") for d in detail if isinstance(d, dict))
+        return str(detail or f"PraxeumBooks could not do this (HTTP {self.status}).")
+
+
+class Jar:
+    """The approver's cookies, kept fresh from one step to the next: a long
+    batch must not run into the idle limit it keeps pushing back."""
+
+    def __init__(self, request):
+        self._cookie = SimpleCookie(request.headers.get("cookie") or "")
+
+    def take(self, answer: Answer) -> None:
+        for raw in answer.cookies:
+            for name, one in SimpleCookie(raw.decode("latin-1")).items():
+                self._cookie[name] = one.value
+
+    def header(self) -> bytes:
+        return "; ".join(f"{k}={m.coded_value}" for k, m in self._cookie.items()).encode("latin-1")
+
+
+async def send(request, step: dict, mark: dict, jar: Jar, on_answer, closing_password: bool = False):
+    """The answer, or None when it took too long. `on_answer(answer)` is
+    awaited whatever happens to the person's own request: a browser closed in
+    the middle, or a wait given up, must not lose what the books did."""
+    path = step["path"]
+    if path.startswith(_NEVER):
+        raise ValueError(path)
+    body = b"" if step["body"] is None else json.dumps(step["body"]).encode("utf-8")
+    outer = request.scope
+    keep = _FORWARD | ({CLOSING_PASSWORD} if closing_password else set())
+    headers = [(k, v) for k, v in outer["headers"] if k in keep]
+    headers += [
+        (b"cookie", jar.header()),
+        (b"content-length", str(len(body)).encode()),
+        # payments keep one entry for one key, whatever happens in between
+        (b"idempotency-key", f"inbox-{mark['save_id']}".encode()),
+    ]
+    if body:
+        headers.append((b"content-type", b"application/json"))
+    from urllib.parse import quote, urlencode
+
+    scope = {k: outer.get(k) for k in ("asgi", "http_version", "scheme", "client", "server")}
+    scope |= {
+        "type": "http",
+        "root_path": outer.get("root_path", ""),
+        "method": step["method"],
+        "path": path,
+        "raw_path": quote(path).encode("ascii"),
+        "query_string": urlencode(step["query"] or []).encode("ascii"),
+        "headers": headers,
+        "state": {},  # never the outer request's
+        SCOPE_KEY: mark,
+    }
+
+    async def run():
+        given, status, heads, parts = False, 500, [], []
+
+        async def receive():
+            nonlocal given
+            if not given:
+                given = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.Event().wait()  # nobody hangs up on an approved step
+
+        async def collect(message):
+            nonlocal status, heads
+            if message["type"] == "http.response.start":
+                status, heads = message["status"], list(message.get("headers") or [])
+            elif message["type"] == "http.response.body":
+                parts.append(message.get("body") or b"")
+
+        try:
+            await request.app(scope, receive, collect)
+        except Exception:  # the app has answered 500 and logged it
+            status = 500
+        answer = Answer(status, heads, b"".join(parts))
+        await on_answer(answer)
+        return answer
+
+    task = asyncio.create_task(run())
+    _running.add(task)
+    task.add_done_callback(_running.discard)
+    try:
+        answer = await asyncio.wait_for(asyncio.shield(task), TIMEOUT)
+    except asyncio.TimeoutError:
+        return None
+    jar.take(answer)
+    return answer
