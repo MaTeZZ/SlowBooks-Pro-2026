@@ -239,7 +239,6 @@
 /* The Documents page */
 .ed-find { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0 0 14px; font-size: 12px; }
 .ed-find .form-group { margin: 0; }
-.ed-find .money { width: 100px; }
 .ed-find__do { display: flex; gap: 6px; }
 .ed-find__do .btn, #ed-export { text-decoration: none; }
 .ed-export { margin-top: 24px; }

@@ -527,6 +527,16 @@ def test_papers_are_found_and_the_address_keeps_the_search(open_inbox):
     page.wait_for_selector("#ed-found")
 
 
+def test_an_amount_is_looked_for_as_a_person_writes_it(open_inbox):
+    page = open_inbox(Papers(), "#/documents", ready="#ed-find")
+    page.fill("#ed-find-low", "about 40")
+    page.click('#ed-find [type="submit"]')
+    assert "Write the amount as a number" in page.inner_text("#toast-container") and page.evaluate("location.hash") == "#/documents"
+    page.fill("#ed-find-low", "$1,040.50")
+    page.click('#ed-find [type="submit"]')
+    page.wait_for_function("() => location.hash === '#/documents?low=1040.50'")
+
+
 def test_older_papers_come_under_the_ones_shown(open_inbox):
     page = open_inbox(Papers(items=[], papers=[paper(f"P{n:05}", f"{n}.jpg") for n in range(130)]), "#/documents", ready="#ed-find")
     assert page.locator("#ed-found > li").count() == 100

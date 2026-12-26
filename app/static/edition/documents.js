@@ -516,8 +516,8 @@ const EditionDocuments = {
                 ${box('q', 'Words on the paper', 'type="search" placeholder="toner, 10482, Shell"')}
                 ${box('vendor', 'Vendor', 'type="text"')}
                 <div class="form-group"><label for="ed-find-year">Year</label><select id="ed-find-year" name="year" data-no-search data-readonly-ok><option value="">Any</option>${years.map(year).join('')}</select></div>
-                ${box('low', 'Amount from', 'type="number" class="money" step="any"')}
-                ${box('high', 'Amount to', 'type="number" class="money" step="any"')}
+                ${box('low', 'Amount from', 'type="text" inputmode="decimal" size="10"')}
+                ${box('high', 'Amount to', 'type="text" inputmode="decimal" size="10"')}
                 <div class="form-group"><label for="ed-find-state">Show</label><select id="ed-find-state" name="state" data-no-search data-readonly-ok>${states.map(([v, label]) => `<option value="${v}"${v === (asked.state || '') ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
                 <div class="ed-find__do"><button type="submit" class="btn btn-primary" data-readonly-ok>Find</button>
                     ${EditionDocuments._query ? '<a class="btn btn-secondary" href="#/documents">Show all</a>' : ''}</div>
@@ -561,7 +561,11 @@ const EditionDocuments = {
         e.preventDefault();
         const asked = new URLSearchParams();
         for (const k of EditionDocuments.FIELDS) {
-            const value = e.target.elements[k].value.trim();
+            let value = e.target.elements[k].value.trim();
+            if (value && (k === 'low' || k === 'high')) {
+                value = value.replace(/[$,\s]/g, '');
+                if (!(Number(value) >= 0)) { toast('Write the amount as a number, such as 42.50.', 'error'); e.target.elements[k].focus(); return null; }
+            }
             if (value) asked.set(k, value);
         }
         return App.navigate(`#/documents${asked.toString() ? `?${asked}` : ''}`);
