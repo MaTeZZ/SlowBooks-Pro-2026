@@ -17,13 +17,15 @@ def install(app) -> None:
     """Called once, before app.main registers its own middleware: the edition's
     layer is then the innermost one, inside the sign-in gate and inside gzip,
     where it sees who is asking and the plain text of every answer."""
-    from app.edition import gatekeeper, layer, mcp_door, routes, schedule_routes, store
+    from app.edition import ask_routes, gatekeeper, layer, mcp_door, routes, schedule_routes, store
 
     app.add_exception_handler(store.NewerThanThisApp, lambda _request, exc: gatekeeper.refuse(str(exc), 503))
     app.add_middleware(layer.EditionLayer)
     app.include_router(mcp_door.router)
     app.include_router(routes.router)
     app.include_router(schedule_routes.router)
+    app.include_router(ask_routes.router)
+    ask_routes.open_to_accountants()
 
 
 async def gate(request, path: str):
