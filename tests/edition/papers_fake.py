@@ -68,25 +68,25 @@ SHORT = ("ref", "name", "state", "why", "code", "kind", "received_at", "vendor",
 
 
 def receipt_paper(ref="PSHELL", **more):
-    return paper(ref, "shell-receipt.jpg", kind="receipt", vendor="Shell", date="2026-12-22", amount="42.50", item="SHELL2", **{"fields": {
+    return paper(ref, "shell-receipt.jpg", kind="receipt", vendor="Shell", date="2026-12-22", amount="42.50", item="SHELL2", fields={
         "vendor": field(RECEIPT, "SHELL", "Shell"), "date": field(RECEIPT, "12/22/2026", "2026-12-22"), "subtotal": field(RECEIPT, "39.98"),
         "tax": field(RECEIPT, "2.52"), "total": field(RECEIPT, "42.50"),
-    }} | more)
+    }) | more
 
 
 def bill_paper(ref="PHARBR", **more):
-    return paper(ref, "harbor-paper-10482.pdf", words=(BILL, BILL), size=(W, H), kind="bill", vendor="Harbor Paper Co.", date="2026-12-19", amount="318.20", item="HARBR3", **{"fields": {
+    return paper(ref, "harbor-paper-10482.pdf", words=(BILL, BILL), size=(W, H), kind="bill", vendor="Harbor Paper Co.", date="2026-12-19", amount="318.20", item="HARBR3", fields={
         "vendor": field(BILL, "Harbor Paper Co."), "number": field(BILL, "10482"), "date": field(BILL, "Dec 19, 2026", "2026-12-19"), "due": field(BILL, "Jan 18, 2027", "2027-01-18"),
         "tax": field(BILL, "24.20"), "total": field(BILL, "318.20", page=1),
-    }} | more)
+    }) | more
 
 
 def _card_field(key, label, type_, value, required=True):
     return {"key": key, "label": label, "type": type_, "value": value, "required": required}
 
 
-def receipt_item(ref="SHELL2", document="PSHELL", **more):
-    return item(ref, "Expense: Shell, $42.50", "42.50", ["Fuel up $42.50", "Checking down $42.50"], origin="document", proposer="PraxeumBooks", document=document, party="Shell", **{
+def receipt_item(ref="SHELL2", document="PSHELL", title="Expense: Shell, $42.50", **more):
+    return item(ref, title, "42.50", ["Fuel up $42.50", "Checking down $42.50"], origin="document", proposer="PraxeumBooks", document=document, party="Shell", **{
         "checks": [{**OK, "text": "The paper adds up to $42.50, and this entry comes to the same."}, {**OK, "text": "You have used Shell before."},
                    {**OK, "text": "Nothing like it is in your books already."}],
         "card": {"rows": [{"label": "Vendor", "value": "Shell"}, {"label": "Amount", "value": "$42.50"}],
@@ -138,8 +138,8 @@ def statement(lines=LINES, opening="5000.00", per_page=40):
 
 
 def statement_item(ref="STATE4", **more):
-    return item(ref, "Statement: Checking 4417, September 2026", None, [], origin="document", proposer="PraxeumBooks", kind="statement", tier="single", state="needs_you",
-                document="PSTATE", date="2026-09-30", reason="3 lines need you.", steps=[step(1, "/api/bank-import/import-csv/1")], **more)
+    return item(ref, "Statement: Checking 4417, September 2026", None, [], origin="document", proposer="PraxeumBooks", kind="statement", tier="single", document="PSTATE", date="2026-09-30",
+                **{"state": "needs_you", "reason": "3 lines need you.", "steps": [step(1, "/api/bank-import/import-csv/1")], "content_hash": "1" * 64} | more)
 
 
 ACCOUNTS = [{"id": 1, "name": "Checking", "account_number": "1000"}, {"id": 4, "name": "Rent", "account_number": "6100"}, {"id": 5, "name": "Fuel", "account_number": "6200"},

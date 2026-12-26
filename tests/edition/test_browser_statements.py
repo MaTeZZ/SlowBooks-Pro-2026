@@ -1,0 +1,275 @@
+"""A statement in the Inbox, in a real browser (papers_fake)."""
+
+import pytest
+
+pytest.importorskip("playwright.sync_api")
+
+from tests.edition.inbox_fake import item, step  # noqa: E402
+from tests.edition.papers_fake import ACCOUNTS, LINES, Papers, paper, statement, statement_item  # noqa: E402
+from tests.edition.test_browser_inbox import SETTLE, browser_fixture, open_inbox_fixture  # noqa: E402,F401
+from tests.edition.test_browser_papers import MARK, SEEN  # noqa: E402
+from tests.test_browser_ui import API  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _accounts(monkeypatch):
+    monkeypatch.setitem(API, "/api/accounts", ACCOUNTS)
+
+
+@pytest.fixture(name="show")
+def show_fixture(open_inbox):
+    def start(inbox, **more):
+        page = open_inbox(inbox, "#/inbox/STATE4", ready="#ed-item", **more)
+        page.evaluate(SETTLE)
+        return page
+
+    return start
+
+
+def _group(page, key):
+    return page.locator(f'#ed-st-lines [data-group="{key}"] li').evaluate_all("all => all.map(li => Number(li.dataset.line))")
+
+
+def _choose(page, words):
+    """Type a category and take it, as a person does."""
+    page.wait_for_function("() => document.activeElement.matches('.ed-line__edit input')")
+    page.keyboard.type(words)
+    page.keyboard.press("Enter")
+
+
+def _now_open(page, n):
+    page.wait_for_function("n => document.querySelector('.ed-line--open')?.dataset.line === String(n)", arg=n)
+    page.evaluate(SETTLE)
+
+
+def test_the_lines_stand_in_groups_with_what_will_become_of_them(show):
+    page = show(Papers())
+    said = page.inner_text("#ed-item")
+    assert "8 lines: 4 will be entered, 3 need you, 1 already there." in said
+    assert "Sep 1, 2026 to Sep 30, 2026. Opening $5,000.00, in $450.41, out $1,734.72, closing $3,715.69." in said
+    assert page.locator(".ed-st-group summary").all_inner_texts() == ["Need you (3)", "Will be entered (4)", "Already there (1)"]
+    assert (_group(page, "ask"), _group(page, "post"), _group(page, "there")) == ([4, 5, 7], [1, 3, 6, 8], [2])
+    assert page.locator("#ed-item [type=submit]").inner_text() == "Enter 4 lines"
+    line = " ".join(page.locator('[data-line="3"] .ed-line').inner_text().split())
+    assert line == "Sep 3 SHELL OIL 5744 6200 - Fuel -$42.50"
+
+
+def test_a_line_shows_its_place_on_the_page(show):
+    inbox = Papers()
+    page = show(inbox)
+    page.focus('[data-line="6"] .ed-line')
+    mark = page.evaluate(MARK)
+    y = inbox.statement["lines"][5]["y"] / 792
+    assert mark[1] < y < mark[3] and mark[3] - mark[1] < 0.035
+    assert mark[0] < 0.05 and mark[2] > 0.95
+
+
+def test_a_line_on_a_later_page_turns_to_it(show):
+    inbox = Papers()
+    inbox.statement, pages = statement(LINES * 12)
+    inbox.paper("PSTATE").update(paper("PSTATE", "long.pdf", words=pages, size=(612, 792), item="STATE4", kind="statement"))
+    page = show(inbox)
+    assert page.text_content("#ed-paper-n") == "Page 1 of 3"
+    page.focus('[data-line="86"] .ed-line')
+    assert page.text_content("#ed-paper-n") == "Page 3 of 3"
+    assert page.evaluate(MARK)
+
+
+def test_choosing_goes_from_line_to_line_by_keyboard_alone(show):
+    inbox = Papers()
+    page = show(inbox)
+    assert page.evaluate("document.activeElement.closest('li')?.dataset.line") == "4", "the first one that needs somebody"
+    page.keyboard.press("Enter")
+    _choose(page, "meals")
+    _now_open(page, 5)
+    assert inbox.calls == [("POST", "/statements/STATE4/lines", {"content_hash": "1" * 64, "changes": [{"n": 4, "account_id": 8}]})]
+    assert "SQ *TIDE COFFEE: 6400 - Meals." in page.inner_text("#ed-st-said")
+    _choose(page, "rent")
+    _now_open(page, 7)
+    _choose(page, "tools")
+    page.wait_for_function("() => document.activeElement.type === 'submit'")
+    assert inbox.calls[2][2] == {"content_hash": "3" * 64, "changes": [{"n": 7, "account_id": 9}]}
+    assert page.locator("#ed-item [type=submit]").inner_text() == "Enter 7 lines"
+    assert "7 will be entered, 0 need you" in page.inner_text("#ed-st-top")
+
+
+def test_always_is_offered_after_a_person_chose_and_says_what_came_of_it(show):
+    inbox = Papers()
+    page = show(inbox)
+    assert page.locator('button:text("Always do this?")').count() == 0
+    page.click('[data-line="7"] .ed-line')
+    _choose(page, "tools")
+    _now_open(page, 4)
+    page.click("#ed-st-said button")
+    page.wait_for_function("() => document.getElementById('ed-st-said').textContent.includes('It fits 14 earlier lines.')")
+    assert inbox.calls[-1] == ("POST", "/statements/STATE4/always", {"n": 7})
+    assert page.locator("#ed-st-said button").count() == 0
+    # not for words that name nobody
+    page.click('[data-line="5"] .ed-line')
+    _choose(page, "rent")
+    page.wait_for_function("() => document.getElementById('ed-st-said').textContent.includes('ZELLE')")
+    assert page.locator("#ed-st-said button").count() == 0
+
+
+def test_a_line_can_stay_on_the_bank_page_or_be_the_same_payment(show):
+    inbox = Papers()
+    inbox.statement["lines"][4]["same"] = {"text": "On Sep 7 you entered $300.00 to M. Reyes. Is it the same payment?", "hash": "#/expenses/31"}
+    page = show(inbox)
+    page.click('[data-line="4"] .ed-line')
+    page.click('button:text-is("Bank page only")')
+    _now_open(page, 5)
+    assert _group(page, "list") == [4]
+    assert page.locator('[data-line="5"] a').get_attribute("href") == "#/expenses/31"
+    page.click('button:text-is("Yes, it is the same")')
+    _now_open(page, 7)
+    assert _group(page, "there") == [2, 5]
+    assert [c[2]["changes"] for c in inbox.calls] == [[{"n": 4, "decision": "list"}], [{"n": 5, "decision": "same"}]]
+
+
+def test_a_wrongly_read_line_can_be_put_right(show):
+    inbox = Papers()
+    page = show(inbox)
+    page.click('[data-line="3"] .ed-line')
+    page.click('button:text-is("Correct this line")')
+    page.wait_for_selector("#ed-st-amount")
+    page.fill("#ed-st-amount", "-24.50")
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#ed-st-amount", state="detached")
+    assert inbox.calls == [("POST", "/statements/STATE4/lines", {"content_hash": "1" * 64, "changes": [{"n": 3, "amount": "-24.50"}]})], "Enter saves the line and enters nothing"
+    page.click('[data-line="3"] .ed-line')
+    assert "You changed this line. The page says: Sep 3, SHELL OIL 5744, -$42.50." in page.inner_text('[data-line="3"]')
+
+
+def test_a_line_can_be_taken_out_and_one_added(show):
+    inbox = Papers()
+    page = show(inbox)
+    asked = []
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+    page.click('[data-line="5"] .ed-line')
+    page.click('button:text-is("Correct this line")')
+    page.click('button:text-is("This line is not on the page")')
+    page.wait_for_selector('[data-line="5"]', state="detached")
+    assert asked == ["Take ZELLE TO M REYES, -$300.00, out of this list?"]
+    page.click('summary:text("A line is missing here")')
+    page.fill("#ed-new-date", "2026-09-18")
+    page.fill("#ed-new-amount", "-12.00")
+    page.fill("#ed-new-payee", "FERRY")
+    page.click('button:text-is("Add the line")')
+    page.wait_for_selector('.ed-line:has-text("FERRY")')
+    assert [{k: v for k, v in c[2].items() if k != "content_hash"} for c in inbox.calls] == [
+        {"changes": [], "remove": [5]}, {"changes": [], "add": [{"date": "2026-09-18", "amount": "-12.00", "payee": "FERRY", "page": 1}]}]
+
+
+def test_the_account_is_asked_for_before_the_yes(show):
+    inbox = Papers()
+    inbox.statement["bank_account_id"] = None
+    page = show(inbox)
+    assert page.evaluate("document.activeElement.id") == "ed-st-account"
+    assert page.is_disabled("#ed-item [type=submit]")
+    page.select_option("#ed-st-account", "1")
+    page.wait_for_function("() => !document.querySelector('#ed-item [type=submit]').disabled")
+    assert inbox.calls == [("POST", "/statements/STATE4/account", {"bank_account_id": 1})]
+
+
+def test_what_does_not_add_up_cannot_be_entered(show):
+    inbox = Papers()
+    inbox.statement["checks"][0] = {"level": "stop", "code": "sum", "text": "The lines come to $9.00 less than the closing balance."}
+    page = show(inbox)
+    assert page.is_disabled("#ed-item [type=submit]")
+    assert "Something does not add up." in page.inner_text("#ed-st-top")
+    assert "The lines come to $9.00 less" in page.inner_text(".ed-check--stop")
+
+
+def test_the_yes_says_what_came_of_it_and_the_dialog_stays(show):
+    inbox = Papers()
+    inbox.approve = lambda it, _b: inbox._decided(it, "applied", "3 lines are entered. 1 is on the bank page: SHELL OIL 5744, the period is closed.")
+    page = show(inbox)
+    page.evaluate(SEEN)
+    page.click("#ed-item [type=submit]")
+    page.wait_for_function("() => document.querySelector('#ed-item')?.innerText.includes('3 lines are entered.')")
+    assert inbox.calls == [("POST", "/proposals/STATE4/approve", {"content_hash": "1" * 64, "password": None})]
+    assert page.locator('#ed-item a[href="#/banking/1"]').inner_text() == "Open the bank page"
+    assert page.locator("#ed-item").get_by_role("button", name="Undo").count() == 1
+    assert page.locator("#ed-item [type=submit]").count() == 0
+    # its lines can still be read, and not decided any more
+    page.click('[data-line="3"] .ed-line')
+    assert page.locator("#ed-st-category").count() == 0
+
+
+def test_a_statement_that_changed_meanwhile_is_shown_as_it_is(show):
+    inbox = Papers()
+    page = show(inbox)
+    inbox.statement["content_hash"] = "8" * 64
+    page.click('[data-line="4"] .ed-line')
+    _choose(page, "meals")
+    page.wait_for_selector(".toast-error")
+    assert "changed after it was shown to you" in page.inner_text(".toast-error")
+    page.wait_for_function("() => EditionInbox._item.content_hash === '8'.repeat(64)")
+    assert _group(page, "ask") == [4, 5, 7]
+
+
+def test_an_idea_of_an_ai_is_an_idea(show):
+    inbox = Papers()
+    inbox.statement["lines"][3]["idea_account_id"] = 8
+    page = show(inbox)
+    assert "Meals" not in page.inner_text("#ed-st-lines")
+    page.click('[data-line="4"] .ed-line')
+    assert "The AI's idea: 6400 - Meals" in page.inner_text('[data-line="4"]')
+    page.click('button:text-is("Use it")')
+    _now_open(page, 5)
+    assert inbox.calls[0][2]["changes"] == [{"n": 4, "account_id": 8}]
+
+
+def test_what_a_statement_says_is_text(show):
+    bad = '<img src=x onerror="window.hit=1">'
+    inbox = Papers()
+    inbox.statement["lines"][3].update(payee=bad, words=bad + "2", why=bad, same={"text": bad, "hash": "javascript:window.hit=1"})
+    inbox.statement["checks"][0]["text"] = bad
+    page = show(inbox)
+    page.click('[data-line="4"] .ed-line')
+    assert bad in page.inner_text('[data-line="4"]')
+    assert page.evaluate("[window.hit, document.querySelectorAll('#ed-item img, #ed-item a').length]") == [None, 0]
+
+
+def test_who_may_only_look_sees_the_lines_and_changes_none(show):
+    page = show(Papers(), role="accountant")
+    page.click('[data-line="4"] .ed-line')
+    assert page.locator("#ed-st-category").count() == 0
+    assert page.locator("#ed-item").get_by_role("button", name="Enter 4 lines").count() == 0
+
+
+def test_the_arrows_go_from_line_to_line(show):
+    page = show(Papers())
+    page.focus('[data-line="7"] .ed-line')
+    page.keyboard.press("ArrowDown")
+    assert page.evaluate("document.activeElement.closest('li').dataset.line") == "1"
+    page.keyboard.press("ArrowUp")
+    assert page.evaluate("document.activeElement.closest('li').dataset.line") == "7"
+
+
+def test_on_a_phone_a_line_leads_to_its_place_on_the_page(show):
+    page = show(Papers(), width=390, height=844)
+    page.click(".ed-paper__fold")
+    page.click('[data-line="4"] .ed-line')
+    page.click('button:text-is("Show it on the page")')
+    assert page.is_visible("#ed-paper-view") and page.evaluate("document.activeElement.id") == "ed-paper-view"
+    assert page.evaluate("document.querySelector('.ed-paper__mark').getBoundingClientRect().top") > 0
+
+
+def test_three_hundred_lines_stay_quick(show):
+    inbox = Papers()
+    inbox.statement, pages = statement(LINES * 38)
+    inbox.paper("PSTATE").update(paper("PSTATE", "long.pdf", words=pages, size=(612, 792), item="STATE4", kind="statement"))
+    page = show(inbox)
+    assert page.locator("#ed-st-lines li").count() == 304
+    took = page.evaluate("""() => { const t = performance.now(); for (const n of [4, 5, 7, 12, 13]) { EditionStatements.toggle(n); document.body.offsetHeight; } return (performance.now() - t) / 5; }""")
+    assert took < 200, took
+    assert page.locator("#ed-item select").count() == 2, "one list of accounts, for the line that is open"
+    page.keyboard.press("Escape")
+
+
+def test_a_done_statement_does_not_list_a_link_for_every_line(show):
+    done = statement_item(state="applied", decided_by="ana", decided_at="2026-12-24T19:00:00+00:00")
+    done["steps"] = [step(1, "/api/bank-import/import-csv/1", "applied")] + [step(n, f"/api/banking/transactions/$1.lines.{n}/add", "applied", [["transactions", n]]) for n in range(2, 40)]
+    page = show(Papers(items=[done, item("OTHER2", "Expense: Ferry, $9.00", "9.00", [])]))
+    assert page.locator("#ed-st-top a").all_inner_texts() == ["Open the bank page"]

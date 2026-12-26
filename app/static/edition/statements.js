@@ -130,7 +130,7 @@ const EditionStatements = {
         const category = l.account_id ? escapeHtml(EditionStatements._name('accounts', l.account_id)) : '';
         const why = l.error || (['ask', 'there'].includes(EditionStatements._group(l)) ? l.why : '');
         return `<li data-line="${Number(l.n)}"${open ? ' class="ed-line--open"' : ''}>
-            <button type="button" class="ed-line" aria-expanded="${open}" onclick="EditionStatements.toggle(${Number(l.n)})">
+            <button type="button" class="ed-line" data-readonly-ok aria-expanded="${open}" onclick="EditionStatements.toggle(${Number(l.n)})">
                 <span class="ed-line__day">${EditionStatements._day(l.date)}</span>
                 <span class="ed-line__who">${escapeHtml(l.payee || l.words || '')}${l.check_no ? ` (check ${escapeHtml(l.check_no)})` : ''}</span>
                 <span class="ed-line__what">${category}</span>
@@ -165,7 +165,7 @@ const EditionStatements = {
                 <div class="form-group"><label for="ed-st-vendor">Vendor in your books</label>${EditionStatements._selectHtml('ed-st-vendor', 'vendors', l.vendor_id, 'None')}</div></div>
             ${act('Save the line', 'saveLine(this)')} ${act('This line is not on the page', 'remove()')}`;
         return `<div class="ed-line__edit" onkeydown="EditionStatements.keys(event)">${words}${was}${pick}${same}
-            <div class="ed-line__do">${always} ${group === 'ask' || group === 'post' ? act('Bank page only', "decide('list')", 'title="Leave it on the bank page without a category" ') : ''} ${correct}</div></div>`;
+            <div class="ed-line__do">${$('.ed-paper') && l.page ? '<button type="button" class="btn btn-sm btn-secondary ed-paper__fold" data-readonly-ok onclick="EditionPaper.show()">Show it on the page</button>' : ''} ${always} ${group === 'ask' || group === 'post' ? act('Bank page only', "decide('list')", 'title="Leave it on the bank page without a category" ') : ''} ${correct}</div></div>`;
     },
 
     _newHtml() {

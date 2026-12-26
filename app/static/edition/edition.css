@@ -216,6 +216,7 @@
     background: var(--gray-50);
 }
 .ed-paper__view[hidden] { display: none; }
+.ed-beside .ed-paper__view--none { height: auto; }
 .ed-paper__sheet { position: relative; overflow: hidden; }
 .ed-paper__page { position: absolute; top: 50%; left: 50%; background: #ffffff; }
 .ed-paper__page img { display: block; width: 100%; height: 100%; }

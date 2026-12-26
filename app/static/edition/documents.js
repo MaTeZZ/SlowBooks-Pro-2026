@@ -15,11 +15,12 @@ const EditionDrop = {
     _all: 0,      // files of this round, and how many of them have been sent
     _sent: 0,
     _said: [],    // what became of a file that is not simply taken: {name, text, ref}
-    _papers: { left: 0, most: 0, reading: false, paused: false },
+    _papers: { left: 0, most: 0, ended: 0, reading: false, paused: false },
     _timer: null,
 
     html(data) {
         if (App.isLocked()) return '';
+        EditionDrop._papers.ended = 0;  // said once, not at each visit
         EditionDrop._count(data);
         return `<section class="ed-drop" id="ed-drop" data-write aria-labelledby="ed-drop-h">
             <div class="ed-drop__row"><h3 id="ed-drop-h">Drop receipts, bills or statements here</h3>
@@ -45,13 +46,12 @@ const EditionDrop = {
     _count(data) {
         const p = EditionDrop._papers;
         const open = (data.documents || []).filter(d => d.state === 'waiting' || d.state === 'reading');
-        const had = p.left;
         p.left = open.length;
-        p.most = p.left ? Math.max(p.most, p.left) : p.most;
         p.reading = open.some(d => d.state === 'reading');
         p.paused = !!data.paused;
-        p.ended = had && !p.left ? p.most : p.left ? 0 : p.ended;
-        if (!p.left) p.most = 0;
+        // read to the last one: how many they were is said until more come
+        p.ended = p.left ? 0 : p.most || p.ended;
+        p.most = p.left ? Math.max(p.most, p.left) : 0;
         EditionDrop._watch();
     },
 
@@ -142,6 +142,7 @@ const EditionDrop = {
         }
         if (!r.ok) { say(await API.responseError(r, 'This file was not taken in')); return; }
         const took = await r.json().catch(() => null) || {};
+        if (!took.again) EditionDrop._papers.most += 1;  // some may be read before the first look
         if (took.again || took.said) say(took.said || 'You already gave PraxeumBooks this one.', took.ref);
     },
 
@@ -223,17 +224,18 @@ const EditionPaper = {
 
     html(doc) {
         Object.assign(EditionPaper, { _doc: doc, _n: 1, _size: 0, _turn: 0, _mark: null });
-        const many = (doc.pages || []).length > 1;
+        const total = (doc.pages || []).length;
+        const none = doc.code === 'password' ? 'The page shows here once the file is open.' : 'PraxeumBooks cannot show this file. Try "Open the file".';
         const act = (label, call, text = label) => `<button type="button" class="btn btn-sm btn-secondary" ${text === label ? '' : `aria-label="${label}" title="${label}" `}onclick="EditionPaper.${call}">${text}</button>`;
         return `<section class="ed-paper" aria-label="The paper">
             <div class="ed-paper__bar">
                 <button type="button" class="btn btn-sm btn-secondary ed-paper__fold" aria-expanded="true" aria-controls="ed-paper-view" onclick="EditionPaper.fold(this)">Hide the paper</button>
-                ${many ? `${act('Page before', 'go(-1)', '&#8249;')}<span id="ed-paper-n" role="status"></span>${act('Next page', 'go(1)', '&#8250;')}` : ''}
-                ${act('Smaller', 'size(-1)', '&#8722;')}${act('Larger', 'size(1)', '+')}${act('Turn', 'turn()')}
+                ${total > 1 ? `${act('Page before', 'go(-1)', '&#8249;')}<span id="ed-paper-n" role="status"></span>${act('Next page', 'go(1)', '&#8250;')}` : ''}
+                ${total ? act('Smaller', 'size(-1)', '&#8722;') + act('Larger', 'size(1)', '+') + act('Turn', 'turn()') : ''}
                 <a href="/api/edition/documents/${encodeURIComponent(doc.ref)}/file" target="_blank" title="${escapeHtml(doc.name)}">Open the file</a></div>
-            <div id="ed-paper-view" class="ed-paper__view" tabindex="0" role="group">
-                ${(doc.pages || []).length ? `<div class="ed-paper__sheet"><div class="ed-paper__page"><img alt="" draggable="false" onerror="EditionPaper.broken()"><span class="ed-paper__mark" hidden></span></div></div>`
-                    : '<p class="ed-note">PraxeumBooks cannot show this file. Open it with "Open the file".</p>'}</div>
+            <div id="ed-paper-view" class="ed-paper__view${total ? '' : ' ed-paper__view--none'}"${total ? ' tabindex="0" role="group"' : ''}>
+                ${total ? `<div class="ed-paper__sheet"><div class="ed-paper__page"><img alt="" draggable="false" onerror="EditionPaper.broken()"><span class="ed-paper__mark" hidden></span></div></div>`
+                    : `<p class="ed-note">${none}</p>`}</div>
         </section>`;
     },
 
@@ -301,6 +303,14 @@ const EditionPaper = {
         view.hidden = !view.hidden;
         button.setAttribute('aria-expanded', String(!view.hidden));
         button.textContent = view.hidden ? 'Show the paper' : 'Hide the paper';
+    },
+
+    // from the entry up to the paper, where one lies above the other
+    show() {
+        if ($('#ed-paper-view').hidden) EditionPaper.fold($('.ed-paper__fold'));
+        $('.ed-paper').scrollIntoView({ block: 'start' });
+        EditionPaper._see();
+        focusFor($('#ed-paper-view'), _byKeyboard());
     },
 
     // `place`: {page, box}, or null when it is not on the paper
@@ -386,7 +396,7 @@ const EditionDocuments = {
     _html(d) {
         const facts = Object.entries({ vendor: 'From', date: 'Date', due: 'Due', number: 'Number', subtotal: 'Before tax', tax: 'Tax', tip: 'Tip', total: 'Total' })
             .filter(([k]) => d.fields && d.fields[k] && d.fields[k].text)
-            .map(([k, label]) => `<dt>${label}</dt><dd>${escapeHtml(d.fields[k].text)}${d.fields[k].box ? ` <button type="button" class="btn btn-sm btn-secondary" aria-label="Show on the paper: ${label}" onclick="EditionPaper.mark(EditionDocuments._open.fields.${k})">Show</button>` : ''}</dd>`).join('');
+            .map(([k, label]) => `<dt>${label}</dt><dd>${escapeHtml(d.fields[k].text)}${d.fields[k].box ? ` <button type="button" class="btn btn-sm btn-secondary" data-readonly-ok aria-label="Show on the paper: ${label}" onclick="EditionPaper.mark(EditionDocuments._open.fields.${k})">Show</button>` : ''}</dd>`).join('');
         const from = { folder: 'your folder', assistant: 'an assistant' }[d.origin];
         const act = (label, call, more = 'data-write') => `<button type="button" class="btn btn-secondary" ${more} onclick="EditionDocuments.${call}">${label}</button>`;
         const waits = d.state === 'waiting' || d.state === 'reading';
