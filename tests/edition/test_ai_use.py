@@ -316,10 +316,18 @@ def test_two_at_once_make_one_row(client):
     ("anthropic", "claude-opus-5-9", (15, 75, False)), ("openai", "gpt-5-mini", ("0.25", 2, True)), ("openai", "gpt-5-pro", (30, 180, False)), ("openai", "gpt-5.5-pro", (30, 180, False)),
     ("openai", "gpt-5-2025-08-07", ("1.25", 10, True)), ("groq", "openai/gpt-oss-120b", ("0.33", "0.71", True)),
     ("cloudflare", "@cf/openai/gpt-oss-20b", ("0.20", "0.30", True)), ("cloudflare", "@cf/meta/llama", (2, 6, False)),
-    ("custom", "anthropic/claude-sonnet-5-6", (2, 10, True)), ("custom", "my-model", (30, 180, False)), ("custom", "", (30, 180, False)), ("custom", "openai/gpt-5.5-pro", (30, 180, False)),
+    ("custom", "anthropic/claude-sonnet-5-6", (2, 10, True)), ("custom", "my-model", (10, 50, False)), ("custom", "", (10, 50, False)), ("custom", "openai/gpt-5.5-pro", (30, 180, False)),
+    # a gateway writes the number with a dot, and has names of its own for a price
+    ("custom", "anthropic/claude-sonnet-5.6", (2, 10, True)), ("custom", "anthropic/claude-haiku-4.5:free", (1, 5, True)), ("custom", "openai/gpt-5-nano", ("0.50", 4, False)),
+    ("openai", "gpt-4.1-mini", ("0.50", 4, False)),
 ])  # fmt: skip
-def test_a_model_without_a_price_counts_above_the_dearest(provider, model, want):
+def test_what_a_model_is_counted_at(provider, model, want):
     assert ai_use.price(provider, model) == (Decimal(str(want[0])), Decimal(str(want[1])), want[2])
+
+
+def test_a_guess_that_stops_the_ai_says_so():
+    assert "estimate" in ai_use._over(Decimal(25), Decimal(26), guessed=True)
+    assert "estimate" not in ai_use._over(Decimal(25), Decimal(26))
 
 
 def test_the_price_list_is_whole_and_goes_with_the_installed_app():

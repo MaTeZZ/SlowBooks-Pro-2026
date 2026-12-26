@@ -1,7 +1,8 @@
 {
  "as_of": "2026-12-26",
  "currency": "USD per million tokens",
- "note": "The standard price for prompts of ordinary length, without discounts. Where a price rises on January 1, 2027, the later one. A model whose price could not be confirmed on its provider's own pages is left out: it counts at the price under \"unknown\", which is a guess: the dearest its provider is known to ask or to have asked for such a model, never less than the dearest here. Through a gateway it is the highest of these.",
+ "note": "The standard price for prompts of ordinary length, without discounts. Where a price rises on January 1, 2027, the later one. A model whose price could not be confirmed on its provider's own pages is left out: it counts at the price under \"unknown\", which is a guess: the dearest its provider is known to ask or to have asked for such a model, never less than the dearest here. A small model (mini, nano, lite) of OpenAI counts at \"unknown_small\". Through a gateway a model counts at its maker's price, or at \"gateway\" when the maker is not one of these.",
+ "gateway": {"in": "10", "out": "50"},
  "providers": {
   "anthropic": {
    "source": "https://platform.claude.com/docs/en/about-claude/pricing",
@@ -31,6 +32,7 @@
   "openai": {
    "source": "https://developers.openai.com/api/docs/pricing",
    "unknown": {"in": "30", "out": "180"},
+   "unknown_small": {"in": "0.50", "out": "4"},
    "models": {
     "gpt-6.3-astra": {"in": "8", "out": "40"},
     "gpt-6-astra": {"in": "10", "out": "50"},

@@ -31,6 +31,8 @@ MONTH_LIMIT = Decimal(25)  # dollars, until an administrator chooses
 _PRICES = Path(__file__).resolve().parents[1] / "static" / "edition" / "ai_prices.json"
 _MILLION = Decimal(1_000_000)
 # what may follow a listed name and still be that model: a date or "latest"
+_MAKERS = {"anthropic": "anthropic", "openai": "openai", "google": "gemini", "x-ai": "grok"}
+_SMALL = re.compile(r"(^|-)(mini|nano|lite)(-|$)")
 _SAME_MODEL = re.compile(r"(?:-latest|-\d{3}|-\d{8}|-\d{4}-\d{2}-\d{2})?")
 _WHERE = "Settings, Connections, AI"
 
@@ -82,11 +84,12 @@ def closed_to_assistants() -> str | None:
     return why
 
 
-def _over(limit: Decimal, spent: Decimal) -> str | None:
+def _over(limit: Decimal, spent: Decimal, guessed: bool = False) -> str | None:
     if limit == 0:
         return f"The monthly limit for AI is $0, so nothing is sent to a paid AI. An administrator can change it under {_WHERE}."
     if spent >= limit:
-        return f"AI has reached this month's limit of ${limit:,.2f}. An administrator can raise it under {_WHERE}."
+        said = "By PraxeumBooks' estimate, AI has" if guessed else "AI has"
+        return f"{said} reached this month's limit of ${limit:,.2f}. An administrator can raise it under {_WHERE}."
     return None
 
 
@@ -99,7 +102,8 @@ def _may_go(provider: str, free: bool) -> None:
         if why is None and not free:
             # Asked at the same moment, a few can pass a limit nearly reached:
             # each costs cents, and a lock here would make people wait.
-            why = _over(limit_of(chosen["ai_month_limit"]), spent()[0])
+            total, _, guessed = spent()
+            why = _over(limit_of(chosen["ai_month_limit"]), total, guessed)
     if why:
         raise _sentence(why)
 
@@ -112,17 +116,29 @@ def prices() -> dict:
     return json.loads(_PRICES.read_text(encoding="utf-8"))
 
 
+def _bare(model: str) -> str:
+    """A model's name as gateways and makers both write it: claude-sonnet-5.6
+    is claude-sonnet-5-6, and ":free" is the gateway's own word."""
+    return (model or "").lower().split(":", 1)[0].replace(".", "-")
+
+
 def price(provider: str, model: str) -> tuple:
     """(dollars in, dollars out, known) per million tokens."""
     known = prices()["providers"]
-    among = [known[provider]] if provider in known else list(known.values())
-    names = (model or "").lower(), (model or "").lower().rsplit("/", 1)[-1]
+    maker, _, name = _bare(model).rpartition("/")
     # a gateway passes other makers' models on, under their names
+    among = [known[provider]] if provider in known else list(known.values())
     for one in among:
-        for prefix, p in one["models"].items():
-            if any(n.startswith(prefix) and _SAME_MODEL.fullmatch(n[len(prefix) :]) for n in names):
+        for listed, p in one["models"].items():
+            if name.startswith(_bare(listed)) and _SAME_MODEL.fullmatch(name[len(listed) :]):
                 return Decimal(p["in"]), Decimal(p["out"]), True
-    return max(Decimal(p["unknown"]["in"]) for p in among), max(Decimal(p["unknown"]["out"]) for p in among), False
+    if provider in known:
+        one = known[provider]
+    else:
+        one = known.get(_MAKERS.get(maker.rsplit("/", 1)[-1]), {"unknown": prices()["gateway"]})
+    p = one.get("unknown_small") if _SMALL.search(name) else None
+    p = p or one["unknown"]
+    return Decimal(p["in"]), Decimal(p["out"]), False
 
 
 def _month() -> str:
@@ -490,7 +506,7 @@ def state() -> dict:
     if provider == ai_local.KEY:
         why = _missing_local(model)
     else:
-        why = _missing(spec, cfg, label) or _shut(chosen) or _over(limit, total)
+        why = _missing(spec, cfg, label) or _shut(chosen) or _over(limit, total, guessed)
     off = chosen["ai_off"] == "1"
     restored = off and chosen["ai_restored"] == "1"
     if off:
