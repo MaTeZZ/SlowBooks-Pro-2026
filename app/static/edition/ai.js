@@ -521,8 +521,8 @@ Edition.install('Settings, AI', () => {
     SettingsPage._renderAiConfig = function (cfg) {
         cfg.providers = (cfg.providers || []).filter(p => p.key !== 'local');
         if (!cfg.provider || cfg.provider === 'local') Object.assign(cfg, { provider: cfg.api_key_provider || '', model: '', has_api_key: !!cfg.api_key_provider });
-        // in the Settings form this button was locked with the form
-        return form.call(this, cfg).replace('id="ai-settings-models-refresh"', '$& data-write');
+        // in the Settings form these were locked with the form
+        return form.call(this, cfg).replace(/ data-admin(?=[\s>])/g, '$& data-write');
     };
     // where the chosen company gives out keys, in the open: it is the first step
     const follow = SettingsPage._aiHintFollow;
@@ -546,7 +546,7 @@ Edition.install('Settings, AI', () => {
     // saved by the key form's own buttons, or by "Use this AI": the person
     // stays on the part they are at
     window.addEventListener('slowbooks:books-changed', e => {
-        if (!e.detail || !/^\/analytics\/ai-config/.test(e.detail.path || '') || !$('#settings-edition-ai')) return;
+        if (!/^\/analytics\/ai-config/.test(e.detail?.path || '') || !$('#settings-edition-ai')) return;
         EditionAIPage._look = $('[name="ed-ai-choice"]:checked')?.value || null;
         EditionAIPage.load();
     });
