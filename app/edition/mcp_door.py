@@ -9,30 +9,31 @@
 #   GET    /api/mcp   405: this server starts no messages of its own
 #
 # The gate (app.main) has already checked the API token when a request gets
-# here, and only a token is let in: a signed-in browser is not. The door opens
-# nothing by itself. Each tool sends its own request back to this app with
-# the same token, so the token's role, the closing date, validation and the
-# audit log ("token:<label>") all apply, as to any other program.
+# here, and only an AI assistant's token is let in: a signed-in browser is not.
+# The door opens nothing by itself. Each tool sends its own request through
+# this app with the same token, so masking and the Inbox's gate apply to it
+# as to any other request.
 #
-# The tools and the protocol are app/switchboard's (Apache-2.0, standard
-# library only), without its relay.
+# The protocol and most tools are app/switchboard's (Apache-2.0, standard
+# library only), without its relay; what the assistant reads is mcp_ext's.
 # ============================================================================
 
-import hashlib
 import json
+import logging
 import threading
 from collections import OrderedDict
+from urllib.parse import unquote, urlencode
 
 import anyio
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app import __version__
-from app.edition.masking import HIDDEN, HIDDEN_SENT
+from app.edition import gatekeeper, masking, mcp_ext, store
 from app.switchboard import remote
-from app.switchboard.client import ApiClient, urllib_transport
-from app.switchboard.config import Config
-from app.switchboard.server import INSTRUCTIONS, Mcp, build_registry, serve_mcp
+from app.switchboard.client import ApiError
+from app.switchboard.server import Mcp, serve_mcp
 
+log = logging.getLogger("praxeumbooks.edition")
 router = APIRouter(prefix="/api/mcp", tags=["mcp"], include_in_schema=False)
 
 API_TIMEOUT = 120.0  # one request a tool makes; a big report takes a while
@@ -48,51 +49,84 @@ _doors_lock = threading.Lock()
 _limiter: anyio.CapacityLimiter | None = None
 
 
-def _never_sends_back(send):
-    """A transport that never sends the stand-in for a hidden number back: it
-    would overwrite the real one. (The answers come with them hidden already:
-    app.edition.masking.)"""
+def _through_the_app(request: Request):
+    """A transport for the tools. Their requests go through the whole app, its
+    sign-in gate first, without leaving this process: there is no address to
+    get wrong, and an app that insists on HTTPS does not send them away."""
+    app, outer = request.app, request.scope
+    ours = [(k, v) for k, v in outer["headers"] if k in (b"host", b"authorization")]
+    base = {
+        k: outer.get(k)
+        for k in ("type", "asgi", "http_version", "scheme", "client", "server", "root_path")
+    }
 
-    def transport(method, path, params, body, headers):
-        if body is not None and HIDDEN in json.dumps(body, default=str):
-            return 400, {"detail": HIDDEN_SENT}, None
-        return send(method, path, params, body, headers)
+    async def ask(method, path, params, body, headers) -> tuple:
+        path, _, query = path.partition("?")
+        query = "&".join(q for q in (query, urlencode(params or {}, doseq=True)) if q)
+        sent = b"" if body is None else json.dumps(body).encode("utf-8")
+        heads = [(k.lower().encode(), str(v).encode()) for k, v in (headers or {}).items()]
+        heads += [*ours, (b"accept", b"application/json"), (b"content-length", b"%d" % len(sent))]
+        if body is not None:
+            heads.append((b"content-type", b"application/json"))
+        scope = {
+            **base,
+            "method": method,
+            "path": unquote(path),
+            "raw_path": path.encode("utf-8"),
+            "query_string": query.encode("utf-8"),
+            "headers": heads,
+            "state": {},  # never the outer request's
+        }
+        given, status, answered, parts = False, 500, {}, []
 
-    return transport
+        async def receive():
+            nonlocal given
+            if given:
+                await anyio.sleep_forever()
+            given = True
+            return {"type": "http.request", "body": sent, "more_body": False}
+
+        async def collect(message):
+            nonlocal status, answered
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                for k, v in message.get("headers") or []:
+                    k, v = k.decode("latin-1").lower(), v.decode("latin-1")
+                    answered[k] = f"{answered[k]}, {v}" if k in answered else v
+            elif message["type"] == "http.response.body":
+                parts.append(message.get("body") or b"")
+
+        with anyio.fail_after(API_TIMEOUT):
+            try:
+                await app(scope, receive, collect)
+            except Exception:  # what a server logs, after the app's own 500
+                log.exception("%s %s failed", method, path)
+                status = 500
+        raw = b"".join(parts).decode("utf-8", errors="replace")
+        try:
+            return status, json.loads(raw), answered
+        except ValueError:
+            return status, raw, answered
+
+    def send(method, path, params, body, headers) -> tuple:
+        try:
+            return anyio.from_thread.run(ask, method, path, params, body, headers)
+        except TimeoutError:
+            raise ApiError(0, "PraxeumBooks took too long to answer") from None
+
+    return send
 
 
-def _asks_first(registry):
-    """Every tool that can change the books is marked so Claude Code asks the
-    person each time, whatever its permission mode. (Only Claude Code reads
-    the mark; the token's role is the rule that holds for every program.)"""
-    plain = registry.definitions
-
-    def definitions():
-        found = plain()
-        for tool in found:
-            if not tool["annotations"].get("readOnlyHint"):
-                tool["_meta"] = {"anthropic/requiresUserInteraction": True}
-        return found
-
-    registry.definitions = definitions
-    return registry
-
-
-def _door(token: str, company: str) -> Mcp:
+def _door(request: Request, hashed: str, company: str) -> Mcp:
     """The tools and open sessions of one token in one company."""
-    from app.services.switchboard_link import _app_base_url
-
-    base = _app_base_url()
-    key = (hashlib.sha256(token.encode("utf-8")).hexdigest(), company, base)
+    key = (hashed, company)
     with _doors_lock:
         found = _doors.pop(key, None)
         if found is None:
-            client = ApiClient(
-                _never_sends_back(urllib_transport(Config(base, token, API_TIMEOUT))),
-                company=company or None,
-                expect_served=company,
+            client = mcp_ext.Proposer(
+                _through_the_app(request), company=company or None, expect_served=company
             )
-            found = Mcp(_asks_first(build_registry(client)), INSTRUCTIONS)
+            found = Mcp(mcp_ext.make_tools(client), mcp_ext.INSTRUCTIONS["read"])
             # this app's own name, not the vendored server's and its website
             found.server_info.pop("websiteUrl", None)
             found.server_info.update(name="praxeumbooks", version=__version__)
@@ -116,15 +150,22 @@ class _Headers:
 
 
 def _token_door(request: Request) -> Mcp:
-    if getattr(request.state, "token_principal", None) is None:
+    principal = getattr(request.state, "token_principal", None)
+    if principal is None:
         raise HTTPException(
             status_code=401,
             detail="Connect with an API token (Settings, Connections, AI assistant).",
         )
+    if not masking.is_ai(principal):
+        # Any other token posts by itself and sees tax IDs and bank numbers.
+        raise HTTPException(
+            status_code=403,
+            detail="This API token is not an AI assistant's. Connect the assistant in "
+            "PraxeumBooks under Settings, Connections, AI assistant.",
+        )
     from app.services import served_companies
 
-    token = (request.headers.get("authorization") or "")[7:].strip()
-    return _door(token, served_companies.current_file() or "")
+    return _door(request, gatekeeper.token_hash(request), served_companies.current_file() or "")
 
 
 async def _body(request: Request) -> bytes:
@@ -137,13 +178,27 @@ async def _body(request: Request) -> bytes:
     return b"".join(parts)
 
 
-async def _serve(door: Mcp, message, headers) -> tuple:
+def _answer(door: Mcp, request: Request, message) -> tuple:
+    """On a thread of its own. What the assistant is told follows what its
+    connection may do now, not what it could when the session was opened."""
+    from app.services import auth
+
+    if auth.restore_under_way():
+        raise HTTPException(503, gatekeeper.RESTORING)
+    try:
+        scope = gatekeeper.scope_of(gatekeeper.token_hash(request), request.state.token_principal)
+    except store.NewerThanThisApp as exc:
+        raise HTTPException(503, str(exc)) from None
+    mcp_ext.SCOPE.set(scope)
+    door.instructions = door.stateless.instructions = mcp_ext.INSTRUCTIONS[scope]
+    return serve_mcp(door, message, _Headers(request.headers))
+
+
+async def _serve(door: Mcp, request: Request, message) -> tuple:
     global _limiter
     if _limiter is None:
         _limiter = anyio.CapacityLimiter(MAX_CALLS)
-    return await anyio.to_thread.run_sync(
-        serve_mcp, door, message, headers, limiter=_limiter
-    )
+    return await anyio.to_thread.run_sync(_answer, door, request, message, limiter=_limiter)
 
 
 @router.post("")
@@ -158,7 +213,7 @@ async def mcp_message(request: Request):
         status, extra = 400, {}
         answer = remote._rpc_error(None, remote.PARSE_ERROR, "Parse error.")
     else:
-        status, extra, answer = await _serve(door, message, _Headers(request.headers))
+        status, extra, answer = await _serve(door, request, message)
     headers = {**extra, "Cache-Control": "no-store"}
     if answer is None:
         return Response(status_code=status, headers=headers)

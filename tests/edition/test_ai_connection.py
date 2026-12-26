@@ -93,9 +93,7 @@ def test_a_token_of_any_role_opens_a_session(client, unauthed_client, role):
     assert info["name"] == "praxeumbooks" and "websiteUrl" not in info
     sid = hello.headers["mcp-session-id"]
     tools = _rpc(unauthed_client, token, "tools/list", sid=sid).json()["result"]
-    assert {"context", "create_invoice", "api_get"} <= {
-        t["name"] for t in tools["tools"]
-    }
+    assert {"context", "search", "api_get"} <= {t["name"] for t in tools["tools"]}
     # a session belongs to the token that opened it
     other = _token(client, role, "AI assistant (Claude Code) 2")
     assert _rpc(unauthed_client, other, "tools/list", sid=sid).status_code == 404
@@ -105,6 +103,13 @@ def test_a_token_of_any_role_opens_a_session(client, unauthed_client, role):
     )
     assert gone.status_code == 200
     assert _rpc(unauthed_client, token, "tools/list", sid=sid).status_code == 404
+
+
+def test_a_token_that_is_not_an_assistants_is_told_so(client, unauthed_client):
+    """An ordinary token posts by itself and sees tax IDs: not through here."""
+    token = _token(client, label="Web shop")
+    said = _rpc(unauthed_client, token, "initialize", _HELLO)
+    assert said.status_code == 403 and "Connect the assistant" in said.json()["detail"]
 
 
 def test_a_revoked_token_is_shut_out(client, unauthed_client):
@@ -150,32 +155,3 @@ def test_tax_and_bank_numbers_are_hidden_from_an_ai():
     assert got["external"]["account_number"] == HIDDEN
     assert got["invoice_number"] == "INV-2026-0001" and got["has_tax_id"] is True
     assert got["empty"] == {"tax_id": None}
-
-
-def test_the_stand_in_is_never_written_back():
-    from app.edition.masking import HIDDEN
-    from app.edition.mcp_door import _never_sends_back
-
-    sent = []
-    transport = _never_sends_back(lambda *a: sent.append(a) or (200, {}, {}))
-    status, answer, _ = transport("PUT", "/api/vendors/1", {}, {"tax_id": HIDDEN}, None)
-    assert status == 400 and "Leave that field out" in answer["detail"] and not sent
-    assert transport("GET", "/api/vendors/1", {}, None, None)[0] == 200
-
-
-def test_every_tool_that_changes_the_books_asks_the_person_first(
-    client, unauthed_client
-):
-    token = _token(client)
-    sid = _rpc(unauthed_client, token, "initialize", _HELLO).headers["mcp-session-id"]
-    tools = _rpc(unauthed_client, token, "tools/list", sid=sid).json()["result"][
-        "tools"
-    ]
-    asks = {
-        t["name"]
-        for t in tools
-        if t.get("_meta", {}).get("anthropic/requiresUserInteraction") is True
-    }
-    reads = {t["name"] for t in tools if t["annotations"].get("readOnlyHint") is True}
-    assert {"create_invoice", "record_payment", "void_record", "post_operation"} <= asks
-    assert asks | reads == {t["name"] for t in tools} and not asks & reads
