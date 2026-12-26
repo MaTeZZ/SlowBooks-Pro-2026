@@ -3,20 +3,19 @@ next start says what became of it, and nothing is entered twice."""
 
 import os
 import signal
-import threading
 import time
 
 import httpx
 import pytest
 
-from tests.edition.real_app import DAY, PASSWORD, Office
+from tests.edition.real_app import DAY, PASSWORD, Office, at_once
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="the app is killed by forking it")
 
 
 @pytest.fixture(scope="module")
 def office(tmp_path_factory):
-    one = Office(tmp_path_factory.mktemp("office"))
+    one = Office(tmp_path_factory.mktemp("edition") / "office")
     try:
         yield one
     finally:
@@ -146,29 +145,16 @@ def test_an_error_after_the_entry_was_made(office):
     office.stop()
 
 
-def _at_once(n, do) -> list:
-    answers, ready = [], threading.Barrier(n)
-
-    def one():
-        ready.wait()
-        answers.append(do())
-
-    threads = [threading.Thread(target=one) for _ in range(n)]
-    [t.start() for t in threads]
-    [t.join() for t in threads]
-    return answers
-
-
-def test_eight_clicks_at_once(office):
+def test_eight_clicksat_once(office):
     office.start()
     ai, body = office.ai(), office.expense("Clicked")
-    held = _at_once(8, lambda: ai.post("/api/expenses", json=body))
+    held = at_once(8, lambda: ai.post("/api/expenses", json=body))
     assert {a.status_code for a in held} == {202} and len({a.json()["item"] for a in held}) == 1
     ref = held[0].json()["item"]
-    yes = _at_once(8, lambda: office.approve(ref))
+    yes = at_once(8, lambda: office.approve(ref))
     assert sorted(a.status_code for a in yes) == [200] + [409] * 7, [a.text[:80] for a in yes]
     assert office.item(ref)["state"] == "applied" and office.paid("Clicked") == 1
-    back = _at_once(4, lambda: office.person.post(f"/api/edition/proposals/{ref}/undo"))
+    back = at_once(4, lambda: office.person.post(f"/api/edition/proposals/{ref}/undo"))
     assert sorted(a.status_code for a in back) == [200] + [409] * 3
     assert office.paid("Clicked") == 1
     office.stop()

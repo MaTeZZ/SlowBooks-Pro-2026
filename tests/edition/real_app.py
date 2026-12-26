@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -73,28 +74,39 @@ class Office:
     """One data folder with a company in it, and the app over it."""
 
     def __init__(self, folder: Path, url: str | None = None):
-        self.folder, self.child, self.person = folder, None, None
+        self.folder, self.child, self.url = folder, None, url
         self.file = folder / "companies" / "acme.db"
-        self.file.parent.mkdir(parents=True)
-        if url is None:
-            shutil.copy(kept_through_an_upgrade()[0], self.file)
-        listed = {"companies": [{"name": "Acme", "file": "acme.db"}], "last_opened": "acme.db"}
-        (folder / "companies.json").write_text(json.dumps(listed), encoding="utf-8")
+        self.log = open(folder.parent / f"{folder.name}.log", "w", encoding="utf-8")
+        self.new_company()
         self.env = {
-            **os.environ, "SLOWBOOKS_DATA_DIR": str(folder), "SLOWBOOKS_ENV_FILE": str(folder / ".env"), "SLOWBOOKS_SERVER_MODE": "1",
+            **os.environ, "SLOWBOOKS_DATA_DIR": str(folder), "SLOWBOOKS_ENV_FILE": str(folder / ".env"), 
+            "PAYROLL_ENCRYPTION_SECRET": "for-this-test-only-0123456789",
+            "SLOWBOOKS_DESKTOP": "1", "SLOWBOOKS_SERVER_MODE": "1",  # as the installed app shares its companies
             "DATABASE_URL": url or "sqlite:///" + self.file.as_posix(), "PYTHONPATH": str(ROOT),
         }  # fmt: skip
-        self.log = open(folder / "app.log", "w", encoding="utf-8")
         self.launcher = subprocess.Popen(
             [sys.executable, "-m", "tests.edition.real_app"], cwd=ROOT, env=self.env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
         )  # fmt: skip
 
+    def new_company(self) -> None:
+        """Everything as on the first day."""
+        self.stop()
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        for old in self.folder.rglob("*"):  # the folders stay: the app made them as it was imported
+            if old.is_file():
+                old.unlink()
+        if self.url is None:
+            shutil.copy(kept_through_an_upgrade()[0], self.file)
+        listed = {"companies": [{"name": "Acme", "file": "acme.db"}], "last_opened": "acme.db"}
+        (self.folder / "companies.json").write_text(json.dumps(listed), encoding="utf-8")
+        self.person = None
+
     def _heard(self) -> dict:
         for line in self.launcher.stdout:
             if line.startswith("@"):
                 return json.loads(line[1:])
-        raise AssertionError((self.folder / "app.log").read_text(encoding="utf-8")[-3000:])
+        raise AssertionError(Path(self.log.name).read_text(encoding="utf-8")[-3000:])
 
     def start(self, point: str = "") -> httpx.Client:
         """The app running, killed later at `point`; the person's browser."""
@@ -175,6 +187,20 @@ class Office:
         return sum(e["payee"] == payee for e in self.person.get("/api/expenses").json())
 
 
+def at_once(n, do) -> list:
+    """The answers of `n` threads that call `do` in the same moment."""
+    answers, ready = [], threading.Barrier(n)
+
+    def one():
+        ready.wait()
+        answers.append(do())
+
+    threads = [threading.Thread(target=one) for _ in range(n)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    return answers
+
+
 # -- in the app's own process --------------------------------------------------
 
 
@@ -237,7 +263,6 @@ def _stop_at(point: str) -> None:
 def _main() -> None:
     import asyncio
     import secrets
-    import threading
 
     import uvicorn
 
