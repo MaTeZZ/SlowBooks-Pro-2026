@@ -127,16 +127,11 @@ def ready(im: Image.Image, quarter: int = 0):
         return im.rotate(angle, Image.BICUBIC, expand=True, fillcolor=edge) if angle else im
 
     page = turn(quarter)
-    turned = quarter + tilt(flatten(page))
+    # looked for on the sheet alone: the table's grain would hide it
+    turned = quarter + tilt(flatten(page.crop(sheet(page))))
     page = turn(turned)
     box = sheet(page)
     flat = flatten(page.crop(box))
-    # a second look at the sheet alone: the table's grain hid part of the angle
-    if abs(more := tilt(flat)) >= 0.25:
-        turned += more
-        page = turn(turned)
-        box = sheet(page)
-        flat = flatten(page.crop(box))
     scale = 1.0
     if max(flat.size) < 1800:
         scale = max(flat.size) / 1800

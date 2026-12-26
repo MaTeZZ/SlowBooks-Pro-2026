@@ -456,30 +456,20 @@ def _amounts(paper: _Paper, out: Facts) -> None:
 
 
 def _proofs(by: dict, totals: list[Amount]) -> list[dict]:
-    """Every way the printed parts give a printed total."""
-    out = []
-    taxes, tips = by["tax"][:8], by["tip"][:3]
-    ways = [t for k in range(len(taxes), -1, -1) for t in combinations(taxes, k)] if len(taxes) <= 5 else [tuple(taxes), ()]
-    bases = [([s], [m for m in by["more"] if m.at > s.at], [x for x in by["less"] if x.at > s.at], s.value, totals) for s in by["sub"]]
-    if not by["sub"]:
-        # no subtotal: the lines themselves. A total may also stand in a box above them.
-        for end in {t.at for t in totals} | {_end(by)}:
-            things = [x for name in ("", "more", "less") for x in by[name] if x.at < end]
-            if things:
-                base = sum((-abs(x.value) if x in by["less"] else x.value for x in things), ZERO)
-                bases.append(([], [], [], base, [t for t in totals if t.at <= end]))
-    for sub, more, less, base, its in bases:
-        for tax in ways:
-            if taxes and not tax and sub and by["total"]:
-                continue  # printed tax that is in no sum is no proof
-            for extra in ((ZERO,) if not more and not less else (sum((m.value for m in more), ZERO) - sum((abs(x.value) for x in less), ZERO), ZERO)):
-                for tip in [(), *((t,) for t in tips)]:
-                    amount = base + sum((t.value for t in (*tax, *tip)), ZERO) + extra
-                    for t in its:
-                        if t.value == amount and not (sub and t.at == sub[0].at):
-                            out.append({"sub": sub, "taxes": list(tax), "tip": list(tip), "total": t, "first": (sub or [t])[0].at, "last": t.at})
+    """Every way the printed parts give a printed total: from the subtotal,
+    else from the lines themselves. (A subtotal may be read badly, or be the
+    net amount of a price that has its tax inside.)"""
+    from_subtotal = [([s], [m for m in by["more"] if m.at > s.at], [x for x in by["less"] if x.at > s.at], s.value, totals) for s in by["sub"]]
+    from_lines = []
+    # a total may also stand in a box above the lines
+    for end in {t.at for t in totals} | {1 + max((x.at for some in by.values() for x in some), default=0)}:
+        things = [x for name in ("", "more", "less") for x in by[name] if x.at < end]
+        if things:
+            base = sum((-abs(x.value) if x in by["less"] else x.value for x in things), ZERO)
+            from_lines.append(([], [], [], base, [t for t in totals if t.at <= end]))
+    out = _sums(by, from_subtotal) or _sums(by, from_lines)
     # a coupon after the total, and what was paid is less by just that
-    for p in list(out):
+    for p in out:
         for x in by["less"]:
             left = p["total"].value - abs(x.value)
             for paid in by["paid"] + by["due"]:
@@ -488,8 +478,22 @@ def _proofs(by: dict, totals: list[Amount]) -> list[dict]:
     return out
 
 
-def _end(by: dict) -> int:
-    return 1 + max((x.at for some in by.values() for x in some), default=0)
+def _sums(by: dict, bases: list) -> list[dict]:
+    out = []
+    taxes, tips = by["tax"][:8], by["tip"][:3]
+    ways = [t for k in range(len(taxes), -1, -1) for t in combinations(taxes, k)] if len(taxes) <= 5 else [tuple(taxes), ()]
+    for sub, more, less, base, totals in bases:
+        after = sum((m.value for m in more), ZERO) - sum((abs(x.value) for x in less), ZERO)
+        for tax in ways:
+            if taxes and not tax and sub and by["total"]:
+                continue  # printed tax that is in no sum is no proof
+            for tip in [(), *((t,) for t in tips)]:
+                for extra in {after, ZERO}:
+                    amount = base + sum((t.value for t in (*tax, *tip)), ZERO) + extra
+                    for t in totals:
+                        if t.value == amount and not (sub and t.at == sub[0].at):
+                            out.append({"sub": sub, "taxes": list(tax), "tip": list(tip), "total": t, "first": (sub or [t])[0].at, "last": t.at})
+    return out
 
 
 def _apart(proofs: list[dict]) -> bool:
