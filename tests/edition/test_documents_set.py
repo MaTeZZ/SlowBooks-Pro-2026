@@ -21,7 +21,7 @@ from app.models.contacts import Vendor
 from app.models.transactions import Transaction, TransactionLine
 from app.services.name_case import normalize_name
 from tests.edition import papers_fake as fake
-from tests.edition.papers import make
+from tests.edition.papers import make, ordinary
 from tests.edition.papers_fake import drop, item
 from tests.edition.papers_fake import paper as seen_paper
 from tests.edition.test_cards import books  # noqa: F401
@@ -130,3 +130,19 @@ def test_the_pdfs(office, monkeypatch, tmp_path):
     found = counted(papers, through(office, papers, monkeypatch))
     assert found["wrong"] == []
     assert len(found["right"]) >= 18, found["asked"]
+
+
+def test_ordinary_papers_with_their_fine_print(office, monkeypatch):
+    """Of vendors that are known. What asks here for a word at the foot costs a person a look each time."""
+    monkeypatch.setattr(documents, "_facts_of", lambda pages: FIND(pages, "Bee Co"))
+    ready, wrong, turned = [], [], []
+    for name, p in ordinary.P.items():
+        known_vendor(office, p["vendor"])
+        one = item(office, fake.read(office, fake.pdf([x.replace("4417", "0000") for x in p["lines"]], note=name)))
+        turned += [name] * any(c["code"] == "turned" for c in one["checks"])
+        if one["state"] == "ready":
+            ready.append(name)
+            wrong += [name] * ((one["kind"], one["amount"]) != (p["kind"], f"{p['total']:.2f}"))
+        office.post(f"/api/edition/proposals/{one['ref']}/reject", json={"content_hash": one["content_hash"]})
+    assert wrong == [] and len(ready) >= 139, sorted(set(ordinary.P) - set(ready))
+    assert len(turned) <= len(ordinary.P) // 20, turned

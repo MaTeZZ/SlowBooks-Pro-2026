@@ -334,6 +334,7 @@ class _Compare:
         self.pages()
         for code, text in self.paper.looks:
             self.say("look", code, text)
+        self.turned()
         self.by_hand()
 
     def missing(self) -> None:
@@ -368,10 +369,6 @@ class _Compare:
 
     def which_kind(self) -> None:
         kind = self.paper.kind or self.paper.facts.kind
-        if self.kind == "vendor_credit":
-            word = self.says((_PAID_BACK, _COULD), (_REFUND, _POLICY))
-        else:
-            word = next((c for line in self.paper.lines for c in line.split("   ") if _ALONE.match(c)), None) or self.says((_NOT_SPENT, _COULD), (_REFUND, _POLICY))
         paid = self.kind == "bill" and self.paper.facts.sure.get("paid") is False
         if KINDS.get(kind) != self.kind:
             text = {
@@ -380,36 +377,35 @@ class _Compare:
                 "credit": "The paper looks like money that came back, and this entry says you spent it.",
             }.get(kind, "The paper does not look like a receipt or a bill.")
             self.say("look", "not_this_kind", text)
-        elif not (self.paper.kind or self.paper.sure("kind") or word or paid):  # what follows says why
+        elif not (self.paper.kind or self.paper.sure("kind") or paid):  # what follows says why
             self.say("look", "not_this_kind", "PraxeumBooks is not sure whether this is a receipt that is paid, a bill to pay, or something else.")
-        if word and self.kind == "vendor_credit":
-            self.say("look", "not_this_kind", f"The paper says \"{word}\". If the money was paid back to you, or the credit is used already, there is none left to use on a bill.")
-        elif word:
-            self.say("look", "not_this_kind", f"The paper says \"{checks.quote(word)}\". Check that this money was really spent.")
-        elif self.kind != "vendor_credit" and self.paper.kind and self.paper.facts.kind == "credit":
+        if self.kind != "vendor_credit" and self.paper.kind and self.paper.facts.kind == "credit":
             self.say("look", "not_this_kind", "The paper looks like money that came back. Check that this money was really spent.")
         if paid:
             self.say("look", "paid", "The paper says that it is paid, all of it or a part. Check what you still owe.")
         if self.paper.facts.more_than_one or self.twice():
             self.say("look", "several", "There seems to be more than one receipt or bill on this paper. This enters one of them.")
 
-    def says(self, *pairs) -> str | None:
-        """The first line that says it happened. "Refunds within 30 days" and
-        "may be cancelled" are said on papers of money that was spent. A
-        sentence that goes on in the next line is read as one."""
-        lines = ["", *self.paper.lines, ""]
-        for before, line, after in zip(lines, lines[1:], lines[2:]):
-            whole = " ".join(([before] if line[:1].islower() else []) + [line] + ([after] if after[:1].islower() else []))
-            if any(word.search(line) and not but.search(whole) for word, but in pairs):
-                return checks.quote(line)
-        return None
+    def turned(self) -> None:
+        """The last look at a paper that seems fine: whatever is said of
+        refunds, old bills and the like, and is not known to be harmless."""
+        from app.edition.reading import turned
+
+        vendor = self.paper.facts.vendor
+        found = turned.asks(self.paper.amounts, self.paper.value("total"), self.kind, vendor.printed if vendor else "")
+        said = " ".join(c["text"] for c in self.found)
+        new = [f'"{q}"' for q in map(checks.quote, found) if q[:40] not in said][:3]
+        if new:
+            self.say("look", "turned", f"The paper says {' and '.join(new)}. {_TURNED[self.kind]}")
 
     def twice(self) -> bool:
         """Two receipts for the same amount in one photo: nothing but the
         second one's own lines says so."""
         printed, vendor = self.paper.value("total"), self.paper.facts.vendor
         subs = [line for line, found in self.paper.amounts if found and _SUBTOTAL.match(line)]
-        if len(subs) > 1:
+        # a list of bills by their numbers: they are in the books already, or come by themselves
+        listed = [line for line, found in self.paper.amounts if found - {printed} and self.kind == "bill" and _ONLY_A_NUMBER.fullmatch(line)]
+        if len(subs) > 1 or len(listed) > 1:
             return True
         if self.kind != "expense" or vendor is None:  # the slip to send back with a bill has both again
             return False
@@ -597,6 +593,9 @@ class _Compare:
         if read < self.paper.count:
             what = "The words on this picture could not be read" if self.paper.count == 1 else f"{self.paper.count - read} of {self.paper.count} pages could not be read"
             self.say("look", "pages", f"{what}. Look at the paper.")
+        most = max((int(n) for line in self.paper.lines for n in _OF_PAGES.findall(line)), default=0)
+        if most > self.paper.count:
+            self.say("look", "pages", f"The paper says that it has {most} pages, and this file has {self.paper.count}. Something may be missing.")
         if any(p.unseen for p in self.paper.pages):
             self.say("look", "hidden_text", "This file holds text that cannot be seen on the page. Compare every field with what you see.")
 
@@ -617,30 +616,18 @@ class _Compare:
 
 
 _A_TOTAL = re.compile(r"(?i)\btotal|\b(amount|balance|sum) (is )?(due|owed|payable)|\bplease pay\b|\bpay this amount\b|\bbalance\b")
-_LEFT_OPEN = re.compile(r"(?i)[\W_]*(tip|gratuity|total|grand total)[\W_]*$")
+_LEFT_OPEN = re.compile(r"(?i)[\W_]*((?:(?!suggest)\w+ )?tip|gratuity|total|grand total)[\W_]*$")
 _SUBTOTAL = re.compile(r"(?i)\W*sub\s*-?\s*total\b")
-# a word that stands by itself and makes the whole paper something else
-_ALONE = re.compile(r"(?i)\W*(refund(ed)?|return(ed)?|void(ed)?|cancell?ed|declined)\W*$")
-# the same in a sentence, that this money did not go or came back
-_NOT_SPENT = re.compile(
-    r"(?i)\b(refunded|voided|cancell?ed|declined|reversed)\b|\bnot (been )?(a )?charged?\b|\byour refund\b|\brefund (receipt|issued|processed|approved|completed?|sent|to)\b"
-    r"|\breturn(ed)? (sale|receipt|merchandise|transaction)\b|\bmerchandise return\b"
-    r"|(?<!be )(?<!are )\b(credit(ed)?|returned) to (your |the )?(original )?(card|visa|master ?card|amex|american express|discover|debit)\b"
-    r"|\bpayment (was |has |is )?(failed|unsuccessful|pending|scheduled)\b|\b(did not approve|not approved)\b|^\W*(upcoming|scheduled) (payment|charge|invoice)\b|\brenews soon\b"
-    r"|\bdo not pay(?= this\b|\W*$|\W*[-:;.(])"
-)
+_ONLY_A_NUMBER = re.compile(r"(?i)\W*((invoice|inv|bill)\b\W*(no\b|number\b)?\W*)?[A-Z]{0,4}-?\d{4,}(,? \d\d?/\d\d?/\d{2,4})?\s+\$?[\d,]+\.\d\d")
+_OF_PAGES = re.compile(r"(?i)\bpage \d{1,3} (?:of|/) (\d{1,3})\b")
+# what a word that turns the money round asks a person
+_TURNED = {
+    "expense": "Check that this money was really spent.",
+    "bill": "Check that you owe this, and that no part of it is in your books already.",
+    "vendor_credit": "If the money was paid back to you, or the credit is used already, there is none left to use on a bill.",
+}
 # on a slip from the counter: it comes with the shop's bill at the end of the month
 _ON_ACCOUNT = re.compile(r"(?i)\b((in-?)?house|store|charge|trade|customer) (account|acct)\b|\bhouse charge\b|\bcharged? (on|to) (your |the )?(account|acct)\b(?!.{0,12}\bending)")
-_COULD = re.compile(
-    r"(?i)\b(if|unless|may|can|cannot|must|shall|only)\b|\bnot (be )?refunded\b|\bitems (are|will)\b|\bfor (your|a) refund\b|\bcancell?ed \w{4,}s\b"
-    r"|\b(tax|vat|gst) not charged\b|\b(insurance|coverage|protection|warranty|waiver|donation)\b.{0,30}\bdeclined"
-)
-_REFUND = re.compile(r"(?i)\b(refund|void|reversal|pre-?authori[sz]ation)\b")
-_POLICY = re.compile(_COULD.pattern + r"|\bwithin\b|\bdays?\b|\bpolicy\b|\b(no|for( an?| the| your)?|cash|full|or|any)( (cash|full))? refund|\brefund( or|/|,)|\brefund requires?\b|\bvoid (after|where)\b")
-_PAID_BACK = re.compile(
-    r"(?i)\brefunded\b|\brefund (issued|processed|approved|completed?|sent|to)\b|\bapplied (to|against)\b(?! (your |the |a )?(account|next|future))"
-    r"|\b(visa|master ?card|amex|american express|discover|card)\b.{0,20}(\bending|[x*•]{2}|\.{3}).{0,8}\d{4}\b|(?<!previous )(?<!opening )\b(credit|balance|remaining)\b.{0,40}\b0[.,]00\b"
-)
 # when it is to be paid; a label over an amount says nothing of the day
 _DUE = re.compile(
     r"(?i)\bdue\b(?! to\b)|\bpay by\b(?! (an? |your )?(check|cheque|card|ach|wire|mail|phone|bank|cash|credit|debit|zelle|paypal|venmo|online))"

@@ -30,19 +30,6 @@ _OFFER = re.compile(r"\b((?<!please )quote(?! (this|the|our|your|when|with|invoi
 _ITS_ORDER = re.compile(r"(your |our |customer )?(estimate|quote|quotation|proposal|sales order|purchase order) ?(no\.?|number|#|nr\.?|ref\.?|date)? ?:? ?([\w/-]*\d[\w/-]*)?", re.I)
 _BILL_HEAD = re.compile(r"(tax |sales |commercial )*(invoice|bill|receipt)\b(?! (to|for|address)\b)", re.I)
 _CREDIT_HEAD = re.compile(r"(sales |supplier |vendor |customer )?(credit (memo|note|invoice)|gutschrift)\b[\s:#]*((number|no\.?|nr\.?)[\s:#]*)?(\S*\d\S*)?", re.I)
-# A word that turns the whole paper round, in a cell of its own or nearly: "VOID", "Refund to card $42.50".
-# With an amount beside it only some do: a till prints "VOID  -7.00" for one thing that was taken off.
-_TURNED = re.compile(r"\b(refund(ed)?|void(ed)?|cancell?ed|declined|reversed|reversal|draft)\b", re.I)
-_TURNED_MONEY = re.compile(r"\b(refund(ed)?|declined|reversed|reversal)\b", re.I)
-# "Void where prohibited" is a rule, and an offer that was declined ("Protection plan: declined") is no declined
-# card. "Insurance refund" stays a refund, so the offers count only together with "declined".
-_RULE = re.compile(
-    r"\b(policy|days?|no refunds?|within|if|without|unless|may|or|for)\b|\bvoid where\b"
-    r"|\b(protection|insurance|warranty|coverage|plan)\b.*\bdeclined\b|\bdeclined\b.*\b(protection|insurance|warranty|coverage|plan)\b", re.I)
-# "CREDIT", "Type: Return" above the first amount: money comes back, whatever form it is printed on. A till that
-# says "Credit" and "Sale" names the card, and "Charges  Credits  Balance" stands over columns.
-_BACK = re.compile(r"\W*((invoice|(sale|document|doc|trans(action)?|invoice)? ?type|trans(action)?|merchandise|item)\W+)?(credit|return|returned)( (invoice|slip|issued|with receipt))?\b[\W\d]*", re.I)
-_CREDIT = re.compile(r"\bcredit (memo|note)\b|\bgutschrift\b", re.I)
 _GIVEN_BACK = re.compile(r"\brefund (total|amount)\b|\bamount (refunded|credited)\b|\*+ ?(return|refund) ?\*+", re.I)
 _BILL = re.compile(
     r"\bbill(ed)? to\b|\bdue date\b|\bdate due\b|\bpayment due\b|\b(total|amount|balance) due by\b|\bpay by\b|\bpayable\b|\bterms\b|\bnet \d{1,3}\b"
@@ -166,28 +153,13 @@ def _kind(paper: _Paper) -> tuple[str, bool]:
         return "credit", credit < 8
     if _GIVEN_BACK.search(text):
         return "credit", False
-    unsure = bool(offers) or any(
-        _CREDIT.search(t) and len(t.split()) <= 5 or (_TURNED_MONEY if i in has_money else _TURNED).search(t) and len(t.split()) <= 4 and not _RULE.search(t) for i, t in short
-    ) or _gives_back(paper, short)
     bill, receipt, invoice = (bool(p.search(t)) for p, t in ((_BILL, text), (_RECEIPT, _ACCEPTS.sub("", text)), (_INVOICE, text)))
     if bill or invoice and paper.printed:
         # "Paid by card" on a bill: it is not owed any more
-        return ("bill", bool(invoice or _SAYS_BILL.search(text)) and not receipt and not unsure) if bill or not receipt else ("receipt", False)
+        return ("bill", bool(invoice or _SAYS_BILL.search(text)) and not receipt) if bill or not receipt else ("receipt", False)
     if receipt or invoice or re.search(r"total|\btax\b|\bsale\b", text, re.I):
-        return "receipt", receipt and not invoice and not unsure
+        return "receipt", receipt and not invoice
     return "other", False
-
-
-def _gives_back(paper: _Paper, short: list) -> bool:
-    first = next((i for i, t in enumerate(paper.texts) if any(re.search(r"[.,]\d\d$", m["number"]) for m, _ in paper.style.money(t))), len(paper.lines))
-    slip = not _INVOICE.search(paper.whole)
-    sale = slip and re.search(r"\b(sale|purchase)\b", paper.whole, re.I)
-    for i, t in short:
-        if i < first and len(paper.lines[i].cells) < 3 and _BACK.fullmatch(t):
-            # "Credit" on a slip may be the card: "SALE", "Entry: Chip   Credit"
-            if not (slip and re.fullmatch(r"\W*credit\W*", t, re.I) and (sale or len(paper.lines[i].cells) > 1)):
-                return True
-    return False
 
 
 ANOTHER = "another currency"
@@ -555,10 +527,6 @@ def _amounts(paper: _Paper, out: Facts) -> None:
         if out.kind == "bill":  # "Please send $45.00", "After insurance, your share is $45.00"
             below += [x for some in by.values() for x in some if x.value and x.at > total.at and _ASKS_FOR.search(x.line.text)]
         sure = sure and {abs(x.value) for x in below} <= above
-        # last month's bill among the things of this one is in the books already
-        sure = sure and not any(x.value and x.at < total.at and _OLD.search(x.line.text) for x in by[""])
-        if out.kind != "credit" and re.search(r"\d ?CR\b" + r"|\bcredit(ed)?\b(?! card)" * (out.kind == "bill"), total.line.text, re.I):
-            sure = False  # "324.75 CR", "Total credit": the vendor owes it
         if tips and not best["tip"] or any(i > best["last"] for i, _ in open_):
             # a tip or a second total written by hand under the printed one:
             # the money that left the bank is another amount than the one that adds up
@@ -647,11 +615,7 @@ def _is_ours(x: Amount, currency: str | None) -> bool:
     return bool(re.search(r"[.,]\d\d\b", x.printed)) and (named is None or named[0] == currency)
 
 
-_OLD = re.compile(
-    r"\b(past|over) ?due\b|\barrears\b|\bdelinquent\b|\bunpaid\b|\bowing\b|\bcarried over\b|\boutstanding\b|\bopen (invoices?|items?)\b"
-    r"|\b(last|previous|prior) (bill|invoice|month|statement|period)\b", re.I,
-)
-_ASKS_FOR = re.compile(r"\bplease (send|pay|remit)\b|\byou owe\b|\byour (share|portion|responsibility)\b", re.I)
+_ASKS_FOR = re.compile(r"\bplease (send|pay|remit)\b|\byou owe\b|\byour (share|portion|responsibility)\b|^\W*pay (only )?\$", re.I)
 
 
 def _is_short(x: Amount) -> bool:

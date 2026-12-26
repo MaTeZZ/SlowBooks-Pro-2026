@@ -384,21 +384,19 @@ def test_what_kind_of_paper(lines, kind):
 @pytest.mark.parametrize("lines, kind, sure", (
     ((*BILL, "Returns only with a credit memo number from our office."), "bill", True), ((*BILL, "A credit memo is issued within 10 days of a return."), "bill", True),
     ((*TILL, "CARD ending 4242", "Returns with this receipt within 30 days for a credit note."), "receipt", True),
-    ((*BILL, "See credit memo CM-9"), "bill", False), ((BILL[0], "Credit memo CM-9 applied", *BILL[1:]), "bill", False),
-    ((*BILL[:3], ("Credit memo CM-9", "-20.00"), *BILL[3:]), "bill", False),  # one of its lines
+    ((*BILL[:3], ("Credit memo CM-9", "-20.00"), *BILL[3:]), "bill", True),  # one of its lines
     (("Gorse Hill", "Credit note 0092", "Invoice GH-1180", ("Total", "77.94")), "credit", True), (("Gorse Hill", ("Credit memo no.", "Date"), ("CM-7", "10/05/2026"), ("Total", "77.94")), "credit", True),
-    ((BILL[0], "DRAFT - do not pay", *BILL[1:]), "bill", False), ((BILL[0], "Estimate", *BILL[1:]), "other", True),
+    ((BILL[0], "Estimate", *BILL[1:]), "other", True),
     ((BILL[0], "Quote no. Q-77", *BILL[1:]), "bill", True), ((BILL[0], ("Invoice", "Estimate", "Quote no."), ("JL-2041", "4521", "Q-7"), *BILL[2:]), "bill", True),
     ((*BILL, "Please quote invoice number"), "bill", True), (("BLUE KETTLE", ("Draft beer", "7.00"), ("VOID", "-7.00"), *TILL[1:], "CASH"), "receipt", True),
-    ((*TILL, "CARD ending 4242", "** VOID **"), "receipt", False), ((*TILL, ("Refund to card 4242", "$31.61")), "receipt", False), ((*TILL, "CARD ending 4242", "No refunds without receipt"), "receipt", True),
+    ((*TILL, ("Refund to card 4242", "$31.61")), "receipt", False), ((*TILL, "CARD ending 4242", "No refunds without receipt"), "receipt", True),
     ((*TILL, "CARD ending 4242", "Void where prohibited"), "receipt", True), ((*TILL, "CARD ending 4242", "Protection plan: declined"), "receipt", True),
-    ((*TILL, "CARD ending 4242", "Insurance refund"), "receipt", False), ((*TILL, "CARD ending 4242", "CARD DECLINED"), "receipt", False),
-    ((TILL[0], "Type: RETURN", *TILL[1:], "CARD ending 4242"), "receipt", False), ((TILL[0], ("Type", "Return"), *TILL[1:], "CARD ending 4242"), "receipt", False), ((TILL[0], "CREDIT SLIP", *TILL[1:], "CARD ending 4242"), "receipt", False),
     ((TILL[0], "CREDIT SALE", *TILL[1:], "CARD ending 4242"), "receipt", True), ((TILL[0], ("Entry: Chip", "Credit"), *TILL[1:], "CARD ending 4242"), "receipt", True), ((*TILL, ("CREDIT", "31.61"), "CARD ending 4242"), "receipt", True),
-    ((BILL[0], "CREDIT", *BILL[1:]), "bill", False), ((*BILL[:4], ("Service", "Charges", "Credit"), *BILL[4:]), "bill", True), ((*BILL, "Terms: Due on receipt"), "bill", True), ((*BILL, "We accept Visa"), "bill", True),
+    ((*BILL[:4], ("Service", "Charges", "Credit"), *BILL[4:]), "bill", True), ((*BILL, "Terms: Due on receipt"), "bill", True), ((*BILL, "We accept Visa"), "bill", True),
     (("Harbor Quill", "BID", "Reference 4455", "Terms: Net 30", ("Total", "$324.75")), "bill", False), (("Harbor Quill", "Bill 4455", "Terms: Net 30", ("Total", "$324.75")), "bill", True),
 ))
 def test_a_word_turns_the_paper_round_only_where_it_names_it(lines, kind, sure):
+    """What is said elsewhere on it is asked later, of any paper (test_reading_turned.py)."""
     f = find(*lines)
     assert (f.kind, f.sure["kind"]) == (kind, sure)
 
@@ -428,7 +426,7 @@ def test_a_bill_that_shows_it_is_paid_says_so(more, paid):
     assert (f.kind, f.sure["kind"], f.sure.get("paid"), f.total.value) == ("bill", not paid, False if paid else None, D("671.15"))
 
 
-@pytest.mark.parametrize("line", (("Prepaid", "$50.00"), ("Please remit", "$621.15"), ("With AutoPay you pay", "$666.15"), ("Outstanding", "$921.15"), "Now 671.10 to us"))
+@pytest.mark.parametrize("line", (("Prepaid", "$50.00"), ("Please remit", "$621.15"), ("With AutoPay you pay", "$666.15"), ("Outstanding", "$921.15"), "Now 671.10 to us", "Pay $650.00 if you pay online by the end of the month"))
 def test_an_amount_without_a_name_under_the_total_is_looked_at(line):
     assert find(*BILL, line).sure["total"] is False
     assert find(*TILL, ("Cashback", "$20.00")).sure["total"] is False
