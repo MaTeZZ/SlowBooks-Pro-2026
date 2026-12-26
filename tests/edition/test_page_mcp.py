@@ -123,11 +123,12 @@ def test_scraps_of_a_grainy_photo_are_no_words(papers, client, unauthed_client):
     page.words = [w._replace(text=t) for w, t in zip(page.words, "ee: Re Ronee oe Leia — ce anes Bo a PAIRS Res - eS rr oo ’ < Le ay Co “‘ nee Oe 8, ’s 4 | ig".split() * 9)]
     page.source, page.ocr = "picture", "tesseract"
     papers["PH2T34"] = (data, page, "receipt")
-    out = look(Assistant(client, unauthed_client), document="PH2T34")
+    assistant = Assistant(client, unauthed_client)
+    out = look(assistant, document="PH2T34")
     assert out["isError"] and "could not read the words on this page" in out["content"][0]["text"] and len(out["content"]) == 1
     # what was read well enough is shown, a few scraps or not
     page.words = [*bill()[1].words, *page.words[:9]]
-    assert not look(Assistant(client, unauthed_client), document="PH2T34")["isError"]
+    assert not look(assistant, document="PH2T34")["isError"]
 
 
 def test_a_statement_is_never_shown(papers, client, unauthed_client):
