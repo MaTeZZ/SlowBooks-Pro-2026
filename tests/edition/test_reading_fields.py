@@ -168,6 +168,16 @@ def test_another_amount_to_pay_is_for_a_person_to_look_at(more):
     assert (f.total.value, f.adds, f.sure["total"]) == (D("671.15"), True, False)
 
 
+@pytest.mark.parametrize("more", ("Payment due upon receipt", "Balance due within 30 days", "Total quality since 1998", ("Please send the payment to", "Juniper Lane")))
+def test_a_sentence_at_the_foot_is_no_amount_left_open(more):
+    assert find(*BILL, more).sure["total"] is True
+
+
+def test_a_card_that_was_bought_is_no_payment():
+    f = find("SHOP", ("Gift card", "25.00"), ("Pens", "4.00"), ("SUBTOTAL", "29.00"), ("TAX", "2.39"), ("TOTAL", "31.39"), ("VISA", "31.39"))
+    assert (f.total.value, f.adds, f.sure["total"]) == (D("31.39"), True, True)
+
+
 def test_a_payment_of_last_months_bill_is_no_other_amount():
     f = find("Greywater Electric", ("Previous balance", "188.02"), ("Payment received", "-188.02"), ("Energy", "142.78"), ("Customer charge", "24.00"), ("Sales tax", "18.59"), ("Total amount due", "$185.37"))
     assert (f.total.value, f.adds, f.sure["total"]) == (D("185.37"), True, True)
@@ -186,6 +196,9 @@ def test_two_papers_in_one_picture_or_file_are_told_and_nothing_is_taken():
     under = find(*TILL, *changed(TILL, "29.20", "50.00")[:-2], ("SALES TAX", "4.13"), ("TOTAL", "$54.13"), source="picture")
     second = [ln for ln in changed(changed(BILL, "JL-2041", "MB-344"), "Juniper", "Marrow")]
     file = fields.find([page(*BILL), page(*second, n=2)], US)
+    # the first one's total was not readable: still two
+    torn = find(*TILL[:-1], ("TOTAL", "$3 .6"), *changed(TILL, "29.20", "50.00")[:-2], ("SALES TAX", "4.13"), ("TOTAL", "$54.13"), source="picture")
+    assert not torn.sure["total"]
     for f in (beside, under, file):
         assert (f.more_than_one, f.total, f.adds, f.number, f.sure["total"]) == (True, None, None, None, False)
 

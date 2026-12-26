@@ -389,8 +389,11 @@ def _sorted_amounts(paper: _Paper):
         if heading.search(line.text):  # "Qty  Rate  Total" stands over things, not over a total
             continue
         for a, b, text in paper.cells(i):
-            name = _name(text)
-            if name not in ("sub", "tax", "tip", "due", "total", "less") or re.search(r"\d", text) or len(text.split()) > 5:
+            name, end = _name(text), 0
+            if name in ("sub", "tax", "tip", "due", "total", "less"):
+                end = max(m.end() for known, p in _LABELS if known == name for m in p.finditer(text))
+            # a label ends its cell; "Balance due upon receipt" is a sentence
+            if not end or re.search(r"\d", text) or len(text.split()) > 5 or re.search(r"[^\W\d_]{3}", text[end:]):
                 continue
             under = next(((j, c, below, got) for j, c, _, below in paper.under(i, a, b, 1) if (got := paper.style.money(below))), None)
             if under and not re.search(r"\w", under[2][: under[3][0][0].start()]):
@@ -424,7 +427,7 @@ def _amounts(paper: _Paper, out: Facts) -> None:
         total = best["total"]
         out.subtotal, out.tax, out.tip, out.total = value(best["sub"]), value(best["taxes"]), value(best["tip"]), value([total])
         out.adds = True
-        sure = _nothing_against(by, total)
+        sure = _nothing_against(by, best["first"], total)
         if tips and not best["tip"] or any(i > best["last"] for i, _ in open_):
             # a tip or a second total written by hand under the printed one:
             # the money that left the bank is another amount than the one that adds up
@@ -495,14 +498,17 @@ def _apart(proofs: list[dict]) -> bool:
     return any(b[0] > a[1] for a, b in zip(ends, ends[1:]))
 
 
-def _nothing_against(by: dict, total: Amount) -> bool:
+def _nothing_against(by: dict, first: int, total: Amount) -> bool:
     """Another amount to pay, or another amount paid, is something a person must look at."""
     if any(x.at > total.at for x in by["less"]):  # a coupon taken off after the total
         return False
     if not by["less"] and any(abs(x.value) > abs(total.value) for x in by[""] if x.at < total.at and re.search(r"[.,]\d\d$", x.printed)):
         return False  # a thing that costs more than all of them: a digit was lost
-    before = {abs(x.value) for x in by["skip"]}  # a payment of last month's bill
-    others = [x for x in by["due"] if x.value] + [x for x in by["paid"] if x.value and abs(x.value) not in before]
-    # "Total monthly charges" above the total is a part of it
-    others += [x for x in by["total"] if x.value and (x.at > total.at or abs(x.value) > abs(total.value))]
+    if len({x.value for x in by["sub"]}) > 1:
+        return False  # the other subtotal is another paper's, or another part's
+    # a payment of last month's bill is none of this one, and a "gift card" among the things was bought
+    before = {abs(x.value) for x in by["skip"]}
+    others = [x for x in by["due"] if x.value] + [x for x in by["paid"] if x.value and x.at > first and abs(x.value) not in before]
+    # "Total monthly charges" above the total is a part of it; one above the subtotal is another paper's
+    others += [x for x in by["total"] if x.value and (x.at > total.at or x.at < first < total.at or abs(x.value) > abs(total.value))]
     return {abs(x.value) for x in others} <= {abs(total.value)}

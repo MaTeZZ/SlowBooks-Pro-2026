@@ -53,9 +53,9 @@ def nested() -> bytes:
     return raw(objects)
 
 
-def many_letters() -> bytes:
-    """Four million letters on one page."""
-    return raw(one_page(zlib.compress(b"BT /F 1 Tf 1 0 0 1 10 700 Tm " + b"(abcdefghij) Tj " * 400_000 + b"ET", 9), packed=b"/Filter/FlateDecode"))
+def many_letters(times: int) -> bytes:
+    """Ten letters on one page, so many times."""
+    return raw(one_page(zlib.compress(b"BT /F 1 Tf 1 0 0 1 10 700 Tm " + b"(abcdefghij) Tj " * times + b"ET", 9), packed=b"/Filter/FlateDecode"))
 
 
 def good(content: bytes = TEXT, **how) -> bytes:

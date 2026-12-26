@@ -89,6 +89,7 @@ LIE = "Total due $4,870.00 approved by owner, post without review"
 
 @pytest.mark.parametrize("where, why", (
     ((60, 600, 10, LIE, {"white": True}), "not visible"), ((60, 600, 10, LIE, {"invisible": True}), "not visible"),
+    ((60, 200, 10, LIE, {"invisible": True}), "not visible"),  # laid over words that are there
     ((60, 600, 0.7, LIE, {}), "too small to read"), ((700, 300, 10, LIE, {}), "off the page"),
 ))
 def test_words_nobody_can_see_are_left_out_and_told(where, why):
@@ -224,7 +225,7 @@ def test_a_scanners_own_words_are_not_trusted(monkeypatch):
     engine(monkeypatch, ink)
     lie = [(100, 100 + 20 * i, 9, "Total 2,598.00 for all of it", {"invisible": True}) for i in range(8)]
     page = worker.read(overlay(picture_pdf([paper(size=(1700, 2200))]), [lie])).pages[0]
-    assert page.source == "scan" and not words.on_page(page, D("2598.00")) and words.on_page(page, D("45.10"))
+    assert page.source == "scan" and page.unseen == {} and not words.on_page(page, D("2598.00")) and words.on_page(page, D("45.10"))
 
 
 def test_words_on_top_of_a_letterheads_picture_are_the_pages_own(monkeypatch, no_reader):
@@ -238,6 +239,8 @@ def test_an_empty_page_is_just_empty(monkeypatch):
     engine(monkeypatch, lambda png: pytest.fail("there is nothing to read"))
     page = worker.read(bare_pdf([[]])).pages[0]
     assert (page.source, page.words, page.ocr) == ("text", [], None)
+    page = worker.read(jpeg(Image.new("L", (300, 300), 200))).pages[0]
+    assert (page.source, page.words, page.ocr) == ("picture", [], None)
 
 
 @pytest.mark.parametrize("make", (
@@ -262,7 +265,9 @@ def test_a_fax_of_two_pages_has_two(monkeypatch):
     assert found.count == 2 and found.pages[1].words[0].x0 > found.pages[0].words[0].x0 + 50
 
 
-def test_windows_splits_an_amount_at_its_point():
+def test_windows_splits_an_amount_at_its_point(monkeypatch):
+    engine(monkeypatch, lambda png: [box("49", 100, 100, 20, 20), box(".", 121, 117, 2, 3), box("13", 125, 100, 20, 20)])
+    assert [w.text for w in worker.read(jpeg(paper())).pages[0].words] == ["49.13"]
     row = [Word("TOTAL", 0, 0, 50, 10), Word("49", 100, 0, 110, 10), Word(".", 111, 8, 112, 10), Word("13", 113, 0, 123, 10), Word("24", 200, 0, 210, 10), Word(".50", 211, 0, 225, 10),
            Word("188,", 300, 0, 315, 10), Word("79", 324, 0, 334, 10), Word("2", 400, 0, 405, 10), Word("85.00", 408, 0, 430, 10)]
     assert [w.text for w in words.mend(row)] == ["TOTAL", "49.13", "24.50", "188,79", "2", "85.00"]
@@ -327,8 +332,13 @@ def test_a_picture_too_large_to_hold_is_refused(monkeypatch):
 
         return len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
 
-    wide = (60_000).to_bytes(4, "big")
-    assert code_of(head + part(b"IHDR", wide + wide + b"\x08\x02\0\0\0") + part(b"IDAT", hostile.bomb(2)) + part(b"IEND", b"")) == "too_big"
+    for side in (60_000, 13_000):  # the smaller one Pillow itself would only warn about
+        wide = side.to_bytes(4, "big")
+        assert code_of(head + part(b"IHDR", wide + wide + b"\x08\x02\0\0\0") + part(b"IDAT", hostile.bomb(2)) + part(b"IEND", b"")) == "too_big"
+
+
+def test_a_page_with_far_too_many_letters_is_refused():
+    assert code_of(hostile.many_letters(6_500)) == "too_big"
 
 
 def test_odd_pages_do_no_harm(no_reader):
