@@ -350,7 +350,7 @@ const EditionInbox = {
             // the invoice is in the books whether or not its email went out
             const find = i.steps.some(EditionInbox._mailUnclear) ? 'Find out whether the customer has the email' : 'Look in your books first';
             return say('note--alert', EditionInbox._why(i))
-                + `<p>${find}, then say what you found. Nothing is sent again by itself.</p>` + links;
+                + `<p class="ed-part">${find}, then say what you found. Nothing is sent again by itself.</p>` + links;
         }
         return say(i.state === 'failed' || i.checks.some(c => c.level === 'stop') ? 'note--alert' : 'note--caution', EditionInbox._why(i)) + links;
     },
@@ -454,7 +454,7 @@ const EditionInbox = {
         const date = EditionInbox._makes(i);
         const text = `Not this: ${i.title}.${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`;
         if (!date) toast(text);
-        else toastAction(`${text} The schedule waits at ${formatDate(date)} until this one is skipped.`, 'Skip this one', () => EditionInbox.skip({}, i), 15000);
+        else toastAction(`${text} The schedule waits at ${formatDate(date)} until this one is skipped.`, 'Skip it', () => EditionInbox.skip({}, i), 15000);
     },
 
     submit(e) {
@@ -543,7 +543,7 @@ const EditionInbox = {
                 `<option value="${escapeHtml(v)}"${v === value ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`;
         } else if (f.type === 'yesno') {
             // nothing was sent: the app then uses the company's own setting
-            const choices = [...(value ? [] : [['', 'Not said: your usual setting']]), ['true', 'Yes'], ['false', 'No']];
+            const choices = [...(value ? [] : [['', 'Your usual setting']]), ['true', 'Yes'], ['false', 'No']];
             field = `<select ${attrs} data-no-search>${choices.map(([v, name]) => `<option value="${v}"${v === value ? ' selected' : ''}>${name}</option>`).join('')}</select>`;
         } else if (f.type === 'longtext') {
             field = `<textarea ${attrs}>${escapeHtml(value)}</textarea>`;

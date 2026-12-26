@@ -305,7 +305,7 @@ def test_not_this_says_that_a_schedule_waits_and_offers_to_skip(open_inbox):
     _gone(page, "ANDER4")
     toasts = page.locator("#toast-container")
     assert "Nothing was entered. The schedule waits at Dec 31, 2026 until this one is skipped." in toasts.inner_text()
-    toasts.get_by_role("button", name="Skip this one").click()
+    toasts.get_by_role("button", name="Skip it").click()
     page.wait_for_function("() => document.getElementById('toast-container').textContent.includes('Skipped: Dec 31, 2026')")
     assert inbox.calls[-1] == ("POST", "/schedules/3/skip", {"occurrence": "2026-12-31"})
 
@@ -351,8 +351,8 @@ def test_change_names_accounts_as_they_are_written(open_inbox, monkeypatch):
 
 
 @pytest.mark.parametrize("sent, shown, choose, fields", [
-    (None, "Not said: your usual setting", "No", {"1.body.is_taxable": False}),
-    (None, "Not said: your usual setting", None, None),
+    (None, "Your usual setting", "No", {"1.body.is_taxable": False}),
+    (None, "Your usual setting", None, None),
     (True, "Yes", "No", {"1.body.is_taxable": False}),
     ("0", "No", None, None),
 ])
