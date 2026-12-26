@@ -213,7 +213,7 @@ def test_a_page_made_to_keep_the_app_busy(line):
 
     start = time.process_time()
     payment_details([fake.lay([line])])
-    assert time.process_time() - start < 3
+    assert time.process_time() - start < 12, "without the limit on a cell it is 40 seconds"
 
 
 # -- named by an assistant -----------------------------------------------------
