@@ -8,7 +8,7 @@ import pytest
 import sqlalchemy as sa
 
 import app.database as database
-from app.edition import checks, gatekeeper, proposals, schedules, store
+from app.edition import cards, checks, gatekeeper, proposals, schedules, store
 from app.main import app
 from tests.edition.schedule_books import (  # noqa: F401  (fixtures)
     YESTERDAY, approve, books, choose, counts, inbox, ledger, rows, schedule, served, smtp, sql,
@@ -204,7 +204,9 @@ def test_a_card_goes_when_the_invoice_was_made_by_hand_or_the_schedule_paused(bo
     assert ledger() == [] and smtp.mail == []
     books.put(f"/api/recurring/{paused}", json={"is_active": False})
     schedules.run()
-    assert inbox(books) == [] and len(books.get("/api/invoices").json()) == 1
+    (email,) = inbox(books)  # the one made by hand can still be emailed from here
+    assert email["kind"] == "invoice_email" and len(books.get("/api/invoices").json()) == 1
+    books.post(f"/api/edition/proposals/{email['ref']}/reject", json={"content_hash": email["content_hash"]})
     # taken back by the app, not refused by a person: resumed, it is asked again
     sql("UPDATE recurring_invoices SET is_active = 1 WHERE id = :i", i=paused)
     schedules.run()
@@ -219,7 +221,7 @@ def test_skip_moves_the_schedule_on_and_takes_the_card_back(books):
     assert len(inbox(books)) >= 1
     url = f"/api/edition/schedules/{rid}/skip"
     wrong = books.post(url, json={"occurrence": "2020-01-31"})
-    assert wrong.status_code == 409 and start in wrong.json()["detail"]
+    assert wrong.status_code == 409 and cards.day(start) in wrong.json()["detail"]
     before = sql("SELECT next_due FROM recurring_invoices")
     skipped = books.post(url, json={"occurrence": start})
     assert skipped.status_code == 200, skipped.text
@@ -320,6 +322,34 @@ def test_after_a_restore_an_earlier_date_says_what_to_look_for(books):
     with store.read() as c:
         found = c.execute(sa.select(store.proposals)).one()
     assert found.state == "needs_you" and "restored from a backup" in found.note
+
+
+def test_a_waiting_card_says_when_its_address_is_no_longer_the_customers(books, smtp):
+    rid, typed = schedule(books), schedule(books)
+    choose(books, rid, "ask")
+    choose(books, typed, "ask", recipient="typed@acme.test")
+    schedules.run()
+    assert [c["state"] for c in inbox(books)] == ["ready", "ready"]
+    sql("UPDATE customers SET email = 'new@acme.test'")
+    items = [{"ref": c["ref"], "content_hash": c["content_hash"]} for c in inbox(books)]
+    assert books.post("/api/edition/proposals/approve-batch", json={"items": items, "shown_total": "200"}).status_code == 409
+    found = {c["subject"].split(":")[1]: c for c in inbox(books)}
+    old, kept = found[str(rid)], found[str(typed)]
+    assert old["state"] == "needs_you" and "ap@acme.test is not an address you have on file" in old["reason"]
+    assert kept["state"] == "ready", "typed with the choice, so it is known"
+    assert approve(books, kept).json()["state"] == "applied" and [to for to, _ in smtp.mail] == [["typed@acme.test"]]
+
+
+def test_an_earlier_versions_records_are_brought_up_to_date(books):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    for column in ("agreed", "asked"):
+        sql(f"ALTER TABLE edition_schedule_rules DROP COLUMN {column}")
+    sql("UPDATE edition_meta SET value = '1' WHERE key = 'schema'")
+    assert books.get("/api/edition/schedules").json()["rules"][str(rid)]["mode"] == "ask"
+    assert sql("SELECT value FROM edition_meta WHERE key = 'schema'") == [("2",)]
+    schedules.run()
+    assert len(inbox(books)) == 1
 
 
 def test_a_deleted_schedules_choice_goes_with_it(books):

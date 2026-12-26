@@ -23,7 +23,8 @@ const EditionSchedules = {
     buttonHtml(id, name) {
         const rule = EditionSchedules._rule(id);
         const label = EditionSchedules.MODES[rule.mode][0];
-        const held = rule.suspended ? 'Stopped: it asks you for now' : rule.waiting_for_sign_in ? 'Waiting for someone to sign in' : '';
+        const held = rule.suspended ? (rule.off ? 'Stopped: nothing happens by itself on this server' : 'Stopped: it asks you for now')
+            : rule.waiting_for_sign_in ? 'Waiting for someone to sign in' : escapeHtml(rule.note || '');
         const note = held ? `<div class="ed-why">${held}</div>` : '';
         if (App.isLocked()) return label + note;
         return `<button type="button" class="btn btn-sm btn-secondary" data-write data-schedule="${Number(id)}" aria-label="${label}. Change this for ${escapeHtml(name || '')}" onclick="EditionSchedules.show(${Number(id)})">${label}</button>${note}`;
@@ -40,30 +41,34 @@ const EditionSchedules = {
     async show(id) {
         let r;
         let row;
-        let to = '';
-        const rule = EditionSchedules._rule(id);
+        let own;  // where its invoices go when nothing is typed here
+        let rule;
         try {
             let rows;
-            [r, rows] = await Promise.all([API.get(`/recurring/${Number(id)}`), API.get('/memorized')]);
+            // the choice anew: the customer's address may have changed since the list was drawn
+            [r, rows] = await Promise.all([API.get(`/recurring/${Number(id)}`), API.get('/memorized'), EditionSchedules._load()]);
+            rule = EditionSchedules._rule(id);
             row = rows.find(m => m.kind === 'invoice' && m.id === Number(id)) || {};
-            to = rule.recipient || rule.sends_to || (await API.get(`/customers/${Number(r.customer_id)}`)).email || '';
+            own = { to: rule.own_to ?? ((await API.get(`/customers/${Number(r.customer_id)}`)).email || ''), cc: rule.own_cc || '' };
         } catch (err) { toast(err.message, 'error'); return; }
-        EditionSchedules._open = r;
+        EditionSchedules._open = { ...r, own };
         const amount = row.amount ? String(row.amount) : '';
         const year = todayISO().replace(/^\d+/, y => Number(y) + 1).replace('-02-29', '-02-28');
-        const field = (n, label, type, value, extra = '') => `<div class="form-group"><label for="ed-auto-${n}">${label}</label>
-            <input type="${type}" id="ed-auto-${n}" value="${escapeHtml(value || '')}" ${extra}></div>`;
+        const address = n => `aria-describedby="ed-own-${n}" oninput="EditionSchedules.whose()"`;
+        const field = (n, label, type, value, extra = '', below = '') => `<div class="form-group"><label for="ed-auto-${n}">${label}</label>
+            <input type="${type}" id="ed-auto-${n}" value="${escapeHtml(value || '')}" ${extra}>${below}</div>`;
         openModal(`${r.customer_name || T('Recurring Invoices')}: on its date`, `<form id="ed-schedule" onsubmit="EditionSchedules.save(event)" data-amount-form>
             <p class="ed-part">${r.is_active ? `Next on ${formatDate(r.next_due)}${amount ? `, ${formatCurrency(amount)}` : ''}.` : 'This schedule is paused or has ended: nothing is made until it is resumed.'}</p>
-            ${rule.suspended ? `<p class="note--caution ed-note">It asks you for now. ${escapeHtml(rule.suspended)} Save your choice again to start it again.</p>` : ''}
+            ${rule.suspended ? `<p class="note--caution ed-note">${rule.off ? escapeHtml(rule.suspended) : `It asks you for now. ${escapeHtml(rule.suspended)} Save your choice again to start it again.`}</p>` : ''}
+            ${rule.note ? `<p class="note--caution ed-note">The last ${T('invoice')} went out, but not to everyone. ${escapeHtml(rule.note)}</p>` : ''}
             <fieldset class="ed-modes"><legend>When the date comes</legend>
                 ${Object.entries(EditionSchedules.MODES).map(([mode, [label, text]]) => `<label class="ed-mode"><input type="radio" name="mode" value="${mode}"${mode === rule.mode ? ' checked' : ''} onchange="EditionSchedules.chosen()">
                     <span><strong>${label}</strong><br>${text()}</span></label>`).join('')}
             </fieldset>
             <fieldset id="ed-auto" class="ed-part" disabled hidden><legend>How far it may go</legend>
                 <div class="form-grid">
-                    ${field('to', 'Email it to *', 'email', to, 'required')}
-                    ${field('cc', 'Copy to', 'text', rule.cc ?? rule.sends_cc)}
+                    ${field('to', 'Email it to *', 'email', rule.recipient || own.to, `required ${address('to')}`, '<p class="ed-meta" id="ed-own-to"></p>')}
+                    ${field('cc', 'Copy to', 'text', rule.cc ?? rule.sends_cc, address('cc'), '<p class="ed-meta" id="ed-own-cc"></p>')}
                     ${field('max', 'Never more than *', 'number', rule.max_amount || amount, 'class="money" data-field="max_amount" step="any" required')}
                     ${field('until', 'Ask me again after *', 'date', rule.ends_on || r.end_date || year, 'required')}
                     ${field('password', 'Your password *', 'password', '', 'required autocomplete="current-password"')}
@@ -77,6 +82,32 @@ const EditionSchedules = {
                 <button type="submit" class="btn btn-primary" data-write>Save</button>
             </div></form>`);
         EditionSchedules.chosen();
+        EditionSchedules.whose();
+    },
+
+    // The addresses as the choice keeps them: null is the customer's own, as
+    // it is on the day. No copies while there are contacts to copy is "nobody".
+    _addresses() {
+        const { own } = EditionSchedules._open;
+        const list = s => s.toLowerCase().split(/[,;]/).map(a => a.trim()).filter(Boolean);
+        const typed = n => $(`#ed-auto-${n}`).value.trim();
+        const to = typed('to');
+        const copies = s => list(s).filter(a => a !== to.toLowerCase()).sort().join();
+        return {
+            recipient: to.toLowerCase() === own.to.toLowerCase() ? null : to,
+            cc: copies(typed('cc')) === copies(own.cc) ? null : typed('cc'),
+        };
+    },
+
+    // says under each field whose addresses these are
+    whose() {
+        const { own } = EditionSchedules._open;
+        const { recipient, cc } = EditionSchedules._addresses();
+        const asks = 'If that changes, you are asked before anything goes there.';
+        $('#ed-own-to').textContent = recipient === null ? (own.to ? `The customer's own address. ${asks}` : 'The customer has no address on file.')
+            : own.to ? `Not the customer's own address, which is ${own.to}.` : 'Kept here only: the customer has no address on file.';
+        $('#ed-own-cc').textContent = cc === null ? (own.cc ? `The customer's contacts who get invoices. ${asks}` : 'Nobody: no contact of this customer gets invoices.')
+            : own.cc ? `${cc ? 'Not the' : 'Nobody gets a copy. The'} customer's contacts who get invoices${cc ? ', who are' : ' are'} ${own.cc}.` : 'Kept here only: no contact of this customer gets invoices.';
     },
 
     // a disabled group's fields are neither required nor sent
@@ -92,7 +123,7 @@ const EditionSchedules = {
         const button = e.target.querySelector('[type="submit"]');
         const value = n => $(`#ed-auto-${n}`).value.trim();
         const body = mode === 'auto'
-            ? { mode, max_amount: value('max'), ends_on: value('until'), recipient: value('to'), cc: value('cc'), password: $('#ed-auto-password').value }
+            ? { mode, max_amount: value('max'), ends_on: value('until'), ...EditionSchedules._addresses(), password: $('#ed-auto-password').value }
             : { mode };
         button.disabled = true;
         try {
