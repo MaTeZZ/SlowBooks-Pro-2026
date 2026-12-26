@@ -311,6 +311,7 @@ def skip(recurring_id: int, occurrence: str, actor: str) -> str:
     with store.write() as c:
         _take_back(c, P.c.subject == key_of(recurring_id, occurrence), "You skipped this one.")
         store.note(c, "schedule_skipped", None, actor, recurring_id=recurring_id, occurrence=occurrence)
+    proposals.look_at_the_others(f"recurring:{recurring_id}")
     daily.wake()
     return following
 

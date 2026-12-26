@@ -275,13 +275,16 @@ def reject(ref: str, content_hash: str, actor: str, why: str | None = None) -> N
             raise Refused("This item has been decided already.")
         store.note(c, "rejected", ref, actor, why=why)
     if (item["subject"] or "").startswith("recurring:"):
-        # the schedule's later cards may wait for this one, and the list
-        # shows them as they were last looked at
-        schedule = item["subject"].rsplit(":", 1)[0]
-        with store.read() as c:
-            later = [r for (r,) in c.execute(sa.select(P.c.ref).where(P.c.subject.like(f"{schedule}:%"), P.c.state.in_(WAITING)))]
-        for one in later:
-            look_again(one)
+        look_at_the_others(item["subject"].rsplit(":", 1)[0])
+
+
+def look_at_the_others(schedule: str) -> None:
+    """A schedule's later cards may wait for the one just decided or skipped,
+    and the list shows them as they were last looked at."""
+    with store.read() as c:
+        waiting = [r for (r,) in c.execute(sa.select(P.c.ref).where(P.c.subject.like(f"{schedule}:%"), P.c.state.in_(WAITING)))]
+    for ref in waiting:
+        look_again(ref)
 
 
 def _what_stays(item: dict) -> str | None:
