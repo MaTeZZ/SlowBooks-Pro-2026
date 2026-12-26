@@ -1,0 +1,354 @@
+"""Recurring invoices that ask first: the choice, the cards, what a yes does,
+and that nothing is made or emailed twice. On real company files."""
+
+from datetime import date, timedelta
+
+import pytest
+import sqlalchemy as sa
+
+import app.database as database
+from app.edition import gatekeeper, proposals, schedules, store
+from app.main import app
+from tests.edition.schedule_books import (  # noqa: F401  (fixtures)
+    YESTERDAY, approve, books, choose, counts, inbox, ledger, rows, schedule, served, smtp, sql,
+)
+
+TODAY = date.today()
+THREE_MONTHS_AGO = (TODAY - timedelta(days=95)).isoformat()
+
+
+# -- the preview ---------------------------------------------------------------
+
+
+def test_a_preview_is_the_real_invoice_and_leaves_nothing(books):
+    rid = schedule(books, tax_rate=0.08875, lines=[{"description": "a", "quantity": 1.5, "rate": 33.33, "is_taxable": True}])
+    before = counts()
+    seen = schedules.preview(rid, YESTERDAY)
+    assert counts() == before
+    made = books.post(f"/api/recurring/{rid}/generate", json={"occurrence": YESTERDAY}).json()["invoice_ids"][0]
+    real = books.get(f"/api/invoices/{made}").json()
+    assert (seen["number"], seen["date"], seen["due_date"]) == (real["invoice_number"], real["date"], real["due_date"])
+    assert (float(seen["total"]), float(seen["tax"])) == (float(real["total"]), float(real["tax_amount"]))
+
+
+def test_a_later_installment_is_previewed_after_the_ones_before_it(books):
+    rid = schedule(books, start=THREE_MONTHS_AGO)
+    with database.SessionLocal() as db:
+        due = schedules.installments(schedules._schedule(db, rid))
+    before = counts()
+    first, third = schedules.preview(rid, due[0]), schedules.preview(rid, due[2])
+    assert int(third["number"]) == int(first["number"]) + 2 and third["date"] == due[2]
+    assert counts() == before
+    with pytest.raises(Exception, match="earlier invoices"):
+        daily = schedule(books, start=THREE_MONTHS_AGO, frequency="daily")
+        schedules.preview(daily, "9999-12-31")
+
+
+# -- the choice ----------------------------------------------------------------
+
+
+def test_nothing_happens_unless_it_was_chosen(books, smtp):
+    schedule(books)
+    rid = schedule(books)
+    choose(books, rid, "press")
+    before = counts()
+    schedules.run()
+    assert inbox(books) == [] and counts() == before and smtp.mail == []
+
+
+def test_auto_takes_a_password_an_amount_and_an_address(books):
+    rid = schedule(books, email=None)
+    url = f"/api/edition/schedules/{rid}"
+    asked = books.put(url, json={"mode": "auto", "max_amount": "500"})
+    assert asked.status_code == 403 and asked.headers["X-Edition-Password"] == "ask"
+    assert books.put(url, json={"mode": "auto", "max_amount": "500", "password": "wrong"}).status_code == 403
+    right = {"mode": "auto", "password": "alpha-password-1"}
+    assert "most an invoice may come to" in books.put(url, json=right).json()["detail"]
+    assert "no email address" in books.put(url, json={**right, "max_amount": "500"}).json()["detail"]
+    assert "not an email address: nobody" in books.put(url, json={**right, "max_amount": "500", "recipient": "nobody"}).json()["detail"]
+    assert "one address" in books.put(url, json={**right, "max_amount": "500", "recipient": "a@b.test, c@d.test"}).json()["detail"]
+    assert books.get("/api/edition/schedules").json() == {"rules": {}}
+    saved = books.put(url, json={**right, "max_amount": "500", "recipient": "a@b.test"})
+    assert saved.status_code == 200, saved.text
+    rule = books.get("/api/edition/schedules").json()["rules"][str(rid)]
+    assert rule == saved.json()
+    assert (rule["mode"], rule["max_amount"], rule["sends_to"], rule["set_by"], rule["suspended"]) == ("auto", "500", "a@b.test", "pat", None)
+    assert books.put("/api/edition/schedules/999", json={"mode": "ask"}).status_code == 404
+
+
+def test_a_token_and_a_reader_choose_nothing(books):
+    from fastapi.testclient import TestClient
+
+    rid = schedule(books)
+    token = books.post("/api/tokens", json={"label": "robot", "role": "bookkeeper"}).json()["token"]
+    other = TestClient(app)
+    for method, path, body in (("PUT", "", {"mode": "ask"}), ("POST", "/skip", {"occurrence": YESTERDAY})):
+        answer = other.request(method, f"/api/edition/schedules/{rid}{path}", json=body, headers={"Authorization": f"Bearer {token}"})
+        assert answer.status_code == 403 and "Only a person" in answer.text
+    sql("UPDATE users SET role = 'readonly' WHERE username = 'pat'")
+    assert books.put(f"/api/edition/schedules/{rid}", json={"mode": "ask"}).status_code == 403
+
+
+# -- the cards -----------------------------------------------------------------
+
+
+def test_the_cards_steps_are_what_the_gate_would_have_made(books):
+    """Built here as dicts: they must be exactly what check_step returns."""
+    import asyncio
+
+    rid = schedule(books)
+    choose(books, rid, "ask", cc="copy@acme.test")
+    schedules.run()
+    steps = proposals.get(inbox(books)[0]["ref"])["steps"]
+    assert [s["method"] + " " + s["path"] for s in steps] == [
+        f"POST /api/recurring/{rid}/generate", "POST /api/invoices/$1.invoice_ids.0/email", "POST /api/invoices/$1.invoice_ids.0/send",
+    ]
+    for n, s in enumerate(steps):
+        checked, refusal = asyncio.run(gatekeeper.check_step(app, s["method"], s["path"], [], s["body"], None, before=n))
+        assert refusal is None, refusal.body
+        assert {k: checked[k] for k in ("method", "template", "path", "query", "body")} == {k: s[k] for k in ("method", "template", "path", "query", "body")}
+        assert checked["asked"] == []
+
+
+def test_a_due_invoice_waits_and_a_yes_makes_emails_and_marks_it(books, smtp):
+    rid = schedule(books)
+    choose(books, rid, "ask", cc="copy@acme.test")
+    before = counts()
+    schedules.run()
+    schedules.run()
+    assert counts() == before and smtp.mail == [], "a card changes nothing"
+    (card,) = inbox(books)
+    assert (card["origin"], card["subject"], card["tier"], card["state"], card["proposer"]) == ("schedule", f"recurring:{rid}:{YESTERDAY}", "batch", "ready", "pat")
+    done = approve(books, card)
+    assert done.status_code == 200 and done.json()["state"] == "applied", done.text
+    assert [to for to, _ in smtp.mail] == [["ap@acme.test", "copy@acme.test"]]
+    (invoice,) = books.get("/api/invoices").json()
+    assert (invoice["status"], invoice["date"]) == ("sent", YESTERDAY)
+    (row,) = ledger()
+    assert (row["state"], row["origin"], row["invoice_id"], row["recipient"]) == ("sent", "card", invoice["id"], "ap@acme.test")
+    schedules.run()
+    assert inbox(books) == [] and len(smtp.mail) == 1
+
+
+def test_a_batch_makes_the_missed_ones_oldest_first(books, smtp):
+    rid = schedule(books, start=THREE_MONTHS_AGO)
+    choose(books, rid, "ask")
+    schedules.run()
+    cards = inbox(books)[::-1]  # the newest comes first in the list
+    assert len(cards) == 4
+    late = approve(books, cards[2])
+    assert late.status_code == 409 and f"The one due {THREE_MONTHS_AGO} comes first" in late.json()["detail"]
+    assert {c["state"] for c in inbox(books)} == {"ready"} and ledger() == []
+    items = [{"ref": c["ref"], "content_hash": c["content_hash"]} for c in cards]
+    total = str(sum((proposals.money(c["amount"]) or 0) for c in cards))
+    answer = books.post("/api/edition/proposals/approve-batch", json={"items": items, "shown_total": total})
+    assert answer.status_code == 200 and answer.json()["applied"] == 4, answer.text
+    assert len(smtp.mail) == 4 and [i["date"] for i in books.get("/api/invoices").json()][-1] == THREE_MONTHS_AGO
+
+
+def test_not_now_is_remembered_until_the_choice_is_saved_again(books, smtp):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    (card,) = inbox(books)
+    assert books.post(f"/api/edition/proposals/{card['ref']}/reject", json={"content_hash": card["content_hash"]}).status_code == 200
+    schedules.run()
+    assert inbox(books) == []
+    choose(books, rid, "ask", recipient="new@acme.test")
+    schedules.run()
+    (again,) = inbox(books)
+    assert again["subject"] == card["subject"]
+    assert approve(books, again).json()["state"] == "applied"
+    assert smtp.mail[0][0] == ["new@acme.test"]
+
+
+def test_saving_the_choice_makes_the_waiting_card_anew(books):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    (old,) = inbox(books)
+    choose(books, rid, "ask", recipient="new@acme.test")
+    assert inbox(books) == []
+    assert approve(books, old).status_code == 409
+    schedules.run()
+    (new,) = inbox(books)
+    assert new["ref"] != old["ref"]
+    choose(books, rid, "press")
+    schedules.run()
+    assert inbox(books) == []
+
+
+def test_a_card_goes_when_the_invoice_was_made_by_hand_or_the_schedule_paused(books, smtp):
+    made, paused = schedule(books), schedule(books)
+    choose(books, made, "ask")
+    choose(books, paused, "ask")
+    schedules.run()
+    old = {c["subject"].split(":")[1]: c for c in inbox(books)}
+    assert books.post(f"/api/recurring/{made}/generate", json={"occurrence": YESTERDAY}).status_code == 200
+    # pressed before the loop has noticed: upstream's claim refuses it, and nothing is emailed
+    late = approve(books, old[str(made)]).json()
+    assert late["state"] == "failed" and "just generated" in late["reason"]
+    assert ledger() == [] and smtp.mail == []
+    books.put(f"/api/recurring/{paused}", json={"is_active": False})
+    schedules.run()
+    assert inbox(books) == [] and len(books.get("/api/invoices").json()) == 1
+    # taken back by the app, not refused by a person: resumed, it is asked again
+    sql("UPDATE recurring_invoices SET is_active = 1 WHERE id = :i", i=paused)
+    schedules.run()
+    assert [c["subject"] for c in inbox(books)] == [f"recurring:{paused}:{YESTERDAY}"]
+
+
+def test_skip_moves_the_schedule_on_and_takes_the_card_back(books):
+    start = (TODAY.replace(day=1) - timedelta(days=1)).isoformat()  # the last day of a month
+    rid = schedule(books, start=start)
+    choose(books, rid, "ask")
+    schedules.run()
+    assert len(inbox(books)) >= 1
+    url = f"/api/edition/schedules/{rid}/skip"
+    wrong = books.post(url, json={"occurrence": "2020-01-31"})
+    assert wrong.status_code == 409 and start in wrong.json()["detail"]
+    before = sql("SELECT next_due FROM recurring_invoices")
+    skipped = books.post(url, json={"occurrence": start})
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["next_due"] > start and sql("SELECT next_due FROM recurring_invoices") != before
+    assert all(start not in c["subject"] for c in inbox(books))
+    assert books.get("/api/invoices").json() == []
+    schedules.run()
+    assert all(start not in c["subject"] for c in inbox(books))
+    assert sql("SELECT username FROM audit_log WHERE table_name = 'recurring_invoices' ORDER BY id DESC LIMIT 1") == [("pat",)]
+    # the next one can be made as if nothing had happened
+    assert books.post(f"/api/recurring/{rid}/generate", json={"occurrence": skipped.json()["next_due"]}).status_code == 200
+
+
+def test_without_an_address_the_card_makes_the_invoice_and_says_so(books, smtp):
+    rid = schedule(books, email=None, name="Zed Ltd")
+    choose(books, rid, "ask")
+    schedules.run()
+    (card,) = inbox(books)
+    assert card["state"] == "needs_you" and "no email address for Zed Ltd" in card["note"] and "not emailed" in card["note"]
+    assert approve(books, card).json()["state"] == "applied"
+    assert smtp.mail == [] and ledger()[0]["state"] == "made"
+    schedules.run()
+    assert inbox(books) == [], "nobody asked for an email"
+
+
+def test_an_email_that_fails_is_tried_again_on_the_same_invoice(books, smtp):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    smtp.mode = "refuse"
+    (card,) = inbox(books)
+    failed = approve(books, card).json()
+    assert failed["state"] == "failed" and failed["reason"].startswith("Done as far as step 1 of 3.")
+    assert ledger()[0]["state"] == "failed"
+    schedules.run()
+    assert len(inbox(books)) == 1
+    smtp.mode = "ok"
+    assert approve(books, card).json()["state"] == "applied"
+    assert len(smtp.mail) == 1 and len(books.get("/api/invoices").json()) == 1
+    assert ledger()[0]["state"] == "sent"
+
+
+def test_a_failed_email_sent_from_the_invoice_itself_closes_the_card(books, smtp):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    smtp.mode = "refuse"
+    approve(books, inbox(books)[0])
+    smtp.mode = "ok"
+    invoice = books.get("/api/invoices").json()[0]["id"]
+    assert books.post(f"/api/invoices/{invoice}/email", json={}).status_code == 200
+    schedules.run()
+    assert inbox(books) == [] and ledger()[0]["state"] == "sent" and len(smtp.mail) == 1
+
+
+def test_an_email_that_may_have_gone_is_not_sent_again_by_the_card(books, smtp):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    smtp.mode = "drop"
+    (card,) = inbox(books)
+    assert approve(books, card).json()["state"] == "unclear"
+    assert ledger()[0]["state"] == "unclear"
+    assert approve(books, card).status_code == 409
+    schedules.run()
+    assert len(smtp.mail) == 1
+    smtp.mode = "ok"
+    said = books.post(f"/api/edition/proposals/{card['ref']}/resolve", json={"went_through": True}).json()
+    assert ledger()[0]["state"] == "sent" and said["state"] == "failed"  # marking it as sent is left
+    assert approve(books, card).json()["state"] == "applied"
+    assert len(smtp.mail) == 1 and books.get("/api/invoices").json()[0]["status"] == "sent"
+
+
+def test_a_step_that_cannot_be_sent_does_not_leave_the_card_in_the_middle(books, monkeypatch):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+
+    def no(*_a):
+        raise proposals.Refused("What $1.id stands for is not there.")
+
+    monkeypatch.setattr(proposals, "fill_in", no)
+    (card,) = inbox(books)
+    assert approve(books, card).status_code == 409
+    assert inbox(books)[0]["state"] == "failed" and ledger() == []
+
+
+def test_after_a_restore_an_earlier_date_says_what_to_look_for(books):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    from app.services import auth
+    from app.services.settings_service import set_setting
+
+    with database.SessionLocal() as db:
+        set_setting(db, auth.RESTORE_MARK_SETTING, "another")
+        db.commit()
+    schedules.run()
+    with store.read() as c:
+        found = c.execute(sa.select(store.proposals)).one()
+    assert found.state == "needs_you" and "restored from a backup" in found.note
+
+
+def test_a_deleted_schedules_choice_goes_with_it(books):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    assert books.delete(f"/api/recurring/{rid}").status_code == 200
+    schedules.run()
+    assert rows(sa.select(store.schedule_rules)) == [] and inbox(books) == []
+
+
+def test_an_app_closed_after_the_card_sent_its_email_knows_it_later(books, smtp, monkeypatch):
+    rid = schedule(books)
+    choose(books, rid, "ask")
+    schedules.run()
+    (card,) = inbox(books)
+    real = proposals._record
+
+    def lost(step, *a):
+        return "unclear" if step["path"].endswith("/email") else real(step, *a)
+
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "_record", lost)
+        approve(books, card)
+    sql("UPDATE edition_steps SET boot_id = 'an earlier start'")
+    assert ledger()[0]["state"] == "unclear"
+    assert inbox(books)[0]["state"] == "failed"  # marking it as sent is left
+    assert ledger()[0]["state"] == "sent"
+    assert approve(books, card).json()["state"] == "applied" and len(smtp.mail) == 1
+
+
+def test_a_schedules_number_used_again_carries_no_permission(books, smtp):
+    first = schedule(books, email="one@acme.test")
+    choose(books, first, "auto", recipient="one@acme.test")
+    customer = books.get(f"/api/recurring/{first}").json()["customer_id"]
+    sql("UPDATE recurring_invoices SET created_at = '2020-01-01 00:00:00'")
+    choose(books, first, "auto", recipient="one@acme.test")
+    assert books.delete(f"/api/recurring/{first}").status_code == 200
+    again = books.post("/api/recurring", json={
+        "customer_id": customer, "frequency": "monthly", "start_date": YESTERDAY,
+        "lines": [{"description": "Service", "quantity": 1, "rate": 100}],
+    }).json()["id"]
+    assert again == first, "SQLite gives the number out again"
+    schedules.run()
+    assert smtp.mail == [] and "changed after this was allowed" in inbox(books)[0]["note"]

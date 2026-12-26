@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, policy, replay, store
+from app.edition import cards, checks, policy, replay, schedules, store
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -286,13 +286,15 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
             raise Refused(item["reason"] or "This item needs a look of its own.")
         await run_in_threadpool(_claim, item, actor, batch)
         jar = jar or replay.Jar(request)
-        for step in item["steps"]:
-            if step["state"] == "applied":
-                continue
-            outcome, answer = await _do(request, item, step, jar, closing_password)
-            if outcome != "applied":
-                break
-        await run_in_threadpool(_finish, item["id"], ref, actor)
+        try:
+            for step in item["steps"]:
+                if step["state"] == "applied":
+                    continue
+                outcome, answer = await _do(request, item, step, jar, closing_password)
+                if outcome != "applied":
+                    break
+        finally:  # a step that cannot even be sent must not leave it "applying"
+            await run_in_threadpool(_finish, item["id"], ref, actor)
         done = await run_in_threadpool(get, ref)
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
         return done
@@ -307,6 +309,7 @@ def _claim(item: dict, actor: str, batch: str | None) -> None:
         )
         if done.rowcount != 1:
             raise Refused("This item changed in the meantime. Look at it again.")
+        schedules.claim(c, item)
         store.note(c, "approved", item["ref"], actor, content=item["content_hash"], batch=batch)
 
 
@@ -315,13 +318,13 @@ async def _do(request, item, step, jar, closing_password):
 
     earlier = await run_in_threadpool(get, item["ref"])
     ready = fill_in(step, earlier["steps"])
-    save_id = await run_in_threadpool(_start, step)
+    save_id = await run_in_threadpool(_start, ready)
     mail = step["template"].endswith("/email")
     before = await run_in_threadpool(checks.last_email) if mail else None
     outcome = {}
 
     async def on_answer(answer):
-        outcome["is"] = await run_in_threadpool(_record, step, save_id, answer, before if mail else None)
+        outcome["is"] = await run_in_threadpool(_record, ready, save_id, answer, before if mail else None)
 
     mark = {"ref": item["ref"], "save_id": save_id, "company": served_companies.current_file() or ""}
     answer = await replay.send(request, ready, mark, jar, on_answer, closing_password)
@@ -355,13 +358,15 @@ def fill_in(step: dict, steps: list[dict]) -> dict:
 
 
 def _start(step: dict) -> str:
+    """The address is kept as it is sent: which invoice was emailed is read
+    from it afterwards."""
     from app.services.auth import BOOT_ID
 
     save_id = uuid.uuid4().hex
     with store.write() as c:
         c.execute(
             sa.update(T).where(T.c.id == step["id"])
-            .values(state="applying", save_id=save_id, boot_id=BOOT_ID, started_at=store.now(), error=None, answer=None, records=None, status_code=None)
+            .values(state="applying", path=step["path"], save_id=save_id, boot_id=BOOT_ID, started_at=store.now(), error=None, answer=None, records=None, status_code=None)
         )
     return save_id
 
@@ -433,6 +438,7 @@ def _conclude(c, row, actor) -> None:
     if values["state"] != row.state or values["reason"] != row.reason:
         c.execute(sa.update(P).where(P.c.id == row.id).values(**values))
         store.note(c, values["state"], row.ref, actor, reason=values["reason"])
+    schedules.concluded(c, row)
 
 
 def settle() -> None:
