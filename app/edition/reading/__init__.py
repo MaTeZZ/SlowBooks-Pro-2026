@@ -2,12 +2,14 @@
 
     worker.read(data)      a file to pages of words, in a process of its own
     worker.draw(data, n)   one page as a picture for the person
+    worker.facts(pages)    what they say, found in a process of its own too
     fields.find(pages)     vendor, date, amounts of a receipt or bill
     words.lines(page)      the page as lines of text
 
 What the parts give each other is here. A file comes from strangers: only the
 separate process (pdf.py, pictures.py) ever opens it. Everything after that
-works on words, and a word is data, never an order.
+works on words, and a word is data, never an order. Words can be made to take
+hours as well, so the finders have their clock and their limit from there too.
 """
 
 import dataclasses  # by its full name: this package has a module called fields
@@ -24,6 +26,7 @@ SENTENCES = {
     "heic": "This is an iPhone HEIC picture, which the app cannot open. On the iPhone choose Settings, Camera, Formats, "
     "Most Compatible, or share the picture as JPEG.",
     "empty": "This file is empty.",
+    "stopped": "PraxeumBooks was closed while it read this file. Nothing is wrong with the file.",
 }
 
 
@@ -59,6 +62,7 @@ class Page:
     words: list[Word] = field(default_factory=list)
     unseen: dict[str, str] = field(default_factory=dict)  # why nobody can see it: the words
     ocr: str | None = None  # windows, apple, tesseract; none: nothing could read this picture
+    shown: str | None = None  # the amount a person sees where the file's own words say another total
 
     def plain(self) -> dict:
         return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
@@ -107,6 +111,9 @@ class Facts:
     account_last4: Value | None = None
     adds: bool | None = None
     more_than_one: bool = False
+    # Which of them are certain. Only when there is something to say: "paid"
+    # False: a bill that nobody owes any more. "shown" False: the drawn page
+    # shows another total than the file stores.
     sure: dict[str, bool] = field(default_factory=dict)
 
     def plain(self) -> dict:

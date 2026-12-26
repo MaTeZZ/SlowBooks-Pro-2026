@@ -866,10 +866,13 @@ def make(folder: Path, photos: bool = True) -> list[dict]:
     OUT.mkdir(parents=True, exist_ok=True)
     ANSWERS.clear()
     draw.PHOTOS = photos
-    receipts()
-    bills()
-    others.papers(put, ans)
-    statements()
+    try:
+        receipts()
+        bills()
+        others.papers(put, ans)
+        statements()
+    finally:
+        draw.PHOTOS = True  # else every later test in this process draws nothing
     (OUT / "answers.json").write_text(json.dumps(ANSWERS, indent=1), encoding="utf-8")
     return list(ANSWERS)
 

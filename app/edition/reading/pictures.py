@@ -150,6 +150,14 @@ def jpeg(im: Image.Image, width: int, turned: float) -> bytes:
     return out.getvalue()
 
 
+def on_white(im: Image.Image, edge: int) -> bytes:
+    """A piece of a page with paper round it: text readers lose what touches the edge. White letters on a dark band are made dark."""
+    im = im.convert("L")
+    if ImageStat.Stat(im).median[0] < 128:
+        im = ImageOps.invert(im)
+    return png(ImageOps.expand(ImageOps.autocontrast(im), edge, 255))
+
+
 def png(im: Image.Image) -> bytes:
     out = io.BytesIO()
     im.save(out, "PNG", compress_level=1)

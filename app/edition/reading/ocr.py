@@ -7,6 +7,7 @@ sum on the page (fields.py) and the person who looks.
 """
 
 import logging
+import os
 import re
 import subprocess
 
@@ -80,6 +81,8 @@ def _tesseract(png: bytes) -> list[Word]:
     done = subprocess.run(
         [ocr_service.tesseract_cmd() or "tesseract", "stdin", "stdout", "--psm", "6", "-l", ocr_service.ocr_language() or "eng", "tsv"],
         input=png, capture_output=True, timeout=SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        # its threads wait for each other in a loop: on a busy computer one line took 23 s, with one thread 0.1 s
+        env={**os.environ, "OMP_THREAD_LIMIT": "1"},
     )
     if done.returncode:
         raise OSError(f"tesseract ended with {done.returncode}")

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+import zlib
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from pypdf import PdfWriter
 
 from app.edition import reading
-from app.edition.reading import Page, Unreadable, Word, ocr, words, worker
+from app.edition.reading import Page, Unreadable, Word, fields, ocr, statement, words, worker
 from app.services import ocr_engines
 from tests.edition.papers import hostile
 from tests.edition.papers.draw import bare_pdf, overlay, photo, picture_pdf, slip
@@ -81,6 +82,17 @@ def test_letters_placed_one_by_one_and_columns_written_one_after_the_other_make_
     assert words.lines(worker.read(bare_pdf([by_column])).pages[0]) == want
 
 
+def test_a_typewriters_wide_letters_stay_one_word():
+    """Courier has more white between "71." and "28" than Arial between two words, and 28 was then a total that added up."""
+    lines = b"BT /F 11 Tf 72 700 Td (Subtotal: 71.28) Tj 0 -16 Td (Tax 0.00) Tj 0 -16 Td (Total $1,171.28 11/11/2026) Tj ET"
+    page = worker.read(hostile.good(lines, font=b"<</Type/Font/Subtype/Type1/BaseFont/Courier>>")).pages[0]
+    assert words.lines(page) == ["Subtotal: 71.28", "Tax 0.00", "Total $1,171.28 11/11/2026"]
+    # each letter placed alone, as a PDF maker's kerning does it
+    one = b"".join(b"1 0 0 1 %.1f 700 Tm (%c) Tj " % (72 + 6.6 * i, ch) for i, ch in enumerate(b"Total 71.28") if ch != 32)
+    page = worker.read(hostile.good(b"BT /F 11 Tf " + one + b"ET", font=b"<</Type/Font/Subtype/Type1/BaseFont/Courier>>")).pages[0]
+    assert words.lines(page) == ["Total 71.28"]
+
+
 @pytest.mark.parametrize("turn", (90, 180, 270))
 def test_a_page_the_file_turns_is_read_as_a_person_sees_it(turn):
     out = PdfWriter(clone_from=io.BytesIO(bare_pdf([LINES])))
@@ -142,6 +154,63 @@ def test_what_is_typed_into_a_form_or_noted_on_a_page_is_read():
     page = worker.read(hostile.raw(objects)).pages[0]
     assert words.lines(page) == ["Invoice total to be paid now: 1,234.56", "paid by check 1184"]
     assert words.on_page(page, D("1234.56")) and not page.unseen
+
+
+# -- a font that draws other digits than the file stores --------------------------------
+
+
+def spoof(turn=0) -> bytes:
+    """Stored: 100.00 and 8.25 make $108.25. Drawn: a 9 for every 1."""
+    names = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <20> <7E> <0020> endbfrange endcmap end end"
+    font = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[49/nine]>>/ToUnicode 6 0 R>>"
+    rows = ((60, 700, b"Zeta Supply"), (60, 660, b"Invoice SP-7"), (60, 620, b"Subtotal"), (400, 620, b"$100.00"), (60, 600, b"Sales tax"), (400, 600, b"$8.25"), (60, 580, b"Total due"), (400, 580, b"$108.25"))
+    data = hostile.raw(hostile.one_page(b"BT /F 11 Tf " + b"".join(b"1 0 0 1 %d %d Tm (%s) Tj " % row for row in rows) + b"ET", font=font) + [hostile.stream(b"", names)])
+    if turn:
+        out = PdfWriter(clone_from=io.BytesIO(data))
+        out.pages[0].rotate(turn)
+        out.write(turned := io.BytesIO())
+        return turned.getvalue()
+    return data
+
+
+def at_the_right(*texts):
+    """A text reader that says these for the picture of the total's line and for the one of the amount alone."""
+    said = iter(texts)
+
+    def read(png):
+        left, top, right, bottom = Image.open(io.BytesIO(png)).point(lambda p: 255 if p < 100 else 0).getbbox()
+        name = [box("Total", left, top, 5, 9)] if right - left > 600 else []
+        return [*name, box(next(said), right - 12, top, 12, bottom - top)]
+
+    return read
+
+
+@pytest.mark.parametrize("says, shown", (
+    (("$908.25", "908.25"), "$908.25"), (("$108.25",), None), (("$908.25", "$108.25"), None), (("$908.25", "$968.25"), None),
+    (("$9O8.25",) * 2, None), (("8108.25",) * 2, None),  # letters are no amount, and a $ is easily read as an 8
+))
+def test_the_drawn_total_is_compared_with_the_stored_one(monkeypatch, says, shown):
+    engine(monkeypatch, at_the_right(*says))
+    page = worker.read(spoof()).pages[0]
+    assert words.on_page(page, D("108.25")) and page.shown == shown
+    found = fields.find([page])
+    assert (found.total.value, found.adds, found.sure["total"], found.sure.get("shown")) == (D("108.25"), True, shown is None, False if shown else None)
+    assert Page.of(json.loads(json.dumps(page.plain()))) == page
+
+
+def test_nothing_is_compared_without_a_reader_or_without_a_proof(monkeypatch, no_reader):
+    assert worker.read(spoof()).pages[0].shown is None
+    engine(monkeypatch, lambda png: pytest.fail("no total here is proven"))
+    assert worker.read(hostile.good()).pages[0].shown is None
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not ocr_engines.TesseractEngine().available(), reason="no Tesseract here")
+@pytest.mark.parametrize("turn", (0, 90, 180, 270))
+def test_tesseract_sees_the_drawn_total(monkeypatch, turn):
+    monkeypatch.setenv("SLOWBOOKS_OCR_ENGINE", "tesseract")
+    assert worker.read(spoof(turn)).pages[0].shown == "$908.25"
+    assert worker.read(bare_pdf([LINES])).pages[0].shown is None
 
 
 # -- pages that are pictures ------------------------------------------------------------
@@ -355,6 +424,32 @@ def test_a_page_with_far_too_many_letters_is_refused():
     assert code_of(hostile.many_letters(6_500)) == "too_big"
 
 
+def many_words(pages=200) -> bytes:
+    """136 kB: every page full of letters that each stand alone. The app itself took 1.3 GB for them."""
+    text = b"".join(b"1 0 0 1 %d %d Tm (%c) Tj " % (4 + 4 * c, 788 - 4 * r, 97 + (7 * c + r) % 26) for r in range(190) for c in range(148))
+    objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[" + b" ".join(b"%d 0 R" % (5 + i) for i in range(pages)) + b"]/Count %d>>" % pages]
+    objects += [hostile.stream(b"/Filter/FlateDecode", zlib.compress(b"BT /F 4 Tf " + text + b"ET")), hostile.FONT]
+    return hostile.raw(objects + [b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 3 0 R/Resources<</Font<</F 4 0 R>>>>>>"] * pages)
+
+
+def test_a_file_with_far_too_many_words_is_refused_by_the_child_and_by_the_app(monkeypatch):
+    monkeypatch.setattr(worker, "WORDS", 10**9)  # here only: the child has its own limit still
+    assert code_of(many_words()) == "too_big"
+    monkeypatch.setattr(worker, "WORDS", 30_000)
+    assert code_of(many_words(3)) == "too_big"
+    monkeypatch.setattr(worker, "WORDS", 250_000)
+    long = "import sys; from app.edition.reading import worker; sys.stdout.write('{\"limited\": true}\\n{\"pages\": 1}\\n'); sys.stdout.write('x' * (worker.LINE + 9)); sys.stdout.flush(); sys.stdin.read()"
+    _child(monkeypatch, long)
+    assert code_of(hostile.good()) == "too_big", "a line is not taken without end"
+    _child(monkeypatch, "print('{\"limited\": true}\\n{\"pages\": 1}\\n{\"page\": {\"n\": 1, \"width\": 9, \"height\": 9, \"source\": \"scan\", \"words\": []}, \"picture\": 99999999999}', flush=True); worker.main()")
+    assert code_of(hostile.good()) == "too_big", "nor a picture"
+
+
+def test_a_long_file_of_ordinary_pages_is_read(no_reader):
+    found = worker.read(bare_pdf([[(40, 40 + 14 * i, 9, f"Line {i} of an ordinary page with a few words more   {i}.00", {}) for i in range(50)]] * 200))
+    assert len(found.pages) == 200 and sum(len(p.words) for p in found.pages) == 200 * 50 * 12
+
+
 def test_odd_pages_do_no_harm(no_reader):
     lying = hostile.raw([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 2000000>>", *hostile.one_page(hostile.TEXT)[2:]])
     loop = hostile.raw([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[2 0 R 3 0 R]/Count 3>>", *hostile.one_page(hostile.TEXT)[2:]])
@@ -384,7 +479,7 @@ def test_the_child_cannot_grow_past_its_limit():
 def _child(monkeypatch, code):
     """A child of our own making in the reader's place. It may take 3 GB at most, whatever happens here."""
     most = "" if os.name == "nt" else "import resource; resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30)); "
-    monkeypatch.setattr(worker, "_command", lambda: [sys.executable, "-c", most + "from app.edition.reading import worker; " + code])
+    monkeypatch.setattr(worker, "_command", lambda: [worker._python(), "-c", most + "from app.edition.reading import worker; " + code])
 
 
 def test_where_the_child_cannot_limit_itself_its_size_is_watched(monkeypatch):
@@ -409,6 +504,9 @@ def test_the_size_of_a_child_is_known(monkeypatch):
     ("import time; time.sleep(60)", "slow"),  # never begins
     ("import sys, time; sys.stdout.write('{\"limited\": true}\\n'); sys.stdout.flush(); time.sleep(60)", "slow"),  # does not take the file
     ("import os; os._exit(7)", "damaged"),
+    # a shutdown, a service's stop or Ctrl+C ends the reader too, a moment before the app: no word against the file
+    ("import os; os._exit(1)" if os.name == "nt" else "import os; os.kill(os.getpid(), 15)", "stopped"),
+    ("import os; os._exit(0xC000013A - (1 << 32))" if os.name == "nt" else "import os, signal; signal.signal(2, signal.SIG_DFL); os.kill(os.getpid(), 2)", "stopped"),
 ))
 def test_a_child_that_hangs_or_dies_is_ended_and_told(monkeypatch, code, sentence):
     _child(monkeypatch, code)
@@ -449,6 +547,56 @@ def test_one_broken_page_does_not_hide_the_others(monkeypatch):
     _child(monkeypatch, "import app.edition.reading.pdf as pdf\nold = pdf.Pdf.read\ndef read(self, i):\n    if i == 1: raise RuntimeError\n    return old(self, i)\npdf.Pdf.read = read\nworker.main()")
     pages = worker.read(bare_pdf([LINES] * 3)).pages
     assert [(p.n, p.source, p.ocr, bool(p.words)) for p in pages] == [(1, "text", None, True), (2, "scan", "none", False), (3, "text", None, True)]
+
+
+def test_on_windows_the_real_python_is_started_and_not_the_starter_of_its_environment(monkeypatch):
+    assert worker._command()[0] == (sys.executable if os.name != "nt" else sys._base_executable)
+    monkeypatch.setattr(sys, "executable", r"C:\books\venv\Scripts\python.exe")
+    monkeypatch.setattr(sys, "_base_executable", r"C:\Python312\python.exe", raising=False)
+    monkeypatch.setattr(worker, "os", SimpleNamespace(name="nt", environ={"PATH": "x"}))
+    assert worker._command()[0] == r"C:\Python312\python.exe" and worker._environment() == {"PATH": "x", "__PYVENV_LAUNCHER__": r"C:\books\venv\Scripts\python.exe"}
+    monkeypatch.setattr(sys, "frozen", True, raising=False)  # the packaged app has no starter
+    assert worker._command() == [r"C:\books\venv\Scripts\python.exe", "--_read"] and worker._environment() == {"PATH": "x"}
+
+
+# -- what the words say, found in the child too --------------------------------------------------
+
+
+def test_the_facts_come_from_the_child_as_they_would_here():
+    from app.edition.paper import payment_details
+    from tests.edition.papers_fake import lay
+
+    bill = [lay(["Zeta Supply", "Invoice INV-1", "Date 12/20/2026", "Bill to: Bee Co", "Subtotal   $100.00", "GST   $8.25", "Total due   $108.25", "Routing 021000021   Account 99887766"])]
+    found, accounts, details = worker.facts(bill, "Bee Co", "AUD")
+    assert found == fields.find(bill, "Bee Co", "AUD") and found.currency == "AUD" and accounts is None
+    assert details == payment_details(bill) and "021000021" in details
+    page = lay(["Example Valley Bank", "Statement period 10/01/2026 through 10/31/2026", "Account ending 4410", "Opening balance   $100.00", "Date   Description   Amount   Balance",
+                "10/02/2026   Deposit   50.00   150.00", "10/05/2026   Coffee   -9.00   141.00", "Closing balance   $141.00"])
+    found, accounts, _ = worker.facts([page])
+    assert found.kind == "statement" and accounts == statement.read([page]) and len(accounts[0].lines) == 2
+    assert worker.facts(bill, statement=True)[1] == statement.read(bill), "when a person says that it is one"
+
+
+def test_what_a_module_prints_in_the_child_is_no_answer(monkeypatch):
+    _child(monkeypatch, "from app.edition.reading import fields; old = fields.find; fields.find = lambda *a: (print('hello'), old(*a))[1]; worker.main()")
+    assert worker.facts([Page(1, 9, 9, "text")])[0].kind == "other"
+
+
+def test_words_made_to_keep_a_finder_busy_are_stopped(monkeypatch):
+    _child(monkeypatch, "import time; from app.edition.reading import fields; fields.find = lambda *a: time.sleep(60); worker.main()")
+    monkeypatch.setattr(worker, "FACTS_SECONDS", 3)
+    start = time.monotonic()
+    with pytest.raises(Unreadable) as e:
+        worker.facts([Page(1, 9, 9, "text")])
+    assert e.value.code == "slow" and time.monotonic() - start < 15
+
+
+def test_a_line_of_hundreds_of_cells_takes_a_second_and_not_minutes():
+    """33 kB of a PDF: 24 lines of 540 times "tax". They took 2 minutes, and nothing else was read meanwhile."""
+    page = Page(1, 14400, 14400, "text", words=[Word("tax", 10 + 26.6 * c, 400 + 14 * r, 23 + 26.6 * c, 406 + 14 * r) for r in range(24) for c in range(540)])
+    start = time.process_time()
+    fields.find([page])
+    assert time.process_time() - start < 12
 
 
 def test_the_child_is_not_told_the_apps_secrets(monkeypatch):
