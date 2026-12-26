@@ -197,6 +197,16 @@ def test_a_file_that_stopped_the_app_twice_is_left_alone(desk):
     assert paper(desk, ref)["item"], "a person asked for it once more"
 
 
+def test_a_stop_after_the_item_and_a_yes_before_the_queue(desk):
+    """The paper still says it waits, and its entry is in the books."""
+    seen = read(desk, shell(DAY))
+    yes(desk, seen)
+    with store.write() as c:
+        c.execute(sa.update(store.documents).values(state="waiting"))
+    documents.run()
+    assert paper(desk, seen["ref"])["shown"] == "entered" and desk.get("/api/edition/inbox").json()["items"] == []
+
+
 def test_closing_the_app_is_not_the_files_fault(desk):
     ref = drop(desk, shell(DAY))["ref"]
     for _ in range(4):
