@@ -7,6 +7,7 @@ from contextvars import ContextVar
 
 from sqlalchemy import event
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from app.edition import daily, gatekeeper, masking
@@ -16,6 +17,7 @@ from app.services.request_context import acting_source
 # {"ref", "save_id", "company"} while an approved step runs
 REPLAY: ContextVar[dict | None] = ContextVar("edition_replay", default=None)
 SCOPE_KEY = "edition.replay"  # in the ASGI scope: no request from outside can carry it
+CLOSING = "/api/auth/company-closing"  # the launcher's last request; on Windows it then ends the app at once
 
 
 class EditionLayer:
@@ -28,6 +30,8 @@ class EditionLayer:
             return await daily.with_the_app(self.app, scope, receive, send)
         if scope["type"] == "http":
             daily.note_sign_in(scope)
+            if scope["path"] == CLOSING:
+                send = _let_go_first(send)
         mark = scope.get(SCOPE_KEY) if scope["type"] == "http" else None
         if mark is None:
             if scope["type"] == "http" and masking.is_ai((scope.get("state") or {}).get("token_principal")):
@@ -47,6 +51,17 @@ class EditionLayer:
         finally:
             acting_source.reset(source)
             REPLAY.reset(replay)
+
+
+def _let_go_first(send):
+    """Before the launcher has its answer: after it there may be no time."""
+
+    async def sent(message):
+        if message["type"] == "http.response.start" and message["status"] == 200:
+            await run_in_threadpool(daily.let_go)
+        await send(message)
+
+    return sent
 
 
 @event.listens_for(Session, "before_flush")
