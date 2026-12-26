@@ -38,6 +38,7 @@ const Edition = {
 const EditionAI = {
     LABEL: 'AI assistant (Claude Code)',
     live: false,  // a connection is there, as far as this sign-in may know
+    may: false,  // this sign-in may connect one: the server let it read the list
     call: 'claude',  // how Claude Code is started on this computer (claude_code.py)
 
     section() {
@@ -72,9 +73,11 @@ const EditionAI = {
         try {
             // the list is an administrator's: anyone else is refused here
             const [tokens, may] = await Promise.all([API.get('/tokens'), API.get('/edition/connections')]);
+            EditionAI.may = true;
             EditionAI.live = tokens.some(t => may[t.id] && !t.maker_gone);
             $('#claude-code-state').innerHTML = EditionAI.html(tokens, may);
             SettingsPage._showSection(section, true);
+            EditionAIPage.draw();
         } catch (e) { /* not an administrator: the section stays hidden */ }
     },
 

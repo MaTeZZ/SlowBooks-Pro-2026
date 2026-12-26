@@ -157,7 +157,14 @@ const EditionAIPage = {
             const choice = EditionAIPage._look || EditionAIPage._chosen(s);
             for (const r of $$('[name="ed-ai-choice"]')) r.checked = r.value === choice;
             for (const p of $$('.ed-ai-part')) p.hidden = p.dataset.choice !== choice;
-            $('#ed-ai-now').innerHTML = EditionAIPage._nowHtml(s);
+            // the two moved in are sections of their own to the page's list
+            // of groups, which takes one not marked hidden for one in view
+            $('#settings-ai').hidden = choice !== 'key';
+            $('#settings-claude-code').hidden = choice !== 'claude' || !EditionAI.may;
+            const now = $('#ed-ai-now');
+            const html = EditionAIPage._nowHtml(s);
+            // read out when it changes, not each time the page is drawn
+            if (now.dataset.was !== html) { now.innerHTML = html; now.dataset.was = html; }
             if (s) EditionAIPage._drawRules(s);
         });
         const showing = $('.ed-ai-part[data-choice="claude"]');
@@ -176,7 +183,10 @@ const EditionAIPage = {
         }
         if (s.ready) say.push(`AI Insights and questions use <strong>${escapeHtml(s.label || s.provider)}</strong>${s.model ? `, ${escapeHtml(s.model)}` : ''}. ${EditionAIState.labelHtml(s.where_text)}`);
         else say.push(s.provider ? escapeHtml(s.why || '') : 'AI Insights and questions have no AI yet.');
-        if (EditionAI.live) say.push(`<strong>Claude Code</strong> is connected. ${EditionAIState.labelHtml('Sent to Anthropic')}`);
+        if (EditionAI.live) {
+            say.push(s.books === 'client' && !s.consent ? '<strong>Claude Code</strong> is connected, and waits for the client\'s yes.'
+                : `<strong>Claude Code</strong> is connected. ${EditionAIState.labelHtml('Sent to Anthropic')}`);
+        }
         return say.map(t => `<div>${t}</div>`).join('');
     },
 
@@ -200,7 +210,7 @@ const EditionAIPage = {
         if (local.scope === 'network') fill('#ed-ai-url', local.url || '');
         const m = s.month || {};
         fill('#ed-ai-limit', m.limit ?? '');
-        $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}, ${Number(m.requests) || 0} request${Number(m.requests) === 1 ? '' : 's'}.`
+        $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}. AI was asked ${Number(m.requests) || 0} time${Number(m.requests) === 1 ? '' : 's'}.`
             + `${m.estimated ? ' Some prices are not known, so this is estimated high.' : ''} The AI company's own bill is what counts.`;
         const off = $('#ed-ai-off');
         off.checked = s.off;
@@ -408,11 +418,7 @@ Edition.install('Settings, AI', () => {
         }
     });
     const connections = SettingsPage.loadSwitchboard;
-    SettingsPage.loadSwitchboard = async () => {
-        EditionAIPage.load();
-        await connections();
-        EditionAIPage.draw();
-    };
+    SettingsPage.loadSwitchboard = () => Promise.all([EditionAIPage.load(), connections()]);
     const show = SettingsPage.showSetting;
     SettingsPage.showSetting = function (target, ...rest) {
         EditionAIPage.reveal(target);

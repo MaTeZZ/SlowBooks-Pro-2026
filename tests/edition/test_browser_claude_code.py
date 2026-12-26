@@ -45,6 +45,7 @@ def _settings(browser, tokens, may, made):
     page.on("dialog", lambda d: d.accept())
     page.evaluate("location.hash = '#/settings'")
     page.wait_for_selector("#settings-claude-code", state="attached")
+    _open_group(page)
     page.wait_for_function("() => !document.getElementById('settings-claude-code').hidden")
     return page
 

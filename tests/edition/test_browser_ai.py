@@ -203,7 +203,7 @@ def test_a_clients_books_need_the_clients_yes(settings):
 def test_the_month_is_told_and_its_limit_set(settings):
     ai = AI("openai", "gpt-x")
     page = settings(ai)
-    assert _text(page, "#ed-ai-month").startswith("This month: about $1.24 of $25.00, 14 requests.")
+    assert _text(page, "#ed-ai-month").startswith("This month: about $1.24 of $25.00. AI was asked 14 times.")
     page.fill("#ed-ai-limit", "40.50")
     page.press("#ed-ai-limit", "Enter")
     page.wait_for_function("() => document.getElementById('ed-ai-month').textContent.includes('of $40.50')")
@@ -284,6 +284,12 @@ def test_a_live_connection_is_said_with_where_its_words_go(settings):
     page.wait_for_function("() => document.getElementById('ed-ai-now').innerText.includes('Claude Code is connected')")
     assert _text(page, "#ed-ai-now .ed-where") == "Sent to Anthropic"
     assert _chosen(page) == "claude"
+
+
+def test_a_connection_a_client_has_not_agreed_to_is_not_called_working(settings):
+    page = settings(AI(books="client"), tokens=[TOKEN])
+    page.wait_for_function("() => document.getElementById('ed-ai-now').innerText.includes(\"waits for the client's yes\")")
+    assert page.locator("#ed-ai-now .ed-where").count() == 0
 
 
 # -- AI on this computer or network ----------------------------------------------
