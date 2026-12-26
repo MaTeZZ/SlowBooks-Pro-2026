@@ -190,6 +190,7 @@ OWED = ["ZETA SUPPLY", "Invoice INV-100", DAY, "Bill to: Bee Co", "Subtotal   $1
     "REFUND RECEIPT", "Refunded to Visa ending 4417", "Refund to card   $42.50", "Transaction type: Refund", "We have refunded your purchase", "Your refund arrives in 5 days",
     "VOIDED TRANSACTION", "** VOID SALE **", "RETURN SALE", "MERCHANDISE RETURN", "CARD DECLINED", "Transaction declined - not charged", "Order #1234 has been cancelled",
     "Your order was cancelled. You were not charged.", "PRE-AUTHORIZATION - THIS IS NOT A CHARGE",
+    "RETURN", "Return", "CREDITED TO CARD ending 4417", "Amount returned to your card ending 4417", "Your payment was unsuccessful", "Payment pending", "NOT APPROVED", "Your subscription renews soon", "Scheduled payment",
 ])  # fmt: skip
 def test_money_that_was_not_spent(real, line):
     _asks(item(real, read(real, pdf([SLIP[0], line, *SLIP[1:]]))), "Check that this money was really spent.")
@@ -198,10 +199,41 @@ def test_money_that_was_not_spent(real, line):
 @pytest.mark.parametrize("lines", [
     ["Refunds within 30 days with this receipt"], ["No refund or exchange on sale items"], ["Items can be returned for a full", "refund. Thank you"], ["Void where prohibited"],
     ["Orders may be cancelled before they ship"], ["If declined, call your bank"], ["Refund policy: see our site"], ["Protection plan: declined"], ["Refundable deposit"],
+    ["RETURNS"], ["Returns will be credited to the original card"], ["Refunds are credited to your card"], ["We will renew your plan and charge your card again"], ["Do not pay the driver"], ["Customer account: 5512"],
 ])  # fmt: skip
 def test_what_a_shop_says_about_refunds_is_no_refund(real, lines):
     one = item(real, read(real, pdf([*SLIP, *lines])))
     assert "really spent" not in str(one["checks"])
+
+
+@pytest.mark.parametrize("line", ["CHARGED TO HOUSE ACCOUNT   42.50", "STORE ACCT   $42.50", "HOUSE CHARGE   42.50", "Charged to your account   42.50"])
+def test_what_goes_on_the_account_at_the_shop_is_not_paid(real, line):
+    _asks(item(real, read(real, pdf([*SLIP[:-1], "Receipt # 5521", line]))), "the shop will send a bill for it")
+
+
+@pytest.mark.parametrize("lines", [
+    ["CREDIT"], ["INVOICE - CREDIT"], ["Document type: Credit"], ["Type   Credit"], ["RETURN INVOICE"], ["DO NOT PAY - FOR YOUR RECORDS"], ["Past due   $84.11", "Total amount due   $192.36"], ["Amount of last bill   $84.11", "Total due   $192.36"],
+    ["Please send $45.00 by the end of the month"], ["After insurance, your share is $45.00."], ["Total credit   $108.25"], ["Total credited to your account   $108.25"], ["Total   108.25 CR"],
+])  # fmt: skip
+def test_a_bill_that_is_not_owed_as_it_stands(real, lines):
+    """A credit on the form of an invoice, last month's bill in this one's sum, and a sentence that asks for less."""
+    first, *sums = lines
+    if first.startswith("Total"):
+        paper_ = [*OWED[:-1], first]
+    elif first[-1] == "." or first.startswith("Please"):
+        paper_ = [*OWED, first]
+    else:
+        paper_ = [*OWED[:2], first, *OWED[2:]] if not sums else [*OWED[:4], first, "Water   $100.00", *OWED[5:6], *sums]
+    one = item(real, read(real, pdf(paper_)))
+    assert one["kind"] == "bill" and one["state"] == "needs_you", one["checks"]
+
+
+@pytest.mark.parametrize("change_", [
+    ["Terms: Due on receipt"], ["We accept Visa and Mastercard."], ["A fee is added if not paid by the due date"], ["Returned checks: $35.00 fee"], ["Returned checks are charged $35.00."], ["Please pay $108.25 by check"], ["Overdue accounts are charged 1.5% a month"],
+])  # fmt: skip
+def test_what_is_printed_at_the_foot_of_any_bill(real, change_):
+    one = item(real, read(real, pdf([*OWED, *change_])))
+    assert one["state"] == "ready", [c for c in one["checks"] if c["level"] != "ok"]
 
 
 def test_a_refund_a_person_calls_a_receipt(real):

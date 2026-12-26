@@ -557,6 +557,8 @@ class _Compare:
             self.say("ok", "paid_from", f"The paper says it was paid with the card or account ending {last4}, which is {name}.")
         elif self.typed("paid_from_account_id") and how != "card":
             self.say("ok", "paid_from", f"You chose {name}." + (f" The paper says a card or account ending {last4}." if last4 else ""))
+        elif owed := next((line for line, found in self.paper.amounts if found and _ON_ACCOUNT.search(line)), None):
+            self.say("look", "paid_from", f"The paper says \"{checks.quote(owed)}\". Then it is not paid from {name} yet, and the shop will send a bill for it.", place)
         elif how == "card":
             self.say("look", "paid_from", f"The paper says it was paid with the card or account ending {last4}. That is {self.books.name(self.db.get(Account, known))}, not {name}.", place)
         elif last4:
@@ -618,12 +620,17 @@ _A_TOTAL = re.compile(r"(?i)\btotal|\b(amount|balance|sum) (is )?(due|owed|payab
 _LEFT_OPEN = re.compile(r"(?i)[\W_]*(tip|gratuity|total|grand total)[\W_]*$")
 _SUBTOTAL = re.compile(r"(?i)\W*sub\s*-?\s*total\b")
 # a word that stands by itself and makes the whole paper something else
-_ALONE = re.compile(r"(?i)\W*(refund(ed)?|returned?|void(ed)?|cancell?ed|declined)\W*$")
+_ALONE = re.compile(r"(?i)\W*(refund(ed)?|return(ed)?|void(ed)?|cancell?ed|declined)\W*$")
 # the same in a sentence, that this money did not go or came back
 _NOT_SPENT = re.compile(
     r"(?i)\b(refunded|voided|cancell?ed|declined|reversed)\b|\bnot (been )?(a )?charged?\b|\byour refund\b|\brefund (receipt|issued|processed|approved|completed?|sent|to)\b"
     r"|\breturn(ed)? (sale|receipt|merchandise|transaction)\b|\bmerchandise return\b"
+    r"|(?<!be )(?<!are )\b(credit(ed)?|returned) to (your |the )?(original )?(card|visa|master ?card|amex|american express|discover|debit)\b"
+    r"|\bpayment (was |has |is )?(failed|unsuccessful|pending|scheduled)\b|\b(did not approve|not approved)\b|^\W*(upcoming|scheduled) (payment|charge|invoice)\b|\brenews soon\b"
+    r"|\bdo not pay(?= this\b|\W*$|\W*[-:;.(])"
 )
+# on a slip from the counter: it comes with the shop's bill at the end of the month
+_ON_ACCOUNT = re.compile(r"(?i)\b((in-?)?house|store|charge|trade|customer) (account|acct)\b|\bhouse charge\b|\bcharged? (on|to) (your |the )?(account|acct)\b(?!.{0,12}\bending)")
 _COULD = re.compile(
     r"(?i)\b(if|unless|may|can|cannot|must|shall|only)\b|\bnot (be )?refunded\b|\bitems (are|will)\b|\bfor (your|a) refund\b|\bcancell?ed \w{4,}s\b"
     r"|\b(tax|vat|gst) not charged\b|\b(insurance|coverage|protection|warranty|waiver|donation)\b.{0,30}\bdeclined"

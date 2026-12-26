@@ -415,6 +415,28 @@ def test_decide_later_keeps_what_was_typed(open_inbox):
     assert page.input_value("#ed-field-0") == "2020-01-02"
 
 
+@pytest.mark.parametrize("size", [(1366, 768), (390, 844)])
+def test_why_it_cannot_be_kept_is_seen(open_inbox, size):
+    """Its last line lay behind the buttons, and on a phone far below them."""
+    it = receipt_item()
+    for f in it["card"]["fields"]:
+        if f["type"] == "account":
+            f["value"] = None
+    inbox = Papers(items=[it, bill_item()])
+    answer = inbox._answer
+    inbox._answer = lambda method, path, *a: (422, {"detail": "Paid from account is required."}) if path.endswith("/change") else answer(method, path, *a)
+    page = open_inbox(inbox)
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    _look(page, "SHELL2")
+    page.select_option("#ed-field-2", "1", force=True)
+    page.click('#ed-item button:text-is("Decide later")')
+    page.wait_for_function("() => document.getElementById('ed-error').textContent.startsWith('Not saved yet: Paid from account is required.')")
+    page.evaluate(SETTLE)
+    assert page.evaluate("""() => { const r = document.getElementById('ed-error').getBoundingClientRect();
+        return [r.top + 3, r.bottom - 3].every(y => (document.elementFromPoint(r.left + 5, y) || {}).id === 'ed-error'); }""")
+    assert page.input_value("#ed-field-2") == "1" and page.locator('#ed-item[data-ref="SHELL2"]').count() == 1
+
+
 def test_a_vendor_who_is_not_in_the_list_is_written(open_inbox):
     it = bill_item(checks=[{"level": "stop", "code": "missing", "text": "PraxeumBooks could not read who it is from. Look at the paper and fill it in.", "field": "1.body.vendor_id"}])
     it["card"]["fields"] = [{"key": "1.body.vendor_id", "label": "Vendor", "type": "vendor", "value": None, "required": True}, *it["card"]["fields"],

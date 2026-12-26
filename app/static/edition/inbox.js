@@ -385,7 +385,9 @@ const EditionInbox = {
         if (i.kind === 'statement') return EditionStatements.view(i);
         let paper = null;
         let missing = '';
-        if (i.document) paper = await EditionPaper.load(i.document).catch(err => { missing = err.message; });
+        if (i.document) paper = await EditionPaper.load(i.document).catch(err => {
+            missing = err.status === 404 && App.isLocked() ? 'You can see it once its entry is in the books.' : err.message;
+        });
         const lists = paper && EditionInbox._open(i) ? await EditionInbox._lists(i) : null;
         EditionInbox._item = i;
         EditionInbox._paper = paper;
@@ -501,15 +503,23 @@ const EditionInbox = {
         box.required = i.card.fields[list].required && !$(`#ed-field-${at}`).value.trim();
     },
 
+    // Said over the buttons, which lie over the end of a long form: there it
+    // would be behind them, or out of sight.
+    _fault(text) {
+        const at = $('#ed-error');
+        at.textContent = text;
+        if (text) at.scrollIntoView({ block: 'center' });
+    },
+
     // true: it was saved
-    async _saveBeside(button, fields, said = 'Changed. Look at it again, then say yes.') {
+    async _saveBeside(button, fields, said = 'Changed. Look at it again, then say yes.', fault = why => why) {
         const i = EditionInbox._item;
         let saved = false;
         await EditionInbox._doing(button, async () => {
             $('#ed-error').textContent = '';
             try {
                 await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/change`, { content_hash: i.content_hash, fields });
-            } catch (err) { $('#ed-error').textContent = err.message; return; }
+            } catch (err) { EditionInbox._fault(fault(err.message)); return; }
             EditionInbox._stale = true;
             saved = true;
             const now = await API.get(`/edition/proposals/${encodeURIComponent(i.ref)}`);
@@ -563,7 +573,8 @@ const EditionInbox = {
     async later(button) {
         const i = EditionInbox._item;
         const fields = EditionInbox._paper ? EditionInbox._changes(i) : {};
-        if (Object.keys(fields).length && !await EditionInbox._saveBeside(button, fields, 'Your changes are saved with it.')) return;
+        if (Object.keys(fields).length && !await EditionInbox._saveBeside(button, fields, 'Your changes are saved with it.',
+            why => `Not saved yet: ${why} Put that right, or press Close to leave this one as it was.`)) return;
         await EditionInbox._goOn(i.ref);
     },
 
@@ -728,9 +739,10 @@ const EditionInbox = {
                 // what the server says when it wants the password, or it was wrong
                 if (!(err.status === 403 && /\byour password\b/i.test(err.message))) return { state: 'failed', reason: err.message };
                 $('#ed-password').hidden = false;
-                $('#ed-error').textContent = field.value ? err.message : '';
+                const why = field.value ? err.message : '';
                 field.value = '';
                 field.focus();
+                EditionInbox._fault(why);
                 return null;
             }
         }, 'applied');

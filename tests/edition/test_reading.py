@@ -93,6 +93,26 @@ def test_a_typewriters_wide_letters_stay_one_word():
     assert words.lines(page) == ["Total 71.28"]
 
 
+@pytest.mark.parametrize("size, up, point", ((13, 5, ""), (9, 7, ""), (9, 7, "."), (16, 6, "")))
+def test_small_raised_cents_are_cents(size, up, point):
+    """$162 with a small raised 38 was $16,238.00, on every line alike, so that the sum still proved it."""
+    def raised(label, dollars, cents, rise):
+        lift = b"%d Ts (%s) Tj 0 Ts" % (up, cents) if rise else b"0 %d Td (%s) Tj 0 -%d Td" % (up, cents, up)
+        x = 8.9 * (len(dollars) + 1) + 4.45 * len(point)
+        there, back = (b"", b"") if rise else (b"%.2f 0 Td " % x, b" -%.2f 0 Td" % x)
+        return b"/F 16 Tf (%s) Tj 200 0 Td ($%s%s) Tj %s/F %d Tf %s%s -200 -24 Td " % (label, dollars, point.encode(), there, size, lift, back)
+
+    for rise in (True, False):
+        lines = [raised(*x, rise) for x in ((b"Subtotal", b"150", b"00"), (b"Sales tax", b"12", b"38"), (b"Total due", b"162", b"38"))]
+        page = worker.read(hostile.good(b"BT 72 700 Td " + b"".join(lines) + b"ET")).pages[0]
+        assert words.lines(page) == ["Subtotal   $150.00", "Sales tax   $12.38", "Total due   $162.38"]
+        found = worker.facts([page], "")[0]
+        assert found.total.value == D("162.38") and found.sure["total"]
+    # a full amount with a mark for a footnote behind it, and an m2, have no other cents
+    page = worker.read(hostile.good(b"BT /F 16 Tf 72 700 Td (Total 162.38) Tj 5 Ts /F 9 Tf (1) Tj 0 Ts 0 -30 Td /F 16 Tf (Room 12 m) Tj 5 Ts /F 9 Tf (2) Tj ET")).pages[0]
+    assert words.amounts(page) <= {D("162.38")}
+
+
 @pytest.mark.parametrize("turn", (90, 180, 270))
 def test_a_page_the_file_turns_is_read_as_a_person_sees_it(turn):
     out = PdfWriter(clone_from=io.BytesIO(bare_pdf([LINES])))

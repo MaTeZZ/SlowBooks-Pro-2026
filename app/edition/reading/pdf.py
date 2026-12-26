@@ -178,9 +178,10 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
             raise Unreadable("too_big")
         turned = _way(text, n, _shown(page))
         shown, m = _shown(page, turned), c.FS_MATRIX()
-        left, right, bottom, top = (ctypes.c_double() for _ in range(4))
+        left, right, bottom, top, foot_x, foot_y = (ctypes.c_double() for _ in range(6))
         whole = c.FS_RECTF()  # a letter with the room its font gives it; the box above holds its ink alone
         out, cur, last, end, high, objects = [], None, None, 0.0, 0, {}
+        cents, base, big = None, 0.0, 0.0  # the word that raised figures are being added to; where its others stand, and their size
         for i in range(n):
             u = c.FPDFText_GetUnicode(text, i)
             if 0xD800 <= u < 0xDC00:  # the first half of a letter beyond the first 65,536
@@ -205,6 +206,19 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
             mode, over = objects[key], not (under and key in under)
             c.FPDFText_GetMatrix(text, i, m)
             size = max(c.FPDFText_GetFontSize(text, i) * (abs(m.b * m.b + m.d * m.d) ** 0.5 or 1), 0.1)
+            c.FPDFText_GetCharOrigin(text, i, foot_x, foot_y)  # not its ink: in Georgia a 7 hangs lower than a 1
+            foot = _box(shown, foot_x.value, foot_y.value, foot_x.value, foot_y.value)[1]
+            # $162 with a small raised 38 behind it is $162.38, never $16,238. PDFium may see a new line there: not `cur`.
+            was = out[-1] if out else None
+            if (
+                was and ch.isdigit() and (was is cents or re.search(r"\d\.?$", was.text)) and was.mode == mode and was.over == over
+                and size < 1.05 * big and 0.12 * big < base - foot < 0.7 * big and -0.5 * size < x0 - was.x1 < 0.3 * big
+            ):
+                was.text += ch if was is cents or was.text[-1] == "." else "." + ch
+                was.x0, was.y0, was.x1, was.y1 = min(was.x0, x0), min(was.y0, y0), max(was.x1, x1), max(was.y1, y1)
+                cur, cents, end, last = was, was, to, (x0, y0, x1, y1)
+                continue
+            cents, base, big = None, foot, size
             joins = cur and cur.mode == mode and cur.over == over and abs(y1 - cur.y1) < 0.6 * max(size, 1)
             again, last = last == (x0, y0, x1, y1), (x0, y0, x1, y1)  # one shape for several letters, as in "office"
             # Between "71." and "28" a typewriter's letters leave more white than Arial's words do: there the room counts.

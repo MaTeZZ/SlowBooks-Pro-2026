@@ -88,9 +88,12 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
     last = rows[-1]["id"] if group == "done" and len(rows) == 100 else None
     if _is_a_token(request):  # a bank statement is for the person alone
         rows = [r for r in rows if r["kind"] != "statement"]
+    # a paper that is no entry yet can be a pay stub dropped by mistake: only
+    # for those who decide on it, as on the Documents page
+    decides = not _is_a_token(request) and request.session.get("role") in ("admin", "bookkeeper")
     return {
         "items": [_short(r) for r in rows],
-        "documents": documents.without_an_item() if group in ("open", "needs_you") and not _is_a_token(request) else [],
+        "documents": documents.without_an_item() if group in ("open", "needs_you") and decides else [],
         "paused": store.setting("paused") == "1",
         "batch_most": proposals.MAX_BATCH,
         "batch_total": str(_batch_total()),

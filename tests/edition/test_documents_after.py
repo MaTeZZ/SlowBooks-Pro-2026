@@ -278,6 +278,8 @@ def test_who_only_reads_the_books_sees_the_papers_that_are_in_them(bank, role):
     them = TestClient(app, headers={"Origin": "http://testserver"})
     assert them.post("/api/auth/login", json={"username": role, "password": "Test-password-123!"}).status_code == 200
     booked = {good["ref"], statement["ref"]}
+    assert stub["ref"] in {d["ref"] for d in bank.get("/api/edition/inbox").json()["documents"]}
+    assert them.get("/api/edition/inbox").json()["documents"] == [], "nor by its name in the Inbox"
     assert {d["ref"] for d in them.get("/api/edition/documents").json()["documents"]} == booked
     for ref in booked:
         assert them.get(f"/api/edition/documents/{ref}").status_code == 200

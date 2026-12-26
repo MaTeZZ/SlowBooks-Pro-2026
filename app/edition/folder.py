@@ -24,6 +24,7 @@ log = logging.getLogger("praxeumbooks.edition")
 
 EVERY = 5  # seconds between two looks
 STILL = 60  # seconds a file without an end mark must not have changed
+NO_END = "PraxeumBooks cannot tell where this file ends, so it was left here. If it opens in another program, drop it on the Inbox page."
 DONE = "Done"
 KINDS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic"}
 MOST = 200  # files taken in at one look
@@ -220,7 +221,9 @@ def _take(path: Path, size: int) -> int:
     before = os.stat(path)
     data = path.read_bytes()
     if not _whole(data, before.st_mtime):
-        return 0  # still being copied, with its size set beforehand
+        if abs(time.time() - before.st_mtime) < STILL:
+            return 0  # still being copied, with its size set beforehand
+        raise documents.Refused(NO_END, 503)  # a photo with a film behind it, or cut off: looked at again, a slow copy may go on
     documents.take(data, path.name, "folder", "the folder")
     now = os.stat(path)
     if (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns):  # else a scanner wrote its next paper under the same name

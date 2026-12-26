@@ -127,6 +127,19 @@ def test_a_file_that_grows_and_a_copy_that_was_cut_off(desk, watched):
     assert looks() == 1
 
 
+def test_a_file_whose_end_is_not_found_is_said(desk, watched):
+    """A phone's photo with a short film behind it, and a PDF without its end."""
+    (watched / "motion.jpg").write_bytes(fake.photo() + b"\0\0\0\x18ftypmp42" + b"\x11\x22" * 50_000)
+    (watched / "cut.pdf").write_bytes(DATA.replace(b"%%EOF", b""))
+    assert looks(3) == 0 and folder.state()["problems"] == [], "it may still be on its way"
+    for p in watched.iterdir():
+        os.utime(p, (0, os.stat(p).st_mtime - folder.STILL - 1))
+    assert looks(3) == 0 and lies(watched) == ["cut.pdf", "motion.jpg"]
+    assert {p["name"]: p["why"] for p in desk.get("/api/edition/folder").json()["problems"]} == {"cut.pdf": folder.NO_END, "motion.jpg": folder.NO_END}
+    (watched / "cut.pdf").write_bytes(DATA)
+    assert looks() == 1 and [p["name"] for p in folder.state()["problems"]] == ["motion.jpg"]
+
+
 def test_the_next_scan_under_the_same_name_is_a_paper_of_its_own(desk, watched, monkeypatch):
     """A scanner that always writes scan.pdf, in the moment between the books and the move."""
     one, two = DATA, pdf(["ZETA", "Total   990.00"])

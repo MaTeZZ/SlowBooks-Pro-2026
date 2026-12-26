@@ -55,6 +55,8 @@ def test_lines_keep_a_label_and_its_amount_together():
     ("Total $1,234.56", ["1234.56"]), ("Total 1234.56", ["1234.56"]), ("-$20.00", ["-20.00"]), ("($20.00)", ["-20.00"]), ("20.00-", ["-20.00"]), ("$ 45.10 CR", ["45.10"]),
     ("Tax 8.25% 6.54", ["6.54"]), ("8.25 % of it", []), ("10/05/2026 555-0142 14.207 3.459", []), ("Qty 2 185.00", ["185.00"]), ("Total $1,200", ["1200"]),
     ("1635", []), ("Part 24", []), ("22,33 read badly", ["22.33"]), ("1.2.3 and 10.10.2026", []), ("£00.50", []), ("7.00 T", ["7.00"]), ("99.99.", ["99.99"]),
+    # set wide, an amount falls apart: no piece of it is one
+    ("Total $162 .38", []), ("Total $162 38", []), ("Total due $1 62.38", []), ("$ 1 6 2 . 3 8", []), ("$1,1 90.75", []), ("$162   38.00", ["162", "38.00"]), ("$20.00 2 $40.00", ["20.00", "40.00"]),
 ))
 def test_what_counts_as_an_amount(line, amounts):
     style = words.Style([line, "0.01 0.02 0.03"])
@@ -112,6 +114,21 @@ def test_parts_that_do_not_add_up_are_told_and_prove_nothing():
     assert find(*changed(BILL, "671.15", "617.15"), source="picture").total is None
     twice = find(*changed(TILL, "2.41", "2.47"), ("CARD", "31.61"), source="picture")
     assert (twice.total.value, twice.tax, twice.adds, twice.sure["total"]) == (D("31.61"), None, False, False)
+
+
+def test_amounts_set_so_wide_that_they_fall_apart_prove_nothing():
+    """All pieces are lost alike, so that $150 and $12 were $162."""
+    for parts in (("$150 .00", "$12 .38", "$162 .38"), ("$1 50.00", "$1 2.38", "$1 62.38"), ("$ 1 5 0 . 0 0", "$ 1 2 . 3 8", "$ 1 6 2 . 3 8")):
+        got = find("Zeta Supply", "Invoice", *zip(("Subtotal", "Tax", "Total due"), parts))
+        assert got.total is None and not got.sure["total"], parts
+
+
+def test_a_photo_without_any_cents_is_for_a_person_to_look_at():
+    """A text reader leaves out small raised cents: $162.38 was $162, and the sum agreed."""
+    lines = ("Zeta Supply", "Invoice", ("Subtotal", "$150"), ("Tax", "$12"), ("Total due", "$162"))
+    assert find(*lines).sure["total"]
+    got = find(*lines, source="picture")
+    assert got.total.value == D("162") and got.adds and not got.sure["total"]
 
 
 def test_a_total_alone_is_found_but_not_proven():
@@ -284,6 +301,19 @@ def test_another_date_on_the_page_is_never_surely_the_papers(text, day):
         assert value(f.date) == day if day and other[0].isalpha() else not f.sure["date"], other
 
 
+@pytest.mark.parametrize("line", ("Last service date: 08/14/2026", "Return by date: 11/23/2026", "Contract dated 03/01/2026"))
+def test_a_date_with_another_name_does_not_beat_the_one_on_top(line):
+    assert find(*TILL, line).sure["date"] is False
+    assert find(TILL[0], "Date of sale: 10/24/2026", *TILL[2:]).sure["date"] is True
+
+
+def test_labels_in_a_column_of_their_own():
+    f = find("Juniper Lane Print Co.", "INVOICE", ("Invoice #", "2041"), ("Date", "10/05/2026"), ("Due date", "11/04/2026"), *BILL[3:])
+    assert (f.number.value, f.date.value, f.due.value) == ("2041", date(2026, 10, 5), date(2026, 11, 4))
+    assert f.sure["number"] and f.sure["date"] and f.sure["due"]
+    assert find("Shop", ("Invoice", "12/14/2026"), ("Total", "$5.00")).number is None
+
+
 def test_two_dates_without_a_word_are_no_date():
     assert find("Hotel", ("11/09/2026", "Room"), ("11/10/2026", "Room"), ("Total", "$5.00")).date is None
 
@@ -363,6 +393,10 @@ def test_what_kind_of_paper(lines, kind):
     ((*TILL, "CARD ending 4242", "** VOID **"), "receipt", False), ((*TILL, ("Refund to card 4242", "$31.61")), "receipt", False), ((*TILL, "CARD ending 4242", "No refunds without receipt"), "receipt", True),
     ((*TILL, "CARD ending 4242", "Void where prohibited"), "receipt", True), ((*TILL, "CARD ending 4242", "Protection plan: declined"), "receipt", True),
     ((*TILL, "CARD ending 4242", "Insurance refund"), "receipt", False), ((*TILL, "CARD ending 4242", "CARD DECLINED"), "receipt", False),
+    ((TILL[0], "Type: RETURN", *TILL[1:], "CARD ending 4242"), "receipt", False), ((TILL[0], ("Type", "Return"), *TILL[1:], "CARD ending 4242"), "receipt", False), ((TILL[0], "CREDIT SLIP", *TILL[1:], "CARD ending 4242"), "receipt", False),
+    ((TILL[0], "CREDIT SALE", *TILL[1:], "CARD ending 4242"), "receipt", True), ((TILL[0], ("Entry: Chip", "Credit"), *TILL[1:], "CARD ending 4242"), "receipt", True), ((*TILL, ("CREDIT", "31.61"), "CARD ending 4242"), "receipt", True),
+    ((BILL[0], "CREDIT", *BILL[1:]), "bill", False), ((*BILL[:4], ("Service", "Charges", "Credit"), *BILL[4:]), "bill", True), ((*BILL, "Terms: Due on receipt"), "bill", True), ((*BILL, "We accept Visa"), "bill", True),
+    (("Harbor Quill", "BID", "Reference 4455", "Terms: Net 30", ("Total", "$324.75")), "bill", False), (("Harbor Quill", "Bill 4455", "Terms: Net 30", ("Total", "$324.75")), "bill", True),
 ))
 def test_a_word_turns_the_paper_round_only_where_it_names_it(lines, kind, sure):
     f = find(*lines)
