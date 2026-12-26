@@ -203,6 +203,7 @@ def test_the_months_limit(client, far, local):
     assert ai_use.state()["month"] == {"spent": "0.01", "limit": "25.00", "requests": 1, "estimated": False}
     with store.write() as c:  # last month's is not this month's
         c.execute(sa.update(store.ai_spend).values(month="2020-01"))
+    ai_use._note("local", "qwen3:14b", (10**6, 10**6), 0, 0)  # counted, and free
     assert ai_use.spent() == (0, 0, False)
 
 
@@ -541,3 +542,12 @@ def test_find_and_try_from_the_page(client, monkeypatch):
 def test_the_model_list_of_a_local_ai_before_it_is_chosen(client, local):
     got = client.post("/api/analytics/ai-models", json={"provider": "local"})
     assert got.status_code == 200 and got.json()["models"] == [{"id": "qwen3:14b", "label": "qwen3:14b"}]
+
+
+def test_no_key_in_the_log(client, far, caplog):
+    """httpx notes every address it calls, and Gemini's has the key in it."""
+    caplog.set_level("DEBUG")
+    use(client, "gemini")
+    caplog.clear()
+    assert ask(client).status_code == 200
+    assert KEY not in caplog.text

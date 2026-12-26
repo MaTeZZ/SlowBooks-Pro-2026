@@ -408,6 +408,14 @@ def _must_answer(provider: str, name: str, body: dict) -> None:
     raise _sentence(f"{name} sent an empty answer. Try again, or choose another model.")
 
 
+def _no_key_in_the_log(record) -> bool:
+    """httpx notes each address it calls, and Gemini's has the key in it."""
+    said = record.getMessage()
+    if "key=" in said:
+        record.msg, record.args = re.sub(r"([?&]key=)[^&\s\"]+", r"\1(key)", said), ()
+    return True
+
+
 def install() -> None:
     if hasattr(ai_service._hardened_client, "theirs"):
         return
@@ -418,6 +426,7 @@ def install() -> None:
 
     _hardened_client.theirs = theirs
     ai_service._hardened_client = _hardened_client
+    logging.getLogger("httpx").addFilter(_no_key_in_the_log)
 
 
 # -- for the pages -------------------------------------------------------------
