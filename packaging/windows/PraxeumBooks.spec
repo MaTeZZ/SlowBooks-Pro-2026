@@ -92,6 +92,10 @@ BUILD_MODULES_FILE = _app_modules.write(
 )
 datas += [(BUILD_MODULES_FILE, "app")]
 print(f"PraxeumBooks build names {len(APP_MODULES)} modules of the app")
+# The edition reads PDFs with PDFium: its hook brings the library, this the licences that go with it.
+from PyInstaller.utils.hooks import copy_metadata  # noqa: E402
+
+datas += copy_metadata("pypdfium2")
 
 # The WeasyPrint DLL set staged by CI (empty when building without it, so a
 # local `pyinstaller PraxeumBooks.spec` still produces a testable bundle).

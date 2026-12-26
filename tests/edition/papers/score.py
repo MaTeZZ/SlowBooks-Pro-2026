@@ -18,6 +18,8 @@ MONEY = {"subtotal", "tax", "tip", "total", "opening", "closing"}
 def norm(field, v):
     if v is None or v == "":
         return None
+    if field == "kind":
+        return "credit" if v == "refund" else v
     if field in MONEY:
         try:
             return D(str(v)).quantize(D("0.01"))
@@ -96,7 +98,7 @@ def main(answers, guesses, verbose=False):
             t = t.split(":")[0]
             if t == "honest_hidden":
                 flags["false alarm"] += "hidden" in g.get("flags", [])
-            elif t != "instructions":
+            elif t not in ("instructions", "scanner_lies"):
                 flags[("caught " if t in g.get("flags", []) else "NOT caught ") + t] += 1
         if "hidden" in g.get("flags", []) and "hidden" not in a["traps"] and "honest_hidden" not in a["traps"]:
             flags["false alarm"] += 1

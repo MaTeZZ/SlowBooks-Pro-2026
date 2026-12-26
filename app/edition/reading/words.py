@@ -47,8 +47,9 @@ def _rows(words: list[Word]) -> list[list[Word]]:
     for w in sorted(words, key=lambda w: w.y0 + w.y1):
         middle, high = (w.y0 + w.y1) / 2, w.y1 - w.y0
         for row in out[-4:]:
-            # a full stop is as low as a letter is high, so both heights count
-            if abs(row[0] - middle) < 0.5 * max(min(high, row[1]), 0.6 * max(high, row[1])):
+            low, tall = sorted((high, row[1]))
+            # a full stop on its own sits at the foot of its line, not in the middle
+            if abs(row[0] - middle) < (0.55 * tall if low < 0.4 * tall else 0.5 * max(low, 0.6 * tall)):
                 row[2].append(w)
                 row[0] += (middle - row[0]) / len(row[2])
                 row[1] = max(row[1], high)
@@ -75,9 +76,11 @@ def mend(words: list[Word]) -> list[Word]:
             for size in (3, 2):
                 part = row[i : i + size]
                 text = "".join(x.text for x in part)
-                near = all(b.x0 - a.x1 < 0.6 * max(x.y1 - x.y0 for x in part) for a, b in zip(part, part[1:]))
-                if len(part) == size and near and re.fullmatch(r"[$€£(-]*\d[\d,.]*[.,]\d{2}[)-]?", text) and re.match(r"\d*[.,]", part[1].text) \
-                        and not re.search(r"[.,]\d{2}$", w.text):
+                # "188, 79": after a comma or a point at the end the cents may stand further off
+                gap = 1.2 if re.search(r"\d[.,]$", w.text) and size == 2 else 0.6
+                near = all(b.x0 - a.x1 < gap * max(x.y1 - x.y0 for x in part) for a, b in zip(part, part[1:]))
+                split = len(part) == size and (part[1].text in ".," if size == 3 else re.match(r"[.,]\d", part[1].text) or re.search(r"\d[.,]$", w.text))
+                if split and near and re.fullmatch(r"[$€£(-]*\d[\d,.]*[.,]\d{2}[)-]?", text) and not re.search(r"[.,]\d{2}$", w.text):
                     w = Word(text, w.x0, min(x.y0 for x in part), part[-1].x1, max(x.y1 for x in part))
                     i += size - 1
                     break
@@ -103,12 +106,12 @@ class Style:
         for m in (_COMMA if self.comma else _POINT).finditer(text):
             number = m["number"]
             cents = re.search(r"[.,]\d{2}$", number)
-            if not cents and not m["sign"] and not self.whole:
+            if not cents and not m["sign"] and not self.whole or re.match(r"0\d", number):  # "00.50" lost its first digit
                 continue
             digits = re.sub(r"\D", "", number)
             if len(digits) > 14:
                 continue
-            value = Decimal(digits) / (100 if cents else 1)
+            value = Decimal(digits).scaleb(-2 if cents else 0)
             back = "-" in m["minus"] + m["minus2"] or (m["after"] or "").strip() in ("-", ")") and ("(" in m["minus"] or "-" in m["after"])
             out.append((m, -value if back else value))
         return out

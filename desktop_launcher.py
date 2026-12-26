@@ -5022,6 +5022,10 @@ def main() -> int:
     # argparse must never meet, so handle it before parsing.
     if "--_serve" in sys.argv:
         return _serve()
+    if "--_read" in sys.argv:  # the edition's process that opens a stranger's file
+        from app.edition.reading import worker
+
+        return worker.main()
 
     # Same reason, same shape: the repair has to run INSIDE the frozen
     # runtime, because that is the only place `app.services` is importable.

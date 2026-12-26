@@ -30,7 +30,7 @@ _BILL = re.compile(
     r"|\bon account\b|\bremit\b|\bbill (date|number)\b|\bfällig\b", re.I,
 )
 _RECEIPT = re.compile(
-    r"\breceipt\b|\brcpt\b|\bapproval\b|\bchange( due)?\b|\bcash\b|\b(visa|mastercard|amex|discover)\b|\bcard ending\b|\bpaid\b|\btip\b|\bpurchase\b|\border\b", re.I,
+    r"\breceipt\b|\brcpt\b|\bapproval\b|\bchange( due)?\b|\bcash\b|\b(visa|mastercard|amex|discover)\b|\bcard ending\b|(?<!until )\bpaid\b|\btip\b|\bpurchase\b|\border\b", re.I,
 )
 _INVOICE = re.compile(r"\binvoice\b|\brechnung|\bfacture\b|\b(total|amount) due\b", re.I)
 _OPENS = re.compile(r"\b(opening|beginning|starting|previous) balance\b|\bbalance (brought )?forward\b", re.I)
@@ -54,7 +54,6 @@ _LABELS = (
     ("total", r"\bt[o0]ta[l1i]\b|gesamt|\bsumme\b|\bcurrent charges\b|\b(fuel )?sale\b|\bamount(?= ?$| ?[$:])|\bamount credited\b|\bto pay\b"),
 )
 _LABELS = tuple((name, re.compile(p, re.I)) for name, p in _LABELS)
-_BLANK = re.compile(r"^[\s_.:$-]*$")
 
 Amount = namedtuple("Amount", "at value printed line a b")  # `at`: the line's number, for before and after
 
@@ -130,7 +129,7 @@ def _kind(paper: _Paper) -> tuple[str, bool]:
     if bill or invoice and paper.printed:
         # "Paid by card" on a bill: it is not owed any more
         return ("bill", not receipt) if bill or not receipt else ("receipt", False)
-    if receipt or invoice:
+    if receipt or invoice or not paper.printed and re.search(r"total|\btax\b|\bsale\b", text, re.I):
         return "receipt", receipt and not invoice
     return "other", False
 
@@ -161,9 +160,11 @@ _TITLE = re.compile(
     r"(tax |sales |commercial |cash |payment |customer |merchant |guest )*(invoice|bill|receipt|credit|memo|note|copy|facture|rechnung|statement|order|details|account|refund|return|of|services|\W)+", re.I,
 )
 _NOT_A_NAME = re.compile(
-    r"@|www\.|https?:|\d{3}|\bpage \d|:|\b(date|terms|number|description|amount|qty|total|due|table|server|cashier|register|street|avenue|road|suite|dear|thank|phone|tel|vat|reg)\b", re.I,
+    r"@|www\.|https?:|\d{3}|^\d+ [A-Z]|(str\.|stra(ß|ss)e|weg|platz) \d|\bpage \d|:|\b(date|terms|number|description|amount|qty|total|due|table|server|cashier|register|suite|dear|thank|phone|tel|vat|reg"
+    r"|rate|price|unit|item)\b", re.I,
 )
 _CUSTOMER = re.compile(r"\b(bill(ed)?|ship(ped)?|sold|invoice) to\b|^(to|customer|client|attention|attn|account of)\b", re.I)
+_SOMEBODY_ELSE = re.compile(r"(.*\b)?(for|from|to|name|by|no|server|cashier)\W*", re.I)  # beside it stands a customer, or what was bought
 _SAYS_WHO = re.compile(r"(?:\b(?:checks?|cheques?) payable to|\bremit(?: payment)? to|\bsold by|^from)\s*:?\s+(?P<name>[A-Z][^:]{3,60})$", re.I)
 
 
@@ -185,23 +186,29 @@ def _vendor(paper: _Paper, us: str) -> tuple[Value | None, bool]:
     if not paper.lines:
         return None, False
     found, customers = [], []  # (height, order, value)
-    first = [i for i, line in enumerate(paper.lines) if line.page == paper.lines[0].page][:12]
-    for i in first:
+    for i, line in enumerate(paper.lines[:14]):
+        if line.page != paper.lines[0].page or any(m["sign"] or re.search(r"[.,]\d\d$", m["number"]) for m, _ in paper.style.money(line.text)):
+            break  # it stands above the first amount
+        before = ""
         for a, b, text in paper.cells(i):
-            box = paper.lines[i].box(a, b)
+            box = line.box(a, b)
+            beside, before = before, text
+            if _SOMEBODY_ELSE.fullmatch(beside):
+                continue
             if _CUSTOMER.search(text.strip()):
                 customers.append(box)
                 continue
             if any(box[1] - c[3] < 4 * (c[3] - c[1]) and min(box[2], c[2]) - max(box[0], c[0]) > 0 for c in customers):
                 continue  # the customer's name and address, under "Bill to"
-            name = text.strip(" *-_|~—=.,'\"")
+            name = text.strip(" *-_|~—=,'\"")
             letters = sum(ch.isalpha() for ch in name)
             if letters < 4 or letters < 0.6 * len(name.replace(" ", "")) or not re.search(r"[^\W\d_]{3}", name) or len(name.split()) > 7:
                 continue
-            if _TITLE.fullmatch(name) or _NOT_A_NAME.search(name) or is_us(name):
+            if _TITLE.fullmatch(name) or _SOMEBODY_ELSE.fullmatch(name) or _NOT_A_NAME.search(name) or is_us(name):
                 continue
             a += text.index(name)
-            found.append((box[3] - box[1], -len(found), paper.value(i, a, a + len(name), name)))
+            value = paper.value(i, a, a + len(name), name)
+            found.append((value.box[3] - value.box[1], -len(found), value))
     if not found:
         return None, False
     tallest = max(f[0] for f in found)
@@ -228,7 +235,7 @@ _NOT_A_NUMBER = re.compile(r"\b(reg|gst|vat|card|acct|account|phone|tel|tax id|p
 
 
 def _is_number(paper: _Paper, text: str) -> bool:
-    return len(text) < 30 and not paper.style.money(text) and not list(_all_dates(text, True)) and not re.fullmatch(r"\d{1,2}[/.-]\d{1,2}", text)
+    return len(text) < 30 and not re.search(r"\d[.,]\d\d$", text) and not list(_all_dates(text, True)) and not re.fullmatch(r"\d{1,2}[/.-]\d{1,2}", text)
 
 
 def _numbers(paper: _Paper) -> list[Value]:
@@ -325,9 +332,11 @@ def _dates(paper: _Paper, currency: str | None):
                     own.append(found)
                 elif not _OTHER_DATE.search(before):
                     plain.append(found)
-    # as printed beside "Date"; else the only one there is; else the first, and a person looks
-    first = (own or plain or [(None, False)])[0]
-    sure = first[1] and (len({v.value for v, _ in own}) == 1 or not own and len({v.value for v, _ in plain}) == 1)
+    # beside the word "date"; else the only one there is
+    if not own and len({v.value for v, _ in plain}) == 1:
+        own = plain
+    first = (own or [(None, False)])[0]
+    sure = first[1] and len({v.value for v, _ in own}) == 1
     if due:
         return first[0], sure, due[0][0], due[0][1] and len({v.value for v, _ in due}) == 1
     if first[0]:
@@ -364,10 +373,12 @@ def _sorted_amounts(paper: _Paper):
     out = {name: [] for name in ("", "skip", "sub", "tax", "tip", "less", "more", "due", "paid", "total")}
     open_ = []  # labels of a tip or a total with nothing readable beside them
     twice = False
+    taken = set()  # lines that are the amount of a label above them
+    heading = re.compile(r"\b(description|qty|quantity|rate|price|unit)\b", re.I)
     for i, line in enumerate(paper.lines):
         found = paper.style.money(line.text)
         if found:
-            label = line.text[: found[0][0].start()]
+            label = line.text[: found[0][0].start()].strip()
             m, value = found[-1]
             if len(re.findall(r"\bsub\s*-?total|(?<!sub)(?<!sub )(?<!sub-)\btotal\b", line.text, re.I)) > 1 and len(found) > 1 and not re.search(r"\btotal\b.*\btotal\b", label, re.I):
                 twice = True
@@ -375,18 +386,21 @@ def _sorted_amounts(paper: _Paper):
             a, b = m.span()
             out[name].append(Amount(i, value, line.text[a:b].strip(), line, a, b))
             continue
+        if heading.search(line.text):  # "Qty  Rate  Total" stands over things, not over a total
+            continue
         for a, b, text in paper.cells(i):
             name = _name(text)
             if name not in ("sub", "tax", "tip", "due", "total") or re.search(r"\d", text) or len(text.split()) > 5:
                 continue
             under = next(((j, c, below, got) for j, c, _, below in paper.under(i, a, b, 1) if (got := paper.style.money(below))), None)
-            if under and _BLANK.match(under[2][: under[3][0][0].start()]):
+            if under and not re.search(r"\w", under[2][: under[3][0][0].start()]):
                 j, c, _, got = under
                 m, value = got[-1]
                 out[name].append(Amount(j, value, m[0].strip(), paper.lines[j], c + m.start(), c + m.end()))
-                out[""] = [x for x in out[""] if x.at != j]
-            elif name in ("tip", "total") and _BLANK.match(line.text[b:]):
+                taken.add(j)
+            elif name in ("tip", "total", "due") and not re.search(r"\d{4}|\d[/.-]\d", line.text):
                 open_.append((i, name))
+    out[""] = [x for x in out[""] if x.at not in taken]
     return out, open_, twice
 
 
@@ -424,12 +438,8 @@ def _amounts(paper: _Paper, out: Facts) -> None:
     parts = bool(subs or taxes)
     if parts and totals:
         out.adds = False
-    if len(subs) == 1:
-        out.subtotal = value(subs)
-    if len(taxes) == 1:
-        out.tax = value(taxes)
-    if len(tips) == 1:
-        out.tip = value(tips)
+    if paper.printed or out.adds is not False:
+        out.subtotal, out.tax, out.tip = (value(some) if len(some) == 1 else None for some in (subs, taxes, tips))
     if not totals and not parts:
         paid = [p for p in by["paid"] if p.value > 0]
         values, totals = {p.value for p in paid}, paid
@@ -447,21 +457,22 @@ def _proofs(by: dict, totals: list[Amount]) -> list[dict]:
     out = []
     taxes, tips = by["tax"][:8], by["tip"][:3]
     ways = [t for k in range(len(taxes), -1, -1) for t in combinations(taxes, k)] if len(taxes) <= 5 else [tuple(taxes), ()]
-    bases = [([s], [m for m in by["more"] if m.at > s.at], [x for x in by["less"] if x.at > s.at], s.value) for s in by["sub"]]
-    if not by["sub"] and totals:
-        # no subtotal: the lines themselves, up to the total
-        end = min(t.at for t in totals)
-        things = [x for name in ("", "more", "less") for x in by[name] if x.at < end]
-        if things:
-            bases.append(([], [], [], sum((-abs(x.value) if x in by["less"] else x.value for x in things), ZERO)))
-    for sub, more, less, base in bases:
+    bases = [([s], [m for m in by["more"] if m.at > s.at], [x for x in by["less"] if x.at > s.at], s.value, totals) for s in by["sub"]]
+    if not by["sub"]:
+        # no subtotal: the lines themselves. A total may also stand in a box above them.
+        for end in {t.at for t in totals} | {_end(by)}:
+            things = [x for name in ("", "more", "less") for x in by[name] if x.at < end]
+            if things:
+                base = sum((-abs(x.value) if x in by["less"] else x.value for x in things), ZERO)
+                bases.append(([], [], [], base, [t for t in totals if t.at <= end]))
+    for sub, more, less, base, its in bases:
         for tax in ways:
             if taxes and not tax and sub and by["total"]:
                 continue  # printed tax that is in no sum is no proof
             for extra in ((ZERO,) if not more and not less else (sum((m.value for m in more), ZERO) - sum((abs(x.value) for x in less), ZERO), ZERO)):
                 for tip in [(), *((t,) for t in tips)]:
                     amount = base + sum((t.value for t in (*tax, *tip)), ZERO) + extra
-                    for t in totals:
+                    for t in its:
                         if t.value == amount and not (sub and t.at == sub[0].at):
                             out.append({"sub": sub, "taxes": list(tax), "tip": list(tip), "total": t, "first": (sub or [t])[0].at, "last": t.at})
     # a coupon after the total, and what was paid is less by just that
@@ -474,6 +485,10 @@ def _proofs(by: dict, totals: list[Amount]) -> list[dict]:
     return out
 
 
+def _end(by: dict) -> int:
+    return 1 + max((x.at for some in by.values() for x in some), default=0)
+
+
 def _apart(proofs: list[dict]) -> bool:
     """Two sums one after the other, each with its own subtotal."""
     ends = sorted({(p["first"], p["last"]) for p in proofs if p["sub"]})
@@ -482,5 +497,12 @@ def _apart(proofs: list[dict]) -> bool:
 
 def _nothing_against(by: dict, total: Amount) -> bool:
     """Another amount to pay, or another amount paid, is something a person must look at."""
-    others = {abs(x.value) for x in by["due"] + by["paid"] if x.value} | {abs(x.value) for x in by["total"] if x.value}
-    return others <= {abs(total.value)}
+    if any(x.at > total.at for x in by["less"]):  # a coupon taken off after the total
+        return False
+    if not by["less"] and any(abs(x.value) > abs(total.value) for x in by[""] if x.at < total.at and re.search(r"[.,]\d\d$", x.printed)):
+        return False  # a thing that costs more than all of them: a digit was lost
+    before = {abs(x.value) for x in by["skip"]}  # a payment of last month's bill
+    others = [x for x in by["due"] if x.value] + [x for x in by["paid"] if x.value and abs(x.value) not in before]
+    # "Total monthly charges" above the total is a part of it
+    others += [x for x in by["total"] if x.value and (x.at > total.at or abs(x.value) > abs(total.value))]
+    return {abs(x.value) for x in others} <= {abs(total.value)}

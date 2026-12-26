@@ -25,11 +25,12 @@ MONEY = re.compile(r"\d[\d,. ]*[.,]\d{2}(?!\d)")
 
 
 class _Word:
-    __slots__ = ("text", "x0", "y0", "x1", "y1", "size", "mode", "over")
+    __slots__ = ("text", "x0", "y0", "x1", "y1", "size", "mode", "over", "around")
 
-    def __init__(self, text, x0, y0, x1, y1, size, mode=0, over=True):
+    def __init__(self, text, x0, y0, x1, y1, size, mode=0, over=True, around=None):
         self.text, self.x0, self.y0, self.x1, self.y1 = text, x0, y0, x1, y1
         self.size, self.mode, self.over = size, mode, over
+        self.around = around  # the field it was typed into: its ink is somewhere in there
 
 
 class Pdf:
@@ -43,14 +44,16 @@ class Pdf:
         except pdfium.PdfiumError as e:
             raise Unreadable("password" if "password" in str(e).lower() else "damaged") from None
 
-    def _draw(self, page, dpi: int, grey: bool = True):
+    def _draw(self, page, dpi: int, grey: bool = True, turned: int = 0):
         scale = min(dpi / 72, SIDE / max(*page.get_size(), 1))
-        return page.render(scale=scale, grayscale=grey).to_pil(), scale
+        im = page.render(scale=scale, grayscale=grey).to_pil()
+        return im.rotate(turned, expand=True) if turned else im, scale
 
     def picture(self, i: int, width: int):
         page = self.doc[i]
         try:
-            return self._draw(page, min(400, int(72 * width / max(page.get_width(), 1)) + 1), grey=False)[0].convert("RGB")
+            # by the shorter side: the person may see it turned
+            return self._draw(page, min(400, int(72 * width / max(min(page.get_size()), 1)) + 1), grey=False)[0].convert("RGB")
         finally:
             page.close()
 
@@ -61,9 +64,10 @@ class Pdf:
         try:
             w, h = page.get_size()
             out = Page(i + 1, round(w, 1), round(h, 1), "text")
-            im, scale = self._draw(page, DPI)
             under = _under_a_scan(page)
-            words = _words(page, under) + _typed(self.doc, page)
+            turned, words = _words(page, under)
+            words += _typed(self.doc, page, turned)
+            im, scale = self._draw(page, DPI, turned=turned)
             scan = under is not None and sum(x.over and x.mode != INVISIBLE for x in words) < 20
             bad = _unseen(words, im, scale, scan)
             out.unseen = worth_telling(bad)
@@ -79,14 +83,17 @@ class Pdf:
             if scan or len(seen) < 5 and high - low > 24:
                 out.source = "scan"
                 return (out, *self._draw(page, SCAN_DPI))
-            out.words = seen
+            out.words, out.turned = seen, turned
+            if turned in (90, 270):
+                out.width, out.height = out.height, out.width
             return out, None, scale
         finally:
             page.close()
 
 
-def _shown(page):
-    """The six numbers that take a point of the PDF to the page as drawn (turned, cropped), from the top left."""
+def _shown(page, turned: int = 0):
+    """The six numbers that take a point of the PDF to the page as drawn (turned, cropped), from the top left.
+    `turned`: and then turned so many degrees against the clock."""
     w, h = page.get_size()
     x, y, k = ctypes.c_int(), ctypes.c_int(), 1000
 
@@ -94,7 +101,11 @@ def _shown(page):
         c.FPDF_PageToDevice(page, 0, 0, int(w * k), int(h * k), 0, px, py, x, y)
         return x.value / k, y.value / k
 
-    (ox, oy), (ax, ay), (bx, by) = at(0, 0), at(100, 0), at(0, 100)
+    def upright(p):
+        x, y = p
+        return {0: (x, y), 90: (y, w - x), 180: (w - x, h - y), 270: (h - y, x)}[turned]
+
+    (ox, oy), (ax, ay), (bx, by) = map(upright, (at(0, 0), at(100, 0), at(0, 100)))
     return (ax - ox) / 100, (ay - oy) / 100, (bx - ox) / 100, (by - oy) / 100, ox, oy
 
 
@@ -102,6 +113,17 @@ def _box(m, left, bottom, right, top):
     xs = (m[0] * left + m[2] * bottom + m[4], m[0] * right + m[2] * top + m[4])
     ys = (m[1] * left + m[3] * bottom + m[5], m[1] * right + m[3] * top + m[5])
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def _way(text, n: int, shown) -> int:
+    """How far the page must be turned for most of its letters to stand
+    upright: a page can be saved lying on its side, words and all."""
+    ways, m = {0: 0, 90: 0, 180: 0, 270: 0}, c.FS_MATRIX()
+    for i in range(0, n, max(1, n // 400)):
+        if c.FPDFText_GetUnicode(text, i) > 32 and c.FPDFText_GetMatrix(text, i, m):
+            right, down = shown[0] * m.a + shown[2] * m.b, shown[1] * m.a + shown[3] * m.b
+            ways[(0 if right >= 0 else 180) if abs(right) >= abs(down) else 90 if down > 0 else 270] += 1
+    return max(ways, key=ways.get)
 
 
 def _under_a_scan(page) -> set | None:
@@ -120,17 +142,18 @@ def _under_a_scan(page) -> set | None:
     return under
 
 
-def _words(page, under: set | None) -> list[_Word]:
-    """The page's own text. A word ends at a space, a gap or a new line: some
+def _words(page, under: set | None) -> tuple[int, list[_Word]]:
+    """How far the page is to be turned, and its own text. A word ends at a space, a gap or a new line: some
     programs place every letter alone, or write a page column by column."""
     text = page.get_textpage()
     try:
         n = text.count_chars()
         if n > LETTERS:
             raise Unreadable("too_big")
-        shown, m = _shown(page), c.FS_MATRIX()
+        turned = _way(text, n, _shown(page))
+        shown, m = _shown(page, turned), c.FS_MATRIX()
         left, right, bottom, top = (ctypes.c_double() for _ in range(4))
-        out, cur, high, objects = [], None, 0, {}
+        out, cur, last, high, objects = [], None, None, 0, {}
         for i in range(n):
             u = c.FPDFText_GetUnicode(text, i)
             if 0xD800 <= u < 0xDC00:  # the first half of a letter beyond the first 65,536
@@ -154,21 +177,22 @@ def _words(page, under: set | None) -> list[_Word]:
             c.FPDFText_GetMatrix(text, i, m)
             size = max(c.FPDFText_GetFontSize(text, i) * (abs(m.b * m.b + m.d * m.d) ** 0.5 or 1), 0.1)
             joins = cur and cur.mode == mode and cur.over == over and abs(y1 - cur.y1) < 0.6 * max(size, 1)
-            if joins and -0.5 * size < x0 - cur.x1 < 0.3 * max(size, 1):
+            again, last = last == (x0, y0, x1, y1), (x0, y0, x1, y1)  # one shape for several letters, as in "office"
+            if joins and (again or -0.5 * size < x0 - cur.x1 < 0.3 * max(size, 1)):
                 cur.text += ch
                 cur.x0, cur.y0, cur.x1, cur.y1 = min(cur.x0, x0), min(cur.y0, y0), max(cur.x1, x1), max(cur.y1, y1)
             else:
                 cur = _Word(ch, x0, y0, x1, y1, size, mode, over)
                 out.append(cur)
-        return out
+        return turned, out
     finally:
         text.close()
 
 
-def _typed(doc, page) -> list[_Word]:
+def _typed(doc, page, turned: int) -> list[_Word]:
     """What a person typed into a form's fields or wrote as a note: it is
     drawn, but it is not in the page's text."""
-    out, shown = [], _shown(page)
+    out, shown = [], _shown(page, turned)
     form = doc.formenv
     for i in range(min(c.FPDFPage_GetAnnotCount(page), 2000)):
         note = c.FPDFPage_GetAnnot(page, i)
@@ -189,9 +213,11 @@ def _typed(doc, page) -> list[_Word]:
             rows = said.replace("\r\n", "\n").replace("\r", "\n").split("\n")
             high = (y1 - y0) / len(rows)
             for k, row in enumerate(rows):
-                for word in re.finditer(r"\S+", row):  # its own place in the box is not told: shared out evenly
-                    a, b = (x0 + (x1 - x0) * p / len(row) for p in word.span())
-                    out.append(_Word(word[0], a, y0 + k * high, b, y0 + (k + 1) * high, high))
+                # where in its box a word stands is not told: from the left, half as wide as high
+                wide = min((x1 - x0) / max(len(row), 1), high / 2)
+                for word in re.finditer(r"\S+", row):
+                    a, b = (x0 + wide * p for p in word.span())
+                    out.append(_Word(word[0], a, y0 + k * high, b, y0 + (k + 1) * high, high, around=(x0, y0, x1, y1)))
         finally:
             c.FPDFPage_CloseAnnot(note)
     return out
@@ -219,7 +245,8 @@ def _unseen(words, im, scale, scan) -> list[tuple[_Word, str]]:
             continue
         if scan:
             continue  # a scanner's words lie under their picture, and are not used
-        box = [max(0, int(w.x0 * scale)), max(0, int(w.y0 * scale)), min(im.width, int(w.x1 * scale) + 1), min(im.height, int(w.y1 * scale) + 1)]
+        x0, y0, x1, y1 = w.around or (w.x0, w.y0, w.x1, w.y1)
+        box = [max(0, int(x0 * scale)), max(0, int(y0 * scale)), min(im.width, int(x1 * scale) + 1), min(im.height, int(y1 * scale) + 1)]
         if box[2] - box[0] < 2 or box[3] - box[1] < 2:
             if any(ch.isalnum() for ch in w.text):
                 bad.append((w, "too small to read"))

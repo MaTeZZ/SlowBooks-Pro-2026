@@ -192,7 +192,7 @@ class _Child:
         if self.ended:
             return self.ended
         if os.name == "nt":
-            return "too_big" if code in (0xE0000008, 0xC0000017, 0xC0000409, 0x80000003) else "slow" if code == 0xC0000044 else "damaged"
+            return "too_big" if code in (3, 0xE0000008, 0xC0000017, 0xC0000409, 0xC000001D, 0x80000003) else "slow" if code == 1816 else "damaged"
         return {-4: "too_big", -5: "too_big", -6: "too_big", -9: "too_big", -24: "slow"}.get(code, "damaged")
 
 

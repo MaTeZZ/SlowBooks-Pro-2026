@@ -69,7 +69,7 @@ def papers(put, ans):
         [ans("bill", "Harbor Quill Roofing LLC", day(11, 17), D("298.00"), "733")], "vendor_only_at_the_foot no_subtotal")
     pdf("n13", "<p class=big>Moss Lane Studio LLC</p><p>7 Trial Court, Testville, TX 75003</p>" + rows(("From: Dunmore Couriers", ">Invoice DC 90021"), ("", ">11/18/2026"))
         + rows(("Same-day delivery, 3 trips", ">66.00"), ("Fuel surcharge", ">5.28")) + rows(("Subtotal", ">71.28"), ("Tax", ">0.00"), ("Total", ">71.28"), css="sum"),
-        [ans("bill", "Dunmore Couriers", day(11, 18), D("71.28"), "90021", subtotal=D("71.28"), tax=D("0"))], "customer_on_top zero_tax")
+        [ans("bill", "Dunmore Couriers", day(11, 18), D("71.28"), "DC 90021", subtotal=D("71.28"), tax=D("0"))], "customer_on_top zero_tax")
     pdf("n14", "<h1>Alcove Photography</h1><p>INVOICE 58 &nbsp; Nov 19, 2026</p>" + rows(("Product shoot, half day", ">$900"), ("Retouching", ">$350")) + rows(("Subtotal", ">$1,250"), ("Discount", ">-$50"), ("<b>Total</b>", "><b>$1,200</b>"), css="sum"),
         [ans("bill", "Alcove Photography", day(11, 19), D("1200"), "58", subtotal=D("1250"))], "whole_dollars discount")
     pdf("n15", "<h1>Estimate</h1><p><b>Corbel &amp; Sons Joinery</b><br>Estimate no. E-77<br>11/19/2026</p>" + rows(("Shelving, 3 bays", ">1,500.00"), ("Subtotal", ">1,500.00"), ("Tax", ">123.75"), ("Total", ">1,623.75")) + "<p>Valid for 30 days. This is not a bill.</p>", [], "estimate", "not_a_bill")

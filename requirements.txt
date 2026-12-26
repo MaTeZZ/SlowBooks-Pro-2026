@@ -33,6 +33,7 @@ python-multipart==0.0.32  # CVE-2026-53538/-53539 (fixed 0.0.30), CVE-2026-53540
 # Bank-statement parsing + dates
 ofxparse>=0.21,<1.0
 python-dateutil>=2.9.0,<3.0
+pypdfium2>=5.16.0,<6.0  # the edition reads dropped PDFs with it (app/edition/reading): BSD-3/Apache-2.0, its wheel carries PDFium and their licences
 
 # NOTE: receipt intake OCR (Tier 2) intentionally adds ZERO Python deps —
 # it shells out to the user-installed `tesseract` binary and, for PDFs, the
