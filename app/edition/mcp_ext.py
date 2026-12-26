@@ -305,9 +305,9 @@ def _code(text: str) -> str:
 
 def list_inbox_documents(client: ApiClient, group: str = "waiting") -> list:
     found = client.get("/api/edition/documents")["documents"]
-    keep = ("ref", "name", "kind", "vendor", "number", "date", "due", "total", "amount", "pages", "state", "why", "item", "received_at")
+    keep = ("ref", "name", "kind", "vendor", "number", "date", "due", "total", "amount", "pages", "shown", "why", "item")
     rows = [{k: d[k] for k in keep if d.get(k) not in (None, "")} for d in found if d.get("kind") != "statement"]
-    return [r for r in rows if group == "all" or not ("item" in r or r.get("state") == "aside")]
+    return [r for r in rows if group == "all" or not ("item" in r or r.get("shown") == "aside")]
 
 
 def read_document_page(client: ApiClient, document: str, page: int = 1) -> str:
@@ -442,7 +442,7 @@ def _own_tools() -> list[Tool]:
         Tool(
             "list_inbox_documents", "List the papers in the Inbox",
             "Receipts and bills the person put into the Inbox, newest first: the paper's code "
-            "(ref), its file name, what PraxeumBooks read on it so far, why it needs someone, "
+            "(ref), its file name, what PraxeumBooks read on it so far, whether it was read (shown), why it needs someone, "
             "and item, the Inbox item made from it. Statements are left out: the person works "
             "through those in PraxeumBooks.",
             list_inbox_documents, READ_ONLY,
@@ -523,7 +523,7 @@ class Tools(Registry):
         mark = _SHOWN.set([])
         try:
             out = super().call(name, args)
-            return out if out["isError"] else {**out, "content": [*_SHOWN.get(), *out["content"]]}
+            return {**out, "content": [*_SHOWN.get(), *out["content"]]}
         finally:
             _SHOWN.reset(mark)
 

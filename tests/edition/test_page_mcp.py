@@ -19,10 +19,10 @@ from tests.edition.page_server import bill, paper, statement
 from tests.edition.test_mcp_inbox import WRITES, Assistant
 
 LISTED = [
-    {"ref": "D7K2MN", "name": "bill.pdf", "kind": "bill", "vendor": "Zeta Supply Co.", "pages": 2, "state": "read", "item": None, "why": "Two vendors could be meant.", "stored_file_id": 9},
-    {"ref": "R4T6WX", "name": "lunch.jpg", "kind": "receipt", "state": "read", "item": "K7M2QX"},
-    {"ref": "S2S2S2", "name": "november.pdf", "kind": "statement", "state": "read", "item": None},
-    {"ref": "A3A3A3", "name": "menu.pdf", "kind": "other", "state": "aside", "item": None},
+    {"ref": "D7K2MN", "name": "bill.pdf", "kind": "bill", "vendor": "Zeta Supply Co.", "pages": 2, "shown": "needs_you", "item": None, "why": "Two vendors could be meant.", "stored_file_id": 9},
+    {"ref": "R4T6WX", "name": "lunch.jpg", "kind": "receipt", "shown": "in_inbox", "item": {"ref": "K7M2QX", "state": "ready"}},
+    {"ref": "S2S2S2", "name": "november.pdf", "kind": "statement", "shown": "needs_you", "item": None},
+    {"ref": "A3A3A3", "name": "menu.pdf", "kind": "other", "shown": "aside", "item": None},
 ]
 
 ASKED: list = []  # which codes reached the stand-in
@@ -85,6 +85,12 @@ def test_bank_and_tax_numbers_are_covered_in_the_picture_and_in_the_words(papers
     for number in ("12-3456789", "123456780", "000123456789"):
         assert number not in words["text"]
     assert "painted over" in words["text"]
+
+
+def test_the_words_are_covered_before_the_door_hides_them_again(papers):
+    data, page, kind = papers["D7K2MN"]
+    given = page_ai.for_assistant(data, page, name="a\u202eb.pdf", pages=1, kind=kind)
+    assert given["name"] == "ab.pdf" and given["covered"] and "123456780" not in given["text"] and "INV-204" in given["text"]
 
 
 def test_a_number_on_the_line_under_its_name_is_covered():
@@ -165,7 +171,7 @@ def test_a_picture_is_not_damaged_by_the_mask(monkeypatch):
 def test_the_list(papers, client, unauthed_client):
     assistant = Assistant(client, unauthed_client)
     [one] = assistant.ask("list_inbox_documents")
-    assert one == {"ref": "D7K2MN", "name": "bill.pdf", "kind": "bill", "vendor": "Zeta Supply Co.", "pages": 2, "state": "read", "why": "Two vendors could be meant."}
+    assert one == {"ref": "D7K2MN", "name": "bill.pdf", "kind": "bill", "vendor": "Zeta Supply Co.", "pages": 2, "shown": "needs_you", "why": "Two vendors could be meant."}
     assert [d["ref"] for d in assistant.ask("list_inbox_documents", group="all")] == ["D7K2MN", "R4T6WX", "A3A3A3"], "no statements"
 
 

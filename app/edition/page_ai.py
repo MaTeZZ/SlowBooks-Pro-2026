@@ -387,7 +387,6 @@ def day(text, period: tuple = (), foreign: bool = False) -> date | None:
 
 
 _LOOKALIKE = str.maketrans("OoQlI|SsB", "000111558")
-_OFTEN = 60  # an amount on more lines than this is not looked for beside its words
 
 
 class _Print:
@@ -410,7 +409,6 @@ class _Print:
         self.text = "\n".join(texts)
         self.plain = [_plain(t) for t in texts]
         self.letters = "".join(self.plain)
-        self.tight = [re.sub(r"\s", "", t).lower() for t in texts]
 
     def money(self, n: Decimal) -> tuple:
         if not self.rows:
@@ -424,9 +422,10 @@ class _Print:
         number. A date must not be the end of one either."""
         if not self.rows:
             return "not_checked", ()
-        tight = re.sub(r"\s", "", text).lower()
-        wanted = re.compile(("" if tight.isdigit() else r"(?<!\d)") + re.escape(tight) + r"(?!\d)")
-        n = next((n for n, line in enumerate(self.tight) if wanted.search(line)), None)
+        tight = re.sub(r"\s", "", text)
+        # OCR joins and parts words as it likes
+        wanted = re.compile(("" if tight.isdigit() else r"(?<!\d)") + r"\s*".join(map(re.escape, tight)) + r"(?!\d)", re.I)
+        n = next((n for n, row in enumerate(self.rows) if wanted.search(row.text)), None)
         return ("not_on_page", ()) if n is None else ("on_page", self._place(n, text))
 
     def said(self, text: str) -> tuple:
@@ -449,8 +448,7 @@ class _Print:
     def beside(self, n: Decimal, text: str) -> tuple | None:
         """The box of this amount on the line that has these words, too."""
         wanted = [p for p in map(_plain, text.split()) if p]
-        places = self.exact.get(abs(n), [])
-        for at, box in places if len(places) <= _OFTEN else ():
+        for at, box in self.exact.get(abs(n), []):
             line = self.plain[at] + (self.plain[at + 1] if at + 1 in self.bare else "")  # a description that goes on below
             if wanted and all(p in line for p in wanted):
                 return box

@@ -347,6 +347,18 @@ def test_what_the_page_does_not_show_is_marked():
         assert page_ai.check({**BILL, "tax": n}, page).states["tax"] != "on_page", n
 
 
+def test_last_digits_and_dates_are_not_part_of_something_longer():
+    page = paper([[(8, "Harbor Cafe")], [(8, "Date 12/4/2026 14:05"), (50, "VISA ****4321")], [(8, "Ref 98765432")], [(8, "Total"), (80, "21.65")]])[1]
+
+    def states(**said):
+        return page_ai.check({**BILL, "lines": [], **said}, page, "receipt").states
+
+    right = states(date="12/4/2026", account_last4="4321")
+    assert right["date"] == right["account_last4"] == "on_page"
+    assert states(account_last4="9876")["account_last4"] == "not_on_page"
+    assert states(date="2/4/2026")["date"] == states(date="12/4/20")["date"] == "not_on_page"
+
+
 def test_a_page_without_words_makes_nothing_sure():
     page = bill()[1]
     page.words, page.source, page.ocr = [], "picture", "none"
@@ -420,9 +432,11 @@ def test_a_kept_reading_can_be_looked_at_again_without_an_ai():
 def test_a_page_full_of_one_word_does_not_take_for_ever():
     page = bill()[1]
     w = page.words[0]
-    page.words = [w._replace(text="1", x0=float(i % 300), x1=i % 300 + 0.5, y0=float(i // 300) * 3, y1=float(i // 300) * 3 + 2) for i in range(30_000)]
+    fill = {0: "routing", 1: "123456780"}
+    page.words = [w._replace(text=fill.get(i, "a"), x0=float(i % 300), x1=i % 300 + 0.5, y0=float(i // 300) * 3, y1=float(i // 300) * 3 + 2) for i in range(30_000)]
     start = time.monotonic()
-    page_picture.secret(reading_words.rows(page))
+    assert len(page_picture.secret(reading_words.rows(page))) == 1
+    page.words = [w._replace(text="1") for w in page.words]
     page_ai.check({**statement()[2], "lines": [{"date": "1", "text": "1 1 1", "way": "in", "amount": "1.00", "balance": "1.00"}] * 400}, page, "statement")
     assert time.monotonic() - start < 20
 
