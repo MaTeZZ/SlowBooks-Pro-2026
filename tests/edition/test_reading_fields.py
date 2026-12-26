@@ -361,6 +361,8 @@ def test_what_kind_of_paper(lines, kind):
     ((BILL[0], "Quote no. Q-77", *BILL[1:]), "bill", True), ((BILL[0], ("Invoice", "Estimate", "Quote no."), ("JL-2041", "4521", "Q-7"), *BILL[2:]), "bill", True),
     ((*BILL, "Please quote invoice number"), "bill", True), (("BLUE KETTLE", ("Draft beer", "7.00"), ("VOID", "-7.00"), *TILL[1:], "CASH"), "receipt", True),
     ((*TILL, "CARD ending 4242", "** VOID **"), "receipt", False), ((*TILL, ("Refund to card 4242", "$31.61")), "receipt", False), ((*TILL, "CARD ending 4242", "No refunds without receipt"), "receipt", True),
+    ((*TILL, "CARD ending 4242", "Void where prohibited"), "receipt", True), ((*TILL, "CARD ending 4242", "Protection plan: declined"), "receipt", True),
+    ((*TILL, "CARD ending 4242", "Insurance refund"), "receipt", False), ((*TILL, "CARD ending 4242", "CARD DECLINED"), "receipt", False),
 ))
 def test_a_word_turns_the_paper_round_only_where_it_names_it(lines, kind, sure):
     f = find(*lines)

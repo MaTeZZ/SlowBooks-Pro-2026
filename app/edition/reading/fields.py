@@ -34,7 +34,11 @@ _CREDIT_HEAD = re.compile(r"(sales |supplier |vendor |customer )?(credit (memo|n
 # With an amount beside it only some do: a till prints "VOID  -7.00" for one thing that was taken off.
 _TURNED = re.compile(r"\b(refund(ed)?|void(ed)?|cancell?ed|declined|reversed|reversal|draft)\b", re.I)
 _TURNED_MONEY = re.compile(r"\b(refund(ed)?|declined|reversed|reversal)\b", re.I)
-_RULE = re.compile(r"\b(policy|days?|no refunds?|within|if|without|unless|may|or|for)\b", re.I)
+# "Void where prohibited" is a rule, and an offer that was declined ("Protection plan: declined") is no declined
+# card. "Insurance refund" stays a refund, so the offers count only together with "declined".
+_RULE = re.compile(
+    r"\b(policy|days?|no refunds?|within|if|without|unless|may|or|for)\b|\bvoid where\b"
+    r"|\b(protection|insurance|warranty|coverage|plan)\b.*\bdeclined\b|\bdeclined\b.*\b(protection|insurance|warranty|coverage|plan)\b", re.I)
 _CREDIT = re.compile(r"\bcredit (memo|note)\b|\bgutschrift\b", re.I)
 _GIVEN_BACK = re.compile(r"\brefund (total|amount)\b|\bamount (refunded|credited)\b|\*+ ?(return|refund) ?\*+", re.I)
 _BILL = re.compile(
