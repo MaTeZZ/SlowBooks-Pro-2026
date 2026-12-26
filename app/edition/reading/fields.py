@@ -129,7 +129,7 @@ def _kind(paper: _Paper) -> tuple[str, bool]:
     if bill or invoice and paper.printed:
         # "Paid by card" on a bill: it is not owed any more
         return ("bill", not receipt) if bill or not receipt else ("receipt", False)
-    if receipt or invoice or not paper.printed and re.search(r"total|\btax\b|\bsale\b", text, re.I):
+    if receipt or invoice or re.search(r"total|\btax\b|\bsale\b", text, re.I):
         return "receipt", receipt and not invoice
     return "other", False
 
@@ -213,7 +213,7 @@ def _vendor(paper: _Paper, us: str) -> tuple[Value | None, bool]:
         return None, False
     tallest = max(f[0] for f in found)
     # the first of the big ones: capitals and small letters differ by a third in height
-    best = next(f for f in found if f[0] > 0.7 * tallest)
+    best = next((f for f in found if f[0] > 0.7 * tallest), found[0])
     return best[2], best[1] == 0
 
 

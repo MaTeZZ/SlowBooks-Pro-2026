@@ -316,7 +316,7 @@ def test_what_cannot_be_read_says_why():
     assert code_of(b"%PDF-1.7\nnothing more") == "damaged"
     assert code_of(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic" + b"\0" * 200) == "heic"
     assert code_of(hostile.raw([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[]/Count 0>>"])) in ("empty", "damaged")
-    assert words.lines(worker.read(good.split(b"xref")[0]).pages[0]) == ["Total 42.50 for five good words"], "a lost table is mended"
+    assert words.lines(worker.read(good.replace(b"startxref\n", b"startxref\n9")).pages[0]) == ["Total 42.50 for five good words"], "a lost table is mended"
 
 
 def test_a_picture_too_large_to_hold_is_refused(monkeypatch):
@@ -402,9 +402,16 @@ def test_all_of_a_file_together_has_a_limit_too(monkeypatch):
 
 
 def test_the_time_the_text_reader_takes_is_not_the_files(monkeypatch):
-    engine(monkeypatch, lambda png: (time.sleep(2.5), ink(png))[1])
-    monkeypatch.setattr(worker, "PAGE_SECONDS", 2.4)
-    monkeypatch.setattr(worker, "FILE_SECONDS", 9)
+    ahead = [0]
+    real = time.monotonic
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: real() + ahead[0], sleep=time.sleep))
+
+    def read(png):  # a slow one: an hour a page
+        ahead[0] += 3600
+        time.sleep(0.2)
+        return ink(png)
+
+    engine(monkeypatch, read)
     assert len(worker.read(picture_pdf([paper()] * 2, dpi=100)).pages) == 2
 
 

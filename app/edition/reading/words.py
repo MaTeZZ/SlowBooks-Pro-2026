@@ -49,7 +49,7 @@ def _rows(words: list[Word]) -> list[list[Word]]:
         for row in out[-4:]:
             low, tall = sorted((high, row[1]))
             # a full stop on its own sits at the foot of its line, not in the middle
-            if abs(row[0] - middle) < (0.55 * tall if low < 0.4 * tall else 0.5 * max(low, 0.6 * tall)):
+            if abs(row[0] - middle) < (0.55 * tall if w.text in ".," else 0.5 * max(low, 0.6 * tall)):
                 row[2].append(w)
                 row[0] += (middle - row[0]) / len(row[2])
                 row[1] = max(row[1], high)
