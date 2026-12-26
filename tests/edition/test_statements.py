@@ -445,6 +445,22 @@ def test_signed_out_in_the_middle_goes_on_later(books, monkeypatch):
     assert books.yes(ref)["state"] == "applied" and books.balance() == D("1103.00")
 
 
+def test_an_import_that_took_nothing_is_no_success(books, monkeypatch):
+    """The app answers 200 and says inside that it could not read the file."""
+    rules_for_all(books)
+    ref, real = books.statement(*SEPTEMBER), proposals.replay._body
+
+    def torn(value):
+        return real({**value, "_file": {"name": "x.csv", "text": "Date\n"}} if value and "_file" in value else value)
+
+    monkeypatch.setattr(proposals.replay, "_body", torn)
+    item = books.yes(ref)
+    assert item["state"] == "failed" and "No transactions could be read" in item["reason"]
+    assert [s["state"] for s in item["steps"]] == ["failed"] + ["waiting"] * 4
+    monkeypatch.undo()
+    assert books.yes(ref)["state"] == "applied" and books.balance() == D("1103.00")
+
+
 def test_a_begun_statement_can_be_put_away_or_taken_back(books, monkeypatch):
     rules_for_all(books)
     ref = books.statement(*SEPTEMBER)
