@@ -5,6 +5,7 @@ the rule had seen it. What the rule must not do is ask of ordinary papers.
 """
 
 import time
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -206,6 +207,72 @@ def test_a_credit_is_asked_only_whether_it_is_used():
     assert asks(credit, "108.25", "vendor_credit") == []
     for line in ("Applied to invoice INV-90   $108.25", "Credit remaining   $0.00", "Refunded to Visa ending 4417", "This credit was used on 12/20/2026", "Refund sent", "VOID"):
         assert asks([*credit, line], "108.25", "vendor_credit"), line
+
+
+def bill(*more, rows=(("Widgets", "$100.00"),), total="$108.25"):
+    return [*BILL[:4], *("   ".join(r) for r in rows), *BILL[5:7], f"Total due   {total}", *more]
+
+
+# fmt: off
+DONE_WITH = (
+    "We collected $108.25 from your bank on Dec 10, 2026. Nothing more is needed. | Your bank account was debited $108.25 on 12/12/2026. | Received with thanks. | Check 1190 received 12/15/2026 | Check # 1190   108.25 | "
+    "Drafted from your bank account on 12/12/2026 | ACH debit 12/12/2026 | Card on file was charged. | You owe nothing. | Amount due: none | DO NOT SEND A CHECK | This bill was taken care of on 12/12/2026. | Cleared 12/14/2026 | "
+    # the vendor owes us
+    "Allowance for damaged goods | Warranty claim 5512 approved | We owe you this amount. | This amount is in your favor. | Take this off your next payment. | Deduct this from what you owe us. | Type: RMA | Doc type: CM | Goodwill allowance | We will send you a check. | "
+    # a part, or nothing at all
+    "Please pay 90% now, the rest at completion. | Payable in 4 equal parts: 01/15, 04/15, 07/15 and 10/15/2027. | Pay half now and half on completion. | Hold back 10% until final inspection. | We hold 10% until the work is accepted. | 10% is kept back until final sign-off: $34.70 | "
+    "Value for customs purposes only. | Offer good until 01/15/2027. Pay only if you accept. | You are not required to pay this unless you order."
+).split(" | ")
+NOT_DONE = (
+    "$108.25 will be drafted from your bank account on Dec 24, 2026. | We will charge your bank account on 12/28/2026. | Interest is charged at 1.5% per month | Pay by ACH debit or wire | Claims must be made within 5 days | Claim no. 88-120 | "
+    "Do not send cash through the mail | Goods returned without an RMA number will be refused | Thank you for paying on time | Make your check payable to Zeta Supply | Delivery allowances are listed in our terms | Rent received after the 5th is subject to a $150.00 late charge. | "
+    "Returns. Goods may be sent back only with our written consent. | 4. Cancellation. Orders for special goods cannot be cancelled once production has begun, and any deposit is forfeited. | Prior 40,112   Present 41,396 | Prior 40,112 Present 41,396 | "
+    "Disputes shall be resolved in the courts of Collin County, Texas. | Credit will be given only for goods in original condition."
+).split(" | ")
+# fmt: on
+
+
+def test_a_bill_that_is_paid_or_owed_to_us_or_not_yet_all_owed():
+    assert [w for w in DONE_WITH if not asks(bill(w), "108.25", "bill")] == []
+    assert [(w, said) for w in NOT_DONE if (said := asks(bill(w), "108.25", "bill"))] == []
+    # on a receipt money was taken, and that is what it is for
+    assert asks([*SLIP, "Your bank account was debited $42.50 on 12/12/2026."], "42.50", "expense") == []
+
+
+def test_a_heading_over_the_houses_rules_and_one_that_says_what_happened():
+    rules = ("CANCELLATION", "Orders for special goods cannot be cancelled once production has begun."), ("DEPOSITS", "Deposits on special orders are not refundable."), ("DISPUTES", "These terms are read under the law of Texas, please.")
+    for lines in rules:
+        assert asks(bill(*lines), "108.25", "bill") == [], lines
+    assert asks(bill("CANCELLATION"), "108.25", "bill") and asks(bill("CANCELLATION", "Your order of 12/01/2026 was cancelled at your request."), "108.25", "bill")
+
+
+@pytest.mark.parametrize("line", ("Our check 5512 for $108.25 is enclosed.", "Paid to your bank account on 12/16/2026.", "We took this off invoice HP-20418, which now comes to $267.00.", "Refunded by check 1184", "Sent to your bank by direct deposit"))
+def test_a_credit_that_was_paid_out(line):
+    credit = ["ZETA SUPPLY", "Credit memo CM-7", "12/16/2026", "Subtotal   100.00", "Tax   8.25", "Total credit   $108.25"]
+    assert asks([*credit, line], "108.25", "vendor_credit")
+    assert asks([*credit, "Please pay by check to the address above", "Please take this off your next payment."], "108.25", "vendor_credit") == []
+
+
+@pytest.mark.parametrize("old, now, said", (
+    ("November service", "December service", True), ("Nov 2026", "Service December 2026", True), ("Statement 11/30/2026", "Service December 2026", True), ("Amount from 11/08 bill", "Internet, December", True),
+    ("Older charges", "December service", True), ("Also open", "December service", True), ("Short on check 1182", "December service", True),
+    ("Rent December 2026", "Rent January 2027", False), ("Service 11/16/2026 - 12/15/2026", "December fee", False), ("11/28 Consulting, 2 hours", "12/02 Consulting, 1 hour", False), ("November service", "Late fee", False), ("Outage credit Nov 3", "December service", False),
+))  # fmt: skip
+def test_an_earlier_month_beside_this_one_in_the_sum(old, now, said):
+    minus = "-" if "credit" in old else ""
+    lines = [*BILL[:4], f"{old}   {minus}$89.99", f"{now}   $95.99", "Total due   $185.98"]
+    texts = words.lines(lay(lines))
+    style = words.Style(texts)
+    found = turned.asks([(t, {abs(v) for _, v in style.money(t)}) for t in texts], Decimal("185.98"), "bill", "", date(2026, 12, 16))
+    assert bool([f for f in found if "credit" not in f]) is said, found
+
+
+@pytest.mark.parametrize("seen, word", (
+    ("PAID", "PAID"), ("PA ID", "PAID"), ("| PAlD |", "PAID"), ("PAID 12/15/2026", "PAID"), ("Paid in full", "PAID"), ("PAID BY CHECK", "PAID"), ("V0ID", "VOID"), ("PAST DUE", "PAST DUE"), ("DUPLICATE COPY", "DUPLICATE"),
+    ("PREPAID LEGAL", None), ("CREDIT UNION", None), ("Credit cards welcome", None), ("Harbor Paper", None), ("ORIGINAL", None), ("RECEIVED DEC 15", None), ("12/15/2026", None), ("", None),
+))  # fmt: skip
+def test_the_word_of_a_stamp(seen, word):
+    assert turned.stamp(seen) == word
 
 
 @pytest.mark.parametrize("line", ("refunds " + "x " * 30_000, "accounts " * 20_000, "if a " * 20_000, "win " * 20_000, "goods are " * 20_000, "credit   " * 9000))

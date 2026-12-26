@@ -113,6 +113,105 @@ def test_small_raised_cents_are_cents(size, up, point):
     assert words.amounts(page) <= {D("162.38")}
 
 
+@pytest.mark.parametrize("gap, size, up", ((2, 6, 3), (3, 7, 4), (4, 7, 4), (5, 7, 2.5)))
+def test_raised_cents_that_stand_a_little_off_are_cents(gap, size, up):
+    """$1,234 with a 38 half a letter behind it was $1,234.00, and the whole dollars proved it: 840 + 300 = 1,140, and 94."""
+    rows = [("Copy paper", "840", "00"), ("Toner", "300", "32"), ("Subtotal", "1,140", "32"), ("Sales tax", "94", "06"), ("Total due", "$1,234", "38")]
+    page = [one for i, (label, dollars, cents) in enumerate(rows) for one in ((60, 200 + 20 * i, 10, label, {}), (500, 200 + 20 * i, 10, dollars, {"right": True}), (500 + gap, 200 + 20 * i - up, size, cents, {}))]
+    seen = worker.read(bare_pdf([page])).pages[0]
+    found = worker.facts([seen], "")[0]
+    assert found.total.value == D("1234.38") and found.sure["total"] and seen.shown is None, words.lines(seen)
+
+
+def test_raised_figures_far_off_or_with_more_behind_them_are_no_cents():
+    def total(*more):
+        return worker.read(bare_pdf([[(60, 200, 10, "Design", {}), (500, 200, 10, "$700", {"right": True}), (60, 220, 10, "Total due", {}), (500, 220, 10, "$700", {"right": True}), *more]])).pages[0]
+
+    far = total((512, 216, 6, "38", {}))
+    assert far.shown == "$700 38" and not worker.facts([far], "")[0].sure["total"], "nobody can say, so a person looks"
+    note = total((503, 216, 6, "12", {}), (511, 216, 6, "a", {}))
+    assert D("700.12") not in words.amounts(note) and note.shown is None
+
+
+# -- what is stamped across a page ---------------------------------------------------
+
+
+def slanted(text, degrees, size=44, at=(200, 400), red=True) -> bytes:
+    from math import cos, radians, sin
+
+    c, s = cos(radians(degrees)), sin(radians(degrees))
+    return b"q %s rg BT /F %d Tf %.4f %.4f %.4f %.4f %d %d Tm (%s) Tj ET Q" % (b"0.8 0.1 0.1" if red else b"0.6 0.6 0.6", size, c, s, -s, c, *at, text.encode())
+
+
+BILL_PAGE = b"BT /F 11 Tf 72 700 Td (Northgate Timber Yard) Tj 0 -40 Td (Invoice 77310) Tj 0 -20 Td (Due date: 11/08/2026) Tj 0 -40 Td (Pine board   $152.40) Tj 0 -20 Td (Total due   $152.40) Tj ET "
+
+
+@pytest.mark.parametrize("text, degrees", (("PAID", 35), ("PAID", 20), ("PAID", -45), ("PAID", 90), ("VOID", 30), ("PAID 12/15/2026", 25), ("CANCELLED", 30), ("C O P Y", 40)))
+def test_a_word_slanted_across_the_page_is_one_word_and_in_no_line(text, degrees):
+    """It was "PA" and "ID" in two lines, or a letter in each, and nobody was asked."""
+    page = worker.read(hostile.good(BILL_PAGE + slanted(text, degrees))).pages[0]
+    assert page.across == [text] and words.lines(page) == words.lines(worker.read(hostile.good(BILL_PAGE)).pages[0])
+    kept = Page.of(json.loads(json.dumps(page.plain())))
+    assert kept.across == [text]
+    if text.startswith("PAID"):
+        assert worker.facts([kept], "")[0].sure["kind"] is False
+
+
+def test_what_a_slanted_word_does_not_do():
+    page = worker.read(hostile.good(BILL_PAGE + b"1 g " + slanted("PAID", 35).replace(b"0.8 0.1 0.1", b"1 1 1"))).pages[0]
+    assert page.across == [] and worker.facts([page], "")[0].sure["kind"], "nobody can see it"
+    page = worker.read(hostile.good(BILL_PAGE + slanted("PAID", 5))).pages[0]
+    assert page.across == [] and "PAID" in " ".join(words.lines(page))
+
+
+@pytest.mark.parametrize("more, says", ((b"/Name/Paid/Contents(PAID)", "PAID"), (b"/Name/SBNotApproved", "Not Approved"), (b"/Name/Draft", "Draft"), (b"/Contents(Paid by check 1184)", "Paid by check 1184"), (b"", None), (b"/F 2/Contents(PAID)", None)))
+def test_a_stamp_put_on_in_a_pdf_program(more, says):
+    objects = hostile.one_page(BILL_PAGE)
+    objects[2] = objects[2].replace(b"/Contents", b"/Annots[6 0 R]/Contents")
+    objects.append(b"<</Type/Annot/Subtype/Stamp" + more + b"/Rect[200 400 400 460]/P 3 0 R>>")
+    assert worker.read(hostile.raw(objects)).pages[0].across == ([says] if says else [])
+
+
+def stamped(text, degrees, colour):
+    """A rubber stamp in its frame."""
+    im = Image.new("RGBA", (420, 170), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.text((40, 20), text, (*colour, 255), draw_font(110))
+    d.rectangle((4, 4, 415, 165), outline=(*colour, 255), width=7)
+    return im.rotate(degrees, Image.BICUBIC, expand=True)
+
+
+def draw_font(size):
+    from tests.edition.papers.draw import font
+
+    return font("sansb", size)
+
+
+@pytest.mark.parametrize("text, degrees, across, colour", (("PAID", 0, ["PAID"], (200, 30, 30)), ("PAID", 18, ["PAID"], (200, 30, 30)), ("PAID", 18, ["PAID"], (50, 50, 50)), ("VOID", 30, ["VOID"], (30, 30, 180)), ("ACME", 12, [], (200, 30, 30))))
+def test_a_stamp_on_a_photo_or_as_a_picture_in_a_pdf(monkeypatch, text, degrees, across, colour):
+    """In a frame and at an angle a text reader does not see it on the page. Its ink alone, laid straight, it reads."""
+    from app.services import ocr_service
+
+    monkeypatch.setenv("SLOWBOOKS_OCR_ENGINE", "tesseract")
+    if not ocr_service.tesseract_cmd():
+        pytest.skip("Tesseract is not installed")
+    sheet = slip([("NORTHGATE TIMBER", "77310"), "", ("Pine board", "152.40"), ("Nails, 2 boxes", "18.20"), "", ("TOTAL", "170.60"), *[""] * 24], width=900, size=34).convert("RGB")
+    mark = stamped(text, degrees, colour)
+    sheet.paste(mark, (260, 200), mark)
+    table = Image.new("RGB", (sheet.width + 200, sheet.height + 200), (120, 90, 62))
+    table.paste(sheet, (100, 100))
+    table.save(jpg := io.BytesIO(), "JPEG", quality=85)
+    assert worker.read(jpg.getvalue()).pages[0].across == across
+    # and laid on a page of text
+    bare = Image.new("RGB", mark.size, "white")
+    bare.paste(mark, (0, 0), mark)
+    packed = zlib.compress(bare.tobytes())
+    objects = hostile.one_page(BILL_PAGE + b"q 210 0 0 %d 200 400 cm /S Do Q" % (210 * bare.height // bare.width), more=b"/XObject<</S 6 0 R>>")
+    objects.append(hostile.stream(b"/Type/XObject/Subtype/Image/Width %d/Height %d/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/FlateDecode" % bare.size, packed))
+    page = worker.read(hostile.raw(objects)).pages[0]
+    assert page.across == across and page.source == "text" and page.ocr is None
+
+
 @pytest.mark.parametrize("turn", (90, 180, 270))
 def test_a_page_the_file_turns_is_read_as_a_person_sees_it(turn):
     out = PdfWriter(clone_from=io.BytesIO(bare_pdf([LINES])))
@@ -274,6 +373,8 @@ def test_a_photo_on_its_side_is_turned_until_words_come_out(monkeypatch):
 
     def read(png):
         im = Image.open(io.BytesIO(png))
+        if im.height < 1000:  # a piece that might be a stamp
+            return []
         seen.append(im.size)
         return [box("Subtotal 40.00 Tax 5.10 Total 45.10", 10, 10, 400, 30)] if len(seen) == 3 else [box("~ |i e", 5, 5, 90, 20)]
 

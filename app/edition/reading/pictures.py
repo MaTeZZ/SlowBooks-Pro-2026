@@ -7,7 +7,7 @@ the made-up photos one found 43 as photographed and 99 after this.
 
 import io
 
-from PIL import Image, ImageFilter, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from app.edition.reading import Page, Unreadable
 
@@ -24,6 +24,7 @@ class Pictures:
     def __init__(self, data: bytes):
         if data[4:8] == b"ftyp" and data[8:12] in HEIC:
             raise Unreadable("heic")
+        self.data = data
         try:
             self.file = Image.open(io.BytesIO(data), formats=FORMATS)
         except Image.DecompressionBombError:
@@ -65,6 +66,11 @@ class Pictures:
         """The page, still without words, and its picture for the text reader."""
         im = self.picture(i)
         return Page(i + 1, *im.size, "picture"), im, 1.0
+
+    def marks(self, page: Page) -> list[list[bytes]]:
+        """What may be stamped on it, each in a few ways."""
+        im = Pictures(self.data).picture(page.n - 1, "RGB", 1800)  # opened anew: a JPEG once read in grey stays grey
+        return marks(im.rotate(page.turned, Image.BICUBIC, expand=True, fillcolor="white") if page.turned % 360 else im)
 
 
 def flatten(im: Image.Image) -> Image.Image:
@@ -137,6 +143,83 @@ def ready(im: Image.Image, quarter: int = 0):
         scale = max(flat.size) / 1800
         flat = flat.resize((max(1, round(flat.width / scale)), max(1, round(flat.height / scale))), Image.LANCZOS)
     return flat, turned, page.size, (scale, box[0], box[1])
+
+
+def marks(im: Image.Image) -> list[list[bytes]]:
+    """The coloured ink of a photo or scan by itself and the thick strokes by themselves, piece by piece and laid
+    straight: a PAID stamped over the lines, at an angle and in a frame, is no word to a text reader that reads the page."""
+    im = im.crop(sheet(im.convert("L")))
+    return _pieces(_coloured(im), 4) + _pieces(_thick(im), 3)
+
+
+def _thick(im: Image.Image) -> Image.Image:
+    """White where the strokes are too thick for the lines of a page, as a stamp's are."""
+    im = im.convert("L")
+    dark = flatten(im).point([255 if p < 150 else 0 for p in range(256)])
+    wide = max(3, round(max(im.size) / 360)) | 1  # 5 points of 1,800: 10 point type has 2, a stamp 7 and more
+    return ImageChops.darker(dark, dark.filter(ImageFilter.MinFilter(wide)).filter(ImageFilter.MaxFilter(wide + 2)))
+
+
+def _pieces(ink: Image.Image, most: int) -> list[list[bytes]]:
+    # pieces are looked for on a coarse grid, where the letters of one stamp touch
+    k = max(ink.size) / 160
+    grid = ink.resize((max(1, round(ink.width / k)), max(1, round(ink.height / k))), Image.BOX).point([255 if p > 25 else 0 for p in range(256)]).filter(ImageFilter.MaxFilter(3))
+    w, h, left = *grid.size, {i for i, v in enumerate(grid.tobytes()) if v}
+    boxes = []
+    while left:
+        todo, piece = [left.pop()], []
+        while todo:
+            i = todo.pop()
+            piece.append(i)
+            near = {i + d for d in (-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1)} & left
+            left -= near
+            todo += near
+        xs, ys = [i % w for i in piece], [i // w for i in piece]
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs) + 1, max(ys) + 1
+        # not a table's edge in the photo, a line of coloured words or the whole sheet
+        if x0 > 0 and y0 > 0 and x1 < w and y1 < h and max(x1 - x0, y1 - y0) > 0.08 * w and min(x1 - x0, y1 - y0) > 3 and (x1 - x0) * (y1 - y0) < 0.4 * w * h:
+            boxes.append((len(piece), (int(x0 * k), int(y0 * k), int(x1 * k), int(y1 * k))))
+    return [straight(ImageOps.invert(ink.crop(box))) for _, box in sorted(boxes, reverse=True)[:most]]
+
+
+def _coloured(im: Image.Image) -> Image.Image:
+    """White where the ink has a colour, black elsewhere; measured against the paper's own tint."""
+    r, g, b = im.convert("RGB").split()
+    much = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(r, g), b), ImageChops.darker(ImageChops.darker(r, g), b))
+    least = ImageStat.Stat(much).median[0] + 45
+    return much.point([255 if p > least else 0 for p in range(256)])
+
+
+def stamped(im: Image.Image) -> list[bytes]:
+    """A picture on a page of text, for the text reader: its colour alone when it has some, for words may lie under it."""
+    ink = _coloured(im)
+    return straight(ImageOps.invert(ink) if ImageStat.Stat(ink).mean[0] > 8 else im.convert("L"))
+
+
+def straight(im: Image.Image) -> list[bytes]:
+    """Dark ink on white, turned until it lies flat, and as large as a text reader likes it. Without the frame round it,
+    and with it too: what is taken for a frame's side can be a P's."""
+    side = int((im.width**2 + im.height**2) ** 0.5) + 4
+    whole = Image.new("L", (side, side), 255)
+    whole.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+    ink = ImageOps.invert(whole.rotate(tilt(whole, 45), Image.BICUBIC, fillcolor=255)).point([255 if p > 110 else 0 for p in range(256)])
+    out = []
+    for _ in range(3):  # a frame may have two lines
+        if not (box := ink.getbbox()) or box[2] - box[0] < 12 or box[3] - box[1] < 8:
+            break
+        ink = ink.crop(box)
+        w, h = ink.size
+        k = min(60 / h, 1800 / w)
+        out.append(png(ImageOps.expand(ImageOps.invert(ink.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)), 40, 255)))
+        rows, cols = ink.resize((1, h), Image.BOX).tobytes(), ink.resize((w, 1), Image.BOX).tobytes()
+        lines = [y for y, v in enumerate(rows) if v > 140 and not 0.2 * h < y < 0.8 * h], [x for x, v in enumerate(cols) if v > 190 and not 0.12 * w < x < 0.88 * w]
+        if not any(lines):
+            break
+        for y in lines[0]:
+            ink.paste(0, (0, y, w, y + 1))
+        for x in lines[1]:
+            ink.paste(0, (x, 0, x + 1, h))
+    return out
 
 
 def jpeg(im: Image.Image, width: int, turned: float) -> bytes:

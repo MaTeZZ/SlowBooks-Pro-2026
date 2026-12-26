@@ -81,7 +81,7 @@ class Paper:
             texts = words.lines(page)
             style = words.Style(texts)
             out += [(t, {abs(v) for _, v in style.money(t)}) for t in texts]
-        return out
+        return out + [(text, set()) for page in self.pages for text in page.across]
 
 
 # -- what is proposed ----------------------------------------------------------
@@ -330,6 +330,10 @@ class _Compare:
         self.number()
         if self.kind == "expense":
             self.source()
+        else:
+            self.made_out_to()
+        if self.kind == "bill":
+            self.names_a_bill()
         self.how_to_pay()
         self.pages()
         for code, text in self.paper.looks:
@@ -392,7 +396,7 @@ class _Compare:
         from app.edition.reading import turned
 
         vendor = self.paper.facts.vendor
-        found = turned.asks(self.paper.amounts, self.paper.value("total"), self.kind, vendor.printed if vendor else "")
+        found = turned.asks(self.paper.amounts, self.paper.value("total"), self.kind, vendor.printed if vendor else "", self.paper.value("date"))
         said = " ".join(c["text"] for c in self.found)
         new = [f'"{q}"' for q in map(checks.quote, found) if q[:40] not in said][:3]
         if new:
@@ -527,7 +531,7 @@ class _Compare:
             return
         elif printed is not None and not self.paper.sure("due"):
             self.say("look", "paper_due", f"The due date was hard to read. Compare {day(printed)} with the paper.", "body.due_date")
-        elif printed is None and (line := next((x for x in self.paper.lines if any(_DUE.search(c) and not _NOT_DUE.search(c) for c in x.split("   "))), None)):
+        elif printed is None and (line := next((x for x in self.paper.lines if any(_TERMS.match(c) or _DUE.search(c) and not _NOT_DUE.search(c) for c in x.split("   "))), None)):
             self.say("look", "paper_due", f"The paper says \"{checks.quote(line)}\", and PraxeumBooks could not tell the day. Check when it is due.", "body.due_date")
 
     def number(self) -> None:
@@ -542,6 +546,50 @@ class _Compare:
             self.say("look", "paper_number", f"The number on the paper is {printed}. This entry says {given}.", f"body.{key}")
         elif given and (printed is None or not self.paper.sure("number")):
             self.say("look", "paper_number", f"The number was hard to read. Compare {given} with the paper.", f"body.{key}")
+
+    def names_a_bill(self) -> None:
+        """A bill of the vendor's that is in the books, named on this one: it was corrected, or is in this one's sum."""
+        party = self.books.party(self.step)
+        if not isinstance(party, Vendor) or not party.id:
+            return
+        given = tuple(checks.plain_number(str(self.body.get("bill_number") or "")).split())
+        rows = self.db.query(Bill).filter(Bill.vendor_id == party.id, Bill.status != BillStatus.VOID).order_by(Bill.id)
+        bills = {parts: b for b in rows if checks.telling(parts := tuple(checks.plain_number(b.bill_number).split())) and parts != given}
+        most = max(map(len, bills), default=0)
+        for line in self.paper.lines if bills else ():
+            parts = [(m, m[0].upper().lstrip("0") or "0") for m in _PARTS.finditer(line)]
+            words = tuple(p for _, p in parts)
+            own = {n + k for n in range(len(words)) if given and words[n : n + len(given)] == given for k in range(len(given))}
+            for n, size in ((n, size) for n in range(len(words)) for size in range(1, min(most, len(words) - n) + 1)):
+                bill = bills.get(words[n : n + size])
+                if bill is None or own & set(range(n, n + size)) or not _names(line, parts[n][0].start(), parts[n + size - 1][0].end()):
+                    continue
+                if bill.status == BillStatus.PAID and re.search(r"(?i)\bpayments?\b|\breceived\b|\bthank", line):
+                    continue  # "Last payment: HP-20390, thank you"
+                text = f"The paper says \"{checks.quote(line).rstrip('.')}\". Bill {bill.bill_number} of {day(bill.date)}, {money_text(bill.total)}, is in your books already. Does this one take its place, or ask for it again?"
+                self.say("look", "names_a_bill", text, links=[{"text": f"Bill {bill.bill_number}", "hash": f"#/bills/{bill.id}"}])
+                return
+
+    def made_out_to(self) -> None:
+        """Mail in the wrong box, or a paper of an owner's other company."""
+        from app.edition.reading import fields
+        from app.models.settings import DEFAULT_SETTINGS
+        from app.services.settings_service import get_setting_raw
+
+        name = self.paper.value("to")
+        ours = [str(get_setting_raw(self.db, key) or "").strip() for key in ("company_name", "display_name")]
+        if not name or ours[0] in ("", DEFAULT_SETTINGS["company_name"]) or any(o and fields.fits(o, name) for o in ours):
+            return
+        D, models = store.documents, {"bill": Bill, "vendor_credit": VendorCredit}
+        with store.read() as c:
+            q = sa.select(D.c.facts, D.c.record_type, D.c.record_id).where(D.c.record_type.in_(models), D.c.ref != self.paper.ref, D.c.facts.contains('"to": [', autoescape=True))
+            rows = [] if c is None else c.execute(q.order_by(D.c.id.desc()).limit(300)).all()
+        for row in rows:
+            to = (json.loads(row.facts).get("facts") or {}).get("to")
+            record = to and payee_words(str(to[1])) == payee_words(name) and self.db.get(models[row.record_type], row.record_id)
+            if record and record.status.value != "void":
+                return  # a person said yes to that name before
+        self.say("look", "made_out_to", f"The paper is made out to {checks.quote(name)}. Is it yours?")
 
     def source(self) -> None:
         chosen = self.books.get(Account, self.body.get("paid_from_account_id"))
@@ -617,6 +665,20 @@ class _Compare:
             self.say("look", "attached", "This very file is attached to an entry in your books already. Is this the same one?", links=links)
 
 
+_PARTS = re.compile(r"[^\W\d_]+|\d+")  # as checks.plain_number() takes a number apart
+
+
+def _names(line: str, a: int, b: int) -> bool:
+    """Whether what stands there can be a bill's number: not a piece of an amount, a date, a phone or an address."""
+    before, here, after = line[:a], line[a:b], line[b:]
+    if re.search(r"[$€£] ?$|\d[.,/-]$", before) or re.match(r"[.,/-]\d|%", after) or _NO_BILL_NUMBER.search(before):
+        return False
+    # a few digits alone are a street's, a quantity's or a part's, unless a word or the vendor's letters say what they are
+    return not here.isdigit() or not after[:1].isalnum() and (len(here) > 5 or bool(_A_BILL_NUMBER.search(before)))
+
+
+_NO_BILL_NUMBER = re.compile(r"(?i)(?:\b(?:account|acct|customer|cust|client|phone|tel|fax|p\.?o|purchase order|order|meter|policy|suite|ste|unit|box|zip|item|part|sku|check|cheque|license|permit|reg|id)\W*(?:no|number|num|nr|id)?|(?-i:, ?[A-Z]{2}))\W*$")
+_A_BILL_NUMBER = re.compile(r"(?i)\b(?:invoices?|inv|bills?|replaces?|place of|lieu of|ignore|corrects?|not|number|no|ref|reference)\W*$|(?<![\w-])[A-Z]{1,4}[-/]?$")
 _A_TOTAL = re.compile(r"(?i)\btotal|\b(amount|balance|sum) (is )?(due|owed|payable)|\bplease pay\b|\bpay this amount\b|\bbalance\b")
 _LEFT_OPEN = re.compile(r"(?i)[\W_]*((?:(?!suggest)\w+ )?tip|gratuity|total|grand total)[\W_]*$")
 _SUBTOTAL = re.compile(r"(?i)\W*sub\s*-?\s*total\b")
@@ -635,6 +697,8 @@ _DUE = re.compile(
     r"(?i)\bdue\b(?! to\b)|\bpay by\b(?! (an? |your )?(check|cheque|card|ach|wire|mail|phone|bank|cash|credit|debit|zelle|paypal|venmo|online))"
     r"|\bpayable (on|within|upon|in(?! (us|u\.s\.|usd|euros?|eur|full)\b))\b"
 )
+# "Terms: Net 10 EOM"; what is taken by itself needs no day
+_TERMS = re.compile(r"(?i)\W*(payment )?terms\b(?! (of|and|&|apply|on|are|begin)\b)(?!.*\bauto(matic)?\W?(pay|debit))")
 _NOT_DUE = re.compile(r"(?i)\b(total|amount|balance|payment|now|sum|tax|charges|change) due\b\W*((usd|eur|gbp|cad|aud)\b\W*)?(\d|$)|\bpast due\b|\bover ?due\b|\blate\b|\bafter\b|\bif\b")
 _NO_TOTAL = re.compile(r"(?i)\bsav(ed|ings?)\b|\bpoints?\b|\bitems?\b|\bhours?\b|\btax\b|\brewards?\b|\bdiscounts?\b|\bchange\b")
 

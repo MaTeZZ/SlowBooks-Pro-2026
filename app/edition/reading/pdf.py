@@ -19,17 +19,18 @@ DPI = 200
 SCAN_DPI = 250
 SIDE = 4000  # of a drawn page: a page may claim to be 1.4 km wide
 LETTERS = 60_000  # a dense statement page has 6,000
+SLANT = 0.985  # the cosine of 10 degrees: letters less turned than that are joined to words as they stand
 INVISIBLE = c.FPDF_TEXTRENDERMODE_INVISIBLE
 ODD = {0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, *range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0xE0000, 0xE0080)}
 MONEY = re.compile(r"\d[\d,. ]*[.,]\d{2}(?!\d)")
 
 
 class _Word:
-    __slots__ = ("text", "x0", "y0", "x1", "y1", "size", "mode", "over", "around")
+    __slots__ = ("text", "x0", "y0", "x1", "y1", "size", "mode", "over", "around", "foot")
 
-    def __init__(self, text, x0, y0, x1, y1, size, mode=0, over=True, around=None):
+    def __init__(self, text, x0, y0, x1, y1, size, mode=0, over=True, around=None, foot=0.0):
         self.text, self.x0, self.y0, self.x1, self.y1 = text, x0, y0, x1, y1
-        self.size, self.mode, self.over = size, mode, over
+        self.size, self.mode, self.over, self.foot = size, mode, over, foot
         self.around = around  # the field it was typed into: its ink is somewhere in there
 
 
@@ -54,6 +55,34 @@ class Pdf:
         try:
             # by the shorter side: the person may see it turned
             return self._draw(page, min(400, int(72 * width / max(min(page.get_size()), 1)) + 1), grey=False)[0].convert("RGB")
+        finally:
+            page.close()
+
+    def marks(self, seen: Page) -> list[list[bytes]]:
+        """Pictures that may be a stamp: the coloured and the thick ink of a scan, and on a page of text what was laid on it after its words."""
+        from app.edition.reading import pictures
+
+        page = self.doc[seen.n - 1]
+        try:
+            if seen.source == "scan":
+                im = self._draw(page, 150, grey=False)[0].convert("RGB")
+                return pictures.marks(im.rotate(seen.turned, expand=True, fillcolor="white") if seen.turned % 360 else im)
+            boxes, words = [], False
+            for o in page.get_objects(filter=[c.FPDF_PAGEOBJ_IMAGE, c.FPDF_PAGEOBJ_TEXT], max_depth=1):
+                words = words or o.type == c.FPDF_PAGEOBJ_TEXT
+                if words and o.type == c.FPDF_PAGEOBJ_IMAGE:
+                    boxes.append(o.get_bounds())
+            if not 0 < len(boxes) < 20:
+                return []
+            im, k = self._draw(page, 150, grey=False)
+            m, out = _shown(page), []
+            for bounds in boxes:
+                x0, y0, x1, y1 = (int(v * k) for v in _box(m, *bounds))
+                box = max(0, x0), max(0, y0), min(im.width, x1), min(im.height, y1)
+                if box[2] - box[0] > 40 and box[3] - box[1] > 16:
+                    piece = im.crop(box).convert("RGB")
+                    out.append(pictures.stamped(piece.rotate(seen.turned, expand=True, fillcolor="white") if seen.turned else piece))
+            return out[-4:]
         finally:
             page.close()
 
@@ -90,8 +119,9 @@ class Pdf:
             w, h = page.get_size()
             out = Page(i + 1, round(w, 1), round(h, 1), "text")
             under = _under_a_scan(page)
-            turned, words = _words(page, under)
-            words += _typed(self.doc, page, turned)
+            turned, words, across = _words(page, under)
+            typed, stamps = _typed(self.doc, page, turned)
+            words, apart = _with_cents(words + typed)
             im, scale = self._draw(page, DPI, turned=turned)
             scan = under is not None and sum(x.over and x.mode != INVISIBLE for x in words) < 20
             bad = _unseen(words, im, scale, scan)
@@ -107,6 +137,11 @@ class Pdf:
             # picture that does not fill the page. An empty page is just empty.
             # The few words stay with it, for when no text reader finds more.
             out.words, out.turned = seen, turned
+            if not scan:
+                hidden = {id(x) for x, _ in _unseen(across, im, scale, scan)}
+                out.across = [text for x in across if id(x) not in hidden and (text := " ".join(x.text.translate(clear).split())[:200])][:50]
+                out.shown = apart
+            out.across += stamps
             if turned in (90, 270):
                 out.width, out.height = out.height, out.width
             if scan or len(seen) < 5 and high - low > 24:
@@ -168,9 +203,32 @@ def _under_a_scan(page) -> set | None:
     return under
 
 
-def _words(page, under: set | None) -> tuple[int, list[_Word]]:
-    """How far the page is to be turned, and its own text. A word ends at a space, a gap or a new line: some
-    programs place every letter alone, or write a page column by column."""
+def _with_cents(words: list[_Word]) -> tuple[list[_Word], str | None]:
+    """Raised cents that stand a little further off than _words() joins them: "$1,234   38". Two small raised figures
+    right behind a whole amount, and nothing behind them. Still further off nobody can say, and the second answer is
+    what a person sees there."""
+    out, gone, far = [], set(), None
+    small = [w for w in words if re.fullmatch(r"\d\d", w.text)]
+    whole = [w for w in words if re.fullmatch(r"[$€£(-]*\d[\d,]*", w.text) and w.foot] if small else []
+    for cents in small[:500]:
+        near = lambda w: w.size > 1.2 * cents.size and 0.12 * w.size < w.foot - cents.foot < 0.7 * w.size and 0 <= cents.x0 - w.x1 < 2 * w.size  # noqa: E731
+        was = next((w for w in whole if w.mode == cents.mode and w.over == cents.over and near(w)), None)
+        if was is None or id(was) in gone or any(w is not cents and abs(w.foot - was.foot) < was.size and -1 < w.x0 - cents.x1 < was.size for w in words):
+            continue
+        if cents.x0 - was.x1 < 0.7 * was.size:
+            was.text += "." + cents.text
+            was.y0, was.x1 = min(was.y0, cents.y0), cents.x1
+            gone.add(id(cents))
+        else:
+            far = far or f"{was.text} {cents.text}"
+    out = [w for w in words if id(w) not in gone]
+    return out, far
+
+
+def _words(page, under: set | None) -> tuple[int, list[_Word], list[_Word]]:
+    """How far the page is to be turned, its own text, and what stands slanted or on its side in it (a PAID across the
+    page): those are no part of a line. A word ends at a space, a gap or a new line: some programs place every letter
+    alone, or write a page column by column."""
     text = page.get_textpage()
     try:
         n = text.count_chars()
@@ -181,6 +239,7 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
         left, right, bottom, top, foot_x, foot_y = (ctypes.c_double() for _ in range(6))
         whole = c.FS_RECTF()  # a letter with the room its font gives it; the box above holds its ink alone
         out, cur, last, end, high, objects = [], None, None, 0.0, 0, {}
+        across, slant, spaced = [], None, False  # slant: the way of the last slanted letter, its foot and size
         cents, base, big = None, 0.0, 0.0  # the word that raised figures are being added to; where its others stand, and their size
         for i in range(n):
             u = c.FPDFText_GetUnicode(text, i)
@@ -194,6 +253,7 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
             if not ch or ch.isspace() or c.FPDFText_IsGenerated(text, i) == 1:
                 if ch != "\x02":  # a word cut at the end of a line goes on
                     cur = None
+                    spaced = spaced or c.FPDFText_IsGenerated(text, i) != 1  # PDFium makes up a new line behind every slanted letter
                 continue
             c.FPDFText_GetCharBox(text, i, left, right, bottom, top)
             x0, y0, x1, y1 = _box(shown, left.value, bottom.value, right.value, top.value)
@@ -207,7 +267,21 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
             c.FPDFText_GetMatrix(text, i, m)
             size = max(c.FPDFText_GetFontSize(text, i) * (abs(m.b * m.b + m.d * m.d) ** 0.5 or 1), 0.1)
             c.FPDFText_GetCharOrigin(text, i, foot_x, foot_y)  # not its ink: in Georgia a 7 hangs lower than a 1
-            foot = _box(shown, foot_x.value, foot_y.value, foot_x.value, foot_y.value)[1]
+            at, foot, _, _ = _box(shown, foot_x.value, foot_y.value, foot_x.value, foot_y.value)
+            right_, down = shown[0] * m.a + shown[2] * m.b, shown[1] * m.a + shown[3] * m.b
+            if (long := (right_ * right_ + down * down) ** 0.5) and (right_ / long < SLANT):
+                way, high_ = (right_ / long, down / long), max(c.FPDFText_GetFontSize(text, i) * (m.a * m.a + m.b * m.b) ** 0.5, 0.1)
+                if slant:
+                    (dx, dy), (ax, ay), _ = slant
+                    along, off = (at - ax) * dx + (foot - ay) * dy, abs((at - ax) * dy - (foot - ay) * dx)
+                if slant and dx * way[0] + dy * way[1] > 0.99 and off < 0.5 * high_ and -0.1 * high_ < along < 2.2 * high_ and across[-1].mode == mode and across[-1].over == over:
+                    w = across[-1]
+                    w.text += " " * spaced + ch
+                    w.x0, w.y0, w.x1, w.y1 = min(w.x0, x0), min(w.y0, y0), max(w.x1, x1), max(w.y1, y1)
+                else:
+                    across.append(_Word(ch, x0, y0, x1, y1, high_, mode, over))
+                slant, spaced, cur, cents = (way, (at, foot), high_), False, None, None
+                continue
             # $162 with a small raised 38 behind it is $162.38, never $16,238. PDFium may see a new line there: not `cur`.
             was = out[-1] if out else None
             if (
@@ -227,18 +301,18 @@ def _words(page, under: set | None) -> tuple[int, list[_Word]]:
                 cur.text += ch
                 cur.x0, cur.y0, cur.x1, cur.y1 = min(cur.x0, x0), min(cur.y0, y0), max(cur.x1, x1), max(cur.y1, y1)
             else:
-                cur = _Word(ch, x0, y0, x1, y1, size, mode, over)
+                cur = _Word(ch, x0, y0, x1, y1, size, mode, over, foot=foot)
                 out.append(cur)
             end = to
-        return turned, out
+        return turned, out, across
     finally:
         text.close()
 
 
-def _typed(doc, page, turned: int) -> list[_Word]:
+def _typed(doc, page, turned: int) -> tuple[list[_Word], list[str]]:
     """What a person typed into a form's fields or wrote as a note: it is
-    drawn, but it is not in the page's text."""
-    out, shown = [], _shown(page, turned)
+    drawn, but it is not in the page's text. And what the stamps say that were put on it."""
+    out, stamps, shown = [], [], _shown(page, turned)
     form = doc.formenv
     for i in range(min(c.FPDFPage_GetAnnotCount(page), 2000)):
         note = c.FPDFPage_GetAnnot(page, i)
@@ -250,6 +324,13 @@ def _typed(doc, page, turned: int) -> list[_Word]:
                 said = _said(lambda buf, size: c.FPDFAnnot_GetFormFieldValue(form, note, buf, size))
             elif kind == c.FPDF_ANNOT_FREETEXT:
                 said = _said(lambda buf, size: c.FPDFAnnot_GetStringValue(note, b"Contents", buf, size))
+            elif kind == c.FPDF_ANNOT_STAMP:
+                said = [_said(lambda buf, size, key=key: c.FPDFAnnot_GetStringValue(note, key, buf, size)) for key in (b"Contents", b"Name", b"Subj")]
+                # its own words, else the name of its kind: "Paid", "SBNotApproved"
+                said = next((re.sub(r"(?<=[a-z])(?=[A-Z])|^(?:SB|#|D)+(?=[A-Z])", " ", " ".join(s.split())) for s in said if re.search(r"[^\W\d_]{3}", s)), "")
+                if said and not c.FPDFAnnot_GetFlags(note) & c.FPDF_ANNOT_FLAG_HIDDEN:
+                    stamps.append(said.strip()[:200])
+                continue
             else:
                 continue
             r = c.FS_RECTF()
@@ -266,7 +347,7 @@ def _typed(doc, page, turned: int) -> list[_Word]:
                     out.append(_Word(word[0], a, y0 + k * high, b, y0 + (k + 1) * high, high, around=(x0, y0, x1, y1)))
         finally:
             c.FPDFPage_CloseAnnot(note)
-    return out
+    return out, stamps
 
 
 def _said(ask) -> str:

@@ -12,7 +12,7 @@ within 30 days" is, "your refund" is not. When in doubt, leave it out.
 import re
 
 _BACK = r"(?:returns?|refunds?|exchanges?|cancell?ations?|credits?|replacements?)"
-_BACKS = r"(?:returns|refunds|exchanges|cancell?ations|adjustments|disputes|rebates)"
+_BACKS = r"(?:returns|refunds|exchanges|cancell?ations|adjustments|disputes|rebates|claims|allowances|deductions)"
 _TAKEN = r"(?:return|refund|exchang|cancel|void|credit|revers|declin|disput|adjust|redeem)\w*"
 _LATE = r"(?:past[ -]?due|over ?-?due|unpaid|not (?:yet )?paid|delinquent|outstanding)"
 _MANY = r"(?:accounts|balances|invoices|amounts|bills|payments|charges|premiums|fees)"
@@ -24,12 +24,14 @@ _CHARGE, _CHARGED = r"(?:charge|bill|debit|take|collect)", r"(?:charged|billed|d
 # What a business says to everybody, in the plural or with a "may": it is not about this paper.
 _RULES = (
     rf"(?:no (?:\w+ )?{_BACK}|(?:all|any|without|free|easy|about|for|accept|and|or) (?:\w+ )?{_BACKS})\b(?:(?:,? (?:or|and|&) |, ?| ?/ ?)(?:no )?{_BACK}\b)*",
-    rf"{_BACKS}\b[^.!$]{{0,60}}?\b(?:will|are|must|may|can(?:not)?|requires?|take|only|should|within|by|accepted|subject|with (?:\w+ )?receipt)\b[^.!$]{{0,40}}",
+    rf"{_BACKS}\b[^.!$]{{0,60}}?\b(?:will|shall|are|must|may|can(?:not)?|requires?|take|only|should|within|by|accepted|subject|with (?:\w+ )?receipt)\b[^.!$]{{0,40}}",
     rf"{_BACK}(?: ?(?:/|&|and|or) ?{_BACK})* (?:polic(?:y|ies)|within|window|cent(?:er|re)|label|terms|desk|subject to|fees?|requests?)", rf"refund (?:or|and) {_BACK}",
     rf"(?:for|or|receive) (?:an? |full |partial |cash |store |in-?store )*{_BACK}\b(?! (?:receipt|issued|of))",
     rf"(?:may|can|cannot|can't|must|should|will not|not) (?:only |also |not )?be (?:\w+ )?{_TAKEN}(?:,? (?:or|and) {_TAKEN})*", r"will be refused",
+    r"(?:credits?|refunds?) will (?:only )?be (?:given|issued|made) (?:only|if|when)\b", r"(?:any|the|all) deposits? (?:is|are|will be|shall be) (?:forfeited|kept|not refundable)",
     r"(?:can(?:not)?|can't|may|must|do not|don't|only|right to|please|or|and|(?<!had )(?<!have )to) (?:return|cancel|refund|exchange|dispute|decline|void|adjust|redeem|credit)\b",
     r"\d+ (?:[\w.]+ ){1,3}(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|way|boulevard|blvd|court|ct|place|pl|plaza|square|quay|mews)\b",  # an address: "9 Exchange Place"
+    r"(?:returns|refunds|exchanges|cancell?ations?|deposits|disputes|adjustments|credits|claims)\.(?= ?[A-Z~])",  # "4. Returns. Goods may ...": a clause's name
     rf"(?:any |all |each |an )?{_LATE}(?: or {_LATE})? {_MANY}(?: [\w%]+){{0,2}}? {_RULED}", rf"{_MANY} {_LATE} {_RULED}",
 )
 # A longer sentence with a word of rules in it, that tells of nothing that happened, is one too.
@@ -39,7 +41,7 @@ _GENERAL = re.compile(
 )
 _HAPPENED = re.compile(
     r"(?i)\byour (?:refund|credit|return|order|payment|charge|card|purchase|money|transaction|exchange|invoice|bill|balance|previous|last)\b|\b(?:the|this) card\b|\byour account will be (?:charged|billed|debited)\b|\byou(?: will|.ll| won.?t) (?:\w+ )*?be charged\b|\bpayment (?:is|will be) (?:taken|collected)\b|\b(?:charged|billed) (?:when|once|until)\b|\bthis (?:order|sale|invoice|bill|payment|purchase|transaction|refund|credit|amount|charge)\b"
-    r"|\b(?:has|have|had|was|were|been|did|we've|you've|already|includ\w+)\b|\b(?:refund|credit) (?:will|is|should|may|of|to|in)\b|\bby (?:the |a )?(?:customer|manager|cashier|issuer|bank)\b|\bending \d{4}|\d/\d\d?/\d\d"
+    r"|\b(?:has|have|had|was|were|been|did|we've|you've|already|includ\w+)\b|\b(?:refund|credit) (?:will|is|should|may|of|to|in)\b|\bby (?:the |a )?(?:customer|manager|cashier|issuer|bank)\b|\bending \d{4}|\d/\d\d?/\d\d|\d ?% until\b|\b(?:h[eo]ld|kept) back\b|\bnow\b|\bonly if you\b|\bnot required to pay\b"
 )
 # (a family of words, the harmless phrases with one of them)
 _MONEY = (
@@ -77,8 +79,8 @@ _MONEY = (
     # an old bill in the sum of this one
     (r"past[ -]?due|over ?-?due|unpaid|not (?:yet )?paid|arrear\w*|ow(?:ed|ing)\b|delinquen\w+|unsettled|non-?payment|collections\b|collection (?:agency|notice)", (r"billed (?:\w+ ){0,3}in arrears",)),
     (r"outstanding", (r"outstanding (?:service|support|quality|customer|work|value|job|results)",)),
-    (r"prev\b|previous(?:ly)?\b|prior\b|last (?:bill|invoice|month|statement|balance|period|charges|time)|(?:old|earlier|past) (?:balance|invoice|bill|amount|charges)|from before|remaining\b", (
-        r"(?:previous|prior|last)(?: meter)? (?:read(?:ing)?s?|visit|service|usage)\b", r"(?:reading|read|meter):? +previous", r"prior (?:to|written|authori[sz]ation|approval|notice|consent)\b", r"for your (?:previous|prior) (?:payment|order|business)",
+    (r"prev\b|previous(?:ly)?\b|prior\b|last (?:bill|invoice|month|statement|balance|period|charges|time)|(?:old|older|earlier|past) (?:balance|invoice|bill|amount|charges)|also open|open since|short (?:on|by|paid|pay\w*)\b|(?:was|is|were) [$\d.,]+ short\b|from before|remaining\b", (
+        r"(?:previous|prior|last)(?: meter)? (?:read(?:ing)?s?|visit|service|usage)\b", r"(?:previous|prior|prev)\W+[\d,]+ +(?:present|current|curr)\b", r"(?:reading|read|meter):? +previous", r"prior (?:to|written|authori[sz]ation|approval|notice|consent)\b", r"for your (?:previous|prior) (?:payment|order|business)",
         r"(?:compared (?:to|with)|than|vs\.?|same|usage|average) last (?:month|period)", r"since (?:your |the )?last (?:bill|invoice|statement)", r"\w+ remaining\b(?! (?:balance|amount))")),
     (rf"(?:still |left )?open (?:invoices?|items?|balance|amounts?|bills?)|still (?:open|due)|(?:carried|brought) (?:over|forward|from|in)\b|(?:bal(?:ance)?|carry)\.? ?-?(?:over|forward|fwd)|b/f\b|fwd\b|{_MONTH}(?:.s)? (?:invoice|bill|balance|charges|statement)\b|installments?\b", (r"carried forward(?= +\$?\d)",)),  # the sum of a page: one that is in the total is no page's, and then nothing adds up
     (r"balances?\b", (r"balance (?:is )?(?:due|payable)\b(?! (?:at|before|when|up ?on|on) (?:pick|deliver|complet|arriv|install))", r"balance on your (?:loyalty|rewards) card", r"(?:points?|rewards?|loyalty|snap|ebt|low|tire|wheel|card|account) balance")),
@@ -104,24 +106,46 @@ _WHOLE = (
     (r"remind\w*|final demand|(?:account|monthly) statement\b|statement of account|(?:second|third|2nd|3rd|final) (?:notice|copy|mailing|request)|correct(?:ed|ion)\b|revised\b|amended\b|(?:replaces|supersede[sd])\b|replaced by|replacement (?:invoice|bill|receipt)|consolidated"
      r"|re-?issued|re-?bill\w*|preliminary|interim|price change|(?:your|shopping) cart\b|complete your (?:order|purchase)|reservation\b", (r"reservation (?:no\.?|number|#|id|code|for|:|\w*\d)", r"(?:your|the|with|of) reservation")),
 )
+# Only on a bill: a receipt may well say that the money was taken.
+_OWED = (
+    # it is paid
+    (r"collected\b|debited|drafted|withdr[ae]wn?|cleared\b|charged\b|received with thanks|we took\b|taken care of|for paying\b|(?:check|cheque|chk|ck(?= ?#))\W{0,3}(?:(?:no|number)\W{0,3})?\d{3,}"
+     r"|(?:ach|bank|direct|auto\w*) (?:debit|withdrawal|draft)\b|ow(?:e|es)(?: us)? nothing|nothing (?:is |more is |further is )?(?:due|owed|needed|required)|due\W{0,4}(?:none|nil|zero|nothing)\b|(?:do not|don't|no need to) (?:send|mail)\b", (
+        r"will be (?:\w+ )?(?:collected|debited|drafted|withdrawn|charged)", r"(?:is|are|be|fees?|interest|also|not) charged\b", r"charged (?:at|by|per|monthly|interest|for (?:late|returned))\b", r"(?:tax|taxes) collected",
+        r"(?:by|via|or|and|for|with|through|use|accept|up|our|an?) (?:\w+ )?(?:ach|bank|direct|auto\w*) (?:debit|withdrawal|draft)", r"(?:ach|bank|direct|auto\w*) (?:debit|withdrawal|draft) (?:is|form|authori[sz]ation|available|accepted)",
+        r"for paying (?:on time|promptly|your bills? on)", r"(?:do not|don't) (?:send|mail) (?:cash|currency|coins?|correspondence|original|payments? to)\b")),
+    # they owe us
+    (r"allowances?\b|claim(?:s|ed)?\b|in your favou?r|we owe\b|owed? (?:to )?you\b|(?:off|from|against) (?:your |the )?next (?:payment|order|bill|invoice)|(?:off|from) what you owe|(?:send|mail|issue) you a (?:check|cheque|refund)|deducted\b|rma\b|type\W+cm\b|goodwill|(?:goods|items) back\b", (
+        r"claims? (?:no\.?|number|#|id|date)", r"(?:to|you) claim\b", r"an? (?:\w+ )?rma\b", r"baggage claim", r"(?:fuel|freight|meal|travel|tax|tare|weight) allowances?\b")),
+    # only a part is asked now, or nothing yet
+    (r"(?:equal|\d+) (?:equal |monthly |quarterly )?parts of\b|equal (?:parts|payments)|half now|\d+ ?% (?:now|down|up ?front|(?:on|at|upon) (?:completion|delivery|signing))|(?:hold|held|kept) back|\d+ ?% (?:\w+ ){0,2}until\b|retain(?:age|ed)\b|the rest (?:at|on|when|upon|after)\b", (r"retained by", r"retained for")),
+    (r"customs (?:purposes|only|value)|for customs\b|only if you\b|offer (?:is )?(?:good|valid)\b|no obligation|not (?:required|obliged|obligated) to pay|solicitation", ()),
+)
 
 
 def _words(groups) -> re.Pattern:
     return re.compile(r"(?i)(?<!\w)(?:" + "|".join(words for words, _ in groups) + ")")
 
 
-_ANY, _TURNS = _words(_MONEY + _WHOLE), _words(_MONEY)
-_HARMLESS = re.compile(r"(?i)(?<!\w)(?:" + "|".join([*_RULES, *(phrase for _, some in _MONEY + _WHOLE for phrase in some)]) + ")")
+def _phrases(groups) -> re.Pattern:
+    return re.compile(r"(?i)(?<!\w)(?:" + "|".join([*_RULES, *(phrase for _, some in groups for phrase in some)]) + ")")
+
+
+_ANY, _TURNS = {"bill": _words(_MONEY + _WHOLE + _OWED), None: _words(_MONEY + _WHOLE)}, {"bill": _words(_MONEY + _OWED[1:3]), None: _words(_MONEY)}
+_HARMLESS = {"bill": _phrases(_MONEY + _WHOLE + _OWED), None: _phrases(_MONEY + _WHOLE)}
 # what stands beside the total itself, or closes a card slip: "Balance 42.50", "Credit 42.50"
 _SAME = {"bill": re.compile(r"(?i)\b(?:balance|outstanding|on (?:account|acct))\b"), "expense": re.compile(r"(?i)\b(?:balance|outstanding|credit)\b")}
 # on a credit these are why it was given; what matters there is whether it is used already, or was paid back
 _WHY = re.compile(r"(?i)\b(?:credit(?:ed)?|return(?:s|ed)?|exchang\w*|adjust\w*|rebate\w*|cancel\w*|overpa\w*|(?:applied )?(?:on|to) (?:your |the |a )?account|balance)\b|[\d.,]+ ?CR\b")
 _USED = re.compile(
     r"(?i)\bapplied\b(?! to (?:your |the |a )?(?:account|next|future))|\bused\b|\bexpired?s?\b|\b(?:visa|master ?card|amex|american express|discover|card)\b.{0,20}(?:\bending|[x*•]{2}|\.{3}).{0,8}\d{4}\b"
+    # or paid out: "our check 5512 is enclosed", "paid to your bank account", "we took this off invoice 418"
+    r"|\b(?:our|a|the|this) (?:check|cheque)\b(?! (?:will|to follow))|\b(?:check|cheque)\W{0,3}(?:no\W{0,3})?\d{3,}|\b(?:paid|sent|wired|transferred|deposited) (?:back )?(?:to|into|in|out|by|on)\b|\bto your bank\b|\bdirect deposit\b|\b(?:took|taken|deducted) (?:\w+ ){0,3}?(?:off|from)\b"
     r"|(?<!previous )(?<!opening )\b(?:credit|balance|remaining)\b.{0,40}\b0[.,]00\b"
 )
 # the head of a paper names it: "RETURNS" there is one, at the foot it stands over the house's rules
 _FOOT = re.compile(r"(?i)\W*(?:returns|refunds|exchanges)(?: (?:and|&|or) (?:returns|refunds|exchanges))*\W*")
+_CLAUSE = re.compile(r"(?i)[\W\d]*(?:cancell?ations?|deposits|disputes|adjustments|credits|claims)\W*")  # over a sentence of rules only
 _OLD = re.compile(r"(?i)past|overdue|unpaid|outstanding|prev|prior|last|(?:carried|brought|balance|carry)\b")
 _STOP = re.compile(r"(?:(?!   |[.!?] ).)+")  # one sentence of a cell
 _GOES_ON = re.compile(r"(?i)(?:\b(?:an?|the|and|or|of|for|to|with|by|in|if|be|is|are|not|no|your|full|any)|,)$")
@@ -137,13 +161,14 @@ _PAYS = re.compile(r"(?i)\bpayments?\b|\bpaid\b|\breceived\b|\bthank")
 _CENTS = re.compile(r"\d[.,]\d\d\b")
 
 
-def asks(lines: list[tuple[str, set]], total, kind: str, name: str = "") -> list[str]:
+def asks(lines: list[tuple[str, set]], total, kind: str, name: str = "", on=None) -> list[str]:
     """The sentences and lines a person has to look at. `lines`: each with its
     amounts, without a minus; `kind`: "expense", "bill" or "vendor_credit";
-    `name`: who it is from, for "Balance Fitness" is only a name."""
+    `name`: who it is from, for "Balance Fitness" is only a name; `on`: its date."""
     paid = set().union(*(found for text, found in lines if _PAYS.search(text))) - {total}
     first = next((n for n, (text, _) in enumerate(lines) if _CENTS.search(text)), len(lines))
-    out = []
+    any_, turns, harmless = (by.get(kind, by[None]) for by in (_ANY, _TURNS, _HARMLESS))
+    out = _earlier_months(lines, total, on, paid) if kind == "bill" and on else []
     if kind == "expense":
         things = [text for text, found in lines[: next((n for n, (text, found) in enumerate(lines) if found and _THING.search(text)), 0)] if found - {0}]
         if things and all(map(_SENT_BACK.search, things)):
@@ -156,17 +181,44 @@ def asks(lines: list[tuple[str, set]], total, kind: str, name: str = "") -> list
         if found and not money or sum(bool(_COLUMN.fullmatch(cell)) for cell in text.split("   ")) > 2:
             continue  # "Past due 0.00"; "Charges   Credits   Balance" stands over columns
         rest = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", _blank, text, flags=re.I) if name else text
-        rest = _HARMLESS.sub(_blank, _STOP.sub(lambda m: m[0] if _HAPPENED.search(m[0]) or not _GENERAL.search(m[0]) or len(m[0].split()) < 5 else _blank(m), rest))
+        rest = harmless.sub(_blank, _STOP.sub(lambda m: m[0] if _HAPPENED.search(m[0]) or not _GENERAL.search(m[0]) or len(m[0].split()) < 5 else _blank(m), rest))
         if kind == "vendor_credit" or total in money:
             rest = _SAME.get(kind, _WHY).sub(_blank, rest)
         if money and total not in money and (hit := _A_BILL.search(text)):
             out.append(_around(text, hit.start()))
-        for hit in (_ANY if not money or total in money else _TURNS).finditer(rest):
+        for hit in (any_ if not money or total in money else turns).finditer(rest):
             # last month's bill is none of this one when its payment stands on the paper too
             if not (money and money <= paid and _OLD.match(hit[0])):
                 out.append(_around(text, hit.start()))
                 break
     return list(dict.fromkeys(out))
+
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_A_MONTH = re.compile(  # "November service", "Nov 2026", "11/30/2026", "11/08"
+    rf"(?i)(?<![\w/.-])(?:(?P<name>(?!may\b){_MONTH}|(?-i:May|MAY)(?= \d|\W*$|(?-i: [a-z]+)))\b\.?(?: \d\d?(?!\d))?,?(?: (?P<y>20\d\d))?|(?P<m>\d\d?)/\d\d?(?:/(?P<y2>20\d\d|\d\d))?(?![\d/]))"
+)
+
+
+def _earlier_months(lines, total, on, paid: set) -> list[str]:
+    """A line of the sum for a month before the bill's own, beside one for that month: "November service 89.99" over
+    "December service 89.99" is last month's bill, which is in the books. A line that begins with its day is work done then."""
+    old, now = [], False
+    for text, found in lines:
+        money = found - {0}
+        if not money or total in money or money <= paid or _PAYS.search(text) or re.search(r"-\s?\$?\d[\d,]*\.\d\d", text) or re.match(r"\W*\d", text):
+            continue
+        months = []
+        for m in _A_MONTH.finditer(text):
+            month = _MONTHS.index(m["name"][:3].lower()) + 1 if m["name"] else int(m["m"])
+            year = int(m["y"] or m["y2"] or 0)
+            if 1 <= month <= 12:
+                # without its year it is the nearest one
+                months.append((year + 2000 * (year < 100) - on.year) * 12 + month - on.month if year else (month - on.month + 6) % 12 - 6)
+        if months:
+            now = now or max(months) >= 0
+            old += [text] * (max(months) < 0)
+    return old if now else []
 
 
 def _blank(m: re.Match) -> str:
@@ -177,7 +229,7 @@ def _sentences(lines, first: int):
     """The lines, with those of one sentence put together: "Items can be returned for a full / refund"."""
     out = []
     for n, (text, found) in enumerate(lines):
-        if n > first and _FOOT.fullmatch(text):
+        if n > first and (_FOOT.fullmatch(text) or _CLAUSE.fullmatch(text) and n + 1 < len(lines) and len(lines[n + 1][0].split()) > 5 and (_GENERAL.search(lines[n + 1][0]) or not _HAPPENED.search(lines[n + 1][0]))):
             continue
         if out and len(out[-1][0]) < 400 and "   " not in out[-1][0] + text and (text[:1].islower() or _GOES_ON.search(out[-1][0])):
             out[-1] = (f"{out[-1][0]} {text}", out[-1][1] | found)
@@ -193,3 +245,21 @@ def _around(text: str, at: int) -> str:
     if at - a > 70:
         a = text.rfind(" ", 0, at - 50) + 1
     return text[a : min(ends) if ends else len(text)].strip(" .")
+
+
+# What an office stamps on a paper, as a text reader sees it: "PA ID", "V0ID", "PAlD 12/15/2026"
+_STAMPS = {re.sub(r"[ L]", lambda m: "I" * (m[0] == "L"), w): w for w in (
+    "PAID", "VOID", "VOIDED", "CREDIT", "CREDITED", "CANCELLED", "CANCELED", "COPY", "DUPLICATE", "DRAFT", "REFUND", "REFUNDED", "RETURNED", "PAST DUE", "OVERDUE", "ESTIMATE", "QUOTE", "PROFORMA", "FINAL NOTICE",
+)}  # fmt: skip
+_MORE = re.compile(r"(?:COPY|INVOICE|MEMO|RECEIPT|NOTICE)?")
+_PAID_HOW = re.compile(r"(?:INFUII|BY|ON|DATE|CHECK|CK|CASH|ACH|JAN|FEB|MAR|APR|MAY|JUN|JUI|AUG|SEP|OCT|NOV|DEC)[A-Z]{0,20}")
+
+
+def stamp(text: str) -> str | None:
+    """The word of a stamp, when a small picture says nothing else: a logo is read as well, and is none."""
+    plain = re.sub(r"[^A-Z]", "", re.sub(r"[1L|!]", "I", text.upper().strip(" |!.,:;-_").replace("0", "O")) if re.search(r"[A-Za-z]", text) else "")
+    for seen, word in _STAMPS.items():
+        rest = plain.removeprefix(seen)
+        if rest != plain and (_MORE.fullmatch(rest) or word == "PAID" and (_PAID_HOW.fullmatch(rest) or not rest.strip("IO"))):
+            return word
+    return None

@@ -261,7 +261,7 @@ class _Check:
             elif plain_number(bill.bill_number) == plain_number(given):
                 self.say("stop", "same_number", f"{text}, is in your books already.", step, "body.bill_number", link)
                 return
-            elif plain_number(bill.bill_number).replace(" ", "") == plain_number(given).replace(" ", ""):
+            elif plain_number(bill.bill_number).replace(" ", "") == plain_number(given).replace(" ", "") or not new and one_in_the_other(bill.bill_number, given):
                 close = f"{text}, has almost the same number. Is this the same bill?", link
         if close:
             self.say("look", "same_number", close[0], step, "body.bill_number", close[1])
@@ -746,6 +746,17 @@ def plain_number(text) -> str:
     "INV 77" and "Inv#77" are one bill, "77-1" and "771" are two."""
     parts = re.findall(r"[^\W\d_]+|\d+", (text or "").upper())
     return " ".join(p.lstrip("0") or "0" if p.isdigit() else p for p in parts)
+
+
+def one_in_the_other(a, b) -> bool:
+    """HP-20418 and HP-20418-R, 20418 and HP-20418: a corrected bill, or one typed without its letters."""
+    short, long_ = sorted((plain_number(a).split(), plain_number(b).split()), key=len)
+    return telling(short) and any(long_[n : n + len(short)] == short for n in range(len(long_) - len(short) + 1))
+
+
+def telling(parts) -> bool:
+    """Enough of a number to know a bill by: 3 digits, and more than a year."""
+    return any(len(p) > 2 and p.isdigit() for p in parts) and not (len(parts) == 1 and re.fullmatch(r"(19|20)\d\d", parts[0]))
 
 
 def _earlier(db, vendor, payee) -> list:

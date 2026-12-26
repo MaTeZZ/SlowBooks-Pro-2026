@@ -38,6 +38,16 @@ _BILL = re.compile(
 _RECEIPT = re.compile(
     r"(?<!on )\breceipt\b|\brcpt\b|\bapproval\b|\bchange( due)?\b|\bcash\b|\b(visa|mastercard|amex|discover)\b|\bcard ending\b|(?<!until )(?<!not )\bpaid\b|\b(card|cash|check) remit\b|\btip\b|\bpurchase\b|\border\b", re.I,
 )
+# An invoice that says when it is to be paid is no receipt because it speaks of an order, of change or of cash.
+# There only a payment counts: "Paid 12/15/2026", "Cash $20.00", "Approval 004412", "RECEIPT".
+_ASKED_FOR = re.compile(r"\bdue date\b|\bdate due\b|\b(total|amount|balance|payment) due\b|\bpay by\b|\bpayable (by|on|within|in)\b|\bterms\b(?! (of|and|&|apply|on)\b)|\bnet ?\d{1,3}\b", re.I)
+_PAYMENT = re.compile(
+    r"\b(visa|mastercard|amex|discover)\b|\bcard ending\b|\bpayment method\b|\bpaid with\b|\bapproval( code)?\W*\w*\d|\b(cash|change|tip)\b( due| tendered| received)?\W{0,9}\d+[.,]\d\d\b"
+    r"|(^|   )[^\w\n]*((sales|payment|cash|invoice|order|customer|your|official|tax|paid)[^\w\n]+){0,2}receipt\b( ?(no\b|number|nr\b|#|date|:).*)?[^\w\n]*($|   )|\b(this|here) is your receipt\b|\bcash received\b"
+    r"|(?<!postage )(?<!freight )(?<!shipping )(?<!price )(?<!prices )\bpaid\b(?! (for\b|late\b|within\b|after\b|by the due|to date\b|when\b))", re.I | re.M,
+)
+# "until Buyer has paid in full", "invoices not paid within 30 days": a rule, and no payment
+_NOT_YET = re.compile(r"\b(until|till|if|unless|when|once|not|after|before|where|be|are|must|shall|may) (?:[\w']+ ){0,8}?paid\b", re.I)
 _ACCEPTS = re.compile(r"\bwe (also |gladly )?accept\b[^\n]*", re.I)  # "We accept Visa": how it may be paid, not that it is
 # "Terms: Net 30" stands on bids and contracts too; a bill also says that it is one, or that something is due
 _SAYS_BILL = re.compile(r"\bbill\b(?! to\b)|\b(amount|total|balance|payment) (is )?due\b|\bdue date\b", re.I)
@@ -71,7 +81,7 @@ class _Paper:
     def __init__(self, pages: list[Page]):
         self.lines: list[Line] = [line for p in pages for line in words.rows(p)]
         self.texts = [line.text for line in self.lines]
-        self.whole = "\n".join(self.texts)
+        self.whole = "\n".join([*self.texts, *(text for p in pages for text in p.across)])  # a PAID across the page counts as well
         self.style = Style(self.texts)
         self.printed = all(p.source == "text" for p in pages)  # not a text reader's guess at ink
 
@@ -106,6 +116,7 @@ def find(pages: list[Page], us: str = "", home: str = "USD") -> Facts:
     out.currency, currency_sure = _currency(paper, home if re.fullmatch("[A-Z]{3}", home or "") else "USD")
     out.vendor, vendor_sure = _vendor(paper, us)
     out.account_last4 = _last4(paper)
+    out.to = _made_out_to(paper, us, out.vendor)
     out.sure = {"kind": kind_sure, "vendor": vendor_sure, "currency": currency_sure}
     if out.kind == "statement":  # its lines and balances are read by statement.py
         return out
@@ -154,6 +165,8 @@ def _kind(paper: _Paper) -> tuple[str, bool]:
     if _GIVEN_BACK.search(text):
         return "credit", False
     bill, receipt, invoice = (bool(p.search(t)) for p, t in ((_BILL, text), (_RECEIPT, _ACCEPTS.sub("", text)), (_INVOICE, text)))
+    if named is not None and _ASKED_FOR.search(text) and any(i == named and re.search(r"(?i)\b(invoice|bill)\b", t) for i, t in first):
+        receipt = bool(_PAYMENT.search(_NOT_YET.sub("", _ACCEPTS.sub("", text))))
     if bill or invoice and paper.printed:
         # "Paid by card" on a bill: it is not owed any more
         return ("bill", bool(invoice or _SAYS_BILL.search(text)) and not receipt) if bill or not receipt else ("receipt", False)
@@ -239,6 +252,51 @@ def _shop(name: str) -> str:
     if not m or _NEEDS_IT.search(name[: m.start()]) or re.search(r"\w\W+[A-Z]{2} \d{5}$", name) or re.search(rf"\b{_MONTH}\W*$", name[: m.start()], re.I):
         return name
     return name[: m.start()]
+
+
+_MADE_OUT = re.compile(r"\W*(?:(?:bill(?:ed)?|sold|invoiced?)[ -]?to|(?:customer|client)(?= name|\s*:|\W*$))(?: name)?(?:\s*:\s*|\s+(?=(?-i:[A-Z]))|\W*$)(?P<name>(?!(?:no|number|nr|id|code|account|acct|ref|since)\b|#).*)", re.I)
+_ANOTHER_LABEL = re.compile(r"(?i)\b(ship(ped)?|remit|deliver(ed)?|sold|bill(ed)?|invoiced?) to\b|:\s*$|^\W*(attn|attention|c/o|accounts? payable|same|copy|service|support|name|signature)\b")
+_LEGAL = {"the", "and", "of", "inc", "llc", "llp", "ltd", "corp", "corporation", "co", "company", "incorporated", "limited", "gmbh", "dba", "mr", "mrs", "ms", "attn"}
+
+
+def fits(ours: str, printed: str) -> bool:
+    """Whether a name on a paper can be ours: one of the two has every word of the other, give or take a letter."""
+    from difflib import SequenceMatcher
+
+    def names(text):
+        return [w for w in re.findall(r"[^\W_]{2,}", text.lower()[:200]) if w not in _LEGAL]
+
+    a, b = sorted((names(ours), names(printed)), key=len)
+    short, whole = sorted((_bare(ours), _bare(printed)), key=len)
+    if not a or len(short) > 3 and whole.startswith(short):
+        return True  # nothing to tell them apart by
+    return all(any(w == v or min(len(w), len(v)) > 3 and (w.startswith(v) or v.startswith(w) or SequenceMatcher(None, w, v).ratio() > 0.74) for v in b) for w in a)
+
+
+def _made_out_to(paper: _Paper, us: str, vendor: Value | None) -> Value | None:
+    """The name beside or under "Bill to", when neither it nor what stands with it is ours."""
+    for i in range(min(len(paper.lines), 400)):
+        cells = paper.cells(i)
+        for n, (a, b, text) in enumerate(cells):
+            if not (m := _MADE_OUT.fullmatch(text)):
+                continue
+            near = [(i, a + m.start("name"), m["name"])] if m["name"] else [(i, c, beside) for c, _, beside in cells[n + 1 : n + 2]]
+            for j, c, _, below in paper.under(i, a, b, 4):
+                if _ANOTHER_LABEL.search(below):
+                    break
+                near.append((j, c, below))
+            names = []
+            for j, c, said in near:
+                name = re.split(r",|   |\(| - |(?<=\w)[.:;] | \d", said)[0].strip(" .*")
+                if len(re.findall(r"[^\W\d_]", name)) > 3 and not re.search(r"\d", name) and len(name.split()) < 8 and not _ANOTHER_LABEL.search(said) and not _TITLE.fullmatch(name) and not _NOT_A_NAME.search(name):
+                    names.append((name, j, c + said.index(name)))
+            # "Dana Cole", and our name in the next line
+            if not names or any(fits(us, said) for _, _, said in near if re.search(r"[^\W\d_]{2}", said)):
+                continue
+            name, j, c = names[0]
+            if vendor is None or _bare(name) != _bare(vendor.printed):
+                return paper.value(j, c, c + len(name), name)
+    return None
 
 
 def _bare(text: str) -> str:
@@ -386,7 +444,16 @@ _OF_THE_SALE = re.compile(
 )
 _BARE_DAY = re.compile(r"(?<![\d/.,-])\d\d?/\d\d?(?![\d/.,-])\W{1,6}\d\d?:\d\d|\d\d?:\d\d(?::\d\d)?(?: ?[ap]m)?\W{1,6}\d\d?/\d\d?(?![\d/.,-])", re.I)  # "12/23 14:02"
 _AT_ONCE = re.compile(r"\b(?:due|payable)(?: and payable)? (?:(?:up)?on (?:receipt|presentation)|immediately)\b", re.I)
-_DAYS = re.compile(r"\bnet (?P<a>\d{1,3})\b|\b(?:payable|due|payment) (?:with)?in (?P<b>\d{1,3}) days", re.I)
+_DAYS = re.compile(
+    r"\bnet ?(?P<a>\d{1,3})\b|\b(?:payable|due|payment|pay)(?: is)?(?: due)? (?:with)?in (?P<b>\d{1,3}) days\b(?![^.]*(?:%|discount|deduct|less))"
+    r"|\b(?P<c>\d{1,3}) days,? net\b|\bn ?/ ?(?P<d>\d{1,3})\b", re.I,
+)
+# beside or under the word "Terms" fewer words are enough: "10 days", "COD"
+_TERMS = re.compile(r"\W*(?:payment )?terms\b(?! (?:of|and|&|apply|on|are|begin)\b)(?P<said>.*)", re.I)
+_TERMS_DAYS = re.compile(r"\W*(?P<a>\d{1,3}) days?(?: (?:from|after)(?: the)?(?: date of)?(?: invoice| bill| receipt)?(?: date)?)?\W*", re.I)
+_TERMS_AT_ONCE = re.compile(r"\W*(?:(?:up)?on (?:receipt|delivery|presentation)|c\.?o\.?d\.?|(?:cash|collect) on delivery|(?:due |payable )?(?:now|immediate(?:ly)?))\W*", re.I)
+# from the end of a month: other people count that in other ways
+_MONTH_END = re.compile(r"\be\.?o\.?m\b|\bprox(?:imo)?\b|\bend of (?:the |this |next )?month\b|\bmonth[- ]end\b|\b(?:next|following) month\b", re.I)
 
 
 def _all_dates(text: str, day_first: bool):
@@ -457,13 +524,33 @@ def _dates(paper: _Paper, currency: str | None, kind: str = "receipt"):
     if due:
         return first[0], sure, due[0][0], due[0][1] and len({v.value for v, _ in due}) == 1
     if first[0]:
-        for i, text in enumerate(paper.texts):
-            if m := _DAYS.search(text):
-                day = first[0].value + timedelta(int(m["a"] or m["b"]))
-                return first[0], sure, paper.value(i, *m.span(), day), sure
-            if m := _AT_ONCE.search(text):
-                return first[0], sure, paper.value(i, *m.span(), first[0].value), sure
+        said = [*_terms(paper), *((i, 0, text, _DAYS.search, _AT_ONCE.search) for i, text in enumerate(paper.texts))]
+        for i, a, text, days, at_once in said:
+            if _MONTH_END.search(text):
+                if days(text) or text is not paper.texts[i]:
+                    break  # it says when, and that is not N days
+            elif m := days(text):
+                day = first[0].value + timedelta(int(next(filter(None, m.groups()))))
+                return first[0], sure, paper.value(i, a + m.start(), a + m.end(), day), sure
+            elif m := at_once(text):
+                return first[0], sure, paper.value(i, a + m.start(), a + m.end(), first[0].value), sure
     return first[0], sure, None, False
+
+
+def _terms(paper: _Paper):
+    """What stands beside or under "Terms", asked in the short way that is enough there, then as anywhere else."""
+    for i in range(len(paper.lines)):
+        cells = paper.cells(i)
+        for n, (a, b, text) in enumerate(cells):
+            if not (m := _TERMS.fullmatch(text)):
+                continue
+            if re.search(r"\w", m["said"]):
+                found = [(i, a + m.start("said"), m["said"])]
+            else:
+                found = [(i, c, beside) for c, _, beside in cells[n + 1 : n + 2]] + [(j, c, below) for j, c, _, below in paper.under(i, a, b, 1)]
+            for j, c, said in found:
+                yield j, c, said, _TERMS_DAYS.fullmatch, _TERMS_AT_ONCE.fullmatch
+                yield j, c, said, _DAYS.search, _AT_ONCE.search
 
 
 def _label_above(paper: _Paper, i: int, a: int, b: int) -> str:
@@ -523,7 +610,7 @@ def _sorted_amounts(paper: _Paper):
                 m, value = got[-1]
                 out[name].append(Amount(j, value, m[0].strip(), paper.lines[j], c + m.start(), c + m.end()))
                 taken.add(j)
-            elif name in ("tip", "total", "due", "less") and not re.search(r"\d{4}|\d[/-]\d|\d\.\d+\.\d", line.text):
+            elif name in ("tip", "total", "due", "less") and not re.search(r"\bsale\W*$", text, re.I) and not re.search(r"\d{4}|\d[/-]\d|\d\.\d+\.\d", line.text):
                 open_.append((i, name))
     out[""] = [x for x in out[""] if x.at not in taken]
     return out, open_, twice
