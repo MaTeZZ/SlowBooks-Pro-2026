@@ -24,7 +24,19 @@ _NO_BILL = re.compile(
     r"|(account )?statement|statement of account)( ?(no\.?|number|#|nr\.?)? ?:? ?[\w-]*\d[\w-]*)?", re.I,
 )
 _SAYS_NO_BILL = re.compile(r"\bnot an? (invoice|bill)\b", re.I)
-_CREDIT = re.compile(r"\bcredit (memo|note)\b|\bgutschrift\b|\brefund (total|amount)\b|\bamount (refunded|credited)\b|\*+ ?(return|refund) ?\*+", re.I)
+# asks for nothing yet, with other words round it: "PRICE QUOTATION", "DRAFT - do not pay"
+_OFFER = re.compile(r"\b((?<!please )quote(?! (this|the|our|your|when|with|invoice|number|ref))|quotation|proposal|estimate|draft|pro ?-?forma|order confirmation|sales order|purchase order)\b", re.I)
+# "Purchase order 4521" on an invoice, or the two in a table, names the order it belongs to
+_ITS_ORDER = re.compile(r"(your |our |customer )?(estimate|quote|quotation|proposal|sales order|purchase order) ?(no\.?|number|#|nr\.?|ref\.?|date)? ?:? ?([\w/-]*\d[\w/-]*)?", re.I)
+_BILL_HEAD = re.compile(r"(tax |sales |commercial )*(invoice|bill|receipt)\b(?! (to|for|address)\b)", re.I)
+_CREDIT_HEAD = re.compile(r"(sales |supplier |vendor |customer )?(credit (memo|note|invoice)|gutschrift)\b[\s:#]*((number|no\.?|nr\.?)[\s:#]*)?(\S*\d\S*)?", re.I)
+# A word that turns the whole paper round, in a cell of its own or nearly: "VOID", "Refund to card $42.50".
+# With an amount beside it only some do: a till prints "VOID  -7.00" for one thing that was taken off.
+_TURNED = re.compile(r"\b(refund(ed)?|void(ed)?|cancell?ed|declined|reversed|reversal|draft)\b", re.I)
+_TURNED_MONEY = re.compile(r"\b(refund(ed)?|declined|reversed|reversal)\b", re.I)
+_RULE = re.compile(r"\b(policy|days?|no refunds?|within|if|without|unless|may|or|for)\b", re.I)
+_CREDIT = re.compile(r"\bcredit (memo|note)\b|\bgutschrift\b", re.I)
+_GIVEN_BACK = re.compile(r"\brefund (total|amount)\b|\bamount (refunded|credited)\b|\*+ ?(return|refund) ?\*+", re.I)
 _BILL = re.compile(
     r"\bbill(ed)? to\b|\bdue date\b|\bdate due\b|\bpayment due\b|\b(total|amount|balance) due by\b|\bpay by\b|\bpayable\b|\bterms\b|\bnet \d{1,3}\b"
     r"|\bon account\b|\bremit\b|\bbill (date|number)\b|\bfällig\b", re.I,
@@ -81,18 +93,20 @@ class _Paper:
         for j in range(i + 1, min(i + 1 + most, len(self.lines))):
             if self.lines[j].page != line.page:
                 return
-            for c, d, text in self.cells(j):
-                left, _, right, _ = self.lines[j].box(c, d)
+            for c, d, left, right in self.lines[j].places:
+                if left >= x1:
+                    break
                 if min(right, x1) - max(left, x0) > 0.3 * min(right - left, x1 - x0):
-                    yield j, c, d, text
+                    yield j, c, d, self.texts[j][c:d]
 
 
-def find(pages: list[Page], us: str = "") -> Facts:
-    """`us`: the company's own name. It is printed on every bill, sometimes on top."""
+def find(pages: list[Page], us: str = "", home: str = "USD") -> Facts:
+    """`us`: the company's own name. It is printed on every bill, sometimes on top.
+    `home`: its own currency, which is what a plain $ means."""
     paper = _Paper(pages)
     out = Facts()
     out.kind, kind_sure = _kind(paper)
-    out.currency, currency_sure = _currency(paper)
+    out.currency, currency_sure = _currency(paper, home if re.fullmatch("[A-Z]{3}", home or "") else "USD")
     out.vendor, vendor_sure = _vendor(paper, us)
     out.account_last4 = _last4(paper)
     out.sure = {"kind": kind_sure, "vendor": vendor_sure, "currency": currency_sure}
@@ -114,6 +128,8 @@ def find(pages: list[Page], us: str = "") -> Facts:
         out.sure[name] = bool(v and out.sure.get(name))
     if out.total and out.kind != "credit" and out.total.value <= 0:
         out.sure["total"] = False
+    if any(p.shown for p in pages):  # a font drew another amount than the file stores
+        out.sure["shown"] = out.sure["total"] = False
     return out
 
 
@@ -121,30 +137,73 @@ def _kind(paper: _Paper) -> tuple[str, bool]:
     text = paper.whole
     if _OPENS.search(text) and _CLOSES.search(text) and _BANK.search(text):
         return "statement", True
-    if _SAYS_NO_BILL.search(text) or any(_NO_BILL.fullmatch(t.strip()) for i in range(min(8, len(paper.lines))) for _, _, t in paper.cells(i)):
+    # Short cells, each with its line's number. What a paper is stands in one of
+    # the first; the same words in a sentence at the foot are the house's rules.
+    short = [(i, t.strip()) for i in range(len(paper.lines)) for _, _, t in paper.cells(i) if len(t.split()) <= 6]
+    first = [(i, t) for i, t in short if i < 8]
+    named = next((i for i, t in first if _BILL_HEAD.match(t)), None)
+    has_money = {i for i in {i for i, _ in short} if paper.style.money(paper.texts[i])}
+    offers = [(i, t) for i, t in first if _NO_BILL.fullmatch(t) or _OFFER.search(t) and i not in has_money]  # "Draft beer 7.00"
+    if named is not None:
+        offers = [(i, t) for i, t in offers if not (_ITS_ORDER.fullmatch(t) and (re.search(r"[\d:#]", t) or len(paper.lines[i].cells) > 1))]
+    offers = [t for _, t in offers]
+    if _SAYS_NO_BILL.search(text) or offers and (named is None or any(_NO_BILL.fullmatch(t) for t in offers)):
         return "other", True
-    if _CREDIT.search(text):
-        return "credit", bool(re.search(r"credit (memo|note)|gutschrift", text, re.I))
+    credit = next((i for i, t in short if i not in has_money and (_CREDIT_HEAD.fullmatch(t) or named is None and i < 8 and _CREDIT_HEAD.match(t) and len(t.split()) <= 4)), None)
+    if credit is not None and (named is None or credit <= named):
+        return "credit", credit < 8
+    if _GIVEN_BACK.search(text):
+        return "credit", False
+    unsure = bool(offers) or any(
+        _CREDIT.search(t) and len(t.split()) <= 5 or (_TURNED_MONEY if i in has_money else _TURNED).search(t) and len(t.split()) <= 4 and not _RULE.search(t) for i, t in short
+    )
     bill, receipt, invoice = (bool(p.search(text)) for p in (_BILL, _RECEIPT, _INVOICE))
     if bill or invoice and paper.printed:
         # "Paid by card" on a bill: it is not owed any more
-        return ("bill", not receipt) if bill or not receipt else ("receipt", False)
+        return ("bill", not receipt and not unsure) if bill or not receipt else ("receipt", False)
     if receipt or invoice or re.search(r"total|\btax\b|\bsale\b", text, re.I):
-        return "receipt", receipt and not invoice
+        return "receipt", receipt and not invoice and not unsure
     return "other", False
 
 
-def _currency(paper: _Paper) -> tuple[str | None, bool]:
+ANOTHER = "another currency"
+# whose own sign is a plain $
+_DOLLARS = {"USD", "CAD", "AUD", "NZD", "SGD", "HKD", "TWD", "MXN", "ARS", "CLP", "COP"}
+_USUAL = "USD|EUR|GBP|CAD|AUD|JPY|CHF"
+_CODES = "AED|ARS|BRL|CLP|CNY|COP|CZK|DKK|HKD|HUF|IDR|ILS|INR|ISK|KRW|MXN|MYR|NOK|NZD|PEN|PHP|PLN|RON|SAR|SEK|SGD|THB|TRY|TWD|UAH|VND|ZAR"
+# beside an amount or in the line of a total: three letters are a word of their own elsewhere
+_BESIDE = re.compile(rf"\b(?:({_CODES}) ?\$?\d|(?i:\btotal)[^\n]*?\b({_CODES})\b)|\d ?({_CODES})\b")
+_LETTER = {"A": "AUD", "AU": "AUD", "NZ": "NZD", "HK": "HKD", "S": "SGD", "MX": "MXN", "NT": "TWD", "R": "BRL", "US": "USD"}
+_SIGNS = (
+    ("INR", r"₹|\bRs\.? ?\d"), ("KRW", "₩"), ("PLN", r"\d ?zł\b"), ("CZK", r"\d ?Kč"), ("TRY", "₺"), ("PHP", "₱"), ("THB", "฿"), ("ILS", "₪"),
+    ("AUD", r"(?i)\baustralian dollars?\b"), ("CAD", r"(?i)\bcanadian dollars?\b"), ("NZD", r"(?i)\bnew zealand dollars?\b"), ("SGD", r"(?i)\bsingapore dollars?\b"),
+    ("HKD", r"(?i)\bhong kong dollars?\b"), ("MXN", r"(?i)\bmexican pesos?\b"),
+)
+
+
+def _currency(paper: _Paper, home: str) -> tuple[str | None, bool]:
     text = paper.whole
-    named = {m for m in re.findall(r"\b(USD|EUR|GBP|CAD|AUD|JPY|CHF)\b", text)}
-    signs = {c for c, p in (("EUR", "€"), ("GBP", "£"), ("JPY", "¥"), ("CAD", r"CA?\$|\b(GST|HST|PST|QST)\b")) if re.search(p, text)}
+    named = {m for m in re.findall(rf"\b({_USUAL})\b", text)}
+    signs = {c for c, p in (("EUR", "€"), ("GBP", "£"), ("JPY", "¥"), ("CAD", r"(?<![A-Za-z])CA?\$")) if re.search(p, text)}
+    if home in ("USD", "CAD") and re.search(r"\b(GST|HST|PST|QST)\b", text):  # other countries have a GST too
+        signs.add("CAD")
+    # a dollar that is not ours is no smaller and no larger by its sign: "Total $1,160.00 MXN"
+    others = {next(filter(None, m)) for m in _BESIDE.findall(text)} | {c for c, p in _SIGNS if re.search(p, text)}
+    others |= {_LETTER[m] for m in re.findall(r"(?<![A-Za-z])(AU?|NZ|HK|S|MX|NT|R|US)\$ ?\d", text)}
+    if re.search(r"\d ?kr\b|\bkr\.? ?\d", text):
+        others.add(home if home in ("SEK", "NOK", "DKK", "ISK") else "SEK")
+    if others - {"USD", home} and not (home in named and re.search(rf"total[^\n]*\b{home}\b", text, re.I)):
+        return ANOTHER, False
+    named |= others & {"USD", home}
     if len(named | signs) == 1:
         return (named | signs).pop(), True
-    if len(named) > 1 and (m := re.search(r"total[^\n]*?\b(USD|EUR|GBP|CAD|AUD|JPY|CHF)\b", text, re.I)):
+    if len(named) > 1 and (m := re.search(rf"total[^\n]*?\b({_USUAL}|{home})\b", text, re.I)):
         return m[1].upper(), False
     if named | signs:
         return None, False
-    return ("USD", True) if "$" in text else (None, False)
+    if "$" not in text:
+        return None, False
+    return (home, True) if home in _DOLLARS else (ANOTHER, False)
 
 
 def _last4(paper: _Paper) -> Value | None:
@@ -280,14 +339,19 @@ _MONTHS = {m: i for i, names in enumerate(
 _DATE = re.compile(
     r"\b(?P<y1>20\d\d)[-/.](?P<m1>\d\d?)[-/.](?P<d1>\d\d?)\b"
     r"|(?<![\d/.-])(?P<a>\d\d?)(?P<sep>[/.-])(?P<b>\d\d?)(?P=sep)(?P<y2>20\d\d|\d\d)(?![\d/-])"
-    r"|\b(?P<m3>[A-Za-z]{3,9})\.? (?P<d3>\d\d?)(?:st|nd|rd|th)?,? (?P<y3>20\d\d)\b"
-    r"|\b(?P<d4>\d\d?)(?:st|nd|rd|th|\.)? (?P<m4>[A-Za-zä]{3,9})\.?,? (?P<y4>20\d\d)\b"
+    r"|\b(?P<m3>[A-Za-z]{3,9})\.?[ /-](?P<d3>\d\d?)(?:st|nd|rd|th)?,?[ /-](?P<y3>20\d\d)\b"
+    r"|\b(?P<d4>\d\d?)(?:st|nd|rd|th|\.)?[ ./-](?P<m4>[A-Za-zä]{3,9})[.,]?(?:[ ./-](?P<y4>20\d\d)"
+    # a year of two digits only behind a hyphen or the like: "58  Nov 19, 2026" is no 58th
+    r"|(?:(?<=-[A-Za-z]{3})-|(?<=/[A-Za-z]{3})/|(?<=\.[A-Za-z]{3})\.)(?P<y5>\d\d))\b"
 )
+_MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_LIKE_A_DATE = re.compile(rf"\b(?:\d{{1,2}}[ .,'/-]{{0,2}}{_MONTH}|{_MONTH}[ .,'/-]{{0,2}}\d{{1,2}})[ .,'/-]{{0,3}}\d{{2,4}}(?![\d.,])", re.I)  # "26DEC26", "DEC 26 14:03"
 _DUE = re.compile(r"\bdue\b|\bpay(able)? by\b|\bfällig|\bzahlbar bis\b", re.I)
 _OTHER_DATE = re.compile(
-    r"return|valid|expir|\bpaid\b|received|\bperiod\b|\bafter\b|arrival|departure|\bentry\b|\bto$|\bfrom$|through|deliver|ship|charged|service|previous|\bas of\b|autopay|before|week|until|\bfor\b", re.I,
+    r"return|valid|expir|\bpaid\b|received|\bperiod\b|\bafter\b|arrival|departure|\bentry\b|\bto$|\bfrom$|through|deliver|ship|charged|service|previous|\bas of\b|autopay|before|week|until|\bfor\b|\brev(ised|ision)?\b|visit|effective|\bsince\b|best by|member", re.I,
 )
 _ITS_DATE = re.compile(r"\b(date|dated|issued?|datum|rechnungsdatum|ordered on|date of issue)\b", re.I)
+_AT_ONCE = re.compile(r"\b(?:due|payable)(?: and payable)? (?:(?:up)?on (?:receipt|presentation)|immediately)\b", re.I)
 _DAYS = re.compile(r"\bnet (?P<a>\d{1,3})\b|\b(?:payable|due|payment) (?:with)?in (?P<b>\d{1,3}) days", re.I)
 
 
@@ -304,7 +368,8 @@ def _all_dates(text: str, day_first: bool):
             day_leads = a > 12 or m["sep"] == "." or day_first and b <= 12
             mo, d = (b, a) if day_leads else (a, b)
         else:
-            name, d, y = (m["m3"], int(m["d3"]), int(m["y3"])) if m["m3"] else (m["m4"], int(m["d4"]), int(m["y4"]))
+            name, d, y = (m["m3"], int(m["d3"]), int(m["y3"])) if m["m3"] else (m["m4"], int(m["d4"]), int(m["y4"] or m["y5"]))
+            y += 2000 if y < 100 else 0
             mo = _MONTHS.get(name.lower()[:3], 0)
         try:
             yield m, date(y, mo, d), open_
@@ -314,13 +379,14 @@ def _all_dates(text: str, day_first: bool):
 
 def _dates(paper: _Paper, currency: str | None):
     # 03/04/2026 is March 4 on a paper in dollars and April 3 on one in euros
-    day_first = paper.style.comma or currency in ("EUR", "GBP")
+    day_first = paper.style.comma or currency in ("EUR", "GBP", "AUD", "NZD")
     unclear = currency not in ("USD", None) and not day_first
-    own, plain, due = [], [], []
+    own, plain, due, unread = [], [], [], False
     for i in range(len(paper.lines)):
         for a, _, text in paper.cells(i):
-            end = 0
-            for m, day, open_ in _all_dates(text, day_first):
+            end, seen = 0, list(_all_dates(text, day_first))
+            unread = unread or len(seen) < sum((m["m3"] or m["m4"] or "may")[:3].lower() in _MONTHS for m in _DATE.finditer(text))  # 31/02/2026
+            for m, day, open_ in seen:
                 before = text[end : m.start()].strip()
                 end = m.end()
                 found = (paper.value(i, a + m.start(), a + m.end(), day), not (open_ and unclear))
@@ -332,9 +398,12 @@ def _dates(paper: _Paper, currency: str | None):
                     own.append(found)
                 elif not _OTHER_DATE.search(before):
                     plain.append(found)
+            rest = _DATE.sub(" ", text)
+            unread = unread or any(not _OTHER_DATE.search(rest[: m.start()]) and not _DUE.search(rest[: m.start()]) for m in _LIKE_A_DATE.finditer(rest))
     # beside the word "date"; else the only one there is
     if not own and len({v.value for v, _ in plain}) == 1:
-        own = plain
+        # and when a "26DEC26" could not be read, it may be another day than the paper's
+        own = [(v, clear and not unread) for v, clear in plain]
     first = (own or [(None, False)])[0]
     sure = first[1] and len({v.value for v, _ in own}) == 1
     if due:
@@ -344,6 +413,8 @@ def _dates(paper: _Paper, currency: str | None):
             if m := _DAYS.search(text):
                 day = first[0].value + timedelta(int(m["a"] or m["b"]))
                 return first[0], sure, paper.value(i, *m.span(), day), sure
+            if m := _AT_ONCE.search(text):
+                return first[0], sure, paper.value(i, *m.span(), first[0].value), sure
     return first[0], sure, None, False
 
 
@@ -392,6 +463,9 @@ def _sorted_amounts(paper: _Paper):
             name, end = _name(text), 0
             if name in ("sub", "tax", "tip", "due", "total", "less"):
                 end = max(m.end() for known, p in _LABELS if known == name for m in p.finditer(text))
+            # written by hand and read without its point, "Tip 5 00": something is there, and nobody knows what
+            if re.fullmatch(r"\W*(tip|gratuity|(grand )?total)\b[\W\d_]*\d[\W\d_]*", text, re.I):
+                open_.append((i, name))
             # a label ends its cell; "Balance due upon receipt" is a sentence
             if not end or re.search(r"\d", text) or len(text.split()) > 5 or re.search(r"[^\W\d_]{3}", text[end:]):
                 continue
@@ -428,6 +502,12 @@ def _amounts(paper: _Paper, out: Facts) -> None:
         out.subtotal, out.tax, out.tip, out.total = value(best["sub"]), value(best["taxes"]), value(best["tip"]), value([total])
         out.adds = True
         sure = _nothing_against(by, best["first"], total)
+        if out.kind == "bill" and _is_paid(by, total):  # the amount stands, and nobody owes it any more
+            out.sure["kind"] = out.sure["paid"] = False
+        # An amount under the total that has no name here and did not stand above:
+        # "Prepaid $50.00", "Cashback $20.00". The tips a receipt suggests have a percent.
+        above = {abs(x.value) for some in by.values() for x in some if x.at <= total.at}
+        sure = sure and not any(x.value and x.at > total.at and _is_ours(x, out.currency) and abs(x.value) not in above and "%" not in x.line.text for x in by[""])
         if tips and not best["tip"] or any(i > best["last"] for i, _ in open_):
             # a tip or a second total written by hand under the printed one:
             # the money that left the bank is another amount than the one that adds up
@@ -500,6 +580,20 @@ def _apart(proofs: list[dict]) -> bool:
     """Two sums one after the other, each with its own subtotal."""
     ends = sorted({(p["first"], p["last"]) for p in proofs if p["sub"]})
     return any(b[0] > a[1] for a, b in zip(ends, ends[1:]))
+
+
+def _is_paid(by: dict, total: Amount) -> bool:
+    """A bill with nothing left to pay, or with a payment under its total. One of last month's bill is none of this one."""
+    before = {abs(x.value) for x in by["skip"]}
+    return any(x.value == 0 and (x.at > total.at or re.search(r"\bdue\b", x.line.text, re.I)) for x in by["due"]) or any(
+        x.value and x.at > total.at and abs(x.value) not in before and not re.search(r"\bon account\b", x.line.text, re.I) for x in by["paid"]
+    )
+
+
+def _is_ours(x: Amount, currency: str | None) -> bool:
+    """An amount with cents in the paper's own money: "EUR 1,104.00" under a total in dollars is there for information."""
+    named = re.search(r"[A-Z]{3}|[€£¥]", x.printed)
+    return bool(re.search(r"[.,]\d\d\b", x.printed)) and (named is None or named[0] == currency)
 
 
 def _nothing_against(by: dict, first: int, total: Amount) -> bool:

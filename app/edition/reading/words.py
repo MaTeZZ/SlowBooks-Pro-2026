@@ -1,7 +1,9 @@
 """Words with places to lines, and the amounts that stand on a page."""
 
 import re
+from bisect import bisect_left, bisect_right
 from decimal import Decimal
+from functools import cached_property
 
 from app.edition.reading import Page, Word
 
@@ -33,8 +35,14 @@ class Line:
             self.cells[-1][1] = len(self.text)
 
     def box(self, a: int, b: int) -> tuple[float, float, float, float]:
-        inside = [w for w, (x, y) in zip(self.words, self.spans) if x < b and y > a] or self.words
+        # looked up, not gone through: this is asked for every cell of a line that may have thousands
+        inside = self.words[bisect_right(self.spans, a, key=lambda s: s[1]) : bisect_left(self.spans, b, key=lambda s: s[0])] or self.words
         return (min(w.x0 for w in inside), min(w.y0 for w in inside), max(w.x1 for w in inside), max(w.y1 for w in inside))
+
+    @cached_property
+    def places(self) -> list[tuple]:
+        """(from, to, left, right) of each cell, from the left."""
+        return [(a, b, *self.box(a, b)[::2]) for a, b in self.cells]
 
 
 def rows(page: Page) -> list[Line]:
@@ -96,7 +104,8 @@ class Style:
     def __init__(self, texts: list[str]):
         count = {k: sum(len(p.findall(t)) for t in texts) for k, p in _DECIMALS.items()}
         self.comma = count[","] > count["."]
-        self.whole = not any(count.values())
+        # "71. 28" has cents as well, torn off: in such a paper a 28 by itself is no amount
+        self.whole = not any(count.values()) and not any(re.search(r"\d[.,] ?\d\d(?!\d)", t) for t in texts)
 
     def money(self, text: str) -> list[tuple[re.Match, Decimal]]:
         """The amounts in a line. A number without cents is one only beside a
