@@ -13,9 +13,11 @@ Ends with 1 when a limit does not hold or a wrong amount would have passed as pr
 """
 
 import argparse
+import atexit
 import json
 import os
 import platform
+import shutil
 import sys
 import tempfile
 import time
@@ -146,6 +148,7 @@ def main() -> int:
     ask.add_argument("--seen", type=Path, help="count what was kept")
     ask.add_argument("-v", action="store_true", help="say what is wrong, paper by paper")
     given = ask.parse_args()
+    sys.stdout.reconfigure(errors="replace")  # a Windows console does not know every letter
     bad = []
     if given.seen:
         answers, read = seen(given.seen)
@@ -156,7 +159,10 @@ def main() -> int:
         engine = ocr_engines.get_engine()
         print(platform.platform(), "| text reader:", ocr.NAMES.get(engine.name) if engine.available() else "none", engine.info().get("languages"))
         bad = limits()
-        folder = given.papers or Path(tempfile.mkdtemp(prefix="papers-"))
+        folder = given.papers
+        if not folder:
+            folder = Path(tempfile.mkdtemp(prefix="papers-"))
+            atexit.register(shutil.rmtree, folder, True)
         if (folder / "answers.json").exists():
             answers = json.loads((folder / "answers.json").read_text("utf-8"))
         else:

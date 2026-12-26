@@ -485,7 +485,7 @@ def _sums(by: dict, bases: list) -> list[dict]:
     for sub, more, less, base, totals in bases:
         after = sum((m.value for m in more), ZERO) - sum((abs(x.value) for x in less), ZERO)
         for tax in ways:
-            if taxes and not tax and sub and by["total"]:
+            if not tax and any(t.value for t in taxes):
                 continue  # printed tax that is in no sum is no proof
             for tip in [(), *((t,) for t in tips)]:
                 for extra in {after, ZERO}:

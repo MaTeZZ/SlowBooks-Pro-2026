@@ -141,6 +141,10 @@ def test_a_subtotal_read_badly_is_not_needed_when_the_lines_add_up():
     assert (f.total.value, f.subtotal, f.adds) == (D("38.43"), None, True)
 
 
+def test_a_printed_tax_that_is_in_no_sum_leaves_the_total_unproven():
+    assert find(*changed(TILL, "31.61", "29.20")).adds is not True
+
+
 def test_two_taxes_are_one_with_both_as_printed():
     f = find("MAPLE & TERN CAFE", ("Subtotal", "63.40"), ("GST 5%", "3.17"), ("PST 7%", "4.44"), ("Total CAD", "$71.01"))
     assert (f.tax.printed, f.tax.value, f.currency) == ("3.17 + 4.44", D("7.61"), "CAD")
@@ -186,6 +190,14 @@ def test_a_card_that_was_bought_is_no_payment():
 def test_a_payment_of_last_months_bill_is_no_other_amount():
     f = find("Greywater Electric", ("Previous balance", "188.02"), ("Payment received", "-188.02"), ("Energy", "142.78"), ("Customer charge", "24.00"), ("Sales tax", "18.59"), ("Total amount due", "$185.37"))
     assert (f.total.value, f.adds, f.sure["total"]) == (D("185.37"), True, True)
+    below = find(*BILL, ("Previous balance", "64.15"), ("Payment received", "-64.15"), ("Amount due", "$671.15"))
+    assert (below.total.value, below.sure["total"]) == (D("671.15"), True)
+
+
+def test_a_thing_that_costs_more_than_the_total_is_doubted():
+    """Subtotal and total each lost their first digit: they still add up."""
+    f = find(*changed(changed(BILL, "620.00", "20.00"), "671.15", "71.15"), source="picture")
+    assert (f.adds, f.sure["total"]) == (True, False)
 
 
 def test_a_coupon_after_the_total_counts_when_the_payment_shows_it():
@@ -220,6 +232,7 @@ def test_a_bill_of_three_pages_is_one():
 
 @pytest.mark.parametrize("lines, name", (
     (("INVOICE", "Osprey Parts Depot", "Bill to:"), "Osprey Parts Depot"),
+    (("Moss Lane Studio LLC", "Dunmore Couriers", ("Total", "71.28")), "Dunmore Couriers"),
     (("Moss Lane Studio LLC", "7 Trial Court", ("From: Dunmore Couriers", "Invoice 90021"), ("Total", "71.28")), "Dunmore Couriers"),
     (("Invoice", "Customer: Moss Lane Studio LLC", ("Total", "298.00"), "Make checks payable to Harbor Quill Roofing LLC."), "Harbor Quill Roofing LLC"),
     (("CASH RECEIPT", ("Received from", "Lena Moss"), ("For", "gutter cleaning"), ("Amount $", "185.00")), None),
@@ -230,6 +243,13 @@ def test_a_bill_of_three_pages_is_one():
 ))
 def test_who_wrote_it(lines, name):
     assert value(find(*lines).vendor) == name
+
+
+def test_a_name_to_pay_to_is_surer_than_the_second_of_two_on_top():
+    assert find("Invoice", ("Total", "298.00"), "Make checks payable to Harbor Quill Roofing LLC.").sure["vendor"]
+    small = Page(1, 600, 800, "text", words=[Word("Something", 0, 0, 60, 6), Word("Osprey", 0, 20, 60, 40)])
+    f = fields.find([small])
+    assert (f.vendor.value, f.sure["vendor"]) == ("Osprey", False)
 
 
 # -- when ----------------------------------------------------------------------------------------
@@ -258,7 +278,7 @@ def test_the_due_date_from_the_terms_and_from_the_label_above():
     assert (net.due.value, net.due.printed) == (date(2026, 11, 8), "Net 30")
     table = find("Tarn & Thistle", ("INVOICE #", "DATE", "DUE DATE"), ("20417", "11/06/2026", "11/21/2026"), ("Total", "$5.00"))
     assert (table.number.value, table.date.value, table.due.value) == ("20417", date(2026, 11, 6), date(2026, 11, 21))
-    late = find("Power", "Statement date Nov 9, 2026", "Amount due by Dec 1, 2026", "After Dec 1, 2026 pay", ("Total", "$5.00"))
+    late = find("Power", "Statement date Nov 9, 2026", "Amount due after Dec 15, 2026", "Amount due by Dec 1, 2026", "After Dec 1, 2026 pay", ("Total", "$5.00"))
     assert late.due.value == date(2026, 12, 1) and late.date.value == date(2026, 11, 9)
 
 
@@ -289,6 +309,11 @@ def test_a_credit_is_an_amount_given_back_however_it_is_printed():
     for sign in ("", "-"):
         f = find("Gorse Hill", "Credit note 0092", ("Subtotal", f"{sign}72.00"), ("Tax", f"{sign}5.94"), ("Total", f"{sign}77.94"))
         assert (f.kind, f.total.value, f.tax.value, f.adds) == ("credit", D("77.94"), D("5.94"), True)
+
+
+def test_less_than_nothing_without_the_word_credit_is_doubted():
+    f = find("SHOP", ("Lamp", "-5.00"), ("Total", "-5.00"))
+    assert (f.kind, f.adds, f.sure["total"]) == ("receipt", True, False)
 
 
 def test_a_paid_bill_is_not_surely_a_bill():
