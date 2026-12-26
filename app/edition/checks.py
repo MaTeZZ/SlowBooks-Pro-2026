@@ -462,9 +462,9 @@ class _Check:
         record = self.books.target(step)
         why = why_not_void(self.db, record, step["path"].split("/")[2])
         if why:
-            self.say("stop", "cannot_void", why)
+            self.say("stop", "void_refused", why)
         else:
-            self.say("ok", "can_void", "Nothing depends on it: it is not void, paid or reconciled.")
+            self.say("ok", "void_free", "Nothing depends on it: it is not void, paid or reconciled.")
 
     # -- entered before?
 
@@ -801,7 +801,7 @@ def email_outcome(path: str, before: int | None, answer, since: str | None = Non
         read = FailureReader(db).read
         for r in rows:
             failure = read(r, admin=False)
-            if failure.unsure or failure.reached or "Unexpected error" in (r.error_message or ""):
+            if failure.unsure or failure.reached or failure.general:
                 return "unclear", NOT_KNOWN
         if rows:
             return "failed", f"The email was not sent. {read(rows[-1], admin=False).sentence}"

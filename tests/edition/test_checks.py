@@ -634,36 +634,36 @@ def void(page, i):
 
 def test_what_can_be_voided(client, known, db_session):
     paid = _made(client, "/api/expenses", fuel(known))
-    assert void("expenses", paid["id"])["can_void"]["level"] == "ok"
+    assert void("expenses", paid["id"])["void_free"]["level"] == "ok"
     assert void("expenses", 999)["missing"]["level"] == "stop"
-    assert "expense itself" in void("journal", paid["id"])["cannot_void"]["text"]
+    assert "expense itself" in void("journal", paid["id"])["void_refused"]["text"]
     recon = Reconciliation(account_id=known["1000"], statement_date=TODAY, statement_balance=0)
     db_session.add(recon)
     db_session.flush()
     line = db_session.query(TransactionLine).filter_by(transaction_id=paid["id"], account_id=known["1000"]).one()
     line.reconciliation_id = recon.id
     db_session.commit()
-    assert "reconciliation" in void("expenses", paid["id"])["cannot_void"]["text"]
+    assert "reconciliation" in void("expenses", paid["id"])["void_refused"]["text"]
     line.reconciliation_id = None
     db_session.commit()
     client.post(f"/api/expenses/{paid['id']}/void")
-    assert "already" in void("expenses", paid["id"])["cannot_void"]["text"]
+    assert "already" in void("expenses", paid["id"])["void_refused"]["text"]
     reversal = db_session.query(Transaction).filter_by(source_type="expense_void").first()
-    assert void("expenses", reversal.id)["cannot_void"]["level"] == "stop"
+    assert void("expenses", reversal.id)["void_refused"]["level"] == "stop"
 
 
 def test_what_was_paid_is_not_voided(client, known):
     b, inv = _made(client, "/api/bills", bill(known, date=ago(20))), make_invoice(client, known)
-    assert "can_void" in void("bills", b["id"]) and "can_void" in void("invoices", inv["id"])
+    assert "void_free" in void("bills", b["id"]) and "void_free" in void("invoices", inv["id"])
     out = _made(client, "/api/bill-payments", {"vendor_id": known["zeta"], "date": DAY, "amount": "5", "allocations": [{"bill_id": b["id"], "amount": "5"}]})
     got = _made(client, "/api/payments", {"customer_id": known["acme"], "date": DAY, "amount": "5", "allocations": [{"invoice_id": inv["id"], "amount": "5"}]})
     for page, i in (("bills", b["id"]), ("invoices", inv["id"])):
-        assert "Void the payment first" in void(page, i)["cannot_void"]["text"]
+        assert "Void the payment first" in void(page, i)["void_refused"]["text"]
     for page, i in (("bill-payments", out["id"]), ("payments", got["id"])):
-        assert "can_void" in void(page, i)
+        assert "void_free" in void(page, i)
         client.post(f"/api/{page}/{i}/void")
-        assert "already" in void(page, i)["cannot_void"]["text"]
-    assert "can_void" in void("bills", b["id"])
+        assert "already" in void(page, i)["void_refused"]["text"]
+    assert "void_free" in void("bills", b["id"])
 
 
 def test_what_other_records_stand_on_is_not_voided(client, known, db_session):
@@ -677,30 +677,30 @@ def test_what_other_records_stand_on_is_not_voided(client, known, db_session):
     billed = [InvoiceLineCost(invoice_id=inv["id"], invoice_line_id=inv["lines"][0]["id"], amount=1, **kw) for kw in ({"transaction_line_id": line.id}, {"bill_line_id": b["lines"][0]["id"]})]
     db_session.add_all(billed)
     db_session.commit()
-    assert "billed to the customer" in void("expenses", paid["id"])["cannot_void"]["text"]
-    assert "billed to the customer" in void("bills", b["id"])["cannot_void"]["text"]
+    assert "billed to the customer" in void("expenses", paid["id"])["void_refused"]["text"]
+    assert "billed to the customer" in void("bills", b["id"])["void_refused"]["text"]
     out = _made(client, "/api/bill-payments", {"vendor_id": known["zeta"], "date": DAY, "amount": "5"})
     recon = Reconciliation(account_id=known["1000"], statement_date=TODAY, statement_balance=0)
     db_session.add(recon)
     db_session.flush()
     db_session.query(TransactionLine).filter(TransactionLine.account_id == known["1000"], TransactionLine.credit == 5).update({"reconciliation_id": recon.id})
     db_session.commit()
-    assert "reconciliation" in void("bill-payments", out["id"])["cannot_void"]["text"]
+    assert "reconciliation" in void("bill-payments", out["id"])["void_refused"]["text"]
     got = _made(client, "/api/payments", {"customer_id": known["acme"], "date": DAY, "amount": "5"})
     db_session.add(PayApplication(id=5, job_id=1, application_no=1, number="1", status="approved", deposit_payment_id=got["id"], period_to=TODAY))
     db_session.get(Invoice, inv["id"]).pay_application_id = 5
     db_session.commit()
-    assert "pay application" in void("payments", got["id"])["cannot_void"]["text"]
-    assert "pay application" in void("invoices", inv["id"])["cannot_void"]["text"]
+    assert "pay application" in void("payments", got["id"])["void_refused"]["text"]
+    assert "pay application" in void("invoices", inv["id"])["void_refused"]["text"]
 
 
 def test_what_is_void_stays_void(client, known):
     entry = _made(client, "/api/journal", {"date": DAY, "description": "x", "lines": [{"account_id": known["6400"], "debit": "1"}, {"account_id": known["3000"], "credit": "1"}]})
     b, inv = _made(client, "/api/bills", bill(known, date=ago(20))), make_invoice(client, known)
     for page, i in (("journal", entry["id"]), ("bills", b["id"]), ("invoices", inv["id"])):
-        assert "can_void" in void(page, i)
+        assert "void_free" in void(page, i)
         assert client.post(f"/api/{page}/{i}/void").status_code in (200, 201)
-        assert "already" in void(page, i)["cannot_void"]["text"]
+        assert "already" in void(page, i)["void_refused"]["text"]
 
 
 def test_a_deposited_payment_is_not_voided(client, known):
@@ -709,7 +709,7 @@ def test_a_deposited_payment_is_not_voided(client, known):
     line = next(w for w in waiting if float(w["amount"]) == 5)
     r = client.post("/api/deposits", json={"deposit_to_account_id": known["1000"], "date": DAY, "total": 5, "line_ids": [line.get("transaction_line_id") or line.get("line_id")]})
     assert r.status_code in (200, 201), r.text
-    assert "deposit" in void("payments", got["id"])["cannot_void"]["text"]
+    assert "deposit" in void("payments", got["id"])["void_refused"]["text"]
 
 
 # -- afterwards ----------------------------------------------------------------
@@ -795,7 +795,7 @@ def test_an_entry_rewritten_since_is_not_undone(client, known, which):
     assert look(changed)["can_undo"] is False
     r = client.post(f"/api/edition/proposals/{changed}/undo").json()
     assert r["state"] == "applied" and "was changed since" in r["reason"]
-    assert client.get(f"/api/{page}/{i}").json().get("status") != "void" and "can_void" in void(page, i)
+    assert client.get(f"/api/{page}/{i}").json().get("status") != "void" and "void_free" in void(page, i)
     assert client.post(f"/api/edition/proposals/{same}/undo").json()["state"] == "undone"
 
 

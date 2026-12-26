@@ -850,11 +850,13 @@ def books_fixture(client, seed_accounts, db_session):
 def _relay_available_for_its_own_tests(request, monkeypatch):
     """The Beeon.net edition ships with the relay connection off
     (switchboard_link.RELAY_AVAILABLE). The upstream tests of the connection
-    itself still run, with it on."""
+    itself still run, with it on, and without the edition's gate: there an
+    assistant's request is answered as upstream's app answers it."""
     if request.module.__name__.rsplit(".", 1)[-1].startswith("test_switchboard_"):
         from app.services import switchboard_link
 
         monkeypatch.setattr(switchboard_link, "RELAY_AVAILABLE", True)
+        monkeypatch.setattr("app.edition.masking.is_ai", lambda principal: False)
 
 
 # The edition's own scripts and styles are held to every rule upstream's

@@ -1070,7 +1070,11 @@ def test_only_two_callers_ask_the_reader_for_the_reply():
         if "FailureReader" not in source and "last_send_failure" not in source:
             continue
         users[rel] = len(re.findall(r"\.(?:reply\b|with_reply\()", source))
-    assert users == {_LOG_ROUTE: 1, "app/services/activity.py": 0}
+    assert users == {
+        _LOG_ROUTE: 1,
+        "app/services/activity.py": 0,
+        "app/edition/checks.py": 0,
+    }
     # Test Email's answer is made in email_errors, by the one function that
     # calls with_reply, and the settings route is its one caller
     errors = (_APP / "services/email_errors.py").read_text("utf-8")
