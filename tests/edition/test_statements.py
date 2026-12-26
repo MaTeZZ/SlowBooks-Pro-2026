@@ -933,7 +933,7 @@ def test_a_line_left_open_is_not_entered_by_add_all(books, word):
     ref = books.statement(("2026-09-20", "-42.50", FUEL), ("2026-09-21", "-9.00", "CITY PARKING"))
     if word:
         assert 'gets the category of your rule "Fuel", and is not entered' in books.say(ref, {"n": 1, "decision": word})["lines"][0]["why"]
-    assert books.see(ref)["does"] == ["2 lines only go to your bank page.", "1 of these gets the category of a rule there, and is not entered."]
+    assert books.see(ref)["does"] == ["2 lines only go to your bank page.", "1 of these gets the category of a rule there, and is not entered."] + ["To pay bill 7 of Harbor Fuel Co, press Match on its line there."] * (word == "same")
     books.yes(ref)
     books.feed(("2026-10-02", "-8.00", FUEL))
     said = books.client.post(f"/api/banking/accounts/{books.checking}/feed/add-all").json()
@@ -1031,6 +1031,22 @@ def test_all_of_one_amount_are_named_the_lines_own_first(books, kind, name, othe
         assert books.balance() == D("-1000.00") and books.page()[0]["transaction_id"] == held["id"]
 
 
+@pytest.mark.parametrize("kind", ["bill", "invoice"])
+def test_a_yes_to_an_open_bill_or_invoice_says_that_it_stays_open(books, kind):
+    """It said "It only goes to your bank page, as you chose", and the owner took the bill for paid."""
+    _open_papers(books, kind)
+    sign, press = ("", "Receive payment") if kind == "invoice" else ("-", "Pay bills")
+    ref = books.statement(("2026-09-04", f"{sign}500.00", "ZELLE MARIA LOPEZ"), ("2026-09-20", f"{sign}12.00", "SOMETHING ELSE"))
+    seen = books.say(ref, {"n": 1, "decision": "same"})
+    line, said = seen["lines"][0], seen["does"]
+    what = next(w for w in line["why"].split(". ") if "Maria" in w).removeprefix("You said that this pays ")
+    assert line["to_do"] and f'It stays open until you press Match on this line on your bank page, and then "{press}".' in line["why"]
+    assert what.startswith(kind) and f"To pay {what}, press Match on its line there." in said
+    assert books.yes(ref)["reason"] == f"2 lines wait on your bank page. To pay {what}, press Match on its line there."
+    assert books.see(ref)["lines"][0]["to_do"] and not books.see(ref)["lines"][1]["to_do"]
+    assert not books.say(books.statement(("2026-10-04", "-77.00", "OTHER"), days=(date(2026, 10, 1), date(2026, 10, 31))), {"n": 1, "decision": "list"})["lines"][0]["to_do"]
+
+
 def test_a_yes_that_could_mean_several_picks_none(books):
     """An entry and a bill, neither with the line's name."""
     books.spent("2026-09-04", "500.00", "One")
@@ -1038,7 +1054,8 @@ def test_a_yes_that_could_mean_several_picks_none(books):
     books.post("/api/bills", vendor_id=vendor, date="2026-09-01", bill_number="7", lines=[{"account_id": books.spend[0], "quantity": 1, "rate": "500.00"}])
     ref = books.statement(("2026-09-14", "-500.00", "CHECK 1071"))
     assert "Your books have 2 for this amount" in books.see(ref)["lines"][0]["why"]
-    assert fates(books.say(ref, {"n": 1, "decision": "same"})) == [("list", "chosen")]
+    seen = books.say(ref, {"n": 1, "decision": "same"})
+    assert fates(seen) == [("list", "chosen")] and "Nothing is matched to it until you press Match" in seen["lines"][0]["why"]
 
 
 def test_a_no_to_the_bank_page_is_none_to_the_books(books):

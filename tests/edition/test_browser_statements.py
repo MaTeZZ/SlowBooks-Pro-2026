@@ -160,6 +160,19 @@ def test_a_line_can_stay_on_the_bank_page_or_be_the_same_payment(show):
     assert [c[2]["changes"] for c in inbox.calls] == [[{"n": 4, "decision": "list"}], [{"n": 5, "decision": "same"}]]
 
 
+@pytest.mark.parametrize("state", ["needs_you", "applied"])
+def test_what_is_left_to_do_on_the_bank_page_is_said_on_its_line(show, state):
+    """A yes to "Is this its payment?" pays no bill, and the line said so only when it was opened."""
+    inbox = Papers(items=[statement_item(state=state)])
+    say = "You said that this pays bill 7 of Harbor Fuel. It stays open until you press Match on this line on your bank page."
+    inbox.statement["state"] = state
+    inbox.statement["lines"][4].update(fate="list", how="chosen", why=say, to_do=True)
+    inbox.statement["lines"][3].update(fate="list", how="chosen", why="It only goes to your bank page, as you chose.")
+    page = show(inbox)
+    assert _group(page, "list") == [4, 5]
+    assert page.locator('[data-group="list"] .ed-why').all_inner_texts() == [say]
+
+
 def test_a_line_left_without_a_category_can_get_one_after_all(show):
     inbox = Papers()
     inbox.statement["lines"][3].update(fate="list", how="chosen", decision="list", why="It goes to your bank page without a category, as you chose.")
