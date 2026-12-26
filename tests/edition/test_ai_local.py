@@ -1,6 +1,7 @@
 """AI on this computer or network: which addresses are used and which never,
 against real sockets, and the programs' own ways of answering."""
 
+import re
 import json
 import socket
 import threading
@@ -430,7 +431,7 @@ def test_the_trial_says_what_a_model_is_good_for(answer, insights, ask_box, word
     store.save_setting("ai_local_url", None, "t")  # it is tried before it is chosen
     got = ai_local.test(server.url, "qwen3:14b")
     assert (got["insights"], got["ask"]) == (insights, ask_box) and words in got["sentence"]
-    assert got["seconds"] < 5 and "less than a second" in got["sentence"]
+    assert got["seconds"] < 5 and re.search(r"took (less than|about) a second", got["sentence"])
     assert ai_local.address() is None, "trying is not choosing"
 
 

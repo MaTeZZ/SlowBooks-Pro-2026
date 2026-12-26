@@ -33,7 +33,10 @@ QUESTIONS = [
 
 
 @pytest.fixture
-def ready(books):  # noqa: F811
+def ready(books, monkeypatch):  # noqa: F811
+    from app.edition import ai_local
+
+    monkeypatch.setattr(ai_local, "on_server", lambda: False)  # as the desktop app is
     client = books.client
     found = client.get("/api/edition/ai/local/find").json()
     print("\nfound:", found)

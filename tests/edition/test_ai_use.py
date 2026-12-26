@@ -4,6 +4,7 @@ and turns what comes back into an answer or a sentence."""
 import ast
 import inspect
 import json
+import os
 import re
 import sqlite3
 from datetime import date
@@ -353,6 +354,7 @@ def test_a_company_from_before_gets_the_table(client):
     assert len(spend_rows()) == 1
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the app is started by forking it")
 def test_on_real_files_with_several_people_asking_at_once():
     """The app as it is installed: a question is counted while its own reading
     of the books is still open, and none is lost."""
