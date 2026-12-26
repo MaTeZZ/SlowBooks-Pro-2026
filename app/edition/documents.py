@@ -1099,11 +1099,12 @@ def _shown(row, item) -> str:
 
 def _short(row, item) -> dict:
     keep = ("ref", "name", "mime", "origin", "received_at", "received_by", "received_bytes", "kept_bytes", "code", "pages", "kind", "how", "vendor", "number")
+    shown = _shown(row, item)
     return {
         **{k: getattr(row, k) for k in keep},
-        "state": row.state, "shown": _shown(row, item), "date": row.dated,
+        "state": row.state, "shown": shown, "date": row.dated,
         "amount": None if row.cents is None else f"{Decimal(row.cents) / 100:.2f}",
-        "why": "Its entry was voided." if item and item.says == "voided" and not row.why else row.why,
+        "why": "Its entry was voided." if shown == "undone" and item.says == "voided" else row.why,
         "item": {"ref": item.ref, "state": item.state} if item else None,
         "lines": {"entered": item.lines[0], "waiting": item.lines[1]} if item and any(item.lines) else None,
         "entry": {"kind": row.record_type, "id": row.record_id, "hash": f"#/{PAGES[row.record_type]}/{row.record_id}"} if row.record_id else None,

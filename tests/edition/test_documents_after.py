@@ -66,7 +66,8 @@ def test_voided_on_its_own_page_the_paper_is_free_again(desk, db_session, data, 
     assert drop(desk, data)["said"].endswith("and its entry was voided.")
     assert rows_of(desk, int(DAY[:4]))[seen["ref"]]["State"] == "Its entry was voided"
 
-    assert desk.post(f"/api/edition/documents/{seen['ref']}/again").status_code == 200
+    waits = desk.post(f"/api/edition/documents/{seen['ref']}/again").json()
+    assert (waits["shown"], waits["why"]) == ("waiting", None)
     documents.run()
     fresh = paper(desk, seen["ref"])
     assert fresh["shown"] == "in_inbox" and fresh["item"]["ref"] != seen["item"]["ref"] and fresh["entry"] is None, "the queue does not tie it to the void entry"
@@ -233,20 +234,20 @@ def test_an_old_reading_does_not_write_over_the_next_paper(desk, monkeypatch, db
 
 @pytest.mark.parametrize("then", ["aside", "deleted"])
 def test_a_paper_put_aside_while_it_is_read(desk, monkeypatch, then):  # noqa: F811
-    opened, ref = documents._open, drop(desk, shell(DAY))["ref"]
+    opened, ref, said = documents._open, drop(desk, shell(DAY))["ref"], []
 
     def meanwhile(data, password=None):
-        assert desk.delete(f"/api/edition/documents/{ref}").status_code == 409
-        assert desk.post(f"/api/edition/documents/{ref}/aside").json()["shown"] == "aside"
+        said.append(desk.delete(f"/api/edition/documents/{ref}").status_code)
+        said.append(desk.post(f"/api/edition/documents/{ref}/aside").json().get("shown"))
         if then == "deleted":
-            assert desk.delete(f"/api/edition/documents/{ref}").status_code == 200
+            said.append(desk.delete(f"/api/edition/documents/{ref}").status_code)
         return opened(data, password)
 
     monkeypatch.setattr(documents, "_open", meanwhile)
     documents.run()
+    assert said == [409, "aside", 200][: 2 if then == "aside" else 3]
     assert desk.get("/api/edition/inbox").json()["items"] == []
-    if then == "aside":
-        assert paper(desk, ref)["shown"] == "aside"
+    assert documents.listed() == [] if then == "deleted" else paper(desk, ref)["shown"] == "aside"
 
 
 # -- who sees it ---------------------------------------------------------------
