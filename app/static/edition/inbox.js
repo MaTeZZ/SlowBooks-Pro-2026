@@ -443,6 +443,9 @@ const EditionInbox = {
     // has ten such fields.
     _fieldsHtml(i, paper, lists) {
         const rows = i.card.fields.map((f, n) => [f, EditionInbox._fieldHtml(f, n, lists[f.type], i.checks, paper)]);
+        // "a vendor you have already" belongs beside the new one's name
+        const known = rows.findIndex(([f]) => f.key === 'paper.vendor_id');
+        if (known > 1) rows.splice(1, 0, ...rows.splice(known, 1));
         const first = ([f]) => f.required || f.key.startsWith('paper.') || EditionInbox._was(f) !== '' || EditionInbox._wrong(f, i.checks);
         const more = rows.filter(r => !first(r));
         return `<div class="ed-part"><div class="form-grid" data-amount-form>${rows.filter(first).map(r => r[1]).join('')}</div>

@@ -91,6 +91,7 @@ def test_choosing_goes_from_line_to_line_by_keyboard_alone(show):
     assert inbox.calls[2][2] == {"content_hash": "3" * 64, "changes": [{"n": 7, "account_id": 9}]}
     assert page.locator("#ed-item [type=submit]").inner_text() == "Enter 7 lines"
     assert "7 will be entered, 0 need you" in page.inner_text("#ed-st-top")
+    assert page.inner_text("#modal-title") == "Checking 4417, September 2026: 8 lines, 0 need you"
 
 
 def test_always_is_offered_after_a_person_chose_and_says_what_came_of_it(show):
@@ -114,6 +115,20 @@ def test_always_is_offered_after_a_person_chose_and_says_what_came_of_it(show):
     page.wait_for_function("() => document.getElementById('ed-st-said').textContent.includes('ZELLE')")
     page.click("#ed-st-said button")
     page.wait_for_function("() => document.getElementById('ed-st-said').textContent.includes('PraxeumBooks asks each time.')")
+
+
+def test_a_new_rule_decides_the_lines_like_it_and_the_yes_counts_them(show):
+    inbox = Papers()
+    inbox.statement, pages = statement(LINES * 3)
+    page = show(inbox)
+    page.click('[data-line="7"] .ed-line')
+    _choose(page, "tools")
+    _now_open(page, 12)
+    assert page.locator("#ed-item [type=submit]").inner_text() == "Enter 13 lines"
+    page.click("#ed-st-said button")
+    page.wait_for_function("() => document.querySelector('#ed-item [type=submit]').innerText === 'Enter 15 lines'")
+    assert "15 will be entered, 6 need you" in page.inner_text("#ed-st-top")
+    assert page.evaluate("document.querySelector('.ed-line--open').dataset.line") == "12", "the line being decided stays open"
 
 
 def test_a_line_can_stay_on_the_bank_page_or_be_the_same_payment(show):
@@ -243,6 +258,8 @@ def test_the_yes_says_what_came_of_it_and_the_dialog_stays(show):
     page.click("#ed-item [type=submit]")
     page.wait_for_function("() => document.querySelector('#ed-item')?.innerText.includes('3 lines are entered.')")
     assert inbox.calls == [("POST", "/proposals/STATE4/approve", {"content_hash": "1" * 64, "password": None})]
+    page.evaluate(SETTLE)
+    assert page.evaluate("document.activeElement.textContent").startswith("Done. 3 lines are entered.")
     assert page.locator('#ed-item a[href="#/banking/1"]').inner_text() == "Open the bank page"
     assert page.locator("#ed-item").get_by_role("button", name="Undo").count() == 1
     assert page.locator("#ed-item [type=submit]").count() == 0

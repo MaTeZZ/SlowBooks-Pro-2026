@@ -64,7 +64,7 @@ def test_files_are_taken_one_request_each_and_their_cards_come_by_themselves(ope
     page.set_input_files("#ed-files", _files("a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"))
     page.wait_for_function("() => document.querySelectorAll('#ed-open .ed-card').length === 5")
     assert sorted(inbox.took) == ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"]
-    _says(page, "All 5 papers are read.")
+    _says(page, "All 5 papers are done.")
     assert page.locator(".ed-group h3").all_inner_texts() == ["Ready (5)"]
     assert page.text_content("#ed-yes") == "Yes to all 5"
 
@@ -84,7 +84,7 @@ def test_the_line_says_how_far_the_reading_is(open_inbox):
     for p in waiting[1:]:
         inbox.read(p)
     page.evaluate("EditionDrop._look()")
-    page.wait_for_function("() => document.getElementById('ed-drop-heard').textContent === 'All papers are read.'")
+    page.wait_for_function("() => document.getElementById('ed-drop-heard').textContent === 'All papers are done.'")
 
 
 def test_papers_that_only_wait_are_not_called_read(open_inbox):
@@ -456,7 +456,8 @@ def test_what_only_a_person_can_say_is_asked_in_the_open(open_inbox):
     inbox = Papers(items=[it])
     page = open_inbox(inbox)
     dialog = _look(page, "HARBR3")
-    assert dialog.get_by_label("Or a vendor you have already").is_visible()
+    labels = dialog.locator(".form-group label").all_inner_texts()
+    assert [w.lower() for w in labels[:2]] == ["bill number", "or a vendor you have already"]
     called = dialog.get_by_label("I called them, and these payment details are right")
     assert called.is_visible() and page.is_disabled("#ed-item [type=submit]")
     called.select_option("true")
@@ -598,6 +599,7 @@ def test_a_server_offers_no_folder(open_settings):
     inbox = Papers()
     inbox.folder["available"] = False
     page = open_settings(inbox)
+    assert _settings(page, "settings-edition-ai").is_visible()
     assert page.is_hidden("#settings-edition-folder")
 
 

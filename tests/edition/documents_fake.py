@@ -144,7 +144,7 @@ def statement(lines=LINES, opening="5000.00", per_page=40):
                      "how": {"ask": "no_category", "there": "on_page", "post": "history"}[fate],
                      "why": {"ask": "No rule and no earlier entry of yours says what this is.", "there": "It is on your bank page already.", "post": "As in your last 3 entries for this name."}[fate],
                      "account_id": account, "account": NAMES.get(account), "vendor_id": None, "vendor": None, "decision": None, "question": False, "added": False, "was": {}})
-    said = {"ref": "STATE4", "content_hash": "1" * 64, "document": "PSTATE", "state": "needs_you", "banks": [{"id": 1, "name": "Checking", "last4": "4417", "card": False}, {"id": 2, "name": "Savings", "last4": "9020", "card": False}],
+    said = {"ref": "STATE4", "title": "Checking 4417, September 2026", "content_hash": "1" * 64, "document": "PSTATE", "state": "needs_you", "banks": [{"id": 1, "name": "Checking", "last4": "4417", "card": False}, {"id": 2, "name": "Savings", "last4": "9020", "card": False}],
             "account": {"last4": "4417", "card": False, "start": "2026-09-01", "end": "2026-09-30", "opening": opening, "closing": f"{balance:.2f}", "bank_account_id": 1, "name": "Checking"}, "removed": [],
             "checks": [{"level": "ok", "code": "sum", "text": "The opening balance and the lines make the closing balance."},
                        {"level": "ok", "code": "running", "text": f"{len(made)} of {len(made)} running balances follow."}], "lines": made}
@@ -280,6 +280,11 @@ class Papers(Inbox):
             s["account"]["bank_account_id"] = body["bank_account_id"]
             s["checks"] = [c for c in s["checks"] if c["code"] != "which_account"]
         elif parts[0] == "always":
+            if self.always.get("rule"):  # it decides the lines like it, too
+                like = next(x for x in s["lines"] if x["n"] == body["n"])
+                for x in s["lines"]:
+                    if x["payee"] == like["payee"] and x["fate"] == "ask":
+                        x.update(fate="post", how="rule", account_id=like["account_id"], account=like["account"], why="Your rule.")
             return 200, self.always
         else:
             if body["content_hash"] != s["content_hash"]:
@@ -303,6 +308,7 @@ class Papers(Inbox):
             s["account"].update({k: body[k] for k in ("opening", "closing") if body.get(k)})
             for a in body.get("add", []):
                 s["lines"].append({**s["lines"][-1], "n": max(x["n"] for x in s["lines"]) + 1, "fate": "ask", "how": "no_category", "account_id": None, "words": a["payee"], "why": "", "y": 0, "added": True, **a})
+        s["title"] = f"Checking 4417, September 2026: {len(s['lines'])} lines, {sum(x['fate'] == 'ask' for x in s['lines'])} need you"
         s["content_hash"] = "".join(chr(ord("0") + (int(c) + 1) % 10) for c in s["content_hash"])
         next(i for i in self.items if i["kind"] == "statement")["content_hash"] = s["content_hash"]
         return 200, {"content_hash": s["content_hash"]}

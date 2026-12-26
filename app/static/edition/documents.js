@@ -69,7 +69,7 @@ const EditionDrop = {
         } else if (p.left) {
             line = `${papers(p.left)} ${p.left === 1 ? 'waits' : 'wait'} to be read.${p.paused ? ' Automation is paused.' : ''}`;
         } else if (p.ended) {
-            line = p.ended === 1 ? 'The paper is read.' : `All ${p.ended} papers are read.`;
+            line = p.ended === 1 ? 'The paper is done.' : `All ${p.ended} papers are done.`;
         }
         return `${line ? `<p class="ed-drop__line"><span id="ed-drop-line">${line}</span>${bar ? ` <progress aria-labelledby="ed-drop-line" value="${bar[0]}" max="${bar[1]}"></progress>` : ''}</p>` : ''}
             ${_said.length ? `<ul class="ed-drop__said">${_said.map(s => `<li><strong>${escapeHtml(s.name)}</strong>: ${escapeHtml(s.text)}${s.ref
@@ -161,7 +161,7 @@ const EditionDrop = {
         if (r.status !== 200 || !r.body) { EditionDrop._watch(); return; }
         const had = EditionDrop._papers.left;
         EditionDrop._count(r.body);
-        EditionDrop._draw(had && !EditionDrop._papers.left ? 'All papers are read.' : '');
+        EditionDrop._draw(had && !EditionDrop._papers.left ? 'All papers are done.' : '');
         EditionInbox.arrived(r.body);
     },
 

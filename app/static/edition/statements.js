@@ -13,7 +13,7 @@ const EditionStatements = {
 
     // [name, what it means, its name once the statement is decided], in the page's order
     GROUPS: {
-        ask: ['Need you', 'Say what each one was for. One you leave goes to the bank page without a category.', 'Without a category'],
+        ask: ['Need you', 'No rule and no earlier entry of yours says what these are, or something is unusual. Say what each one was for. One you leave goes to the bank page without a category.', 'Without a category'],
         post: ['Will be entered', 'With the category shown.', 'With a category'],
         list: ['Bank page only', 'These go to the bank page without a category. You can finish them there later.', 'Bank page only'],
         there: ['Already there', 'These are in your books or on the bank page. They are not entered twice.', 'Already there'],
@@ -38,7 +38,7 @@ const EditionStatements = {
             if (line) EditionStatements._point(Number(line.dataset.line));
         });
         $('#ed-item').addEventListener('keydown', EditionStatements.arrows);
-        const start = s.account.bank_account_id ? '#ed-st-lines [data-group="ask"] .ed-line' : '#ed-st-account';
+        const start = !EditionStatements._may() ? '#ed-st-top .ed-note' : s.account.bank_account_id ? '#ed-st-lines [data-group="ask"] .ed-line' : '#ed-st-account';
         if (!paper || !$('.ed-paper__fold').offsetParent) setTimeout(() => { if ($(start)) focusFor($(start), _byKeyboard()); }, 0);
     },
 
@@ -99,7 +99,8 @@ const EditionStatements = {
         const sum = sign => s.lines.reduce((t, l) => t + (Math.sign(Number(l.amount)) === sign ? EditionInbox._units(l.amount) : 0), 0) / 10000;
         const checks = EditionInbox._checksHtml(s.checks);
         const stop = s.checks.find(c => c.level === 'stop');
-        const said = !open ? EditionInbox._stateHtml(i)
+        const said = i.state === 'applied' ? `<p class="${s.lines.some(l => l.error) ? 'note--caution' : 'note--ok'} ed-note" tabindex="-1">Done. ${escapeHtml(i.reason || '')}</p>`
+            : !open ? EditionInbox._stateHtml(i)
             : `<p class="${stop ? 'note--alert' : count('ask') ? 'note--caution' : 'note--ok'} ed-note"><strong>${lines(s.lines.length)}: ${count('post')} will be entered, ${count('ask')} ${count('ask') === 1 ? 'needs' : 'need'} you${count('there') ? `, ${count('there')} already there` : ''}.</strong>${stop ? ` ${escapeHtml(stop.text)}` : ''}</p>`;
         const done = !open && i.state === 'applied' && s.reconcile;
         const dates = a.start && a.end ? `${formatDate(a.start)} to ${formatDate(a.end)}` : a.end ? `Up to ${formatDate(a.end)}` : '';
@@ -129,7 +130,9 @@ const EditionStatements = {
     _lineHtml(l) {
         const open = l.n === EditionStatements._open;
         const category = l.account_id ? escapeHtml(EditionStatements._name('accounts', l.account_id) || l.account) : '';
-        const why = l.error || (EditionStatements._may() && (open || ['ask', 'there'].includes(EditionStatements._group(l))) ? l.why : '');
+        // what every line of a group lacks is said once, above them
+        const plain = ['no_account', 'no_category'].includes(l.how) && !l.idea;
+        const why = l.error || (EditionStatements._may() && (open || (!plain && ['ask', 'there'].includes(EditionStatements._group(l)))) ? l.why : '');
         return `<li data-line="${Number(l.n)}"${open ? ' class="ed-line--open"' : ''}>
             <button type="button" class="ed-line" data-readonly-ok aria-expanded="${open}" onclick="EditionStatements.toggle(${Number(l.n)})">
                 <span class="ed-line__day">${EditionStatements._day(l.date)}</span>
@@ -211,6 +214,14 @@ const EditionStatements = {
             focusFor(el.matches('select') && el.offsetParent === null ? el.closest('.form-group').querySelector('input') : el, _byKeyboard());
             EditionStatements._inView(el);
         }, 0);
+    },
+
+    // what depends on every line: the sums, the checks and what the yes says
+    _drawAround() {
+        $('#modal-title').textContent = EditionStatements._s.title;
+        $('#ed-st-top').innerHTML = EditionStatements._topHtml();
+        $('.ed-actions').innerHTML = EditionInbox._actionsHtml(EditionInbox._item);
+        SaveKeys.label($('#modal-body'));
     },
 
     _inView(el) {
@@ -314,7 +325,7 @@ const EditionStatements = {
             EditionStatements._open = null;
             EditionStatements._fix = false;
             $('#ed-item').innerHTML = EditionStatements._html();
-            SaveKeys.label($('#modal-body'));
+            EditionStatements._drawAround();
             if (to) focusFor($(to), _byKeyboard());
             return;
         }
@@ -329,9 +340,7 @@ const EditionStatements = {
         const next = to ? null : ask.find(l => l.n > EditionStatements._open) || ask[0];
         EditionStatements._fix = false;
         EditionStatements._open = next ? next.n : null;
-        $('#ed-st-top').innerHTML = EditionStatements._topHtml();
-        $('.ed-actions').innerHTML = EditionInbox._actionsHtml(EditionInbox._item);
-        SaveKeys.label($('#modal-body'));
+        EditionStatements._drawAround();
         EditionStatements._sayChosen();
         EditionInbox._shownAt = Date.now();
         EditionStatements._drawLines(to || (next ? EditionStatements._start(next.n) : '.ed-actions [type="submit"]'));
@@ -356,7 +365,7 @@ const EditionStatements = {
             EditionStatements._take(i, await API.get(`/edition/statements/${encodeURIComponent(i.ref)}`));
             if (!$('#ed-st-top') || EditionInbox._item !== i) return;
             // the rule may have decided other lines too
-            $('#ed-st-top').innerHTML = EditionStatements._topHtml();
+            EditionStatements._drawAround();
             EditionStatements._drawLines(EditionStatements._open ? EditionStatements._start(EditionStatements._open) : '.ed-actions [type="submit"]');
             line.hidden = false;
             line.textContent = r.sentence;
@@ -378,7 +387,8 @@ const EditionStatements = {
     },
 
     // The yes. The dialog stays and says what came of it: a line may have
-    // been refused, and the others entered.
+    // been refused, and the others entered. The keyboard goes to that sentence,
+    // so a screen reader says it.
     async submit(e) {
         e.preventDefault();
         const i = EditionInbox._item;
@@ -388,7 +398,6 @@ const EditionStatements = {
             const said = await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/approve`, { content_hash: i.content_hash, password: null });
             EditionInbox._stale = true;
             if (said.state !== 'applied') toast(said.reason || 'It did not go through.', 'error');
-            else toastPosted(`Done: ${i.title}`);
             await EditionInbox.view(i.ref);
             App.dialogAddressed();
         });
