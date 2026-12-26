@@ -450,6 +450,7 @@ def _decide(db, ln, books, whole, consumed, said, fate) -> None:
         return
     question = None if said.get("decision") in DECISIONS else books.twice(ln, consumed)
     if said.get("decision") == "same" and books.twice(ln, consumed) and ln.entry:
+        consumed.add(ln.entry)  # one entry is one line's
         fate.update(fate="there", how="match", entry_line=ln.entry, by_hand=True, why="You said it is the entry your books have already.")
         return
     if said.get("decision") in ("same", "list"):
@@ -501,9 +502,6 @@ def _steps(bank_id: int, fates: dict, text: str) -> list[dict]:
         elif f.get("how") == "match" and (f.get("line_id") or f.get("by_hand")):  # the import itself matches the others
             out.append(_step(MATCH, f"line-{n}", {"line_id": f["entry_line"]}))
     return out
-
-
-# -- the item ------------------------------------------------------------------
 
 
 def _account(data: dict, card: bool):

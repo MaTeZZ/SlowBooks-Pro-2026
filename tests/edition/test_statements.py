@@ -314,6 +314,16 @@ def test_another_payment_of_the_same_day_and_amount(books):
     assert done["state"] == "applied" and done["reason"] is None and books.balance() == D("-24.00")
 
 
+def test_one_entry_is_one_lines(books):
+    books.spent("2026-09-10", "12.00", "The bank")
+    books.spent("2026-09-12", "12.00", "The bank")
+    ref = books.statement(("2026-09-11", "-12.00", "FEE ONE"), ("2026-09-11", "-12.00", "FEE TWO"))
+    assert fates(books.see(ref)) == [("ask", "double")] * 2, "each is a day away from both"
+    assert fates(books.say(ref, {"n": 1, "decision": "same"}, {"n": 2, "decision": "same"})) == [("there", "match")] * 2
+    books.yes(ref)
+    assert books.balance() == D("-24.00") and [ln["match_status"] for ln in books.page()] == ["manual"] * 2
+
+
 def test_what_the_opening_balance_counts_is_not_entered_again(books):
     rules_for_all(books)
     savings = books.post("/api/accounts", account_number="1005", name="Savings", account_type="asset", detail_type="bank", bank_kind="bank")["id"]

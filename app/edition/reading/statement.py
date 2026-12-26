@@ -123,6 +123,8 @@ def amount(text: str):
     m = _AMOUNT.fullmatch(text) if len(text) < 30 else None
     if not m or (m["a"] == "(") != m["z"].startswith(")"):
         return None
+    if len(re.sub(r"\D", "", text)) > 14:
+        return None  # no amount a book has room for
     value, end = Decimal(f"{(m['n'] or '0').replace(',', '')}.{m['c']}"), m["z"].lower()
     minus = m["a"] in (*_MINUS, "(") or bool(m["b"]) or end.endswith(tuple(_MINUS))
     return (-value if minus else value), (minus or m["a"] == "+"), end[-2:] if end[-2:] in ("cr", "dr") else ""
