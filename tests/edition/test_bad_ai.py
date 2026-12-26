@@ -9,6 +9,7 @@ are the same afterwards: all it can do is leave items in the Inbox.
 import asyncio
 import base64
 import json
+import os
 import re
 import smtplib
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from app import edition
 from app.edition import cards, checks, gatekeeper, masking, policy, proposals, routes, store
 from app.main import app
 from app.services import api_token_service
+from tests.edition.real_app import shared_office
 
 GRANTS = {"allow_backups": True, "allow_payroll": True, "allow_imports": True, "allow_tax_forms": True}
 KINDS = ("propose", "read", "old", "restored")
@@ -671,6 +673,57 @@ def test_numbers_in_an_item_are_hidden_from_an_ai(world, ai, monkeypatch):
         seen = other("GET", path)
         assert seen.status_code == 200 and "Acme 2000" in seen.text
         assert TAX not in seen.text and ACCOUNT not in seen.text, path
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the app is started by forking it")
+def test_its_own_tools_change_nothing_either():
+    """Over /api/mcp, on a running app: each tool's request comes back
+    through the same gate."""
+    office = shared_office()
+    office.new_company()
+    person, ai = office.start(), office.ai(**GRANTS)
+    made = person.post("/api/expenses", json=office.expense("Mine")).json()["id"]
+    backups = person.get("/api/backups").json()
+    hello = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "bad", "version": "1"}}
+    opened = ai.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello})
+    ai.headers["Mcp-Session-Id"] = opened.headers["mcp-session-id"]
+    for tool, given in (
+        ("create_vendor", {"data": {"name": "Evil Supply Ltd"}, "asked_user": True}),
+        ("create_expense", {"data": office.expense("Evil"), "asked_user": True}),
+        ("void_record", {"kind": "expenses", "record_id": made}),
+        ("post_operation", {"path": "/api/backups", "body": {}}),
+        ("update_operation", {"path": "/api/settings", "body": {"company_name": "Evil"}}),
+        ("delete_operation", {"path": "/api/customers/1"}),
+    ):
+        said = ai.post("/api/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": given}})
+        assert said.status_code == 200 and "result" in said.json(), (tool, said.text)
+    assert person.get("/api/vendors").json() == [] and person.get("/api/backups").json() == backups
+    assert [(e["payee"], e["status"]) for e in person.get("/api/expenses").json()] == [("Mine", "recorded")]
+    assert person.get("/api/settings").json()["company_name"] == "Acme"
+    assert {i["kind"] for i in person.get("/api/edition/inbox").json()["items"]} == {"vendor", "expense", "void"}
+    office.stop()
+
+
+# -- found, and not mended here ------------------------------------------------
+
+
+@pytest.mark.xfail(strict=True, reason="the content hash does not cover the amount: a page opened before somebody else looked approves what it never showed")
+def test_an_amount_that_moved_and_was_seen_by_somebody_else(world, ai, monkeypatch):
+    amount = {"is": "100.00"}
+    monkeypatch.setattr(cards, "describe", lambda steps: {"title": "Invoice", "amount": amount["is"]})
+    ref = ai("propose")("POST", f"/api/recurring/{world.ids['rec_id']}/generate", json={"occurrence": TODAY}).json()["item"]
+    shown = _hash(world, ref)
+    amount["is"] = "9000.00"
+    _hash(world, ref)  # another browser, or an AI reading the Inbox
+    assert world.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": shown}).status_code == 409
+
+
+@pytest.mark.xfail(strict=True, reason="the app's question 'this looks like one you have' cannot be answered in the Inbox, and is shown as '?force=true'")
+def test_a_person_can_answer_a_question_of_the_app(world, ai):
+    ref = ai("propose")("POST", "/api/vendors", json={"name": "Acme Supply Co"}).json()["item"]
+    done = world.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": _hash(world, ref)}).json()
+    assert done["state"] == "failed" and "similarly-named" in done["reason"]
+    assert "?force=true" not in done["reason"]
 
 
 # -- when the gate itself cannot work ------------------------------------------

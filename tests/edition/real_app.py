@@ -299,6 +299,7 @@ def _main() -> None:
         pid = os.fork()
         if pid == 0:
             database.engine.dispose(close=False)
+            os.environ["APP_PORT"] = str(socket.getsockname()[1])  # where /api/mcp sends each tool's own request
             auth.BOOT_ID, proposals._STARTED = secrets.token_hex(16), store.now()
             _stop_at(line.strip())
             uvicorn.Server(config).run([socket])
