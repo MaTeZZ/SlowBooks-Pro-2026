@@ -112,6 +112,7 @@ class Office:
 
     def start(self, point: str = "") -> httpx.Client:
         """The app running, killed later at `point`; the person's browser."""
+        self.stop()  # a test that failed left it running
         self.launcher.stdin.write(point + "\n")
         self.launcher.stdin.flush()
         started = self._heard()
@@ -122,6 +123,8 @@ class Office:
                     break
             except httpx.HTTPError:
                 time.sleep(0.05)
+        else:
+            raise AssertionError(Path(self.log.name).read_text(encoding="utf-8")[-3000:])
         cookies = self.person.cookies if self.person else None
         self.person = self.browser()
         if cookies:  # the browser stayed open
