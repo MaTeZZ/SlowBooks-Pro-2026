@@ -35,7 +35,7 @@ NOT_ALLOWED = f"AI does not read papers here. An administrator can allow it unde
 CHANGED = "The AI was changed while this page was waiting. Try again."
 NO_STATEMENTS = "Statements are not open to an AI connection. The person works through them in PraxeumBooks."
 NOT_COVERED = (
-    "PraxeumBooks found no words on this page, so it cannot cover bank and tax numbers on it, and the page is not "
+    "PraxeumBooks could not read the words on this page, so it cannot cover bank and tax numbers on it, and the page is not "
     f"shown. The person can read it in the Inbox, or an administrator can allow such pages under {_WHERE}."
 )
 _CUT = "The page has more on it than the AI could write down in one go."
@@ -332,9 +332,9 @@ def read(cfg: dict, data: bytes, page, kind: str = "receipt", *, password: str |
         raise Unread(getattr(exc, "code", None) or "lost", str(exc)) from None
     form = "statement" if kind == "statement" else "paper"
     im, lines = _draw(data, page, password), words.rows(page)
-    text = "\n".join(line.text for line in lines)
-    if outside:  # bank and tax numbers stay here, where the page's words show which they are
-        im, text = page_picture.cover(im, page_picture.secret(lines), page.width, page.height), masking.hide(text)
+    # bank and tax numbers stay here, where the page's words show which they are
+    hidden = page_picture.secret(lines, form == "statement") if outside else []
+    im, text = page_picture.cover(im, hidden, page.width, page.height), page_picture.text(lines, hidden)
     pictures = page_picture.prepare(im)
     req = _request(cfg, RULES, _say(form, clean(text, MAX_TEXT, lines=True), pictures), SCHEMAS[form], ROOM[form], pictures)
     return check(_answer(cfg["provider"], _send(cfg, req), SCHEMAS[form]), page, kind)
@@ -690,7 +690,7 @@ def for_assistant(data: bytes, page, *, name: str, pages: int, kind: str | None 
     if kind == "statement":
         raise Unread("closed", NO_STATEMENTS)
     lines = words.rows(page)
-    if not lines and store.setting("ai_assistant_photos") != "1":
+    if not page_picture.readable(page) and store.setting("ai_assistant_photos") != "1":
         raise Unread("closed", NOT_COVERED)
     hidden = page_picture.secret(lines)
     im = page_picture.cover(_draw(data, page, password), hidden, page.width, page.height)
@@ -700,6 +700,6 @@ def for_assistant(data: bytes, page, *, name: str, pages: int, kind: str | None 
         "pages": pages,
         "covered": bool(hidden),
         "unseen": bool(page.unseen),
-        "text": clean(masking.hide("\n".join(line.text for line in lines)), MAX_TEXT, lines=True),
+        "text": clean(page_picture.text(lines, hidden), MAX_TEXT, lines=True),
         "pictures": [p.b64 for p in page_picture.prepare(im)],
     }
