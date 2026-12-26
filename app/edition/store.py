@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 from app import database
 
-SCHEMA = 2  # 2: agreed and asked, with the schedules
+SCHEMA = 3  # 2: agreed and asked, with the schedules; 3: what the AI cost
 MD = sa.MetaData()
 _LOCK = 7264099  # the advisory lock on Postgres; upstream uses 7264013
 
@@ -141,6 +141,20 @@ sent_ledger = sa.Table(
     sa.Column("boot_id", sa.String(32)),
     sa.Column("started_at", sa.String(32), nullable=False),
     sa.Column("finished_at", sa.String(32)),
+)
+# What was sent to an AI in a month and what came back, in tokens. Dollars are
+# worked out when they are shown, from the prices this version knows.
+ai_spend = sa.Table(
+    "edition_ai_spend",
+    MD,
+    sa.Column("month", sa.String(7), primary_key=True),  # 2026-12
+    sa.Column("provider", sa.String(30), primary_key=True),
+    sa.Column("model", sa.String(120), primary_key=True),
+    sa.Column("tokens_in", sa.BigInteger, nullable=False),
+    sa.Column("tokens_out", sa.BigInteger, nullable=False),
+    sa.Column("requests", sa.Integer, nullable=False),
+    # requests whose answer said no numbers: theirs are guessed from the text
+    sa.Column("unknown", sa.Integer, nullable=False),
 )
 
 OPEN = ("ready", "needs_you", "applying", "unclear", "failed")
@@ -311,6 +325,12 @@ def note(c, event: str, ref: str | None, actor: str | None, **data) -> None:
 def setting(key: str, default=None):
     with read() as c:
         return default if c is None else _get(c, f"set.{key}", default)
+
+
+def settings(*keys) -> dict:
+    """Several at once, as they are at one moment."""
+    with read() as c:
+        return {k: None if c is None else _get(c, f"set.{k}") for k in keys}
 
 
 def save_setting(key: str, value, actor: str) -> None:

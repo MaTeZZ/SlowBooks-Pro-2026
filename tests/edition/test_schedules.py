@@ -408,7 +408,7 @@ def test_an_earlier_versions_records_are_brought_up_to_date(books):
         sql(f"ALTER TABLE edition_schedule_rules DROP COLUMN {column}")
     sql("UPDATE edition_meta SET value = '1' WHERE key = 'schema'")
     assert books.get("/api/edition/schedules").json()["rules"][str(rid)]["mode"] == "ask"
-    assert sql("SELECT value FROM edition_meta WHERE key = 'schema'") == [("2",)]
+    assert sql("SELECT value FROM edition_meta WHERE key = 'schema'") == [(str(store.SCHEMA),)]
     schedules.run()
     assert len(inbox(books)) == 1
 
