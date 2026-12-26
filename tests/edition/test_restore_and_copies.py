@@ -249,6 +249,10 @@ def test_an_accountants_copy_leaves_without_the_inbox(tmp_path, monkeypatch):
     with engine.begin() as c:
         c.execute(sa.insert(store.meta).values(key="schema", value="1"))
         store.note(c, "proposed", "ABCDEF", SECRET)
+        # a paper nobody entered stays with the owner; one that belongs to an entry goes along
+        for n, what in ((901, SECRET), (902, "the entered paper")):
+            c.execute(sa.text("INSERT INTO stored_files (id, kind, original_name, size, data) VALUES (:i, 'edition_document', 'a.pdf', 9, :d)"), {"i": n, "d": what.encode()})
+        c.execute(sa.text("INSERT INTO attachments (entity_type, entity_id, filename, file_path, stored_file_id) VALUES ('bill', 1, 'a.pdf', 'stored_files/902', 902)"))
     monkeypatch.setenv("SLOWBOOKS_DATA_DIR", str(tmp_path / "theirs"))
     with sessionmaker(bind=engine)() as db:
         content, words, _ = accountants_copy.make_copy(db, date(2026, 12, 31), source_path=path, company_name="Acme")
@@ -259,6 +263,7 @@ def test_an_accountants_copy_leaves_without_the_inbox(tmp_path, monkeypatch):
 
     with closing(company_file.connect_raw(copy)) as c:
         names = {n for (n,) in c.execute("SELECT name FROM sqlite_master")}
+        assert list(c.execute("SELECT id, data FROM stored_files")) == [(902, b"the entered paper")]
     assert "accounts" in names and not [n for n in names if n.startswith("edition")]
     assert SECRET.encode() not in copy.read_bytes()
     assert "edition_evidence" in _tables(path), "the owner's own file keeps it"

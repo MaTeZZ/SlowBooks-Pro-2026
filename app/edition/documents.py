@@ -636,6 +636,17 @@ def refuse_second(ref: str) -> None:
         raise Refused(DECIDED if live == "applied" else IN_INBOX)
 
 
+def refuse_for_assistant(ref: str) -> None:
+    refuse_second(ref)
+    if _row(ref).state in ("waiting", "reading"):
+        raise Refused(BEING_READ)  # there is nothing yet to compare its figures with
+
+
+def has_an_item(c, ref: str) -> None:
+    """It says so now, and no more what a person had to do first."""
+    c.execute(sa.update(D).where(D.c.ref == ref, D.c.state.in_(("read", "stuck", "aside"))).values(state="read", why=None, code=None))
+
+
 def _free(ref: str):
     row = _row(ref)
     refuse_second(ref)
@@ -871,14 +882,14 @@ def page_of(ref: str, n: int) -> Page | None:
 def for_assistant(ref: str, n: int) -> dict:
     """A page for the person's own AI connection: only of a paper that is
     still to be decided, its bank and tax numbers covered."""
-    from app.edition import page_ai
-
     row = _row(ref)
     if _shown(row, _items([ref]).get(ref)) not in ("needs_you", "in_inbox"):
         raise Refused("Only papers that wait in the Inbox are shown to an AI connection.", 403)
     page, data = page_of(ref, n), _bytes(row.stored_file_id)
     if page is None or data is None:
         raise Refused("There is no such page.", 404)
+    from app.edition import page_ai
+
     return page_ai.for_assistant(data, page, name=row.name, pages=row.pages or 1, kind=row.kind, password=_passwords.get((_company(), ref)))
 
 

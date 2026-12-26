@@ -402,6 +402,21 @@ def test_aside_delete_and_their_limits(desk):
     assert "stays" in desk.delete(f"/api/edition/documents/{held}").json()["detail"]
 
 
+def test_a_company_from_before_the_papers(desk, db_session):
+    """Its tables get what is new, and what was in them stays."""
+    ref = read(desk, shell(DAY))["item"]["ref"]
+    with store.write() as c:
+        c.exec_driver_sql("DROP TABLE edition_documents")
+        c.exec_driver_sql("DROP TABLE edition_page_reads")
+        c.exec_driver_sql("DROP INDEX ix_edition_proposals_document")
+        c.exec_driver_sql("ALTER TABLE edition_proposals DROP COLUMN document")
+        store._set(c, "schema", "3")
+    assert [i["ref"] for i in desk.get("/api/edition/inbox").json()["items"]] == [ref]
+    db_session.query(StoredFile).delete()
+    db_session.commit()
+    assert read(desk, shell(DAY, note=2))["item"]
+
+
 # -- found again ---------------------------------------------------------------
 
 

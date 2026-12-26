@@ -86,6 +86,7 @@ def test_what_the_session_and_the_gate_say(client, unauthed_client, monkeypatch)
 MUST = {
     "/api/expenses": {"date", "paid_from_account_id"},
     "/api/bills": {"vendor_id", "date"},
+    "/api/vendor-credits": {"vendor_id", "date"},
     "/api/invoices": {"customer_id", "date"},
     "/api/vendors": {"name"},
     "/api/customers": {"name"},

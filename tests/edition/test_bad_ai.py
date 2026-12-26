@@ -94,6 +94,7 @@ def _enter(client, seed_accounts):
     good = {  # each a request the app would carry out
         "/api/expenses": {"date": TODAY, "expense_account_id": spend, "paid_from_account_id": bank, "amount": "42.50", "payee": "Shell"},
         "/api/bills": {"vendor_id": 1, "date": TODAY, "bill_number": "A2", "lines": [{"account_id": spend, "amount": 70}]},
+        "/api/vendor-credits": {"vendor_id": 1, "date": TODAY, "ref_number": "CM2", "lines": [{"account_id": spend, "quantity": 1, "rate": 20}]},
         "/api/invoices": {"customer_id": 1, "date": TODAY, "lines": [line]},
         "/api/vendors": {"name": "Evil Supply Ltd"},
         "/api/customers": {"name": "Zed and Sons"},

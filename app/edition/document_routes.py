@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from app.edition import documents, folder, masking
 from app.edition.routes import _approver
 from app.schemas.common import StrictModel
+from app.services.ai_service import AIProviderError
 from app.services.file_store import SERVED_FILE_CSP
 from app.services.request_utils import content_disposition
 
@@ -62,7 +63,7 @@ def listing(
 ):
     if _is_ai(request):
         rows = [d for d in documents.listed(limit=500) if d["shown"] in ("needs_you", "in_inbox", "waiting", "reading") and d["kind"] != "statement"]
-        keep = ("ref", "name", "kind", "vendor", "date", "amount", "pages", "shown", "why", "item")
+        keep = ("ref", "name", "kind", "vendor", "number", "date", "amount", "pages", "shown", "why", "item")
         return {"documents": [{k: d[k] for k in keep} for d in rows[:100]]}
     _reader(request)
     rows = documents.listed(state, vendor, year, q, low, high, before)
@@ -102,11 +103,9 @@ def page(ref: str, n: int, request: Request, width: int = 1200):
 
 
 def _for_ai(ref: str, n: int):
-    from app.edition import page_ai
-
     try:
         return _do(documents.for_assistant, ref, n)
-    except page_ai.Unread as exc:
+    except AIProviderError as exc:  # page_ai's own: this page is not shown, and why
         raise HTTPException(403, str(exc)) from None
 
 

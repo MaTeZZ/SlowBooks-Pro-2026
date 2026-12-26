@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 
 from app import database
 from app.edition import cards, checks
-from app.edition.cards import day, money_text
+from app.edition.cards import ZERO, day, money_text
 from app.edition.reading import Facts, Page
 from app.models.accounts import Account, AccountType
 from app.models.attachments import Attachment
@@ -134,7 +134,8 @@ def prepare(paper: Paper, suggest=None) -> tuple[list, str | None]:
                 line["amount"] = amount
                 body["bill_number"] = number
                 body["due_date"] = due.isoformat() if due and on and due >= on else None
-                body["currency"] = _foreign(db, paper)
+                code = _foreign(db, paper) or ""
+                body["currency"] = code if re.fullmatch("[A-Z]{3}", code) else None
             body["lines"] = [{k: v for k, v in line.items() if v is not None}]
         return [*steps, _step(PATHS[kind], body)], None
     finally:
@@ -209,10 +210,19 @@ def _sources(db, vendor_id: int | None, most: int) -> list[int]:
 
 
 def _foreign(db, paper: Paper) -> str | None:
+    """The currency of the paper when it is not the company's own; "another
+    currency" when it names one and nobody could say which counts."""
     from app.services.currency import home_currency
 
-    printed = paper.facts.currency
-    return printed if printed and printed != home_currency(db) else None
+    home, printed = home_currency(db), paper.facts.currency
+    if printed:
+        return None if printed == home else printed if printed.isupper() else "another currency"
+    named = {m if m.isalpha() else _SIGNS[m] for line in paper.lines for m in _CURRENCY.findall(line)}
+    return "another currency" if named - {home} else None
+
+
+_SIGNS = {"€": "EUR", "£": "GBP", "¥": "JPY"}
+_CURRENCY = re.compile(r"[€£¥]|\b(?:EUR|GBP|JPY|CAD|AUD|CHF|MXN|USD)\b")
 
 
 # -- how it compares -----------------------------------------------------------
@@ -391,7 +401,7 @@ class _Compare:
         taken for the total."""
         known = {entry, *(abs(v) for n in ("subtotal", "tax", "tip", "total") if (v := self.paper.value(n)) is not None)}
         for line, found in self.paper.amounts:
-            if found - known and _A_TOTAL.search(line) and not _NO_TOTAL.search(line):
+            if found - known - {ZERO} and _A_TOTAL.search(line) and not _NO_TOTAL.search(line):
                 return " ".join(line.split())[:60]
         return None
 
@@ -489,7 +499,7 @@ _A_TOTAL = re.compile(r"(?i)\btotal|\b(amount|balance|sum) (is )?(due|owed|payab
 _LEFT_OPEN = re.compile(r"(?i)[\W_]*(tip|gratuity|total|grand total)[\W_]*$")
 # a word that stands by itself and makes the whole paper something else
 _NOT_SPENT = re.compile(r"(?i)\W*(refund(ed)?|returned?|void(ed)?|cancell?ed|declined)\W*$")
-_NO_TOTAL = re.compile(r"(?i)\bsav(ed|ings?)\b|\bpoints?\b|\bitems?\b|\btax\b|\brewards?\b|\bdiscounts?\b|\bchange\b")
+_NO_TOTAL = re.compile(r"(?i)\bsav(ed|ings?)\b|\bpoints?\b|\bitems?\b|\bhours?\b|\btax\b|\brewards?\b|\bdiscounts?\b|\bchange\b")
 
 
 # -- how to pay, as printed ----------------------------------------------------

@@ -186,7 +186,7 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
                 raise Refused(f"The Inbox already has {MAX_OPEN} items from this connection. Ask the person to go through them first.", 429)
     if document and token_hash:
         try:
-            documents.refuse_second(document)
+            documents.refuse_for_assistant(document)
         except documents.Refused as exc:
             raise Refused(str(exc)) from None
     steps, card, found = in_order(steps, origin, document)
@@ -205,6 +205,8 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
                 )
             )
             _put_steps(c, made.inserted_primary_key[0], steps)
+            if document:
+                documents.has_an_item(c, document)
             store.note(c, "proposed", ref, proposer, origin=origin, kind=kind, content=content)
     except sa.exc.IntegrityError:  # the same request a moment ago
         with store.read() as c:
