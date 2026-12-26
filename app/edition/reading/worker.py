@@ -62,7 +62,7 @@ def read(data: bytes, *, password: str | None = None, engine: str | None = None)
 def _read_picture(child, said, page, ocr, engine) -> None:
     """A page that is a picture. When few sensible words come out it may lie
     on its side or on its head, so it is asked for again, turned."""
-    best = -1.0
+    best, own = -1.0, (page.words, page.turned, page.width, page.height)
     for quarter in (270, 180, 90, None):
         name, words = ocr.recognize(child.bytes(said["picture"]), engine)
         if name == "none":
@@ -77,6 +77,8 @@ def _read_picture(child, said, page, ocr, engine) -> None:
             break
         child.say({"turn": quarter})
         said = child.answer()
+    if len(own[0]) > len(page.words):
+        page.words, page.turned, page.width, page.height = own
     child.say({"next": True})
 
 

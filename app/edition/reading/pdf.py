@@ -80,12 +80,13 @@ class Pdf:
             low, high = im.getextrema()
             # A few words over a drawn page: letters saved as outlines, or a
             # picture that does not fill the page. An empty page is just empty.
-            if scan or len(seen) < 5 and high - low > 24:
-                out.source = "scan"
-                return (out, *self._draw(page, SCAN_DPI))
+            # The few words stay with it, for when no text reader finds more.
             out.words, out.turned = seen, turned
             if turned in (90, 270):
                 out.width, out.height = out.height, out.width
+            if scan or len(seen) < 5 and high - low > 24:
+                out.source = "scan"
+                return (out, *self._draw(page, SCAN_DPI))
             return out, None, scale
         finally:
             page.close()

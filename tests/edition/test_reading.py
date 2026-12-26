@@ -59,6 +59,20 @@ def test_every_page_is_read_with_the_place_of_each_word():
     assert words.lines(found.pages[1]) == ["Page two 99.10"]
 
 
+def test_a_page_with_few_words_keeps_them_when_the_text_reader_finds_less(monkeypatch):
+    """The last page of a statement often says no more than "Page 3 of 3"."""
+    from app.edition.reading import Word, ocr
+
+    few = bare_pdf([LINES, [(60, 100, 10, "Page two 99.10", {})]])
+    for name, seen, want in (
+        ("none", [], ["Page two 99.10"]), ("test", [], ["Page two 99.10"]),
+        ("test", [Word(t, 100 + 200 * i, 100, 200 + 200 * i, 130) for i, t in enumerate("Drawn letters say 88.20".split())], ["Drawn letters say 88.20"]),
+    ):
+        monkeypatch.setattr(ocr, "recognize", lambda *a, name=name, seen=seen: (name, seen))
+        page = worker.read(few).pages[1]
+        assert (page.source, page.ocr) == ("scan", name) and [" ".join(x.split()) for x in words.lines(page)] == want
+
+
 def test_letters_placed_one_by_one_and_columns_written_one_after_the_other_make_the_same_lines():
     spread = [(x, y, s, t, {**o, "letters": True}) for x, y, s, t, o in LINES]
     by_column = sorted(LINES, key=lambda t: t[0])
