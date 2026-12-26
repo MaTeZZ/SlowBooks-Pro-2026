@@ -153,14 +153,14 @@ def columns(rng, ink=False):  # withdrawals | deposits | balance, no year, over 
         p.down()
 
     head()
-    p.text(50, f"{s:%b %-d}")
+    p.text(50, f"{s:%b} {s.day}")
     p.text(100, "Opening balance")
     p.text(560, money(op), right=True)
     p.down()
     p.on_new = again
     for i, (d, t, a, _) in enumerate(rows):
         b += a
-        p.text(50, f"{d:%b %-d}")
+        p.text(50, f"{d:%b} {d.day}")
         p.text(100, t)
         p.text(480 if a > 0 else 400, money(a, "abs"), right=True)
         if i + 1 == len(rows) or rows[i + 1][0] != d:

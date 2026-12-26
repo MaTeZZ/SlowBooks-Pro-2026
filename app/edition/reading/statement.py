@@ -70,6 +70,9 @@ class Account:
     odd: list = field(default_factory=list)  # [page, amount] in the table that belong to no line
     said: list = field(default_factory=list)  # [level, code, sentence] about the file itself
     clear: bool = True  # the sums fit one way of reading the signs, not two
+    # {"opening" or "closing": "cr" or "dr"} as printed beside it. Whether that
+    # is owed or held is known with the kind of account, so settle() says it
+    marks: dict = field(default_factory=dict)
 
     def plain(self) -> dict:
         """For JSON: amounts and days as text."""
@@ -179,7 +182,7 @@ _CARD = re.compile(r"credit limit|minimum payment|available credit|credit card s
 _BANK = re.compile(r"\bchecking\b|\bsavings\b|checks paid|deposits (and|&) (other )?(credits|additions)|\boverdraft", re.I)
 _DAY = r"(20\d\d-\d\d-\d\d|\d{1,2}[/-]\d{1,2}(?:[/-](?:20)?\d\d)?|[A-Z][a-z]{2,8}\.? \d{1,2}(?:,? 20\d\d)?|\d{1,2} [A-Z][a-z]{2,8}(?: 20\d\d)?)"
 _PERIOD = re.compile(_DAY + r" ?(?:-|\u2013|\u2014|to|through|thru|until) ?" + _DAY, re.I)
-_ENDS_ON = re.compile(r"(?:statement (?:closing |end )?date|closing date|statement ending|ending balance (?:on|as of)|new balance as of):? " + _DAY, re.I)
+_ENDS_ON = re.compile(r"(?<!next )(?<!next statement )(?:statement (?:closing |end )?date|closing date|statement ending|ending balance (?:on|as of)|new balance as of):? " + _DAY, re.I)
 _ACCOUNT_NO = re.compile(r"(?:(?<!daily )ending(?: in| with)?|account(?: (?:number|no\.?|#))?:?|card(?: number)?:?) ?([\dXx*\u2022.][\dXx*\u2022. -]{3,40})", re.I)
 
 
@@ -200,6 +203,7 @@ def last4(text: str) -> str | None:
 
 def _period(text: str):
     """(first day, last day) of the statement; what is not printed is None."""
+    ends, found = [date(*b) for m in _ENDS_ON.finditer(text) if (b := day(m[1].replace(".", ""))) and b[0]], []
     for m in _PERIOD.finditer(text):
         a, b = day(m[1].replace(".", "")), day(m[2].replace(".", ""))
         if not a or not b or not b[0]:
@@ -212,10 +216,12 @@ def _period(text: str):
         except ValueError:
             continue
         if start <= end and (end - start).days <= 400:
-            return start, end
-    m = _ENDS_ON.search(text)
-    b = day(m[1].replace(".", "")) if m else None
-    return None, date(*b) if b and b[0] else None
+            line = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
+            found.append((end not in ends, not re.search(r"period|closing|statement", line, re.I), (end - start).days > 100, len(found), start, end))
+    # an offer or a year's points can be printed above the statement's own days
+    if found and not (ends and min(found)[0] and min(found)[1]):
+        return min(found)[-2:]
+    return None, ends[0] if ends else None
 
 
 NO_DAY = (None, 0, 0)  # a day is printed, and could not be read
@@ -390,10 +396,10 @@ def read(pages) -> list[Account]:
         raise NotRead(TOO_LONG)
     rows = [r for p in pages for r in _rows(p)]
     whole = "\n".join(r.text for r in rows)
-    reader = _Reader(rows, _period(whole))
+    card = {(True, False): True, (False, True): False}.get((bool(_CARD.search(whole)), bool(_BANK.search(whole))))
+    reader = _Reader(rows, _period(whole), card)
     for r in rows:
         reader.take(r)
-    card = {(True, False): True, (False, True): False}.get((bool(_CARD.search(whole)), bool(_BANK.search(whole))))
     said = _about(pages)
     words = whole.split()
     if sum(bool(_COMMA_CENTS.fullmatch(w)) for w in words) > 2 and not any(amount(w) for w in words):
@@ -414,7 +420,21 @@ def _finished(a: Account, scans: set) -> Account:
     for before, ln, after in zip(a.lines, a.lines[1:], a.lines[2:]):
         if ln.page in scans and before.date and ln.date and after.date and before.date <= after.date and not before.date <= ln.date <= after.date:
             ln.doubt = ln.doubt or "The day of this line does not fit between the lines beside it. Compare it with the page."
-    return replace(settle(a, bool(a.card)), card=a.card)
+    a = replace(settle(a, bool(a.card)), card=a.card)
+    # A second list of some lines (the month's fees and refunds) that comes to
+    # nothing: the sums cannot tell that each of them is read twice.
+    seen, copies = set(), []
+    for ln in [*live(a), None]:
+        if ln and (key := (ln.date, ln.amount, ln.words)) in seen:
+            copies.append(ln)
+            continue
+        if any(c.amount for c in copies) and not sum((c.amount for c in copies), ZERO):
+            for c in copies:
+                c.doubt = c.doubt or "This line stands on the statement twice. Compare it with the page: if the second is only a list of the first, take it out."
+        copies = []
+        if ln:
+            seen.add(key)
+    return a
 
 
 def from_ai(pages) -> list[Account]:
@@ -431,6 +451,9 @@ def from_ai(pages) -> list[Account]:
         for k in ("last4", "start", "end", "opening"):
             setattr(a, k, first(getattr(a, k), value[k]))
         a.card, a.closing = first(a.card, p.card), first(value["closing"], a.closing)
+        for k in ("opening", "closing"):
+            if (v := getattr(p, k)) is not None and v.value == getattr(a, k) and (m := re.search(r"(cr|dr)\W*$", str(v.printed), re.I)):
+                a.marks[k] = m[1].lower()
         for ln in p.lines:
             if ln.amount is None:
                 a.odd.append([ln.page, ln.words.printed if ln.words else "a line without an amount"])
@@ -456,8 +479,8 @@ def _about(pages) -> list:
 class _Reader:
     """Row by row, from the first page to the last."""
 
-    def __init__(self, rows, period):
-        self.period = period
+    def __init__(self, rows, period, card=None):
+        self.period, self.card = period, card
         self.accounts = [Account(start=period[0], end=period[1])]
         self.guess = {} if any(_is_table(_headings(r)) for r in rows) else _guess(rows)
         self._new_table()
@@ -467,6 +490,7 @@ class _Reader:
         self.last = None  # the line above, while its words may go on
         self.last_x = self.last_y = 0.0
         self.head = None  # the row of the table's headings
+        self.under = self.lately_in = ""  # the heading a line stands under, and the one of the last day
         self.lately = None  # the day of the line above: some print it once a day
 
     def take(self, r: _Row) -> None:
@@ -481,6 +505,18 @@ class _Reader:
             self.cols, self.table = self.guess, True
         if self.table and not self._more_words(r):
             self._line(r, label, amounts, dates)
+
+    def _signed(self, found) -> Decimal:
+        """A balance beside a line or a day: "12.00 DR" at a bank and "12.00 CR"
+        on a card stand below zero."""
+        value, _, mark = found
+        return -abs(value) if mark == ("cr" if self.card else "dr") else value
+
+    def _is(self, side: str, found) -> None:
+        setattr(self.account, side, found[0])
+        self.account.marks.pop(side, None)
+        if found[2]:
+            self.account.marks[side] = found[2]
 
     @property
     def account(self) -> Account:
@@ -507,15 +543,16 @@ class _Reader:
         if len(amounts) > 1 and not dates and not self.table:  # "Beginning balance 12.00   Ending balance 34.00"
             for left, right in zip(r.cells, r.cells[1:]):
                 if right.amount and _OPEN.fullmatch(left.text.strip(" :")) and a.opening is None:
-                    a.opening = right.amount[0]
+                    self._is("opening", right.amount)
                 elif right.amount and _CLOSE.fullmatch(left.text.strip(" :")):
-                    a.closing = right.amount[0]
+                    self._is("closing", right.amount)
             return True
         value = amounts[-1].amount[0]
         if _OPEN.fullmatch(label):
-            a.opening = value if a.opening is None else a.opening
+            if a.opening is None:
+                self._is("opening", amounts[-1].amount)
         elif _CLOSE.fullmatch(label):
-            a.closing = value
+            self._is("closing", amounts[-1].amount)
         elif _FORWARD.fullmatch(label):
             pass
         elif not dates and (m := _TOTAL.fullmatch(label)):
@@ -544,7 +581,7 @@ class _Reader:
             return True
         kind = _kind(label) if len(r.cells) <= 2 else None
         if kind:
-            self.section, self.last = kind, None
+            self.section, self.last, self.under = kind, None, label.lower()
             self.table = self.table or kind != "skip"
         return bool(kind)
 
@@ -580,13 +617,14 @@ class _Reader:
         a, before = self.account, self.last
         self.last = None
         if self.section == "skip":  # the balance at the end of each day
-            a.daily += [[_in_year(d.day, a.end), m.amount[0]] for d, m in zip(dates, amounts)]
+            a.daily += [[_in_year(d.day, a.end), self._signed(m.amount)] for d, m in zip(dates, amounts)]
             return
         cells = r.cells
         if not dates and self.lately and self.section != "check" and label and self._money(r):
             # 10/29 with a speck on it is no blank: that line has a day of its own
             blank = not re.match(r"\W*\d{1,2}\W\d", label)
             cells = [_Cell("", r.x0, r.x0, day=self.lately if blank else NO_DAY), *cells]
+            other = blank and self.lately_in != self.under
         elif not dates:
             if before is not None:
                 a.odd += [[r.page, c.text] for c in amounts]
@@ -598,11 +636,15 @@ class _Reader:
         if line is None:
             a.odd += [[r.page, c.text] for c in amounts]
             return
-        if not dates and r.scan and line.date:
+        if not dates and line.date and other and a.end:
+            line.date = a.end  # interest under a heading of its own: not the day of the last purchase
+            line.doubt = "No day is printed beside this line, so it has the last day of the statement."
+        elif not dates and r.scan and line.date:
             line.doubt = "No day could be read beside this line, so it has the day of the line above. Compare it with the page."
         a.lines.append(line)
         self.last, self.last_x, self.last_y = line, r.x0, r.y
-        self.lately = next(c.day for c in cells if c.day and c.day != NO_DAY) if line.date else self.lately
+        if dates and line.date:
+            self.lately, self.lately_in = next(c.day for c in cells if c.day and c.day != NO_DAY), self.under
 
     def _made(self, cells, cols, r) -> Line | None:
         when = [c for c in cells if c.day]
@@ -616,7 +658,7 @@ class _Reader:
             if role is None:
                 words.append(c)
             elif role == "balance":
-                balance = -c.amount[0] if c.amount[2] == "dr" else c.amount[0]
+                balance = self._signed(c.amount)
             elif value is None:
                 value, signed, mark = c.amount
                 side = role if role in ("in", "out") else {"cr": "in", "dr": "out"}.get(mark, side)
@@ -666,6 +708,9 @@ def settle(account: Account, card: bool) -> Account:
     only when one way fits. A card's sums fit the other way round as well, so
     whether it is a card comes from the account a person chose."""
     lines, b = live(account), -1 if card else 1
+    if account.marks:  # a card's CR is money held, a bank account's DR is money owed
+        below = "cr" if card else "dr"
+        account = replace(account, **{side: abs(getattr(account, side)) * (-1 if mark == below else 1) for side, mark in account.marks.items() if getattr(account, side) is not None})
 
     def one(ln: Line) -> Decimal:
         if not ln.side:
@@ -679,7 +724,12 @@ def settle(account: Account, card: bool) -> Account:
         ways += [[b * ln.printed for ln in lines], [ln.printed for ln in lines]]
     if lines and not any(ln.side or ln.signed for ln in lines) and (moved := _from_balances(account, lines, b)):
         ways.append(moved)
-    fit = [w for w in ways if _adds(account, w, b)]
+    # No way counts that makes money in of what stands without a sign under
+    # "Purchases" or "Withdrawals". Only a bank that prints its money out with
+    # a minus has money in there: a fee given back, the interest it paid.
+    by_sign = not card and any(ln.signed and ln.side == "out" and ln.printed < 0 for ln in lines)
+    against = lambda w: not by_sign and any(ln.side == "out" and not ln.signed and v > 0 for ln, v in zip(lines, w))  # noqa: E731
+    fit = [w for w in ways if _adds(account, w, b) and not against(w)]
     fit = [w for w in fit if not _breaks(account, lines, w, b)] or fit
     chosen = fit[0] if fit else ways[0]
     amounts = {ln.n: v for ln, v in zip(lines, chosen)}

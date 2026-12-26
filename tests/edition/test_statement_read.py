@@ -184,3 +184,95 @@ def test_where_a_lost_line_belongs():
     lost = account.lines.pop(20)
     assert statement.missing_before(account, lost.amount) == 22
     assert statement.missing_before(account, lost.amount + 1) is None
+
+
+# -- papers that fooled it ------------------------------------------------------
+
+HEAD = [(50, "Date"), (120, "Description"), (400, "Amount")]
+CARD = [[(50, "Card ending in 5521")], [(50, "Statement period 08/15/2026 - 09/14/2026")], [(50, "Credit limit"), (400, "$12,000.00")]]
+BANK = [[(50, "Business Checking"), (300, "Account number: XXXXXX4417")], [(50, "Statement period 09/01/2026 - 09/30/2026")]]
+
+
+def _line(on, words, amount):
+    return [(50, on), (120, words), (400, amount)]
+
+
+def _between(opening, closing, *rows, top=CARD):
+    return [*top, [(50, "Previous balance"), (400, opening)], [(50, "New balance"), (400, closing)], HEAD, *rows]
+
+
+def _levels(account, last4, card):
+    return {code: level for level, code, _ in statement.prove(account, last4, card)}
+
+
+@pytest.mark.parametrize("heading", [True, False])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_card_that_is_in_credit(heading, known):
+    """"$100.00 CR" is owed to the holder. Taken for a debt, the sums agree
+    only when every purchase is money in. Many cards also name a checking
+    account, and then a person says which kind it is."""
+    top = CARD if known else [*CARD, [(50, "Pay from your checking account")]]
+    rows = [[(50, "PURCHASES")]] * heading + [_line("08/20", "HARBOR FUEL", "60.00")]
+    (account,) = statement.read(_page(_between("$100.00 CR", "$40.00 CR", *rows, top=top)))
+    assert account.card is (True if known else None)
+    account = statement.Account.of(json.loads(json.dumps(account.plain())))
+    settled = statement.settle(account, True)
+    assert (settled.opening, settled.closing, settled.lines[0].amount) == (D("-100"), D("-40"), D("-60"))
+    assert statement.settle(settled, True) == settled and _levels(account, "5521", True)["sum"] == "ok"
+
+
+def test_a_line_never_goes_against_its_heading():
+    """The sums would agree with the purchase as money in. Then they stop."""
+    (account,) = statement.read(_page(_between("$100.00", "$40.00", [(50, "PURCHASES")], _line("08/20", "HARBOR FUEL", "60.00"))))
+    assert statement.settle(account, True).lines[0].amount == D("-60") and _levels(account, "5521", True)["sum"] == "stop"
+    # a heading nobody knows ends the one before it: that is no contradiction
+    rows = [(50, "Payments and Credits")], _line("08/19", "PAYMENT", "-50.00"), [(50, "Transactions")], _line("08/20", "HARBOR FUEL", "60.00")
+    (account,) = statement.read(_page(_between("$100.00", "$110.00", *rows)))
+    assert [ln.amount for ln in statement.settle(account, True).lines] == [D("50"), D("-60")] and _levels(account, "5521", True)["sum"] == "ok"
+    # a bank that prints money out with a minus has money in under these too
+    rows = [(50, "Withdrawals")], _line("09/04", "RENT", "-100.00"), [(50, "Fees")], _line("09/05", "FEE GIVEN BACK", "35.00"), [(50, "Interest")], _line("09/30", "INTEREST PAID", "1.00")
+    (account,) = statement.read(_page(_between("$1,000.00", "$936.00", *rows, top=BANK)))
+    assert _levels(account, "4417", False)["sum"] == "ok"
+
+
+@pytest.mark.parametrize("one_row", [True, False])
+def test_an_overdrawn_account(one_row):
+    ends = [[(50, "Beginning balance"), (200, "$200.00 DR"), (300, "Ending balance"), (400, "$150.00 DR")]] if one_row else [[(50, "Beginning balance"), (400, "$200.00 DR")], [(50, "Ending balance"), (400, "$150.00 DR")]]
+    rows = [*BANK, *ends, [(50, "Deposits")], HEAD, _line("09/03", "MOBILE DEPOSIT", "50.00"), [(50, "Daily balance")], [(50, "09/03"), (400, "150.00 DR")]]
+    (account,) = statement.read(_page(rows))
+    assert (account.opening, account.closing, account.daily) == (D("-200"), D("-150"), [[date(2026, 9, 3), D("-150")]])
+    assert {_levels(account, "4417", False)[code] for code in ("sum", "daily")} == {"ok"}
+
+
+def test_a_second_list_that_comes_to_nothing():
+    """A month's fees and refunds once more: the sums cannot see it. Two
+    coffees of one day are two."""
+    fees = _line("09/10", "OVERDRAFT FEE", "-35.00"), _line("09/12", "OVERDRAFT FEE REFUND", "35.00")
+    coffees = [_line("09/14", "COFFEE", "-4.50")] * 2
+    rows = _line("09/02", "HARBOR FUEL", "-50.00"), *fees, *coffees, _line("09/15", "PARKING", "-5.00")
+    (account,) = statement.read(_page(_between("$1,000.00", "$936.00", *rows, [(50, "Fees and refunds this period")], HEAD, *fees, top=BANK)))
+    assert _levels(account, "4417", False)["sum"] == "ok"
+    assert [bool(ln.doubt) for ln in account.lines] == [False] * 6 + [True] * 2 and "twice" in account.lines[6].doubt
+
+
+def test_a_line_without_a_day_under_its_own_heading():
+    """Interest of the closing day, not of the last purchase in the year
+    before. One of nothing does not stop the statement."""
+    top = [CARD[0], [(50, "Statement period 12/15/2025 - 01/14/2026")], CARD[2]]
+    interest = [[(50, "INTEREST CHARGED")], [(120, "Interest charge on purchases"), (408, "12.34")], [(120, "Interest charge on cash"), (418, "0.00")]]
+    (account,) = statement.read(_page(_between("$100.00", "$172.34", [(50, "PURCHASES")], _line("12/20", "HARBOR FUEL", "60.00"), *interest, top=top)))
+    assert [(str(ln.date), bool(ln.doubt)) for ln in account.lines] == [("2025-12-20", False), ("2026-01-14", True), ("2026-01-14", True)]
+    assert "No day is printed" in account.lines[1].doubt and "stop" not in _levels(account, "5521", True).values()
+
+
+@pytest.mark.parametrize(
+    "text, start, end",
+    [
+        ("Points earned 01/01/2026 to 12/31/2026\nStatement period 08/15/2026 - 09/14/2026", date(2026, 8, 15), date(2026, 9, 14)),
+        ("0% on purchases from 01/15/2026 to 01/14/2027\nStatement closing date 01/14/2026", None, date(2026, 1, 14)),
+        ("No interest from 01/15/2026 to 03/14/2026\nClosing date 01/14/2026\n12/15/2025 - 01/14/2026", date(2025, 12, 15), date(2026, 1, 14)),
+        ("Next statement closing date 10/14/2026\n08/15/2026 - 09/14/2026", date(2026, 8, 15), date(2026, 9, 14)),
+    ],
+)
+def test_other_days_on_the_page_are_not_the_statements(text, start, end):
+    assert statement._period(text) == (start, end)
