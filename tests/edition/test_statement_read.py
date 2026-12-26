@@ -116,7 +116,8 @@ def test_what_the_file_itself_hides_or_cannot_say():
     said = statement.read(_page(rows, unseen={"not visible": "99.00 paid"}))[0].said
     assert [s[1] for s in said] == ["hidden_text"]
     comma = [[(50, "Opening balance"), (400, "1.00")], *([(50, "06/02"), (120, "SHOP"), (400, f"{n}.234,56")] for n in range(1, 5))]
-    assert statement.read(_page(comma[1:])) == []
+    with pytest.raises(statement.NotRead, match="1.234,56"):
+        statement.read(_page(comma[1:]))
     blank = [*_page(rows), SimpleNamespace(n=2, width=600, height=800, words=[], unseen={}, source="scan")]
     assert statement.read(blank)[0].said == [["look", "pages", "Page 2 could not be read."]]
 
@@ -143,8 +144,25 @@ def test_words_that_try_to_hold_it_up():
     began = time.perf_counter()
     statement.read(_page(rows))
     assert time.perf_counter() - began < 5
-    with pytest.raises(statement.TooLong):
+    with pytest.raises(statement.NotRead, match="too long"):
         statement.read([SimpleNamespace(n=n, width=1, height=1, words=[], unseen={}, source="text") for n in range(61)])
+
+
+def test_a_day_that_a_scan_shows_badly():
+    """No sum proves a day. One with a speck on it is its own; one that cannot
+    be read, or does not fit between its neighbors, is asked about."""
+    head = [[(50, "Account ending in 4417 06/01/2026 - 06/30/2026")], [(50, "Date"), (120, "Description"), (400, "Amount")]]
+    rows = [[(50, on), (120, "SHOP"), (411, "12.00")] for on in ("06/02", "06/03.", "05/04", "06/05", "", "06l07", "0G/09")]
+    lines = statement.read(_page([*head, *rows], source="scan"))[0].lines
+    assert [ln.date and ln.date.isoformat()[5:] for ln in lines] == ["06-02", "06-03", "05-04", "06-05", "06-05", "06-05", "06-05"]
+    assert [bool(ln.doubt) for ln in lines] == [False, False, True, False, True, True, True]
+    lines = statement.read(_page([*head, *rows[:5], [(50, "06/3l"), (120, "SHOP"), (411, "12.00")]]))[0].lines
+    assert [bool(ln.doubt) for ln in lines] == [False] * 6 and [ln.date is None for ln in lines] == [False] * 5 + [True]
+
+
+def test_a_file_that_places_every_letter_alone():
+    rows = [[(50, "Date"), (120, "Description"), (400, "Amount")], [(50, "06/ 02/ 2026"), (120, "SHOP"), (400, "12.00")]]
+    assert [ln.date for ln in statement.read(_page(rows))[0].lines] == [date(2026, 6, 2)]
 
 
 def test_where_a_lost_line_belongs():

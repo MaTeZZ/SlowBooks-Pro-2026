@@ -638,7 +638,7 @@ def from_pages(document_ref: str, pages, actor: str) -> list[str]:
     """An item for each account the paper holds. None: no statement was read."""
     try:
         accounts = paper.read(pages)
-    except paper.TooLong as exc:
+    except paper.NotRead as exc:
         raise _refuse(exc.sentence) from None
     return [propose(document_ref, account, None, actor) for account in accounts]
 
@@ -818,7 +818,7 @@ def change_lines(ref: str, content_hash: str, actor: str, *, changes=(), add=(),
             data["words"].setdefault(str(n), {})["removed"] = True
     for one in add:
         if len(lines) >= paper.MOST_LINES:
-            raise _refuse(paper.TooLong.sentence)
+            raise _refuse(paper.TOO_LONG)
         n = max(lines, default=0) + 1
         lines[n] = {"n": n, "page": one.get("page") or 1, "y": one.get("y") or 0, **{k: _value(k, one.get(k)) for k in ("date", "payee", "amount")}}
         data["added"].append(lines[n])

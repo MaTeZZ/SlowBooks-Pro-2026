@@ -23,8 +23,16 @@ MOST_PAGES, MOST_LINES, MOST_WORDS = 60, 2000, 120_000
 ZERO = Decimal(0)
 
 
-class TooLong(ValueError):
-    sentence = f"This statement is too long to read in one piece: at most {MOST_PAGES} pages and {MOST_LINES:,} lines. Ask your bank for one file a month."
+TOO_LONG = f"This statement is too long to read in one piece: at most {MOST_PAGES} pages and {MOST_LINES:,} lines. Ask your bank for one file a month."
+COMMA_CENTS = "This statement writes amounts as 1.234,56. PraxeumBooks cannot read that yet. Your bank may offer the same month as a CSV file."
+
+
+class NotRead(ValueError):
+    """`sentence` is for the person."""
+
+    def __init__(self, sentence: str):
+        self.sentence = sentence
+        super().__init__(sentence)
 
 
 @dataclass
@@ -122,7 +130,7 @@ def amount(text: str):
 
 def day(text: str):
     """(year or None, month, day) or None."""
-    text = text.strip()
+    text = text.strip(" .,;|'")  # a speck on a scan is read as one of these
     for rx in _DATES if len(text) < 25 else ():
         if m := rx.fullmatch(text):
             g = m.groupdict()
@@ -208,12 +216,15 @@ def _period(text: str):
     return None, date(*b) if b and b[0] else None
 
 
+NO_DAY = (None, 0, 0)  # a day is printed, and could not be read
+
+
 def _in_year(d, end: date | None) -> date | None:
     """The day a "12/30" is: the one in the period, or the nearest before it (a
     card's purchase can be older than the statement)."""
     year, month, dd = d
-    if year:
-        return date(year, month, dd)
+    if year or d == NO_DAY:
+        return date(year, month, dd) if year else None
     for y in (end.year, end.year - 1) if end else ():
         try:
             one = date(y, month, dd)
@@ -244,6 +255,7 @@ class _Row:
     h: float  # about the size of the letters
     cells: list
     unit: float = 1  # from here to the page's own units
+    scan: bool = False
 
     @property
     def x0(self) -> float:
@@ -270,7 +282,7 @@ def _rows(page) -> list[_Row]:
         top = y if not row else top
         row.append((text, x0, x1))
     out.append((top, row))
-    return [_Row(page.n, y, size, _cells(sorted(ws, key=lambda w: w[1]), size), 1 / k) for y, ws in out]
+    return [_Row(page.n, y, size, _cells(sorted(ws, key=lambda w: w[1]), size), 1 / k, page.source != "text") for y, ws in out]
 
 
 def _cells(ws: list, h: float) -> list[_Cell]:
@@ -291,7 +303,7 @@ def _cells(ws: list, h: float) -> list[_Cell]:
             continue
         for n in (3, 2, 1):  # "Sep 2, 2026", "02 Sep", "09/02"
             part = ws[i : i + n]
-            said = " ".join(p[0] for p in part)
+            said = " ".join(p[0] for p in part).replace("/ ", "/")  # some files place every letter alone
             if len(part) == n and all(b[1] - a[2] < 0.8 * h for a, b in zip(part, part[1:])) and (found := day(said)):
                 cells.append(_Cell(said, x0, part[-1][2], day=found))
                 i += n
@@ -373,24 +385,33 @@ def _under(cell: _Cell, cols: dict) -> str | None:
 
 def read(pages) -> list[Account]:
     if len(pages) > MOST_PAGES or sum(len(p.words) for p in pages) > MOST_WORDS:
-        raise TooLong
+        raise NotRead(TOO_LONG)
     rows = [r for p in pages for r in _rows(p)]
     whole = "\n".join(r.text for r in rows)
     reader = _Reader(rows, _period(whole))
     for r in rows:
         reader.take(r)
     card = {(True, False): True, (False, True): False}.get((bool(_CARD.search(whole)), bool(_BANK.search(whole))))
-    said = _about(pages, whole)
-    return [_finished(replace(a, card=card, said=said)) for a in reader.accounts if a.lines or a.opening is not None or a.closing is not None]
+    said = _about(pages)
+    words = whole.split()
+    if sum(bool(_COMMA_CENTS.fullmatch(w)) for w in words) > 2 and not any(amount(w) for w in words):
+        raise NotRead(COMMA_CENTS)
+    scans = {p.n for p in pages if p.source != "text"}
+    return [_finished(replace(a, card=card, said=said), scans) for a in reader.accounts if a.lines or a.opening is not None or a.closing is not None]
 
 
-def _finished(a: Account) -> Account:
+def _finished(a: Account, scans: set) -> Account:
+    """`scans`: the pages read from a picture, where a day can be wrong
+    without a word. Days follow each other, so one that does not is asked about."""
     if len(a.lines) > MOST_LINES:
-        raise TooLong
+        raise NotRead(TOO_LONG)
     if _newest_first(a.lines):
         a.lines.reverse()  # the balances follow from the last line up
     for n, ln in enumerate(a.lines, 1):
         ln.n = n
+    for before, ln, after in zip(a.lines, a.lines[1:], a.lines[2:]):
+        if ln.page in scans and before.date and ln.date and after.date and before.date <= after.date and not before.date <= ln.date <= after.date:
+            ln.doubt = ln.doubt or "The day of this line does not fit between the lines beside it. Compare it with the page."
     return replace(settle(a, bool(a.card)), card=a.card)
 
 
@@ -418,18 +439,15 @@ def from_ai(pages) -> list[Account]:
             check = re.match(r"(?:check|chk|cheque) ?#? ?(\d{2,8})\b", words, re.I)
             a.lines.append(Line(0, ln.page, ln.y or 0, ln.date.value if ln.date else None, words, words, ln.amount.value, ln.balance.value if ln.balance else None, check[1] if check else None,
                                 doubt=doubt, printed=abs(ln.amount.value), side="in" if ln.amount.value > 0 else "out"))  # fmt: skip
-    return [_finished(a) for a in out if a.lines or a.opening is not None or a.closing is not None]
+    return [_finished(a, {ln.page for ln in a.lines}) for a in out if a.lines or a.opening is not None or a.closing is not None]
 
 
-def _about(pages, whole: str) -> list:
+def _about(pages) -> list:
     said = []
     if blank := [p.n for p in pages if not p.words and p.source != "text"]:
         said.append(["look", "pages", f"Page {', '.join(map(str, blank))} could not be read."])
     if any(p.unseen for p in pages):
         said.append(["look", "hidden_text", "This file holds text that cannot be seen on the page. It was left out. Compare the lines with the pages."])
-    words = whole.split()
-    if sum(bool(_COMMA_CENTS.fullmatch(w)) for w in words) > 2 and not any(amount(w) for w in words):
-        said.append(["stop", "comma", "This statement writes amounts as 1.234,56. PraxeumBooks cannot read that yet."])
     return said
 
 
@@ -564,7 +582,9 @@ class _Reader:
             return
         cells = r.cells
         if not dates and self.lately and self.section != "check" and label and self._money(r):
-            cells = [_Cell("", r.x0, r.x0, day=self.lately), *cells]
+            # 10/29 with a speck on it is no blank: that line has a day of its own
+            blank = not re.match(r"\W*\d{1,2}\W\d", label)
+            cells = [_Cell("", r.x0, r.x0, day=self.lately if blank else NO_DAY), *cells]
         elif not dates:
             if before is not None:
                 a.odd += [[r.page, c.text] for c in amounts]
@@ -576,9 +596,11 @@ class _Reader:
         if line is None:
             a.odd += [[r.page, c.text] for c in amounts]
             return
+        if not dates and r.scan and line.date:
+            line.doubt = "No day could be read beside this line, so it has the day of the line above. Compare it with the page."
         a.lines.append(line)
         self.last, self.last_x, self.last_y = line, r.x0, r.y
-        self.lately = next(c.day for c in cells if c.day)
+        self.lately = next(c.day for c in cells if c.day and c.day != NO_DAY) if line.date else self.lately
 
     def _made(self, cells, cols, r) -> Line | None:
         when = [c for c in cells if c.day]
