@@ -292,7 +292,7 @@ def look_again(ref: str) -> dict:
     if item["kind"] == "statement":
         return statements.look_again(item)
     asked = [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
-    item = _with_vendor_added_since(item)
+    item = _with_what_is_known_since(_with_vendor_added_since(item))
     card, found = looked_at(item["steps"], item["origin"], item["document"])
     found += asked
     state, reason = judge(item["tier"], found)
@@ -331,6 +331,75 @@ def _with_vendor_added_since(item: dict) -> dict:
         return get(item["ref"])
 
 
+def _with_what_is_known_since(item: dict) -> dict:
+    """The blanks a paper left, filled by what a person said of another one."""
+    if not item["document"] or item["origin"] != "document" or any(s["state"] not in ("waiting", "failed") for s in item["steps"]):
+        return item
+    db = database.SessionLocal()
+    try:
+        steps = (seen := documents.of(item["document"])) and paper.filled_in(db, item["steps"], seen)
+    except Exception:  # it goes on asking
+        log.exception("The blanks of a paper's item could not be filled")
+        return item
+    finally:
+        db.close()
+    try:
+        return change(item["ref"], seen_hash(item), steps, "system") if steps else item
+    except Refused:
+        return get(item["ref"])
+
+
+_digits_seen: dict = {}  # {company: the bank accounts' last digits that waiting items were looked at with}
+
+
+def papers_learn(vendor_id: int | None = None) -> None:
+    try:
+        _look_at_papers_again(vendor_id)
+    except Exception:  # each is looked at again when it is opened
+        log.exception("The waiting papers could not be looked at again")
+
+
+def _look_at_papers_again(vendor_id: int | None) -> None:
+    """The list shows items as they were last looked at. After a yes, those of
+    the same vendor that lack something; without one, those that name the last
+    digits of an account that was added on the Banking page since."""
+    from app.models.banking import BankAccount
+    from app.models.contacts import Vendor
+    from app.services import served_companies
+    from app.services.possible_duplicates import payee_words
+
+    company, db = served_companies.current_file() or "", database.SessionLocal()
+    try:
+        q = sa.select(P.c.ref, P.c.checks, T.c.template, T.c.body).join(T, T.c.proposal_id == P.c.id).where(P.c.document.isnot(None), P.c.origin == "document", P.c.state.in_(("ready", "needs_you")))
+        if vendor_id is None:
+            digits = {d for (d,) in db.query(BankAccount.last_four).filter(BankAccount.is_active.is_(True), BankAccount.account_id.isnot(None)) if d}
+            added = digits - _digits_seen.get(company, set())
+            _digits_seen[company] = digits
+            if not added:
+                return
+            theirs = lambda row: any(d in c["text"] for c in _load(row.checks, []) for d in added)  # noqa: E731
+        else:
+            vendor = db.get(Vendor, vendor_id)
+            words = vendor and payee_words(vendor.name)
+
+            def theirs(row):
+                body = _load(row.body, None) or {}
+                if row.template == "/api/vendors":
+                    return bool(words) and payee_words(str(body.get("name") or "")) == words
+                lines = body.get("lines") or [body]
+                blank = not (lines[0].get("account_id") or body.get("expense_account_id")) or any(c["code"] == "paid_from" and c["level"] != "ok" for c in _load(row.checks, []))
+                return blank and str(body.get("vendor_id")) == str(vendor_id)
+    finally:
+        db.close()
+    with store.read() as c:
+        rows = [] if c is None else c.execute(q.order_by(P.c.id)).all()
+    for ref in dict.fromkeys(row.ref for row in rows if theirs(row)):
+        try:
+            look_again(ref)
+        except Refused:  # decided a moment ago
+            pass
+
+
 def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: dict | None = None) -> dict:
     """The person's own correction. What was approved before no longer is.
     `typed` is what they filled in, which counts for more than a reading."""
@@ -343,7 +412,10 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
     # what is in the books already stays as it was sent; the others keep
     # their ids, so that the item is not taken for a copy of itself
     steps = [old if old["state"] == "applied" else {**s, "id": old["id"], "position": old["position"]} for s, old in zip(steps, item["steps"])] + steps[len(item["steps"]) :]
-    begun = sum(s["state"] == "applied" for s in item["steps"])
+    begun, tier = sum(s["state"] == "applied" for s in item["steps"]), item["tier"]
+    before, after = (policy.strictest([policy.rule(s["method"], s["template"]) for s in some]) for some in (item["steps"], steps))
+    if item["origin"] == "document" and tier == before:
+        tier = after  # the vendor is known by now, or is a new one after all
     if item["document"] and typed:
         with store.write() as c:
             documents.person_said(c, item["document"], typed, paper.total_of(steps))
@@ -352,14 +424,14 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
         state, reason = "failed", f"Done as far as step {begun} of {len(steps)}. The rest has not been done yet."
     else:
         steps, card, found = in_order([{k: v for k, v in s.items() if k != "position"} for s in steps], item["origin"], item["document"])
-        state, reason = judge(item["tier"], found)
+        state, reason = judge(tier, found)
     content = hash_of(steps)
     try:
         with store.write() as c:
             done = c.execute(
                 sa.update(P)
                 .where(P.c.ref == ref, P.c.content_hash == item["content_hash"], P.c.state.in_(WAITING))
-                .values(content_hash=content, open_hash=_open_hash(content, item["document"]), state=state, reason=reason, card=json.dumps(card), checks=json.dumps(found), amount=card.get("amount"))
+                .values(content_hash=content, open_hash=_open_hash(content, item["document"]), tier=tier, state=state, reason=reason, card=json.dumps(card), checks=json.dumps(found), amount=card.get("amount"))
             )
             if done.rowcount != 1:
                 raise Refused("This item changed in the meantime. Look at it again.")
@@ -466,8 +538,17 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
         if item["document"]:
             await run_in_threadpool(_keep_the_paper, item["document"])
         done = await run_in_threadpool(get, ref)
+        if done["state"] == "applied" and (vendor_id := _whom(done)):
+            await run_in_threadpool(papers_learn, vendor_id)
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
         return done
+
+
+def _whom(item: dict) -> int | None:
+    """The vendor of an entry that is in the books."""
+    made = next(((s["answer"] or {}).get("id") for s in item["steps"] if s["template"] == "/api/vendors"), None)
+    said = next((v for s in item["steps"] if str(v := (s["body"] or {}).get("vendor_id")).isdigit()), None)
+    return made or said and int(said)
 
 
 def _keep_the_paper(document: str) -> None:
@@ -798,7 +879,7 @@ async def undo(request, ref: str, actor: str, *, jar=None) -> dict:
         if not any(s["state"] == "applied" and (r := policy.rule(s["method"], s["template"])) and r.undo for s in item["steps"]):
             raise Refused("This cannot be undone here. Open the entry to change or void it.")
         jar = jar or replay.Jar(request)
-        problem = None
+        problem, in_use = None, {}
         for step in reversed(item["steps"]):
             rule = policy.rule(step["method"], step["template"])
             record = _record_of(step, rule)
@@ -807,6 +888,8 @@ async def undo(request, ref: str, actor: str, *, jar=None) -> dict:
             kept = await run_in_threadpool(checks.why_keep, rule.kind, record, step["answer"])
             if kept:
                 problem = kept
+                if rule.kind in ("vendor", "customer", "item"):
+                    in_use[step["id"]] = kept
                 continue
             method, path = rule.undo
             back = {"method": method, "path": path.replace("{id}", str(record)), "query": [], "body": None}
@@ -827,7 +910,7 @@ async def undo(request, ref: str, actor: str, *, jar=None) -> dict:
             if not said.get("done"):
                 problem = said.get("why") or "PraxeumBooks does not know yet whether this was undone."
                 break
-        await run_in_threadpool(_after_undo, item, actor, problem)
+        await run_in_threadpool(_after_undo, item, actor, problem, in_use)
         return await run_in_threadpool(get, ref)
 
 
@@ -843,14 +926,17 @@ def _undone(step_id: int) -> None:
         c.execute(sa.update(T).where(T.c.id == step_id).values(state="undone"))
 
 
-def _after_undo(item: dict, actor: str, problem: str | None) -> None:
+def _after_undo(item: dict, actor: str, problem: str | None, in_use: dict) -> None:
+    """`in_use`: {step: why its record stays}. A vendor that other entries use
+    by now is no part of this entry any more: with the money out, it is undone.
+    An item that stopped halfway still waits for a "not this"."""
     with store.write() as c:
-        left = [
-            s for s in c.execute(sa.select(T).where(T.c.proposal_id == item["id"], T.c.state == "applied"))
-            if (r := policy.rule(s.method, s.template)) and r.undo
-        ]
+        steps = c.execute(sa.select(T).where(T.c.proposal_id == item["id"])).all()
+        left = [s for s in steps if s.state == "applied" and (r := policy.rule(s.method, s.template)) and r.undo]
+        if item["state"] == "applied" and any(s.state == "undone" for s in steps) and all(s.id in in_use for s in left):
+            left = []
         if left:
             c.execute(sa.update(P).where(P.c.id == item["id"]).values(reason=f"Not all of it could be undone. {problem or ''}".strip()))
         else:
-            c.execute(sa.update(P).where(P.c.id == item["id"]).values(state="undone", reason=None, open_hash=None))
+            c.execute(sa.update(P).where(P.c.id == item["id"]).values(state="undone", reason=" ".join(in_use.values()) or None, open_hash=None))
         store.note(c, "undone" if not left else "undo_stopped", item["ref"], actor, problem=problem)

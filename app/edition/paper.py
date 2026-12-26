@@ -107,14 +107,13 @@ def prepare(paper: Paper, suggest=None) -> tuple[list, str | None]:
     try:
         name, total = paper.value("vendor"), paper.value("total")
         vendor, alike = who(db, name)
+        if vendor is None and not alike and (before := next(entered_for(db, paper), None)):  # a person put it right then, and is asked now
+            vendor = db.query(Vendor).filter(Vendor.id == before, Vendor.is_active.is_(True)).first()
         steps, vendor_id, payee = [], vendor.id if vendor else None, None
         if vendor is None and name and not alike:
             payee = normalize_name(str(name))[:200]
             steps, vendor_id = [_step("/api/vendors", {"name": payee})], "$1.id"
-        if vendor is not None and not is_name_of(db, paper, vendor):
-            account = category(db, None, str(name), total)  # whose it is, a person has to say first
-        else:
-            account = category(db, vendor, payee, total)
+        account = _category_for(db, paper, vendor, payee)
         if account is None and suggest is not None and name:
             account = _allowed(db, suggest(db, str(name), _spending(db)))
         on = paper.value("date")
@@ -166,27 +165,34 @@ def is_name_of(db, paper: Paper, vendor: Vendor) -> bool:
     """Whether the printed name is this vendor's own, or a person entered a
     paper with that name for them before. "Shell Beach Hotel" only begins
     like Shell."""
-    words = payee_words(str(paper.value("vendor") or ""))
-    if words == payee_words(vendor.name):
-        return True
-    D = store.documents
+    return payee_words(str(paper.value("vendor") or "")) == payee_words(vendor.name) or vendor.id in entered_for(db, paper)
+
+
+def entered_for(db, paper: Paper):
+    """The vendors of the entries that stand and were made from other papers
+    with this very name on them, the last one first."""
+    printed = str(paper.value("vendor") or "")
+    words, D = payee_words(printed), store.documents
+    if not words:
+        return
+    part = max(re.findall(r"\w+", printed.casefold()), key=len)  # what a paper is searched by holds its printed name
     with store.read() as c:
-        q = sa.select(D.c.facts, D.c.record_type, D.c.record_id).where(D.c.record_id.isnot(None), D.c.vendor == vendor.name[:200], D.c.ref != paper.ref)
+        q = sa.select(D.c.facts, D.c.record_type, D.c.record_id).where(D.c.record_id.isnot(None), D.c.search.contains(part, autoescape=True), D.c.ref != paper.ref)
         rows = [] if c is None else c.execute(q.order_by(D.c.id.desc()).limit(200)).all()
     for row in rows:
         name = (json.loads(row.facts or "{}").get("facts") or {}).get("vendor")
-        if name and words and payee_words(str(name[1])) == words and _stands(db, row.record_type, row.record_id, vendor.id):
-            return True
-    return False
+        if name and payee_words(str(name[1])) == words and (vendor_id := _vendor_of(db, row.record_type, row.record_id)):
+            yield vendor_id
 
 
-def _stands(db, kind: str, record_id: int, vendor_id: int) -> bool:
+def _vendor_of(db, kind: str, record_id: int) -> int | None:
+    """Whom an entry is for, while it stands."""
     if kind == "expense":
         t = db.get(Transaction, record_id)
-        return t is not None and t.source_id == vendor_id and t.id not in voided_transaction_ids(db, [t.id])
+        return t.source_id if t is not None and t.id not in voided_transaction_ids(db, [t.id]) else None
     model, void = {"bill": (Bill, BillStatus.VOID), "vendor_credit": (VendorCredit, VendorCreditStatus.VOID)}.get(kind, (None, None))
     record = model and db.get(model, record_id)
-    return record is not None and record.vendor_id == vendor_id and record.status != void
+    return record.vendor_id if record is not None and record.status != void else None
 
 
 def named(db, name: str) -> int | None:
@@ -194,6 +200,37 @@ def named(db, name: str) -> int | None:
     words = payee_words(name)
     same = [v.id for v in db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)) if words and payee_words(v.name) == words]
     return same[0] if len(same) == 1 else None
+
+
+def _category_for(db, paper: Paper, vendor, payee) -> int | None:
+    if vendor is not None and "vendor_id" not in paper.said and not is_name_of(db, paper, vendor):
+        vendor, payee = None, str(paper.value("vendor"))  # whose it is, a person has to say first
+    return category(db, vendor, payee, paper.value("total"))
+
+
+def filled_in(db, steps: list, paper: Paper) -> list | None:
+    """The same entry with what was not known when the paper was read: the
+    category, and the account it was paid from. Papers of one new shop wait
+    together, and the answer to the first counts for the others. What a person
+    typed, or left empty, stays. None: nothing to add."""
+    at = next((n for n, s in enumerate(steps) if s["template"] in PATHS.values()), None)
+    if at is None:
+        return None
+    body, expense = steps[at]["body"] or {}, steps[at]["template"] == PATHS["expense"]
+    new = next((s["body"].get("name") for s in steps if s["template"] == "/api/vendors"), None)
+    vendor = db.get(Vendor, int(v)) if str(v := body.get("vendor_id")).isdigit() else None
+    lines, more = body.get("lines") or [], {}
+    if vendor or new:
+        key, holder = ("expense_account_id", body) if expense else ("lines.0.account_id", lines[0] if len(lines) == 1 else None)
+        if (expense and not lines or holder and not (holder.get("item_id") or holder.get("cost_code_id"))) and key not in paper.said:
+            if not holder.get(key.split(".")[-1]) and (account := _category_for(db, paper, vendor, new)):
+                more = {"expense_account_id": account} if expense else {"lines": [{**holder, "account_id": account}]}
+    if expense and "paid_from_account_id" not in paper.said:
+        source, how = paid_from(db, paper, vendor)
+        # a guess of ours gives way to what the paper or the last entries say
+        if source and source != body.get("paid_from_account_id") and (how or not body.get("paid_from_account_id")):
+            more["paid_from_account_id"] = source
+    return [{**s, "body": body | more} if n == at else s for n, s in enumerate(steps)] if more else None
 
 
 def category(db, vendor, payee, amount) -> int | None:
@@ -427,7 +464,9 @@ class _Compare:
             return  # asked for already
         _, alike = who(self.db, printed)
         if not similar_payees(str(printed), name):
-            self.say("look", "which_vendor", f"The paper says {printed}, and this entry is for {name}.", "body.vendor_id")
+            before = isinstance(party, Vendor) and party.id in entered_for(self.db, self.paper)
+            text = f"The paper says {printed}. You entered such a paper for {name} before. Is that your vendor {name}?" if before else f"The paper says {printed}, and this entry is for {name}."
+            self.say("look", "which_vendor", text, "body.vendor_id")
         elif not isinstance(party, Vendor):
             self.say("look", "which_vendor", f"{name} is not one of your vendors.", "body.vendor_id")
         elif len(alike) > 1:

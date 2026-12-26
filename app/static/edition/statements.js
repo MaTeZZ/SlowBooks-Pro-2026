@@ -137,7 +137,7 @@ const EditionStatements = {
         const category = l.account_id ? escapeHtml(EditionStatements._name('accounts', l.account_id) || l.account) : '';
         // what every line of a group lacks is said once, above them
         const plain = ['no_account', 'no_category'].includes(l.how) && !l.idea;
-        const why = l.error || (EditionStatements._may() && (open || (!plain && ['ask', 'there'].includes(EditionStatements._group(l)))) ? l.why : '');
+        const why = l.error || (l.to_do ? l.why : EditionStatements._may() && (open || (!plain && ['ask', 'there'].includes(EditionStatements._group(l)))) ? l.why : '');
         return `<li data-line="${Number(l.n)}"${open ? ' class="ed-line--open"' : ''}>
             <button type="button" class="ed-line" data-readonly-ok aria-expanded="${open}" onclick="EditionStatements.toggle(${Number(l.n)})">
                 <span class="ed-line__day">${EditionStatements._day(l.date)}</span>

@@ -195,6 +195,15 @@ def test_the_list_does_not_move_under_the_pointer(open_inbox):
     page.wait_for_function("() => document.querySelectorAll('#ed-open .ed-card').length === 2")
 
 
+def test_an_empty_list_is_drawn_anew_under_the_pointer(open_inbox):
+    """It has no button to move, and went on saying "Nothing is waiting for you" beside "All papers are read"."""
+    page = open_inbox(Papers(items=[], papers=[paper("W00001", "next.jpg", "waiting", _looks=1)]))
+    page.hover("#ed-open .empty-state")
+    _quick(page).evaluate("EditionDrop._look()")
+    page.wait_for_selector("#ed-open .ed-card", timeout=5000)
+    assert page.is_hidden("#ed-news")
+
+
 def test_a_tick_taken_off_stays_off_when_papers_arrive(open_inbox):
     inbox = Papers(items=[receipt_item()], papers=[receipt_paper(), paper("W00001", "next.jpg", "waiting", _looks=1)])
     page = open_inbox(inbox)

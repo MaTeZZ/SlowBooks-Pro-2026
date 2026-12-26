@@ -364,18 +364,20 @@ class _Booked:
     def twice(self, line, consumed) -> str | None:
         """The question a person is asked before this line is entered as new.
         It names everything of this amount that was not denied yet, what has
-        the line's own name first. A "yes" is to the entry in line.entry, and
-        to none when it could mean another: line.several."""
-        amount, coming, line.entry, line.asked, line.several = abs(line.amount), line.amount > 0, None, [], False
+        the line's own name first. A "yes" is to the entry in line.entry, or
+        to the bill or invoice in line.pays, and to none when it could mean
+        another: line.several."""
+        amount, coming, line.asked, line.several = abs(line.amount), line.amount > 0, [], False
+        line.entry = line.named = line.pays = None
         number = bank_matching._check_key(line.check_no)
         found = bank_matching.candidate_lines(self.db, self.bank.account_id, line.amount, line.date, None if number else UNCLEARED, consumed) if line.amount in self.amounts else []
         its_own = lambda c: bool(number) and bank_matching._check_key(c["reference"]) == number  # noqa: E731
         mine, may = _names(f"{line.payee} {line.words}"), []
 
-        def add(key, what, one, who="", own=False, entry=None):
+        def add(key, what, one, who="", own=False, entry=None, paper=None):
             if key not in line.denied:
                 line.asked.append(key)
-                may.append((not own, -len(mine & _names(who)), what, one, entry, who))
+                may.append((not own, -len(mine & _names(who)), what, one, entry, who, paper))
 
         for c in found:  # a check is its number's, however old
             if c["days_off"] <= UNCLEARED or its_own(c):
@@ -387,16 +389,16 @@ class _Booked:
                 add(f"w{i}", f"{whose} in Undeposited Funds", f"{whose[0].upper()}{whose[1:]} for this amount waits in Undeposited Funds. Is this its deposit?", who)
         for bill in () if coming else self.bills.get(amount, ()):
             who = self.db.get(Vendor, bill.vendor_id).name
-            add(f"b{bill.id}", f"an open bill from {who}", f"You have an open bill from {who} for this amount. Is this its payment?", who)
+            add(f"b{bill.id}", f"an open bill from {who}", f"You have an open bill from {who} for this amount. Is this its payment?", who, paper=f"bill {bill.bill_number or f'of {day(bill.date)}'} of {who}")
         for invoice in self.invoices.get(amount, ()) if coming else ():
             who = self.db.get(Customer, invoice.customer_id).name
-            add(f"i{invoice.id}", f"the open invoice {invoice.invoice_number} to {who}", f"Invoice {invoice.invoice_number} to {who} is open for this amount. Is this its payment?", who)
+            add(f"i{invoice.id}", f"the open invoice {invoice.invoice_number} to {who}", f"Invoice {invoice.invoice_number} to {who} is open for this amount. Is this its payment?", who, paper=f"invoice {invoice.invoice_number} to {who}")
         if may:
             may.sort(key=lambda m: m[:2])
-            (*fits, what, one, entry, who), most = may[0], 5
+            (*fits, what, one, entry, who, paper), most = may[0], 5
             line.several = any(m[4] is None or m[5] != who for m in may[1:] if [*m[:2]] == fits)
             if not line.several:
-                line.entry, line.named = entry, what
+                line.entry, line.named, line.pays = entry, what, paper
             more = f"; and {len(may) - most} more" if len(may) > most else ""
             return one if len(may) == 1 else f"Your books have {len(may)} for this amount: {'; '.join(m[2] for m in may[:most])}{more}. Is it one of these?"
         # paid in together, perhaps less the card company's fee
@@ -576,18 +578,37 @@ def _is_new(fate: dict) -> bool:
     return fate["fate"] in ("post", "list") or fate["how"] == "match"
 
 
+_THEN = (", and then \"Pay bills\"", ", and then \"Receive payment\"")  # as its panel there says, for money out and in
+
+
+def _to_pay(fates) -> str:
+    """What a person said is paid, and is not yet."""
+    said = [f["pays"] for f in fates if f.get("pays") and _is_new(f)]
+    if not said:
+        return ""
+    them = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}" if len(said) < 5 else f"{', '.join(said[:4])} and {len(said) - 4} more"
+    return f"To pay {them}, press Match on {'its line' if len(said) == 1 else 'their lines'} there."
+
+
 def _decide(db, ln, books, whole, consumed, said, fate) -> None:
     if books.closed and ln.date <= books.closed:
         fate.update(fate="list", how="closed", why=f"The books are closed through {day(books.closed)}, so it only goes to your bank page.")
         return
-    question = None if said.get("decision") in ("same", "list") else books.twice(ln, consumed)
-    if said.get("decision") == "same" and books.twice(ln, consumed) and ln.entry:
+    question = None if said.get("decision") == "list" else books.twice(ln, consumed)
+    if said.get("decision") == "same" and question and ln.entry:
         consumed.add(ln.entry)  # one entry is one line's
         fate.update(fate="there", how="match", entry_line=ln.entry, by_hand=True, why=f"You said it is {ln.named.replace('an entry', 'the entry', 1)}.")
         return
+    if said.get("decision") == "same" and question:
+        # a payment is entered by itself, never with a statement: nobody must take the bill for paid
+        if ln.pays:
+            what = f"You said that this pays {ln.pays}. It stays open"
+        else:
+            what = f"{'Your books have more than one it could be' if ln.several else 'You said that your books have this already'}. Nothing is matched to it"
+        fate.update(fate="list", how="chosen", pays=ln.pays, why=f"{what} until you press Match on this line on your bank page{_THEN[ln.amount > 0] if ln.pays else ''}.", by_you=True)
+        return
     if said.get("decision") in ("same", "list"):
-        several = said["decision"] == "same" and ln.several
-        fate.update(fate="list", how="chosen", why="Your books have more than one it could be. It only goes to your bank page: match it there." if several else "It only goes to your bank page, as you chose.")
+        fate.update(fate="list", how="chosen", why="It only goes to your bank page, as you chose.")
         return
     if question:
         fate.update(fate="ask", how="double", why=question, asked=ln.asked)
@@ -767,6 +788,8 @@ def _card(db, account, bank, fates) -> dict:
         lines.append(f"{_lines(waiting)} only go{'es' if waiting == 1 else ''} to your bank page.")
     if ruled := sum(_is_new(f) and bool(f.get("ruled")) for f in fates.values()):
         lines.append(f"{ruled} of these get{'s' if ruled == 1 else ''} the category of a rule there, and {'is' if ruled == 1 else 'are'} not entered.")
+    if to_pay := _to_pay(fates.values()):
+        lines.append(to_pay)
     if n["there"]:
         lines.append(f"{_lines(n['there'])} {'is' if n['there'] == 1 else 'are'} there already, or left out.")
     return {
@@ -1153,6 +1176,8 @@ def how_it_ended(c, proposal) -> str | None:
     said = f"{_lines(waiting)} wait{'s' if waiting == 1 else ''} on your bank page." if waiting else ""
     if refused:
         said += f" {_lines(len(refused))} could not be entered: {refused[0]}"
+    if waiting:
+        said += f" {_to_pay(fates)}"
     return said.strip() or None
 
 
@@ -1402,7 +1427,7 @@ def _shown(db, ln, data: dict, first, step: dict | None) -> dict:
         "account": _name(db, fate.get("account_id")), "vendor": vendor.name if vendor else None, "decision": said.get("decision"),
         # near: "same" leaves it out. double: "same" is for the entry, bill or invoice named
         "question": fate.get("fate") == "ask" and fate.get("how") in ("near", "double", "mixed_up"),
-        "added": first is None,
+        "added": first is None, "to_do": bool(fate.get("by_you")),  # by the person, on the bank page
         "was": {k: v for k, v in {"payee": first.payee, **_day_and_amount(first)}.items() if said.get(k)} if first else {},
     }  # fmt: skip
     if fate.get("idea"):

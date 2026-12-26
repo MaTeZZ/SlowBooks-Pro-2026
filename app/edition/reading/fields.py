@@ -228,8 +228,18 @@ _TITLE = re.compile(
     r"(tax |sales |commercial |cash |payment |customer |merchant |guest )*(invoice|bill|receipt|credit|memo|note|copy|facture|rechnung|statement|order|details|account|refund|return|of|services|\W)+", re.I,
 )
 _NOT_A_NAME = re.compile(
-    r"@|www\.|https?:|\d{3}|^\d+ [A-Z]|(str\.|stra(ß|ss)e|weg|platz) \d|\bpage \d|:|\b(date|terms|number|description|amount|qty|total|due|table|server|cashier|register|suite|dear|thank|phone|tel|vat|reg"
-    r"|rate|price|unit|item)\b", re.I,
+    r"@|www\.|https?:|\d{3}|^\d+ [A-Z]|(str\.|stra(ß|ss)e|weg|platz) \d|\bpage \d|:|\b(date|terms|number|description|amount|qty|total|due|cashier|register|suite|dear|thank|tel|vat|reg)\b"
+    # these are in names too: Lumen Phone Co, Price Rite, Table Talk Diner
+    r"|\b(phone|price|unit|rate|table|server|item)s?\W*\d|^server \w+( \w)?$|^((phone|price|unit|rate|item|table|server|each|per|no|list|net|tax|hourly|cell|office)\b\W*)+$", re.I,
+)
+# of the other lines above the name that are none, one may well have been it: "Total Wine", "Studio 1200 Hair"
+_SURELY_NONE = re.compile(r"@|www\.|https?:|:|\b(thank|dear|tel|page|date|suite|terms|due|cashier|vat)\b|\b(number|no\.?|phone|table|#) ?\w*\d|^server\b", re.I)
+# a till's own lines, and what is said above any bill: nobody's name
+_NOBODY = re.compile(
+    r"(pump|reg|register|opr?|operator|lane|till|term(inal)?|tran\w*|trx|tkt|ticket|check|chk|auth|seq|csh|emp|employee|clerk)\b[\W\d]*\d\b.*|(str?|store|order|route|rte|hwy|highway|(p\W?o\W? )?box|bldg|floor)\b\W*\d+"
+    r"|(self|assisted|express)[- ]?(service |serve )?(check-?out|lane|service|serve)\b.*|(dine|eat|walk|carry|take|drive|to)[- ]?(in|out|away|go|thru|through)( order)?|(counter|curbside|online|phone) (sale|order|pick-?up)"
+    r"|(cash |credit |debit |retail |card )?(sales?|purchase)( transaction| receipt)?|(now )?open\b.*\b(24|7|\d\d?([:.]\d\d)? ?[ap]m|daily|hours)\b.*|(store |shift |general )?(mgr|manager)\b.*|store (hours|copy)\b.*"
+    r"|(this is )?your (\w+ ){0,2}(bill|receipt|invoice|order|statement|account|copy|charges|usage|service)( \w+){0,2}|welcome|(customer|merchant|guest) copy", re.I,
 )
 _CUSTOMER = re.compile(r"\b(bill(ed)?|ship(ped)?|sold|invoice) to\b|^(to|customer|client|attention|attn|account of)\b", re.I)
 _SOMEBODY_ELSE = re.compile(r"(.*\b)?(for|from|to|name|by|no|server|cashier)\W*", re.I)  # beside it stands a customer, or what was bought
@@ -247,8 +257,8 @@ _SHORT = re.compile(r"(?!(?:POS|ATM|TAX|COD|USA|USD|RTN|RET|NA|NO|OK|PO|RX|CC)$)
 
 
 def _shop(name: str) -> str:
-    """The name on the first line without the number of the shop, which is no part of it."""
-    m = _WHICH_SHOP.search(name) if re.search(r"\d{3}", name) else None
+    """The name without the number of the shop, which is no part of it."""
+    m = _WHICH_SHOP.search(name) if re.search(r"\d{3}|#\d\d", name) else None
     if not m or _NEEDS_IT.search(name[: m.start()]) or re.search(r"\w\W+[A-Z]{2} \d{5}$", name) or re.search(rf"\b{_MONTH}\W*$", name[: m.start()], re.I):
         return name
     return name[: m.start()]
@@ -316,7 +326,7 @@ def _vendor(paper: _Paper, us: str) -> tuple[Value | None, bool]:
                 return paper.value(i, a + m.start("name"), a + m.end("name"), m["name"].strip()), True
     if not paper.lines:
         return None, False
-    found, customers = [], []  # (height, order, value)
+    found, customers, refused = [], [], False  # (height, was one refused before it, value)
     for i, line in enumerate(paper.lines[:14]):
         if line.page != paper.lines[0].page or any(m["sign"] or re.search(r"[.,]\d\d$", m["number"]) for m, _ in paper.style.money(line.text)):
             break  # it stands above the first amount
@@ -324,30 +334,33 @@ def _vendor(paper: _Paper, us: str) -> tuple[Value | None, bool]:
         for a, b, text in paper.cells(i):
             box = line.box(a, b)
             beside, before = before, text
-            if _SOMEBODY_ELSE.fullmatch(beside):
+            name = text.strip(" *-_|~—=,'\"")
+            if len(name) > 100 or _SOMEBODY_ELSE.fullmatch(beside) or _NOBODY.fullmatch(name):
                 continue
             if _CUSTOMER.search(text.strip()):
                 customers.append(box)
                 continue
             if any(box[1] - c[3] < 4 * (c[3] - c[1]) and min(box[2], c[2]) - max(box[0], c[0]) > 0 for c in customers):
                 continue  # the customer's name and address, under "Bill to"
-            name = text.strip(" *-_|~—=,'\"")
-            name = _shop(name) if i == 0 else name
+            whole, name = name, _shop(name)
             letters = sum(ch.isalpha() for ch in name)
             short = i == a == 0 and paper.printed and _SHORT.fullmatch(name)  # a text reader sees such in every blot
             if not short and (letters < 4 or letters < 0.6 * len(name.replace(" ", "")) or not re.search(r"[^\W\d_]{3}", name) or len(name.split()) > 7):
                 continue
-            if _TITLE.fullmatch(name) or _SOMEBODY_ELSE.fullmatch(name) or _NOT_A_NAME.search(name) or is_us(name):
+            if _TITLE.fullmatch(name) or _SOMEBODY_ELSE.fullmatch(name) or is_us(name):
+                continue
+            if _NOT_A_NAME.search(name):
+                refused = refused or not _SURELY_NONE.search(whole)
                 continue
             a += text.index(name)
             value = paper.value(i, a, a + len(name), name)
-            found.append((value.box[3] - value.box[1], -len(found), value))
+            found.append((value.box[3] - value.box[1], not found and not refused, value))
     if not found:
         return None, False
     tallest = max(f[0] for f in found)
     # the first of the big ones: capitals and small letters differ by a third in height
     best = next((f for f in found if f[0] > 0.7 * tallest), found[0])
-    return best[2], best[1] == 0
+    return best[2], best[1]
 
 
 # -- which number ----------------------------------------------------------------
@@ -655,6 +668,8 @@ def _amounts(paper: _Paper, out: Facts) -> None:
             out.adds, sure = None, False
             if tips:
                 out.total = None
+        # "Balance due   $ 7 9 . 0 0": nobody could say how much, but it is asked for under this total
+        sure = sure and not any(_is_torn(paper, i) for i in range(total.at, len(paper.lines)))
         out.sure |= {"subtotal": True, "tax": True, "tip": True, "total": sure}
         return
 
@@ -735,6 +750,16 @@ def _is_ours(x: Amount, currency: str | None) -> bool:
     """An amount with cents in the paper's own money: "EUR 1,104.00" under a total in dollars is there for information."""
     named = re.search(r"[A-Z]{3}|[€£¥]", x.printed)
     return bool(re.search(r"[.,]\d\d\b", x.printed)) and (named is None or named[0] == currency)
+
+
+# a sign of money and figures, or figures with a hole before their cents. "$5/lb" and "$1.50 per page" are prices of something.
+_LIKE_MONEY = re.compile(r"[$€£¥] ?[\w.,]{0,30}\d[\w.,]{0,30}(?![\w.,]| ?(?:[/%-]|(?:per|an?|each|million|billion|off)\b))|(?<![\w.,/-])\d+ [.,] ?\d ?\d(?!\d)", re.I)
+
+
+def _is_torn(paper: _Paper, i: int) -> bool:
+    """Whether the line has what looks like an amount and gives none."""
+    whole = [m.span() for m, _ in paper.style.money(paper.texts[i])]
+    return any(all(m.end() <= a or b <= m.start() for a, b in whole) for m in _LIKE_MONEY.finditer(paper.texts[i]))
 
 
 _ASKS_FOR = re.compile(r"\bplease (send|pay|remit)\b|\byou owe\b|\byour (share|portion|responsibility)\b|^\W*pay (only )?\$", re.I)

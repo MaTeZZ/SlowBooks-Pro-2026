@@ -110,7 +110,23 @@ def test_small_raised_cents_are_cents(size, up, point):
         assert found.total.value == D("162.38") and found.sure["total"]
     # a full amount with a mark for a footnote behind it, and an m2, have no other cents
     page = worker.read(hostile.good(b"BT /F 16 Tf 72 700 Td (Total 162.38) Tj 5 Ts /F 9 Tf (1) Tj 0 Ts 0 -30 Td /F 16 Tf (Room 12 m) Tj 5 Ts /F 9 Tf (2) Tj ET")).pages[0]
-    assert words.amounts(page) <= {D("162.38")}
+    assert words.amounts(page) == {D("162.38")}
+
+
+def test_the_small_digit_of_a_footnote_takes_no_amount_away():
+    """"$95.90" with a raised 1 was "$95.90.1" and no amount, so that the $83.90 above it was the total."""
+    def bill(*rows):
+        rows = [b"/F 16 Tf (%s) Tj 200 0 Td (%s) Tj 5 Ts /F 9 Tf (%s) Tj 0 Ts -200 -24 Td " % row for row in rows]
+        page = worker.read(hostile.good(b"BT 72 700 Td /F 16 Tf (Invoice) Tj 0 -24 Td " + b"".join(rows) + b"ET")).pages[0]
+        return words.lines(page), worker.facts([page], "")[0]
+
+    lines, found = bill((b"Printer paper", b"$83.90", b""), (b"Total", b"$83.90", b""), (b"Delivery", b"$12.00", b"1"), (b"Balance due", b"$95.90", b"12"))
+    assert lines[-2:] == ["Delivery   $12.00 1", "Balance due   $95.90 12"]
+    assert (found.total.value, found.adds, found.sure["total"]) == (D("95.90"), True, True)
+    lines, found = bill((b"Subtotal", b"$200.00", b""), (b"Tax", b"$14.06", b""), (b"Total due", b"$214.06", b"1"))
+    assert (found.total.value, found.sure["total"]) == (D("214.06"), True)
+    # one raised figure is no cents, and behind the cents there is a mark again
+    assert bill((b"Total", b"$128", b"1"))[0][-1] == "Total   $128 1" and bill((b"Total", b"$128", b"451"))[0][-1] == "Total   $128.45 1"
 
 
 @pytest.mark.parametrize("gap, size, up", ((2, 6, 3), (3, 7, 4), (4, 7, 4), (5, 7, 2.5)))

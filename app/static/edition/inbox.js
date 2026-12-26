@@ -119,7 +119,7 @@ const EditionInbox = {
     arrived(data) {
         const list = $('#ed-open');
         if (!list || EditionInbox._busy || EditionInbox._mark(data) === EditionInbox._seen) return;
-        if (App.dialogOpen() || list.matches(':hover') || list.contains(document.activeElement)) {
+        if (App.dialogOpen() || (list.matches(':hover') && $('.ed-card', list)) || list.contains(document.activeElement)) {
             if (App.dialogOpen()) EditionInbox._stale = true;
             EditionInbox._news(-1);
             return;
@@ -592,7 +592,7 @@ const EditionInbox = {
         if (i.state === 'ready') return say('note--ok', 'Ready. Every check passed.');
         if (i.state === 'applied') return say(i.reason ? 'note--alert' : 'note--ok', i.reason || `Done. ${by}`) + links;
         if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by}${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`) + links;
-        if (i.state === 'undone') return say('note--plain', `Undone. ${by}`) + links;
+        if (i.state === 'undone') return say('note--plain', `Undone. ${i.reason ? `${i.reason} ` : ''}${by}`) + links;
         if (i.state === 'unclear') {
             // the invoice is in the books whether or not its email went out
             const find = i.steps.some(EditionInbox._mailUnclear) ? 'Find out whether the customer has the email' : 'Look in your books first';

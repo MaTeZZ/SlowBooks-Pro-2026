@@ -3,6 +3,7 @@
 import json
 import os
 import random
+import re
 from datetime import date, timedelta
 from decimal import Decimal as D
 from pathlib import Path
@@ -56,7 +57,7 @@ def test_lines_keep_a_label_and_its_amount_together():
     ("Tax 8.25% 6.54", ["6.54"]), ("8.25 % of it", []), ("10/05/2026 555-0142 14.207 3.459", []), ("Qty 2 185.00", ["185.00"]), ("Total $1,200", ["1200"]),
     ("1635", []), ("Part 24", []), ("22,33 read badly", ["22.33"]), ("1.2.3 and 10.10.2026", []), ("£00.50", []), ("7.00 T", ["7.00"]), ("99.99.", ["99.99"]),
     # set wide, an amount falls apart: no piece of it is one
-    ("Total $162 .38", []), ("Total $162 38", []), ("Total due $1 62.38", []), ("$ 1 6 2 . 3 8", []), ("$1,1 90.75", []), ("$162   38.00", ["162", "38.00"]), ("$20.00 2 $40.00", ["20.00", "40.00"]),
+    ("Total $162 .38", []), ("Total $162 38", []), ("Total due $1 62.38", []), ("$ 1 6 2 . 3 8", []), ("$1,1 90.75", []), ("$162   38.00", ["162", "38.00"]), ("Total $162³⁸", []), ("Total $162.38¹", ["162.38"]), ("$20.00 2 $40.00", ["20.00", "40.00"]),
 ))
 def test_what_counts_as_an_amount(line, amounts):
     style = words.Style([line, "0.01 0.02 0.03"])
@@ -129,6 +130,16 @@ def test_amounts_set_so_wide_that_they_fall_apart_prove_nothing():
     for parts in (("$150 .00", "$12 .38", "$162 .38"), ("$1 50.00", "$1 2.38", "$1 62.38"), ("$ 1 5 0 . 0 0", "$ 1 2 . 3 8", "$ 1 6 2 . 3 8")):
         got = find("Zeta Supply", "Invoice", *zip(("Subtotal", "Tax", "Total due"), parts))
         assert got.total is None and not got.sure["total"], parts
+
+
+@pytest.mark.parametrize("more, sure", (
+    (("B A L A N C E D U E", "$ 7 9 9 . 0 0"), False), (("Balance due", "$683.15.1"), False), (("Please pay", "$683.151"), False), (("Please pay", "683 .15"), False), (("To pay", "6 8 3 . 1 5"), False), (("Pay", "$6 83.15"), False),
+    (("Late fee", "$5/day"), True), ("Copies are $.15 each", True), ("Amount enclosed $ ________", True), ("Call 12. 30 days a month", True), ("We have paid $2.5 million to artists", True),
+))
+def test_an_amount_under_the_total_that_nobody_can_read(more, sure):
+    """Dropped without a word, it left the smaller sum above it proven."""
+    f = find(*BILL, more)
+    assert (f.total.value, f.sure["total"]) == (D("671.15"), sure)
 
 
 def test_a_photo_without_any_cents_is_for_a_person_to_look_at():
@@ -287,6 +298,22 @@ def test_the_number_of_a_shop_is_cut_off_its_name(line, name):
 
 def test_a_short_name_is_not_believed_of_a_text_reader():
     assert find("CVS", *TILL[1:], source="picture").vendor is None, "it sees such letters in every blot"
+
+
+@pytest.mark.parametrize("name, more", (
+    ("HARBOR FUEL #114", ("TRAN# 004417", "PUMP 03")), ("BUILDERS DEPOT 2404", "SELF CHECKOUT"), ("TOOL BARN #00312", "STORE MGR ALAN PIKE"), ("KWIK STOP NO. 118", ("REG 4", "OPR 11")), ("CITY PHARMACY #0412", "OPEN 24 HOURS"),
+    ("LUMEN PHONE CO", "Your bill"), ("PRICE RITE FOODS", "SALE"), ("TABLE TALK DINER", "DINE IN"), ("RIVER UNIT RENTALS", "Your account summary"), ("ROUTE 66 DINER", ("Table 114", "Server KIM")), ("PUMP HOUSE GRILL", "TO GO"), ("CORNER MART #42", "CASHIER: KIM"),
+))
+def test_a_name_with_a_number_or_a_word_that_is_also_a_label(name, more):
+    """Skipped, it made "Pump 03" and "Self Checkout" the vendor, and the next shop with that line was Ready for them."""
+    rest = ("220 Commercial St", "Portland ME 04101", "12/03/2026", ("Widget", "42.00"), ("TOTAL", "42.00"))
+    for lines in ((name, more, *rest), (more, name, *rest)):
+        f = find(*lines)
+        assert (f.vendor.value, f.sure["vendor"]) == (re.sub(r"( NO\.)? #?\d+$", "", name), True)
+    assert find(more, *rest[2:]).vendor is None
+    # what no name could be made of may be the name all the same
+    f = find("TOTAL WINE & MORE", "Fine drinks", *rest)
+    assert (f.vendor.value, f.sure["vendor"]) == ("Fine drinks", False)
 
 
 def test_a_name_to_pay_to_is_surer_than_the_second_of_two_on_top():

@@ -511,6 +511,11 @@ def test_done_can_be_undone(open_inbox):
     assert page.evaluate("location.hash") == "#/inbox?show=done"
 
 
+def test_an_undone_item_says_what_stays(open_inbox):
+    page = open_inbox(Inbox([item("GONEV2", "Expense: Riverbend, $92.30", "92.30", [], state="undone", decided_by="ana", reason="Riverbend is used by other entries, so it stays.")]))
+    assert "Undone. Riverbend is used by other entries, so it stays. Decided by ana" in _look(page, "GONEV2").inner_text()
+
+
 def test_an_undo_says_that_an_email_cannot_be_called_back(open_inbox):
     done = item("MAILE2", "Invoice: Anders Cafe, $450.00", "450.00", [], state="applied", decided_by="ana", kind="recurring",
                 steps=[step(1, "/api/recurring/3/generate", "applied", [["invoices", 9]]), step(2, "/api/invoices/$1.id/email", "applied")])
