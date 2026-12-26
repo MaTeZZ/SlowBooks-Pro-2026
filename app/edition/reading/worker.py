@@ -366,6 +366,7 @@ def main() -> int:
     # The numbers of the pipes, not sys.stdin: a Windows program without a
     # console has no sys.stdin, and text would change the bytes.
     take, give = open(0, "rb", closefd=False), open(1, "wb", closefd=False)
+    sys.stdout = sys.stderr  # what a module of the app or a library prints is no answer
 
     def say(what: dict, data: bytes = b"") -> None:
         give.write(json.dumps(what).encode() + b"\n" + data)

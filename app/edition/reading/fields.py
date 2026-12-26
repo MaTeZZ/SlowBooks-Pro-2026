@@ -505,9 +505,11 @@ def _amounts(paper: _Paper, out: Facts) -> None:
         if out.kind == "bill" and _is_paid(by, total):  # the amount stands, and nobody owes it any more
             out.sure["kind"] = out.sure["paid"] = False
         # An amount under the total that has no name here and did not stand above:
-        # "Prepaid $50.00", "Cashback $20.00". The tips a receipt suggests have a percent.
+        # "Prepaid $50.00", "Cashback $20.00". The tips a receipt suggests have a
+        # percent, and "There is a $35.00 fee for returned checks" is a sentence.
         above = {abs(x.value) for some in by.values() for x in some if x.at <= total.at}
-        sure = sure and not any(x.value and x.at > total.at and _is_ours(x, out.currency) and abs(x.value) not in above and "%" not in x.line.text for x in by[""])
+        below = [x for x in by[""] if x.value and x.at > total.at and "%" not in x.line.text and _is_ours(x, out.currency) and _is_short(x)]
+        sure = sure and {abs(x.value) for x in below} <= above
         if tips and not best["tip"] or any(i > best["last"] for i, _ in open_):
             # a tip or a second total written by hand under the printed one:
             # the money that left the bank is another amount than the one that adds up
@@ -594,6 +596,10 @@ def _is_ours(x: Amount, currency: str | None) -> bool:
     """An amount with cents in the paper's own money: "EUR 1,104.00" under a total in dollars is there for information."""
     named = re.search(r"[A-Z]{3}|[€£¥]", x.printed)
     return bool(re.search(r"[.,]\d\d\b", x.printed)) and (named is None or named[0] == currency)
+
+
+def _is_short(x: Amount) -> bool:
+    return any(a < x.b <= b and len(x.line.text[a:b].split()) <= 6 for a, b in x.line.cells)
 
 
 def _nothing_against(by: dict, first: int, total: Amount) -> bool:

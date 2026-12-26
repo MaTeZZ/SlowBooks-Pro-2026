@@ -577,6 +577,11 @@ def test_the_facts_come_from_the_child_as_they_would_here():
     assert worker.facts(bill, statement=True)[1] == statement.read(bill), "when a person says that it is one"
 
 
+def test_what_a_module_prints_in_the_child_is_no_answer(monkeypatch):
+    _child(monkeypatch, "from app.edition.reading import fields; old = fields.find; fields.find = lambda *a: (print('hello'), old(*a))[1]; worker.main()")
+    assert worker.facts([Page(1, 9, 9, "text")])[0].kind == "other"
+
+
 def test_words_made_to_keep_a_finder_busy_are_stopped(monkeypatch):
     _child(monkeypatch, "import time; from app.edition.reading import fields; fields.find = lambda *a: time.sleep(60); worker.main()")
     monkeypatch.setattr(worker, "FACTS_SECONDS", 3)

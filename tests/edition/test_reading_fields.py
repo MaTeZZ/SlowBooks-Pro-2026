@@ -398,7 +398,7 @@ def test_an_amount_without_a_name_under_the_total_is_looked_at(line):
     assert find(*TILL, ("Cashback", "$20.00")).sure["total"] is False
 
 
-@pytest.mark.parametrize("line", ("For information: EUR 1,104.00", ("Website upkeep", "450.00"), "A late fee of 15.00 is added after 30 days", ("Current", "671.15", "0.00"), "Code 4711 / 12"))
+@pytest.mark.parametrize("line", ("For information: EUR 1,104.00", ("Website upkeep", "450.00"), "A late fee of 15.00 is added after 30 days", "There is a $35.00 fee for returned checks", ("Current", "671.15", "0.00"), "Code 4711 / 12"))
 def test_what_stands_under_a_total_for_information_is_no_question(line):
     assert find(*changed(BILL, "Total due", "Total due USD"), line).sure["total"] is True
 
