@@ -21,12 +21,24 @@ const Edition = {
             return t.innerHTML;
         };
     },
+
+    // One press at a time for this button; what goes wrong is said.
+    async working(button, work) {
+        const words = button.textContent;
+        button.disabled = true;
+        button.textContent = 'Working…';
+        try { await work(); } catch (err) { toast(err.message, 'error'); }
+        button.disabled = false;
+        button.textContent = words;
+    },
 };
 
 /* Settings, Connections: AI assistant (Claude Code). It takes the place of
    upstream's section, whose relay this edition does not use. */
 const EditionAI = {
     LABEL: 'AI assistant (Claude Code)',
+    live: false,  // a connection is there, as far as this sign-in may know
+    call: 'claude',  // how Claude Code is started on this computer (claude_code.py)
 
     section() {
         return `<div class="settings-section" data-group="connections" id="settings-claude-code" data-admin hidden role="group" aria-labelledby="settings-h-claude-code">
@@ -60,6 +72,7 @@ const EditionAI = {
         try {
             // the list is an administrator's: anyone else is refused here
             const [tokens, may] = await Promise.all([API.get('/tokens'), API.get('/edition/connections')]);
+            EditionAI.live = tokens.some(t => may[t.id] && !t.maker_gone);
             $('#claude-code-state').innerHTML = EditionAI.html(tokens, may);
             SettingsPage._showSection(section, true);
         } catch (e) { /* not an administrator: the section stays hidden */ }
@@ -100,7 +113,7 @@ const EditionAI = {
     // on a server that keeps several companies, the company it is for.
     command(origin, token, companyFile) {
         const company = companyFile ? ` --header "X-PraxeumBooks-Company: ${companyFile}"` : '';
-        return `claude mcp add --scope user --transport http praxeumbooks ${origin}/api/mcp --header "Authorization: Bearer ${token}"${company}`;
+        return `${EditionAI.call} mcp add --scope user --transport http praxeumbooks ${origin}/api/mcp --header "Authorization: Bearer ${token}"${company}`;
     },
 
     async _company() {
@@ -122,6 +135,7 @@ const EditionAI = {
             // the connection, so a step that fails leaves it reading
             const made = await API.post('/tokens', { label, role: 'readonly' });
             $('#claude-code-command').textContent = EditionAI.command(window.location.origin, made.token, company);
+            $('#claude-code-again code').textContent = `${EditionAI.call} mcp remove --scope user praxeumbooks`;
             // this company was connected before, so Claude Code may hold the old
             // token under the same name. Not said to a company connecting for the
             // first time: the name may be another company's.
@@ -143,7 +157,7 @@ const EditionAI = {
         try {
             await API.put(`/tokens/${id}`, { is_active: false });
             $('#claude-code-reveal').hidden = true;
-            toast('Disconnected. To remove it from Claude Code too, run: claude mcp remove --scope user praxeumbooks');
+            toast('Disconnected. To remove it from Claude Code too, run: ' + EditionAI.call + ' mcp remove --scope user praxeumbooks');
             EditionAI.load();
             SettingsPage.loadApiTokens();
         } catch (err) { toast(err.message, 'error'); }

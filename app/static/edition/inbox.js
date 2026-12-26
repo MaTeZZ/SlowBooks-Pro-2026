@@ -36,8 +36,10 @@ const EditionInbox = {
 
     async render(query) {
         const done = !!query && query.show === 'done';
-        const data = done ? await API.get(`/edition/inbox?group=done${query.before ? `&before=${Number(query.before)}` : ''}`)
-            : await API.get('/edition/inbox?group=open');
+        const [data] = await Promise.all([
+            API.get(done ? `/edition/inbox?group=done${query.before ? `&before=${Number(query.before)}` : ''}` : '/edition/inbox?group=open'),
+            EditionAIState.load(),
+        ]);
         EditionInbox._limits = data;
         const tab = (href, label, on) => `<a href="${href}"${on ? ' aria-current="page"' : ''}>${label}</a>`;
         return `<div class="page-header page-header--filters">
@@ -47,6 +49,7 @@ const EditionInbox = {
                     <button type="button" class="btn btn-secondary" data-write data-admin onclick="EditionInbox.showLimits()">Limits</button>
                 </div>
             </div>
+            ${done ? '' : EditionAsk.html()}
             <nav class="ed-tabs" aria-label="Inbox">${tab('#/inbox', 'Waiting', !done)}${tab('#/inbox?show=done', 'Done', done)}</nav>
             ${App.isLocked() ? '<p class="hint hint--locked ed-note">You can look at the Inbox. An administrator or a bookkeeper decides what is in it.</p>' : ''}
             <p id="ed-paused" class="note--caution ed-note" role="status"${data.paused ? '' : ' hidden'}>Automation is paused: no recurring ${T('invoice')} is prepared or sent by itself, and no assistant can add anything. What is here already can still be decided.</p>

@@ -1,0 +1,604 @@
+/* AI in one place. Settings, Connections, AI: which AI helps, where the
+   books' words go, what it costs, and the switch that turns all of it off.
+   The same label and the same "it is off" wherever an AI answers: AI Insights
+   and AI Analysis, and the question box on the Inbox. The rules themselves
+   are the server's (app/edition/ai_use.py). */
+
+/* What the server says about AI in this company, as every page shows it. */
+const EditionAIState = {
+    now: null,  // null while the server has not said: pages stay as upstream made them
+
+    async load() {
+        const r = await API.revalidate('/edition/ai');
+        EditionAIState.now = r.status === 200 && r.body && typeof r.body.off === 'boolean' ? r.body : null;
+        return EditionAIState.now;
+    },
+
+    where() {
+        const s = EditionAIState.now;
+        return s && s.ready && !s.off ? s.where_text || '' : '';
+    },
+
+    labelHtml(where = EditionAIState.where()) {
+        return where ? `<span class="ed-where">${escapeHtml(where)}</span>` : '';
+    },
+
+    // The one quiet line in place of an AI that cannot be asked now.
+    quietHtml() {
+        const s = EditionAIState.now;
+        if (!s || (s.ready && !s.off)) return '';
+        const link = App.isAdmin() ? ' <a href="#/settings" onclick="EditionAIState.toSettings()">AI settings</a>' : '';
+        return `<p class="ed-lead ed-ai-quiet">${escapeHtml(s.off ? 'All AI is turned off.' : s.why || 'No AI is connected yet.')}${link}</p>`;
+    },
+
+    toSettings() {
+        try { sessionStorage.setItem('settings_focus', 'settings-edition-ai'); } catch (e) { /* it opens at its top */ }
+    },
+};
+
+/* Settings, Connections: AI. Upstream's AI Insights form and the Claude Code
+   panel are moved in under the choice they belong to. */
+const EditionAIPage = {
+    // the choice being looked at, when it is not the one in use
+    _look: null,
+    _found: [],
+    _checking: false,
+
+    // [its name, what it means, what it costs, where the words go]
+    CHOICES: {
+        claude: ['My Claude plan (Claude Code)', 'Claude works in its own window and prepares entries for your Inbox.',
+            'Needs a paid Claude plan and uses its limits. Nothing more to pay.', 'What it reads is sent to Anthropic, the maker of Claude.'],
+        key: ['A pay-per-use key', 'AI Insights, and questions about your books, here in PraxeumBooks.',
+            'You pay the company you choose for each use, up to a limit you set.', 'What it reads is sent to that company.'],
+        local: ['AI on this computer or network', 'The same, with an AI program you installed yourself, such as Ollama or LM Studio.',
+            'No cost per use. It needs a strong computer.', 'What it reads stays on your computer or network.'],
+        none: ['No AI', 'Your books, schedules and checks work as before.', 'No cost.', 'Nothing is sent.'],
+    },
+
+    // The boxes here save themselves. They belong to no form (form="..." names
+    // none), so Save Settings neither sends them nor calls them unsaved.
+    OWN: 'form="ed-ai-none"',
+
+    section() {
+        const { OWN } = EditionAIPage;
+        const radio = (name, value, title, text) => `<label class="ed-mode"><input type="radio" name="${name}" value="${value}" ${OWN} data-admin onchange="EditionAIPage.${name === 'ed-ai-choice' ? 'choose' : 'books'}(this.value)">
+            <span><strong>${title}</strong>${text ? `<br>${text}` : ''}</span></label>`;
+        return `<div class="settings-section" data-group="connections" id="settings-edition-ai" role="group" aria-labelledby="settings-h-edition-ai">
+            <div class="settings-h-row"><h3 id="settings-h-edition-ai">AI</h3>${hintList('AI', [
+                { id: 'ed-ai-help', text: `You do not need AI to use PraxeumBooks. If you want its help, choose where it comes from.
+                Whatever you choose, AI never changes your books by itself: what it prepares waits in your <a href="#/inbox">Inbox</a> for your yes.
+                It can be wrong, so check its figures before you rely on them.` },
+                { name: 'A pay-per-use key', id: 'ed-ai-key-help', text: `A key is a long password that lets PraxeumBooks ask an AI for you. You make it on the AI company's own website,
+                where you also set up how you pay them.` },
+                { name: 'AI on this computer or network', id: 'ed-ai-local-help', text: `Some of these programs also list models that run on their maker's own servers.
+                PraxeumBooks leaves those out.` },
+            ])}</div>
+            <p class="hint hint--locked ed-note hidden" data-admin-note>AI settings are changed by an administrator.</p>
+            <fieldset class="ed-modes"><legend>Which AI should help?</legend>
+                ${Object.entries(EditionAIPage.CHOICES).map(([key, [title, ...text]]) => radio('ed-ai-choice', key, title, text.join(' '))).join('')}
+            </fieldset>
+            <div id="ed-ai-now" class="note--plain ed-note" role="status">Checking…</div>
+            <div class="ed-ai-part" data-choice="claude" hidden>
+                <h4 id="ed-cc-h">Four steps</h4>
+                <ul id="ed-cc-lines" class="ed-checks" aria-labelledby="ed-cc-h" aria-live="polite" tabindex="-1"><li>Checking…</li></ul>
+                <div id="ed-cc-more"></div>
+            </div>
+            <div class="ed-ai-part" data-choice="key" hidden>
+                <p class="ed-lead">Choose the company under Provider. Make a key on its website<span id="ed-ai-getkey"></span> and paste it here. Choose a model from the list, then press Save AI settings.</p></div>
+            <div class="ed-ai-part" data-choice="local" hidden>
+                <div id="ed-ai-server" class="note--caution ed-note" hidden>PraxeumBooks runs on a server here, so this AI would run on that server, or on your office network.
+                    <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.save({ local_on_server: true })">Allow it</button></div>
+                <div id="ed-ai-steps">
+                <h4>1. Find your AI program</h4>
+                <p class="ed-lead">Install it and start it first.</p>
+                <div class="ed-ai-row"><button type="button" class="btn btn-secondary" data-admin onclick="EditionAIPage.find(this)">Find it</button>
+                    <span id="ed-ai-here">It looks on this computer.</span></div>
+                <div class="ed-ai-row"><label for="ed-ai-url">Or its address, if it runs on another computer in your network</label>
+                    <input type="text" id="ed-ai-url" data-admin ${OWN} placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
+                    <button type="button" id="ed-ai-look" class="btn btn-secondary" data-admin onclick="EditionAIPage.lookThere(this)">Look there</button></div>
+                <h4>2. Choose a model and try it</h4>
+                <div class="ed-ai-row"><label for="ed-ai-model">Model</label>
+                    <select id="ed-ai-model" data-admin data-no-search disabled onchange="EditionAIPage.picked()"><option value="">Find your AI program first</option></select>
+                    <button type="button" id="ed-ai-try" class="btn btn-secondary" data-admin disabled onclick="EditionAIPage.tryIt(this)">Try it</button>
+                    <button type="button" id="ed-ai-use" class="btn btn-primary" data-admin disabled onclick="EditionAIPage.use(this)">Use this AI</button></div>
+                <p id="ed-ai-said" class="ed-note note--plain" role="status" hidden></p></div>
+            </div>
+            <fieldset class="ed-modes ed-ai-books"><legend>Are these your own books, or a client's?</legend>
+                ${radio('ed-ai-books', 'own', 'My own', '')}
+                ${radio('ed-ai-books', 'client', "A client's", 'You keep these books for somebody else.')}
+            </fieldset>
+            <div id="ed-ai-client" hidden>
+                <p id="ed-ai-consent" class="ed-note" role="status"></p>
+                <div class="ed-ai-row"><span><label for="ed-ai-who">Who said yes</label> <input type="text" id="ed-ai-who" data-admin ${OWN} maxlength="120" autocomplete="off" onkeydown="EditionAIPage.enter(event, 'ed-ai-agreed')"></span>
+                    <span><label for="ed-ai-when">On</label> <input type="date" id="ed-ai-when" data-admin ${OWN}></span>
+                    <button type="button" id="ed-ai-agreed" class="btn btn-secondary" data-admin onclick="EditionAIPage.agreed(this)">Note the client's yes</button>
+                    <button type="button" id="ed-ai-back" class="btn btn-secondary" data-admin onclick="EditionAIPage.takenBack()">The client said no</button></div>
+            </div>
+            <h4>Cost and the off switch</h4>
+            <p id="ed-ai-month" class="ed-lead"></p>
+            <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
+                <input type="number" class="money" id="ed-ai-limit" data-admin ${OWN} min="0" step="any" aria-describedby="ed-ai-limit-help" onkeydown="EditionAIPage.enter(event, 'ed-ai-limit-save')">
+                <button type="button" id="ed-ai-limit-save" class="btn btn-secondary" data-admin onclick="EditionAIPage.limit(this)">Save the limit</button>
+                <span id="ed-ai-limit-help" class="ed-meta">0 means nothing that costs money is asked. Your Claude plan is not part of this.</span></div>
+            <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-ai-off" ${OWN} aria-describedby="ed-ai-off-help" onchange="EditionAIPage.turnOff(this.checked)"> Turn off all AI</label>
+            <p id="ed-ai-off-help" class="ed-meta">Claude Code, AI Insights and questions stop at once. Your settings are kept.</p>
+        </div>`;
+    },
+
+    // ---------------------------------------------- what is in use, drawn
+
+    // What is in use, as far as one choice can say it.
+    _chosen(s) {
+        if (s && s.off) return 'none';
+        if (s && s.provider) return s.provider === 'local' ? 'local' : 'key';
+        return EditionAI.live ? 'claude' : null;
+    },
+
+    async load() {
+        if (!$('#settings-edition-ai')) return;
+        await EditionAIState.load();
+        EditionAIPage.draw();
+    },
+
+    // The parts above a landing fill in late; what has the focus stays
+    // where it is on the screen, as Bank Feeds' own late filling does it.
+    _still(work) {
+        const el = document.activeElement;
+        const content = $('#content');
+        const held = !!content && !!el && el !== content && content.contains(el);
+        const top = held ? el.getBoundingClientRect().top : 0;
+        work();
+        if (held && el.isConnected) {
+            const moved = el.getBoundingClientRect().top - top;
+            if (moved) content.scrollTop += moved;
+        }
+    },
+
+    draw(s = EditionAIState.now) {
+        if (!$('#settings-edition-ai')) return;
+        EditionAIPage._still(() => {
+            const choice = EditionAIPage._look || EditionAIPage._chosen(s);
+            for (const r of $$('[name="ed-ai-choice"]')) r.checked = r.value === choice;
+            for (const p of $$('.ed-ai-part')) p.hidden = p.dataset.choice !== choice;
+            $('#ed-ai-now').innerHTML = EditionAIPage._nowHtml(s);
+            if (s) EditionAIPage._drawRules(s);
+        });
+        const showing = $('.ed-ai-part[data-choice="claude"]');
+        if (!showing.hidden && !showing.dataset.asked) {
+            showing.dataset.asked = '1';
+            EditionAIPage.check();
+        }
+    },
+
+    _nowHtml(s) {
+        const say = [];
+        if (!s) return 'PraxeumBooks could not read the AI settings. Reload the page to try again.';
+        if (s.off) {
+            return `<strong>All AI is off.</strong> Nothing from your books goes to an AI.
+                <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.turnOff(false)">Turn AI on again</button>`;
+        }
+        if (s.ready) say.push(`AI Insights and questions use <strong>${escapeHtml(s.label || s.provider)}</strong>${s.model ? `, ${escapeHtml(s.model)}` : ''}. ${EditionAIState.labelHtml(s.where_text)}`);
+        else say.push(s.provider ? escapeHtml(s.why || '') : 'AI Insights and questions have no AI yet.');
+        if (EditionAI.live) say.push(`<strong>Claude Code</strong> is connected. ${EditionAIState.labelHtml('Sent to Anthropic')}`);
+        return say.map(t => `<div>${t}</div>`).join('');
+    },
+
+    _drawRules(s) {
+        for (const r of $$('[name="ed-ai-books"]')) r.checked = r.value === s.books;
+        $('#ed-ai-client').hidden = s.books !== 'client';
+        const { who, date } = s.consent || {};
+        const noted = $('#ed-ai-consent');
+        noted.className = `ed-note ${who ? 'note--ok' : 'note--caution'}`;
+        noted.textContent = who ? `Noted: ${who} said yes${date ? ` on ${formatDate(date)}` : ''}.`
+            : 'AI that sends the books to another company stays off until you note the client\'s yes. AI on your own computer or network works.';
+        // what is being typed is not typed over
+        const fill = (id, value) => { const el = $(id); if (el !== document.activeElement) el.value = value; };
+        fill('#ed-ai-who', who || '');
+        fill('#ed-ai-when', String(date || todayISO()).slice(0, 10));
+        $('#ed-ai-back').hidden = !who;
+        const local = s.local || {};
+        $('#ed-ai-server').hidden = local.allowed !== false;
+        $('#ed-ai-steps').hidden = local.allowed === false;
+        if (local.server) $('#ed-ai-here').textContent = 'It looks on the server that runs PraxeumBooks.';
+        if (local.scope === 'network') fill('#ed-ai-url', local.url || '');
+        const m = s.month || {};
+        fill('#ed-ai-limit', m.limit ?? '');
+        $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}, ${Number(m.requests) || 0} request${Number(m.requests) === 1 ? '' : 's'}.`
+            + `${m.estimated ? ' Some prices are not known, so this is estimated high.' : ''} The AI company's own bill is what counts.`;
+        const off = $('#ed-ai-off');
+        off.checked = s.off;
+        // anyone who keeps the books may stop it; starting it is the administrator's
+        off.disabled = s.off && !App.isAdmin();
+        $('#ed-ai-off-help').textContent = off.disabled ? 'An administrator can turn it on again.'
+            : 'Claude Code, AI Insights and questions stop at once. Your settings are kept.';
+    },
+
+    // ------------------------------------------------- the three questions
+
+    // Looking at a choice changes nothing; what makes it the one in use is
+    // in its own part. "No AI" has no part: it is the switch.
+    async choose(choice) {
+        EditionAIPage._look = choice;
+        if (choice === 'none' && !(EditionAIState.now && EditionAIState.now.off)) await EditionAIPage.turnOff(true);
+        else EditionAIPage.draw();
+    },
+
+    // A jump to a part that is not showing: Analytics' way to the key, the
+    // Inbox's way to Claude Code, Find a setting.
+    reveal(target) {
+        const el = typeof target === 'string' ? document.getElementById(target) : target;
+        const part = el && el.closest ? el.closest('.ed-ai-part') : null;
+        if (!part || !part.hidden) return;
+        EditionAIPage._look = part.dataset.choice;
+        EditionAIPage.draw();
+    },
+
+    async save(change, said) {
+        try {
+            await API.put('/edition/ai', change, { readOnly: true });
+            if (said) toast(said);
+            return true;
+        } catch (err) {
+            toast(err.message, 'error');
+            return false;
+        } finally {
+            await EditionAIPage.load();
+        }
+    },
+
+    turnOff(off) {
+        EditionAIPage._look = off ? 'none' : null;
+        const inNote = $('#ed-ai-now').contains(document.activeElement);
+        return EditionAIPage.save({ off }, off ? 'All AI is off' : 'AI is on again').then(done => {
+            if (!done) { EditionAIPage._look = null; EditionAIPage.draw(); }
+            // the button pressed is gone: the keyboard goes to its switch
+            else if (inNote) focusFor($('#ed-ai-off'), _byKeyboard());
+        });
+    },
+
+    books(books) { return EditionAIPage.save({ books }); },
+
+    async agreed(button) {
+        const who = $('#ed-ai-who');
+        if (!who.value.trim()) { toast('Write who said yes: the client\'s own name.', 'error'); who.focus(); return; }
+        await Edition.working(button, () => EditionAIPage.save({ consent: { who: who.value.trim(), date: $('#ed-ai-when').value || todayISO() } }, 'Noted'));
+    },
+
+    takenBack() {
+        if (confirm('Take back the client\'s yes? AI that sends the books to another company stops at once.')) return EditionAIPage.save({ consent: null }, 'Taken back');
+        return null;
+    },
+
+    async limit(button) {
+        const box = $('#ed-ai-limit');
+        if (!box.value || Number(box.value) < 0) { toast('Write an amount, or 0.', 'error'); box.focus(); return; }
+        await Edition.working(button, () => EditionAIPage.save({ month_limit: box.value }, 'Limit saved'));
+    },
+
+    // these boxes are in no form, so Enter would do nothing
+    enter(e, id) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        document.getElementById(id).click();
+    },
+
+    // --------------------------------------------- Claude Code, four lines
+
+    async check() {
+        const list = $('#ed-cc-lines');
+        if (!list || EditionAIPage._checking) return;
+        EditionAIPage._checking = true;
+        const r = await API.revalidate('/edition/ai/claude-code');
+        EditionAIPage._checking = false;
+        const said = r.status === 200 && r.body && Array.isArray(r.body.lines) ? r.body : null;
+        if (!list.isConnected) return;
+        if (said && said.call) EditionAI.call = said.call;
+        const html = said ? said.lines.map(EditionAIPage._lineHtml).join('')
+            : `<li>${App.isAdmin() ? 'PraxeumBooks could not check Claude Code. Connecting it below still works.' : 'An administrator connects Claude Code.'}</li>`;
+        const more = !said ? '' : (said.warn || []).map(w => `<p class="note--caution ed-note">${escapeHtml(w)}</p>`).join('')
+            + (said.here && said.lines.some(l => !l.ok) ? '<p class="ed-meta">When you come back to this window, it is checked again.</p>' : '');
+        // unchanged: nothing is drawn, so nothing is read out and no button moves
+        if (list.dataset.was === html && $('#ed-cc-more').dataset.was === more) return;
+        const had = list.contains(document.activeElement);
+        EditionAIPage._still(() => {
+            list.innerHTML = html;
+            list.dataset.was = html;
+            $('#ed-cc-more').innerHTML = more;
+            $('#ed-cc-more').dataset.was = more;
+        });
+        if (had) (list.querySelector('button') || list).focus({ preventScroll: true });
+    },
+
+    _lineHtml(line, n) {
+        const [mark, word, kind] = line.ok ? ['&#10003;', 'Done', 'ok'] : line.ok === false ? [String(n + 1), 'To do', 'look'] : ['?', 'Not known', 'look'];
+        const d = (!line.ok && line.do) || {};
+        const link = /^https:\/\//.test(d.link || '') ? ` <a href="${escapeHtml(d.link)}" target="_blank" rel="noopener">${d.command ? 'Read more' : escapeHtml(d.label)}</a>` : '';
+        const act = d.command ? `<div class="ed-ai-command"><code>${escapeHtml(d.command)}</code>
+                <button type="button" class="btn btn-sm btn-secondary" aria-label="${escapeHtml(d.label)}" onclick="EditionAIPage.copy(this)">Copy</button>${link}</div>` : link;
+        return `<li class="ed-check--${kind}"><span class="ed-mark" role="img" aria-label="${word}">${mark}</span><span>${escapeHtml(line.text)}${act}</span></li>`;
+    },
+
+    copy(button) {
+        const code = button.parentElement.querySelector('code');
+        return copyToClipboard(code.textContent, 'Command', code);
+    },
+
+    // ------------------------------------- AI on this computer or network
+
+    async find(button) {
+        await Edition.working(button, async () => {
+            const { found } = await API.get('/edition/ai/local/find');
+            EditionAIPage._offer(found, 'computer',
+                'Nothing was found. Start your AI program, make sure its local server is on, then press Find it again.');
+        });
+    },
+
+    async lookThere(button) {
+        const url = $('#ed-ai-url').value.trim();
+        if (!url) { toast('Write the address first.', 'error'); $('#ed-ai-url').focus(); return; }
+        await Edition.working(button, async () => {
+            await API.put('/edition/ai', { local_url: url, local_scope: 'network' }, { readOnly: true });
+            const said = await API.post('/analytics/ai-models', { provider: 'local' }, { readOnly: true });
+            EditionAIPage._offer([{ name: 'That computer', url, models: said.models.map(m => m.id) }], 'network',
+                'An AI program answered, but it has no model yet. Add one in that program, then look again.');
+        });
+    },
+
+    // One list: each model under the program it is in.
+    _offer(programs, scope, nothing) {
+        EditionAIPage._found = programs.flatMap(p => (p.models || []).map(m => ({ url: p.url, scope, model: m,
+            from: [p.name, p.version].filter(Boolean).join(' ') })));
+        const found = EditionAIPage._found;
+        const groups = [...new Set(found.map(f => f.from))];
+        const list = $('#ed-ai-model');
+        list.innerHTML = `<option value="">${found.length ? 'Choose a model...' : 'Find your AI program first'}</option>` + groups.map(from =>
+            `<optgroup label="${escapeHtml(from)}">${found.map((f, n) => (f.from === from ? `<option value="${n}">${escapeHtml(f.model)}</option>` : '')).join('')}</optgroup>`).join('');
+        list.disabled = !found.length;
+        if (found.length === 1) list.value = '0';
+        EditionAIPage.picked();
+        if (found.length) { EditionAIPage._say(''); list.focus(); } else EditionAIPage._say(nothing, 'caution');
+    },
+
+    _pick() { return EditionAIPage._found[$('#ed-ai-model').value] || null; },
+
+    picked() {
+        const pick = EditionAIPage._pick();
+        for (const id of ['#ed-ai-try', '#ed-ai-use']) $(id).disabled = !pick;
+        EditionAIPage._say('');
+    },
+
+    _say(text, kind = 'plain') {
+        const line = $('#ed-ai-said');
+        line.hidden = !text;
+        line.className = `ed-note note--${kind}`;
+        line.textContent = text;
+    },
+
+    async tryIt(button) {
+        const pick = EditionAIPage._pick();
+        EditionAIPage._say('It is answering four short questions about invented figures. On a slow computer this takes a few minutes.');
+        await Edition.working(button, async () => {
+            try {
+                const r = await API.post('/edition/ai/local/test', { url: pick.url, model: pick.model, scope: pick.scope }, { readOnly: true });
+                EditionAIPage._say(r.sentence, r.insights && r.ask ? 'ok' : 'caution');
+            } catch (err) { EditionAIPage._say(err.message, 'alert'); }
+        });
+    },
+
+    // Its address is ours to keep; the provider and the model are upstream's
+    // settings, saved with what the key form holds, which a save would empty.
+    async use(button) {
+        const pick = EditionAIPage._pick();
+        await Edition.working(button, async () => {
+            await API.put('/edition/ai', { local_url: pick.url, local_scope: pick.scope }, { readOnly: true });
+            const { cloudflare_account_id, worker_url, endpoint_url } = await API.get('/analytics/ai-config');
+            await API.put('/analytics/ai-config', { provider: 'local', model: pick.model, cloudflare_account_id, worker_url, endpoint_url });
+            toast(`AI Insights and questions use ${pick.model} now`);
+        });
+    },
+};
+
+Edition.install('Settings, AI', () => {
+    Edition.afterRender(SettingsPage, root => {
+        EditionAIPage._look = null;
+        const first = root.querySelector('.settings-section[data-group="connections"]');
+        const t = document.createElement('template');
+        t.innerHTML = EditionAIPage.section();
+        first.before(t.content);
+        for (const [choice, id] of [['key', 'settings-ai'], ['claude', 'settings-claude-code']]) {
+            const theirs = root.querySelector(`#${id}`);
+            if (theirs) root.querySelector(`[data-choice="${choice}"]`).append(theirs);
+        }
+    });
+    const connections = SettingsPage.loadSwitchboard;
+    SettingsPage.loadSwitchboard = async () => {
+        EditionAIPage.load();
+        await connections();
+        EditionAIPage.draw();
+    };
+    const show = SettingsPage.showSetting;
+    SettingsPage.showSetting = function (target, ...rest) {
+        EditionAIPage.reveal(target);
+        return show.call(this, target, ...rest);
+    };
+    // The key form offers the companies that take a key. When AI on this
+    // computer is in use, it starts at the company whose key is kept.
+    const form = SettingsPage._renderAiConfig;
+    SettingsPage._renderAiConfig = function (cfg) {
+        cfg.providers = (cfg.providers || []).filter(p => p.key !== 'local');
+        if (cfg.provider === 'local') Object.assign(cfg, { provider: cfg.api_key_provider || '', model: '', has_api_key: !!cfg.api_key_provider });
+        return form.call(this, cfg);
+    };
+    // where the chosen company gives out keys, in the open: it is the first step
+    const follow = SettingsPage._aiHintFollow;
+    SettingsPage._aiHintFollow = function (spec) {
+        const link = $('#ed-ai-getkey');
+        if (link) link.innerHTML = /^https:\/\//.test(spec.docs_url || '') ? ` (<a href="${escapeHtml(spec.docs_url)}" target="_blank" rel="noopener">open ${escapeHtml(spec.label)}</a>)` : '';
+        return follow.call(this, spec);
+    };
+    // saved by the key form's own buttons, or by "Use this AI"
+    window.addEventListener('slowbooks:books-changed', e => {
+        if (!e.detail || !/^\/analytics\/ai-config/.test(e.detail.path || '') || !$('#settings-edition-ai')) return;
+        EditionAIPage._look = null;
+        EditionAIPage.load();
+    });
+    // the person was away at a terminal
+    window.addEventListener('focus', () => {
+        const part = $('.ed-ai-part[data-choice="claude"]');
+        if (part && !part.hidden) EditionAIPage.check();
+    });
+});
+
+/* Analytics: AI Insights and AI Analysis say where the words go, and one
+   quiet line when no AI can be asked. */
+Edition.install('the AI label on Analytics', () => {
+    const page = AnalyticsPage;
+    const render = page.render;
+    page.render = async function (...args) {
+        await EditionAIState.load();
+        return render.apply(this, args);
+    };
+    const edit = (html, change) => {
+        const t = document.createElement('template');
+        t.innerHTML = html;
+        change(t.content);
+        return t.innerHTML;
+    };
+    // `made`: where the answer now shown was made, when that is not where
+    // the next one goes
+    const dress = (root, title, body, made) => {
+        root.querySelector(title)?.insertAdjacentHTML('beforeend', EditionAIState.labelHtml());
+        if (made && made !== EditionAIState.where()) root.querySelector('.ai-insights-meta, .ai-actions-meta')?.insertAdjacentHTML('beforeend', EditionAIState.labelHtml(made));
+        const quiet = EditionAIState.quietHtml();
+        if (!quiet) return;
+        const empty = root.querySelector(body);
+        if (empty) empty.outerHTML = quiet;
+        else root.querySelector(title)?.insertAdjacentHTML('afterend', quiet);
+    };
+    const panel = page._aiPanelHtml;
+    page._aiPanelHtml = function () {
+        return edit(panel.call(this), root => dress(root, '.ai-insights-title', '.ai-insights-empty', this.state.aiInsights && this.state.aiInsights._where));
+    };
+    const actions = page._aiActionsHtml;
+    page._aiActionsHtml = function () {
+        return edit(actions.call(this), root => {
+            dress(root, '.ai-actions-title', '.ai-actions-empty', this.state.aiActionResult && this.state.aiActionResult._where);
+            if (EditionAIState.now && EditionAIState.now.off) root.querySelectorAll('.ai-actions-form select, .ai-actions-form button').forEach(el => { el.disabled = true; });
+        });
+    };
+    const built = page._buildHtml;
+    page._buildHtml = function (...args) {
+        return edit(built.apply(this, args), root => {
+            const run = root.querySelector('#analytics-ai-run');
+            if (run && EditionAIState.now && EditionAIState.now.off) { run.disabled = true; run.title = 'All AI is turned off'; }
+        });
+    };
+    const mark = (run, kept) => async function (...args) {
+        const where = EditionAIState.where();
+        await run.apply(this, args);
+        if (this.state[kept] && !this.state[kept]._where) this.state[kept]._where = where;
+    };
+    page._runAiInsights = mark(page._runAiInsights, 'aiInsights');
+    page._runAiAction = mark(page._runAiAction, 'aiActionResult');
+});
+
+/* The question box on the Inbox. Answers are kept in this window only. */
+const EditionAsk = {
+    _said: [],      // newest first: {q, a, used, where_text, as_of} or {q, error}
+    _draft: '',
+    _asking: null,  // the question being answered
+
+    html() {
+        if (App.isReadOnly()) return '';
+        const s = EditionAIState.now;
+        if (!s) return '';
+        if (s.off || !s.ready) {
+            // nothing was ever connected: only an administrator can change that
+            const quiet = s.off || s.provider || App.isAdmin() ? EditionAIState.quietHtml() : '';
+            return quiet + EditionAsk._answersHtml();
+        }
+        return `<form id="ed-ask" class="ed-ask" data-readonly-ok onsubmit="EditionAsk.ask(event)">
+                <label for="ed-question">Ask about your books</label>
+                <input type="text" id="ed-question" data-readonly-ok maxlength="2000" required autocomplete="off" placeholder="What did we spend on fuel last month?" value="${escapeHtml(EditionAsk._draft)}" oninput="EditionAsk._draft = this.value">
+                <button type="submit" class="btn btn-secondary" data-readonly-ok${EditionAsk._asking ? ' disabled' : ''}>Ask</button>
+                ${EditionAIState.labelHtml()}
+            </form>${EditionAsk._answersHtml()}`;
+    },
+
+    _answersHtml() { return `<div id="ed-answers" aria-live="polite">${EditionAsk._listHtml()}</div>`; },
+
+    _listHtml() {
+        const { _said, _asking } = EditionAsk;
+        const wait = _asking ? `<article class="ed-answer"><h3>${escapeHtml(_asking)}</h3><p>Looking in your books…${EditionAIState.now && EditionAIState.now.provider === 'local' ? ' This can take a few minutes.' : ''}</p></article>` : '';
+        return wait + _said.map(EditionAsk._answerHtml).join('')
+            + (_said.length && !_asking ? '<p class="ed-meta">AI can be wrong. Check a figure before you rely on it. <button type="button" class="btn btn-sm btn-secondary" data-readonly-ok onclick="EditionAsk.clear()">Clear the answers</button></p>' : '');
+    },
+
+    _answerHtml(r) {
+        if (r.error) return `<article class="ed-answer"><h3>${escapeHtml(r.q)}</h3><p class="ed-why">${escapeHtml(r.error)}</p></article>`;
+        const looked = [...new Set((r.used || []).map(u => u.words).filter(Boolean))].join('; ');
+        return `<article class="ed-answer"><h3>${escapeHtml(r.q)}</h3>${EditionAsk.text(r.a)}
+            <p class="ed-meta">${looked ? `Looked at: ${escapeHtml(looked)}. ` : ''}${r.as_of ? `As of ${formatDate(String(r.as_of).slice(0, 10))}. ` : ''}${EditionAIState.labelHtml(r.where_text)}</p></article>`;
+    },
+
+    // Paragraphs, "-" lists and **bold**. The rest of what an AI writes stays
+    // the characters it is: no link, picture or HTML comes out of an answer.
+    text(answer) {
+        const bold = s => escapeHtml(s).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        let html = '';
+        let items = [];
+        const close = () => { if (items.length) html += `<ul>${items.map(i => `<li>${i}</li>`).join('')}</ul>`; items = []; };
+        for (const raw of String(answer || '').split(/\r?\n/)) {
+            const line = raw.trim();
+            const item = line.match(/^[-*]\s+(.*)$/);
+            if (item) { items.push(bold(item[1])); continue; }
+            close();
+            // a heading is a bold line
+            const head = line.match(/^#{1,6}\s+(.*)$/);
+            if (line) html += head ? `<p><strong>${escapeHtml(head[1].replace(/\*\*/g, ''))}</strong></p>` : `<p>${bold(line)}</p>`;
+        }
+        close();
+        return html || '<p>The AI gave no answer. Ask in other words.</p>';
+    },
+
+    // Drawn where the page now is: it may have been drawn again, or left,
+    // while the AI was answering.
+    _draw() {
+        const list = $('#ed-answers');
+        if (list) list.innerHTML = EditionAsk._listHtml();
+        const button = $('#ed-ask button[type="submit"]');
+        if (button) button.disabled = !!EditionAsk._asking;
+    },
+
+    async ask(e) {
+        e.preventDefault();
+        const question = $('#ed-question').value.trim();
+        if (!question || EditionAsk._asking) return;
+        const history = EditionAsk._said.filter(r => !r.error).slice(0, 6).reverse().map(({ q, a }) => ({ q, a: a.slice(0, 10000) }));
+        EditionAsk._asking = question;
+        EditionAsk._draw();
+        let said;
+        try {
+            const r = await API.post('/edition/ask', { question, history }, { readOnly: true });
+            said = { q: question, a: r.answer, used: r.used, where_text: r.where_text, as_of: r.as_of };
+            if (EditionAsk._draft.trim() === question) {
+                EditionAsk._draft = '';
+                if ($('#ed-question')) $('#ed-question').value = '';
+            }
+        } catch (err) {
+            // the request helper's own words for "too many" are a program's
+            said = { q: question, error: /^Rate limit/.test(err.message) ? 'That was a lot of questions. Wait a minute, then ask again.' : err.message };
+        }
+        EditionAsk._asking = null;
+        EditionAsk._said.unshift(said);
+        EditionAsk._draw();
+    },
+
+    clear() {
+        EditionAsk._said = [];
+        EditionAsk._draw();
+        const box = $('#ed-question');
+        if (box) box.focus();
+    },
+};
+window.EditionAsk = EditionAsk;
