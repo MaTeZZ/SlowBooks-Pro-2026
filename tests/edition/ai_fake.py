@@ -30,20 +30,26 @@ class AI:
             {"key": "connected", "ok": False, "text": "Claude Code is not connected to these books yet. Press Connect."}], "call": "claude"}
         self.answer = lambda body: (200, {"answer": "You spent **$412.10** on fuel.", "used": [{"tool": "expenses", "words": "expenses by category, November 2026"}],
                                           "where_text": self.state()["where_text"], "as_of": "2026-12-24"})
+        self.look = (200, {"models": ["gemma3:27b"]})
+        self.restored = False
+        self.made = None  # where an analysis says it was made, when not where the page thinks
         self.refuse = {}  # "METHOD path": (status, sentence)
         self.calls = []   # (method, path, body) of what was sent
         self.__dict__.update(more)
 
     def state(self):
         provider = self.config["provider"]
+        if provider != "local" and not self.config["has_api_key"]:
+            provider = ""  # a company without a key helps nobody
         label = next((p["label"] for p in [*KEYED, LOCAL] if p["key"] == provider), "")
         where = {"": "", "local": "computer" if self.local["scope"] == "computer" else "network"}.get(provider, "provider")
         text = {"": "", "computer": "Stays on this computer", "network": "Stays on your network"}.get(where, f"Sent to {label}")
         ready = bool(provider and self.config["model"]) and not self.off
+        model = self.config["model"] if provider else ""
         why = "All AI is turned off." if self.off else self.why
         if ready and self.books == "client" and not self.consent and provider != "local":
             ready, why = False, "These are a client's books. Note the client's yes first."
-        return {"off": self.off, "books": self.books, "consent": self.consent, "provider": provider, "model": self.config["model"], "label": label,
+        return {"off": self.off, "books": self.books, "consent": self.consent, "provider": provider, "model": model, "label": label, "restored": self.restored,
                 "where": where, "where_text": text, "month": {"spent": self.spent, "limit": f"{float(self.limit):.2f}", "requests": 14, "estimated": False},
                 "ready": ready, "why": "" if ready else why, "providers": [*KEYED, LOCAL], "local": self.local, "admin": True}
 
@@ -69,11 +75,14 @@ class AI:
                         self.local[key.removeprefix("local_")] = value
                     else:
                         setattr(self, {"month_limit": "limit"}.get(key, key), value)
+                self.restored = self.restored and self.off
             return 200, self.state()
         if path == "/edition/ai/claude-code":
             return 200, self.code
         if path == "/edition/ai/local/find":
             return 200, self.found
+        if path == "/edition/ai/local/look":
+            return self.look
         if path == "/edition/ai/local/test":
             return self.test
         if path == "/edition/ask":
@@ -81,15 +90,19 @@ class AI:
         if path == "/analytics/ai-config":
             if method == "PUT":
                 self.config.update({k: v for k, v in body.items() if k != "api_key"})
+                if "api_key" in body:
+                    self.config["api_key_provider"] = body["provider"] if body["api_key"] else ""
+                self.config["has_api_key"] = bool(self.config["provider"]) and self.config["provider"] == self.config["api_key_provider"]
             return 200, self.config | {"providers": [*KEYED, LOCAL]}
         if path == "/analytics/ai-models":
             return 200, {"provider": body["provider"], "provider_label": "x", "models": [{"id": "gemma3:27b"}]}
         if path == "/analytics/ai-actions":
             return 200, {"groups": [{"category": "Money", "actions": [{"key": "cash", "label": "Cash this month", "uses_period": True}]}]}
         if path.startswith("/analytics/ai-actions/"):
-            return 200, {"label": "Cash this month", "provider": self.config["provider"], "model": self.config["model"], "analysis": "- Cash is up."}
+            return 200, {"label": "Cash this month", "provider": self.config["provider"], "model": self.config["model"], "analysis": "- Cash is up.", "where_text": self.made or self.state()["where_text"]}
         if path == "/analytics/ai-insights":
-            return 200, {"insights": "- Fuel is up.", "provider_label": self.state()["label"], "model": self.config["model"], "generated_at": "2026-12-24", "cached": False}
+            return 200, {"insights": "- Fuel is up.", "provider_label": self.state()["label"], "model": self.config["model"], "generated_at": "2026-12-24", "cached": False,
+                         "where_text": self.made or self.state()["where_text"]}
         raise AssertionError((method, path))
 
     def on(self, page):

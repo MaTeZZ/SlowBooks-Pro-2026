@@ -38,7 +38,7 @@ const EditionInbox = {
         const done = !!query && query.show === 'done';
         const [data] = await Promise.all([
             API.get(done ? `/edition/inbox?group=done${query.before ? `&before=${Number(query.before)}` : ''}` : '/edition/inbox?group=open'),
-            EditionAIState.load(),
+            EditionAsk.load(),
         ]);
         EditionInbox._limits = data;
         const tab = (href, label, on) => `<a href="${href}"${on ? ' aria-current="page"' : ''}>${label}</a>`;

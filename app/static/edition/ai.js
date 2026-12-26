@@ -7,6 +7,7 @@
 /* What the server says about AI in this company, as every page shows it. */
 const EditionAIState = {
     now: null,  // null while the server has not said: pages stay as upstream made them
+    RESTORED: 'These books were restored from a backup, so AI is off.',
 
     async load() {
         const r = await API.revalidate('/edition/ai');
@@ -19,6 +20,23 @@ const EditionAIState = {
         return s && s.ready && !s.off ? s.where_text || '' : '';
     },
 
+    // Right before something is sent: the page may have been open since an
+    // administrator chose another AI. False: nothing is sent, and it is said.
+    async asShown() {
+        const was = EditionAIState.now;
+        const shown = EditionAIState.where();
+        if (!await EditionAIState.load() && was) {
+            EditionAIState.now = was;
+            toast('PraxeumBooks could not check which AI is in use. Nothing was sent. Try again.', 'error');
+            return false;
+        }
+        const where = EditionAIState.where();
+        if (where === shown) return true;
+        toast(where ? `The AI in use has changed. ${where} from now on. Nothing was sent yet: if that is right, press again.`
+            : 'No AI can be asked any more. Nothing was sent.', 'error');
+        return false;
+    },
+
     labelHtml(where = EditionAIState.where()) {
         return where ? `<span class="ed-where">${escapeHtml(where)}</span>` : '';
     },
@@ -27,7 +45,7 @@ const EditionAIState = {
     quietHtml() {
         const s = EditionAIState.now;
         if (!s || (s.ready && !s.off)) return '';
-        return `<p class="ed-lead ed-ai-quiet">${escapeHtml(s.off ? 'All AI is turned off.' : s.why || 'No AI is connected yet.')} <a href="#/settings" data-admin data-write onclick="EditionAIState.toSettings()">AI settings</a></p>`;
+        return `<p class="ed-lead ed-ai-quiet">${escapeHtml(s.off ? (s.restored ? EditionAIState.RESTORED : 'All AI is turned off.') : s.why || 'No AI is connected yet.')} <a href="#/settings" data-admin data-write onclick="EditionAIState.toSettings()">AI settings</a></p>`;
     },
 
     toSettings() {
@@ -41,7 +59,9 @@ const EditionAIPage = {
     // the choice being looked at, when it is not the one in use
     _look: null,
     _found: [],
+    _asked: false,  // the four lines on the page are as new as the rest of it
     _checking: false,
+    _again: false,
 
     // [its name, what it means, what it costs, where the words go]
     CHOICES: {
@@ -107,8 +127,7 @@ const EditionAIPage = {
             <h4>Cost and the off switch</h4>
             <p id="ed-ai-month" class="ed-lead"></p>
             <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
-                <input type="number" class="money" id="ed-ai-limit" data-admin min="0" step="any" aria-describedby="ed-ai-limit-help" onkeydown="EditionAIPage.enter(event, 'ed-ai-limit-save')">
-                <button type="button" id="ed-ai-limit-save" class="btn btn-secondary" data-admin onclick="EditionAIPage.limit(this)">Save the limit</button>
+                <input type="number" class="money" id="ed-ai-limit" data-admin min="0" step="any" aria-describedby="ed-ai-limit-help" onchange="EditionAIPage.limit(this)">
                 <span id="ed-ai-limit-help" class="ed-meta">0 means nothing that costs money is asked. Your Claude plan is not part of this.</span></div>
             <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-ai-off" aria-describedby="ed-ai-off-help" onchange="EditionAIPage.turnOff(this.checked)"> Turn off all AI</label>
             <p id="ed-ai-off-help" class="ed-meta">Claude Code, AI Insights and questions stop at once. Your settings are kept.</p>
@@ -175,8 +194,8 @@ const EditionAIPage = {
             if (s) EditionAIPage._drawRules(s);
         });
         const showing = $('.ed-ai-part[data-choice="claude"]');
-        if (!showing.hidden && !showing.dataset.asked) {
-            showing.dataset.asked = '1';
+        if (!showing.hidden && !EditionAIPage._asked) {
+            EditionAIPage._asked = true;
             EditionAIPage.check();
         }
     },
@@ -185,11 +204,14 @@ const EditionAIPage = {
         const say = [];
         if (!s) return 'PraxeumBooks could not read the AI settings. Reload the page to try again.';
         if (s.off) {
-            return `<strong>All AI is off.</strong> Nothing from your books goes to an AI.
+            const restored = `<strong>${EditionAIState.RESTORED}</strong> Nothing from your books goes to an AI until an administrator turns it on again.
+                ${s.books === 'client' ? 'Note the client\'s yes again too. ' : ''}This month's cost is counted from what the backup had.`;
+            return `${s.restored ? restored : '<strong>All AI is off.</strong> Nothing from your books goes to an AI.'}
                 <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.turnOff(false)">Turn AI on again</button>`;
         }
         if (s.ready) say.push(`AI Insights and questions use <strong>${escapeHtml(s.label || s.provider)}</strong>${s.model ? `, ${escapeHtml(s.model)}` : ''}. ${EditionAIState.labelHtml(s.where_text)}`);
         else say.push(s.provider ? escapeHtml(s.why || '') : 'AI Insights and questions have no AI yet.');
+        if (s.provider) say[0] += ' <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.stop(this)">Stop using this AI</button>';
         if (EditionAI.live) {
             say.push(s.books === 'client' && !s.consent ? '<strong>Claude Code</strong> is connected, and waits for the client\'s yes.'
                 : `<strong>Claude Code</strong> is connected. ${EditionAIState.labelHtml('Sent to Anthropic')}`);
@@ -199,8 +221,13 @@ const EditionAIPage = {
 
     _drawRules(s) {
         for (const r of $$('[name="ed-ai-books"]')) r.checked = r.value === s.books;
-        // what is being typed is not typed over
-        const fill = (id, value) => { const el = $(id); if (el !== document.activeElement) el.value = value; };
+        // what is typed and not saved yet is not typed over
+        const fill = (id, value) => {
+            const el = $(id);
+            if (el === document.activeElement || el.dataset.saved === String(value)) return;
+            el.value = value;
+            el.dataset.saved = value;
+        };
         const client = $('#ed-ai-client');
         client.hidden = s.books !== 'client';
         if (!client.hidden) EditionAIPage._drawClient(client, s.consent || {}, fill);
@@ -211,8 +238,8 @@ const EditionAIPage = {
         if (local.scope === 'network') fill('#ed-ai-url', local.url || '');
         const m = s.month || {};
         fill('#ed-ai-limit', m.limit ?? '');
-        $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}. A paid AI was asked ${Number(m.requests) || 0} time${Number(m.requests) === 1 ? '' : 's'}.`
-            + `${m.estimated ? ' Some prices are not known, so this is estimated high.' : ''} The AI company's own bill is what counts.`;
+        $('#ed-ai-month').textContent = `This month: about ${formatCurrency(m.spent || 0)} of ${formatCurrency(m.limit || 0)}.`
+            + `${m.estimated ? ' Some prices are not known, so this is a guess.' : ''} The AI company's own bill is what counts.`;
         const off = $('#ed-ai-off');
         off.checked = s.off;
         // anyone who keeps the books may stop it; starting it is the administrator's
@@ -261,6 +288,7 @@ const EditionAIPage = {
             toast(err.message, 'error');
             return false;
         } finally {
+            EditionAIPage._asked = false;  // the fourth line may say otherwise now
             await EditionAIPage.load();
         }
     },
@@ -288,10 +316,12 @@ const EditionAIPage = {
         return null;
     },
 
-    async limit(button) {
-        const box = $('#ed-ai-limit');
-        if (!box.value || Number(box.value) < 0) { toast('Write an amount, or 0.', 'error'); box.focus(); return; }
-        await Edition.working(button, () => EditionAIPage.save({ month_limit: box.value }, 'Limit saved'));
+    // Saved as it is left, by Save Settings too, as the other choices here
+    // are. A box that was not saved goes back to what counts.
+    async limit(box) {
+        const back = () => { box.value = EditionAIState.now?.month?.limit ?? box.dataset.saved; };
+        if (!box.value || Number(box.value) < 0) { toast('The limit was not changed. Write an amount, or 0.', 'error'); back(); return; }
+        if (!await EditionAIPage.save({ month_limit: box.value }, 'Limit saved')) back();
     },
 
     // these boxes are in no form, so Enter would do nothing
@@ -304,13 +334,19 @@ const EditionAIPage = {
     // --------------------------------------------- Claude Code, four lines
 
     async check() {
-        const list = $('#ed-cc-lines');
-        if (!list || EditionAIPage._checking) return;
+        EditionAIPage._again = true;
+        if (EditionAIPage._checking) return;
         EditionAIPage._checking = true;
-        const r = await API.revalidate('/edition/ai/claude-code');
+        let r;
+        // asked for again meanwhile: what was being read is from before that
+        while (EditionAIPage._again) {
+            EditionAIPage._again = false;
+            r = await API.revalidate('/edition/ai/claude-code');
+        }
         EditionAIPage._checking = false;
+        const list = $('#ed-cc-lines');
+        if (!list) return;
         const said = r.status === 200 && r.body && Array.isArray(r.body.lines) ? r.body : null;
-        if (!list.isConnected) return;
         if (said && said.call) EditionAI.call = said.call;
         const html = said ? said.lines.map(EditionAIPage._lineHtml).join('')
             : `<li>${App.isAdmin() ? 'PraxeumBooks could not check Claude Code. Connecting it below still works.' : 'An administrator connects Claude Code.'}</li>`;
@@ -355,9 +391,9 @@ const EditionAIPage = {
         const url = $('#ed-ai-url').value.trim();
         if (!url) { toast('Write the address first.', 'error'); $('#ed-ai-url').focus(); return; }
         await Edition.working(button, async () => {
-            await API.put('/edition/ai', { local_url: url, local_scope: 'network' }, { readOnly: true });
-            const said = await API.post('/analytics/ai-models', { provider: 'local' }, { readOnly: true });
-            EditionAIPage._offer([{ name: 'That computer', url, models: said.models.map(m => m.id) }], 'network',
+            // only a look: what is in use stays in use until "Use this AI"
+            const { models } = await API.post('/edition/ai/local/look', { url, scope: 'network' }, { readOnly: true });
+            EditionAIPage._offer([{ name: 'That computer', url, models }], 'network',
                 'An AI program answered, but it has no model yet. Add one in that program, then look again.');
         });
     },
@@ -403,22 +439,41 @@ const EditionAIPage = {
         });
     },
 
-    // Its address is ours to keep; the provider and the model are upstream's
-    // settings, saved with what the key form holds, which a save would empty.
+    // Its address is ours to keep; the provider and the model are upstream's.
     async use(button) {
         const pick = EditionAIPage._pick();
         await Edition.working(button, async () => {
-            await API.put('/edition/ai', { local_url: pick.url, local_scope: pick.scope }, { readOnly: true });
-            const { cloudflare_account_id, worker_url, endpoint_url } = await API.get('/analytics/ai-config');
-            await API.put('/analytics/ai-config', { provider: 'local', model: pick.model, cloudflare_account_id, worker_url, endpoint_url });
-            toast(`AI Insights and questions use ${pick.model} now`);
+            const { off } = await API.put('/edition/ai', { local_url: pick.url, local_scope: pick.scope }, { readOnly: true });
+            await EditionAIPage._provider('local', pick.model);
+            toast(off ? 'Saved. AI is still off: press "Turn AI on again".' : `AI Insights and questions use ${pick.model} now`);
         });
+    },
+
+    // The key and the address are kept. "My Claude plan" stays the choice
+    // only when no other AI is.
+    async stop(button) {
+        await Edition.working(button, async () => {
+            await EditionAIPage._provider('', '');
+            if (EditionAIPage._look !== 'claude') EditionAIPage._look = null;
+            toast('Stopped. AI Insights and questions use no AI now');
+            await EditionAIPage.load();
+            // the button pressed is gone: the keyboard goes to the choices
+            focusFor($('[name="ed-ai-choice"]:checked') || $('[name="ed-ai-choice"]'), _byKeyboard());
+        });
+    },
+
+    // Upstream's settings, saved with what the key form holds, which a save
+    // would empty.
+    async _provider(provider, model) {
+        const { cloudflare_account_id, worker_url, endpoint_url } = await API.get('/analytics/ai-config');
+        await API.put('/analytics/ai-config', { provider, model, cloudflare_account_id, worker_url, endpoint_url });
     },
 };
 
 Edition.install('Settings, AI', () => {
     Edition.afterRender(SettingsPage, root => {
         EditionAIPage._look = null;
+        EditionAIPage._asked = false;
         // Bank Feeds: the first of its group, and outside the Settings form
         const first = root.querySelector('.settings-section[data-group="connections"]');
         const t = document.createElement('template');
@@ -434,12 +489,12 @@ Edition.install('Settings, AI', () => {
         EditionAIPage.reveal(target);
         return show.call(this, target, ...rest);
     };
-    // The key form offers the companies that take a key. When AI on this
-    // computer is in use, it starts at the company whose key is kept.
+    // The key form offers the companies that take a key. When none of them
+    // is in use, it starts at the company whose key is kept.
     const form = SettingsPage._renderAiConfig;
     SettingsPage._renderAiConfig = function (cfg) {
         cfg.providers = (cfg.providers || []).filter(p => p.key !== 'local');
-        if (cfg.provider === 'local') Object.assign(cfg, { provider: cfg.api_key_provider || '', model: '', has_api_key: !!cfg.api_key_provider });
+        if (!cfg.provider || cfg.provider === 'local') Object.assign(cfg, { provider: cfg.api_key_provider || '', model: '', has_api_key: !!cfg.api_key_provider });
         // in the Settings form this button was locked with the form
         return form.call(this, cfg).replace('id="ai-settings-models-refresh"', '$& data-write');
     };
@@ -450,16 +505,29 @@ Edition.install('Settings, AI', () => {
         if (link) link.innerHTML = /^https:\/\//.test(spec.docs_url || '') ? ` (<a href="${escapeHtml(spec.docs_url)}" target="_blank" rel="noopener">open ${escapeHtml(spec.label)}</a>)` : '';
         return follow.call(this, spec);
     };
-    // saved by the key form's own buttons, or by "Use this AI"
+    // upstream's hint for a secret of one's own, in a person's words
+    const wire = SettingsPage._wireAiConfig;
+    SettingsPage._wireAiConfig = function (...args) {
+        wire.apply(this, args);
+        const plain = () => {
+            const key = $('#ai-settings-key');
+            if (/openssl/.test(key.placeholder)) key.placeholder = 'Paste the key here';
+        };
+        plain();
+        // after upstream's own listener, which writes its hint again
+        $('#ai-settings-provider').addEventListener('change', plain);
+    };
+    // saved by the key form's own buttons, or by "Use this AI": the person
+    // stays on the part they are at
     window.addEventListener('slowbooks:books-changed', e => {
         if (!e.detail || !/^\/analytics\/ai-config/.test(e.detail.path || '') || !$('#settings-edition-ai')) return;
-        EditionAIPage._look = null;
+        EditionAIPage._look = $('[name="ed-ai-choice"]:checked')?.value || null;
         EditionAIPage.load();
     });
     // the person was away at a terminal
     window.addEventListener('focus', () => {
         const part = $('.ed-ai-part[data-choice="claude"]');
-        if (part && !part.hidden) EditionAIPage.check();
+        if (part && !part.hidden) EditionAI.again();
     });
 });
 
@@ -495,6 +563,10 @@ Edition.install('the AI label on Analytics', () => {
     };
     const actions = page._aiActionsHtml;
     page._aiActionsHtml = function () {
+        // upstream shows the provider's key here, and its name on AI Insights
+        const said = this.state.aiActionResult;
+        const maker = said && ((EditionAIState.now || {}).providers || []).find(p => p.key === said.provider);
+        if (maker) said.provider = maker.label;
         return edit(actions.call(this), root => {
             dress(root, '.ai-actions-title', '.ai-actions-empty', this.state.aiActionResult && this.state.aiActionResult._where);
             if (EditionAIState.now && EditionAIState.now.off) root.querySelectorAll('.ai-actions-form select, .ai-actions-form button').forEach(el => { el.disabled = true; });
@@ -507,10 +579,20 @@ Edition.install('the AI label on Analytics', () => {
             if (run && EditionAIState.now && EditionAIState.now.off) { run.disabled = true; run.title = 'All AI is turned off'; }
         });
     };
+    const again = that => {
+        that._updateAiPanel();
+        that._updateAiActionsPanel();
+        const run = $('#analytics-ai-run');
+        if (run) run.disabled = !!(EditionAIState.now && EditionAIState.now.off);
+    };
     const mark = (run, kept) => async function (...args) {
-        const where = EditionAIState.where();
+        if (!await EditionAIState.asShown()) { again(this); return; }
         await run.apply(this, args);
-        if (this.state[kept] && !this.state[kept]._where) this.state[kept]._where = where;
+        const said = this.state[kept];
+        if (!said || said._where) return;
+        // where it was made is the server's to say
+        said._where = said.where_text || EditionAIState.where();
+        if (said._where !== EditionAIState.where()) { await EditionAIState.load(); again(this); }
     };
     page._runAiInsights = mark(page._runAiInsights, 'aiInsights');
     page._runAiAction = mark(page._runAiAction, 'aiActionResult');
@@ -521,14 +603,25 @@ const EditionAsk = {
     _said: [],      // newest first: {q, a, used, where_text, as_of} or {q, error}
     _draft: '',
     _asking: null,  // the question being answered
+    _claude: false, // Claude Code is connected, as far as the Inbox asked
+
+    async load() {
+        const s = await EditionAIState.load();
+        if (!s || s.off || s.provider || !App.isAdmin()) return;
+        const r = await API.revalidate('/edition/connections');
+        EditionAsk._claude = r.status === 200 && Object.keys(r.body || {}).length > 0;
+    },
 
     html() {
         if (App.isReadOnly()) return '';
-        const s = EditionAIState.now;
-        if (!s) return '';
+        return EditionAIState.now ? `<div id="ed-asking">${EditionAsk._boxHtml(EditionAIState.now)}</div>` : '';
+    },
+
+    _boxHtml(s) {
         if (s.off || !s.ready) {
-            // nothing was ever connected: only an administrator can change that
-            const quiet = s.off || s.provider || App.isAdmin() ? EditionAIState.quietHtml() : '';
+            // nothing was ever connected: only an administrator can change
+            // that, and one who chose Claude Code has
+            const quiet = s.off || s.provider || (App.isAdmin() && !EditionAsk._claude) ? EditionAIState.quietHtml() : '';
             return quiet + EditionAsk._answersHtml();
         }
         return `<form id="ed-ask" class="ed-ask" data-readonly-ok onsubmit="EditionAsk.ask(event)">
@@ -591,6 +684,15 @@ const EditionAsk = {
         const history = EditionAsk._said.filter(r => !r.error).slice(0, 6).reverse().map(({ q, a }) => ({ q, a: a.slice(0, 10000) }));
         EditionAsk._asking = question;
         EditionAsk._draw();
+        if (!await EditionAIState.asShown()) {
+            EditionAsk._asking = null;
+            const box = $('#ed-asking');
+            if (box) {
+                box.innerHTML = EditionAsk._boxHtml(EditionAIState.now);
+                ($('#ed-question') || $('#content')).focus({ preventScroll: true });
+            }
+            return;
+        }
         let said;
         try {
             const r = await API.post('/edition/ask', { question, history }, { readOnly: true });
