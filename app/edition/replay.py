@@ -6,6 +6,7 @@ validation and the change log all apply, and there is no address to get wrong.
 """
 
 import asyncio
+import hashlib
 import json
 from http.cookies import SimpleCookie
 
@@ -66,6 +67,21 @@ def running(save_id: str) -> bool:
     return save_id in _running.values()
 
 
+def _body(value) -> tuple[bytes, bytes]:
+    """(the body, its type): JSON, or a form with one file in it for the app's
+    upload routes, {"_file": {"name", "text"}, other fields ...}. The edge
+    between the parts comes from the content, so a step is always the same bytes."""
+    if value is None:
+        return b"", b""
+    if not (isinstance(value, dict) and "_file" in value):
+        return json.dumps(value).encode("utf-8"), b"application/json"
+    edge = hashlib.sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()[:40]
+    file = value["_file"]
+    parts = [f'--{edge}\r\nContent-Disposition: form-data; name="file"; filename="{file["name"]}"\r\nContent-Type: text/csv\r\n\r\n{file["text"]}\r\n']
+    parts += [f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{json.dumps(v)}\r\n' for k, v in value.items() if k != "_file"]
+    return "".join([*parts, f"--{edge}--\r\n"]).encode("utf-8"), f"multipart/form-data; boundary={edge}".encode()
+
+
 async def send(request, step: dict, mark: dict, jar: Jar, on_answer, closing_password: bool = False):
     """The answer, or None when it took too long. `on_answer(answer)` is
     awaited whatever happens to the person's own request: a browser closed in
@@ -73,7 +89,7 @@ async def send(request, step: dict, mark: dict, jar: Jar, on_answer, closing_pas
     path = step["path"]
     if path.startswith(_NEVER):
         raise ValueError(path)
-    body = b"" if step["body"] is None else json.dumps(step["body"]).encode("utf-8")
+    body, kind = _body(step["body"])
     outer = request.scope
     keep = _FORWARD | ({CLOSING_PASSWORD} if closing_password else set())
     headers = [(k, v) for k, v in outer["headers"] if k in keep]
@@ -84,7 +100,7 @@ async def send(request, step: dict, mark: dict, jar: Jar, on_answer, closing_pas
         (b"idempotency-key", f"inbox-{mark['save_id']}".encode()),
     ]
     if body:
-        headers.append((b"content-type", b"application/json"))
+        headers.append((b"content-type", kind))
     from urllib.parse import quote, urlencode
 
     scope = {k: outer.get(k) for k in ("asgi", "http_version", "scheme", "client", "server")}

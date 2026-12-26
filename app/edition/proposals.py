@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, policy, replay, schedules, store
+from app.edition import cards, checks, policy, replay, schedules, statements, store
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -264,6 +264,8 @@ def look_again(ref: str) -> dict:
     item = get(ref)
     if item["state"] not in WAITING:
         return item
+    if item["kind"] == "statement":
+        return statements.look_again(item)
     card, found = looked_at(item["steps"], item["origin"])
     found += [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
     state, reason = judge(item["tier"], found)
@@ -349,6 +351,8 @@ def _what_stays(item: dict) -> str | None:
     done = [str(s["position"]) for s in item["steps"] if s["state"] == "applied"]
     if not done:
         return None
+    if item["kind"] == "statement":
+        return statements.WHAT_STAYS
     one, of = len(done) == 1, len(item["steps"])
     which = f"Step {done[0]} of {of} is" if one else f"Steps {', '.join(done[:-1])} and {done[-1]} of {of} are"
     unless = f", unless you undo {'it' if one else 'them'}" if can_undo(item) else ""
@@ -403,7 +407,7 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
                 if step["state"] == "applied":
                     continue
                 outcome, answer = await _do(request, item, step, jar, closing_password)
-                if outcome != "applied":
+                if outcome not in ("applied", "refused"):
                     break
         finally:  # whatever went wrong here, the item says where it stands
             await run_in_threadpool(_finish, item["id"], ref, actor)
@@ -437,15 +441,26 @@ def _claim(item: dict, actor: str, batch: str | None) -> None:
         store.note(c, "approved", item["ref"], actor, content=item["content_hash"], batch=batch)
 
 
+def _alone(step: dict) -> bool:
+    rule = policy.of_step(step["method"], step["template"])
+    return bool(rule and rule.alone)
+
+
 async def _do(request, item, step, jar, closing_password):
     from app.services import served_companies
 
-    earlier = await run_in_threadpool(get, item["ref"])
-    try:
-        ready = fill_in(step, earlier["steps"])
-    except Refused as exc:
-        await run_in_threadpool(_not_sent, step, str(exc))
-        return "failed", None
+    if _alone(step):
+        ready, why = await run_in_threadpool(statements.at_last, item["ref"], step)
+        if ready is None:
+            await run_in_threadpool(_not_sent, step, why, "refused")
+            return "refused", None
+    else:
+        earlier = await run_in_threadpool(get, item["ref"])
+        try:
+            ready = fill_in(step, earlier["steps"])
+        except Refused as exc:
+            await run_in_threadpool(_not_sent, step, str(exc))
+            return "failed", None
     save_id = await run_in_threadpool(_start, step)
     mail = step["template"].endswith("/email")
     before = await run_in_threadpool(checks.last_email) if mail else None
@@ -503,9 +518,9 @@ def _start(step: dict) -> str:
     return save_id
 
 
-def _not_sent(step: dict, why: str) -> None:
+def _not_sent(step: dict, why: str | None, state: str = "failed") -> None:
     with store.write() as c:
-        c.execute(sa.update(T).where(T.c.id == step["id"]).values(state="failed", error=why))
+        c.execute(sa.update(T).where(T.c.id == step["id"]).values(state=state, error=why))
 
 
 def written_under(save_id: str) -> list:
@@ -528,10 +543,14 @@ def _record(step: dict, save_id: str, answer, mail_before) -> str:
     wrote = written_under(save_id)
     if mail_before is not None:
         state, error = checks.email_outcome(step["path"], mail_before, answer)
+    elif answer.ok and not wrote and (why := statements.nothing_came(step, answer)):
+        state, error = "failed", why
     elif answer.ok:
         state, error = "applied", None
     elif wrote:
         state, error = "unclear", "Something was written, but the app reported a problem: " + answer.sentence()
+    elif _alone(step) and answer.status in (400, 403, 404, 409, 422):  # about this one line; signed out or broken is about all
+        state, error = "refused", answer.sentence()
     else:
         state, error = "failed", answer.sentence()
     kept = {k: answer.json[k] for k in KEPT if k in answer.json} if answer.ok and isinstance(answer.json, dict) else None
@@ -565,10 +584,10 @@ def _conclude(c, row, actor) -> None:
     error = c.execute(
         sa.select(T.c.error).where(T.c.proposal_id == row.id, T.c.state.in_(("failed", "unclear", "applying"))).order_by(T.c.position)
     ).scalar()
-    done = sum(s == "applied" for s in states)
+    done = sum(s in ("applied", "refused") for s in states)
     said = f"Done as far as step {done} of {len(states)}. " if 0 < done < len(states) else ""
     if done == len(states):
-        values = {"state": "applied", "open_hash": None, "reason": None}
+        values = {"state": "applied", "open_hash": None, "reason": statements.how_it_ended(c, row) if row.kind == "statement" else None}
     elif any(s in ("unclear", "applying") for s in states):
         values = {"state": "unclear", "reason": said + (error or "PraxeumBooks does not know yet whether this went through.")}
     else:
@@ -700,6 +719,8 @@ def _voided(item: dict) -> bool:
 
 def can_undo(item: dict) -> bool:
     """Whether undo has something to take back here, and the books let it."""
+    if item["kind"] == "statement":
+        return item["state"] in UNDO_FROM and statements.can_take_back(item)
     return item["state"] in UNDO_FROM and not _voided(item) and any(checks.undoable(s) for s in item["steps"])
 
 
@@ -710,6 +731,8 @@ async def undo(request, ref: str, actor: str, *, jar=None) -> dict:
         item = await run_in_threadpool(get, ref)
         if item["state"] not in UNDO_FROM or not any(s["state"] == "applied" for s in item["steps"]):
             raise Refused("Only an item that is done can be undone.")
+        if item["kind"] == "statement":
+            return await statements.take_back(request, item, actor, jar or replay.Jar(request))
         if _voided(item):
             raise Refused("This cannot be undone here: it voided an entry, and a void is final. Nothing was changed. If you need the voided entry, enter it again. If this made a new one, open that and void it there.")
         if not any(s["state"] == "applied" and (r := policy.rule(s["method"], s["template"])) and r.undo for s in item["steps"]):

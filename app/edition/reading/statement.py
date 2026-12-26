@@ -692,7 +692,7 @@ def prove(account: Account, last4: str | None, card: bool) -> list[tuple[str, st
     b, lines = -1 if card else 1, live(a)
     amounts = [ln.amount for ln in lines]
     if account.card is not None and account.card is not card:
-        said.append(("stop", "kind", f"This is the statement of a {'credit card' if account.card else 'bank account'}, and you chose a {'credit card' if card else 'bank account'}."))
+        say(*wrong_kind(account.card))
     if last4 and a.last4 and last4 != a.last4:
         say("stop", "account", f"This statement is for the account ending in {a.last4}. You chose the one ending in {last4}.")
     elif not a.last4 or not last4:
@@ -733,6 +733,11 @@ def prove(account: Account, last4: str | None, card: bool) -> list[tuple[str, st
     if a.odd:
         say("look", "unread", f"{len(a.odd)} amount{'' if len(a.odd) == 1 else 's'} in the table belong{'s' if len(a.odd) == 1 else ''} to no line. The first is {a.odd[0][1]} on page {a.odd[0][0]}.")
     return said
+
+
+def wrong_kind(card: bool) -> tuple[str, str, str]:
+    one, other = ("credit card", "bank account") if card else ("bank account", "credit card")
+    return "stop", "kind", f"This is the statement of a {one}, and you chose a {other}."
 
 
 def _in_period(a: Account, on: date) -> bool:

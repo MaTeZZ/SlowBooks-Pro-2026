@@ -261,6 +261,8 @@ async def change(ref: str, body: Change, request: Request):
     actor = _approver(request)
     try:
         item = await run_in_threadpool(proposals.get, ref)
+        if item["kind"] == "statement":
+            raise HTTPException(409, "Change the lines of a statement on the statement itself.")
         try:
             steps = await run_in_threadpool(cards.with_fields, item["steps"], body.fields)
         except cards.BadField as exc:

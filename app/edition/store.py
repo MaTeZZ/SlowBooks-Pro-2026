@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 from app import database
 
-SCHEMA = 3  # 2: agreed and asked, with the schedules; 3: what the AI cost
+SCHEMA = 4  # 2: agreed and asked, with the schedules; 3: what the AI cost; 4: documents
 MD = sa.MetaData()
 _LOCK = 7264099  # the advisory lock on Postgres; upstream uses 7264013
 
@@ -62,6 +62,7 @@ proposals = sa.Table(
     # the same request, however often an assistant sends it
     sa.Column("open_hash", sa.String(64), unique=True),
     sa.Column("subject", sa.String(80), index=True),  # e.g. recurring:12:2026-12-31
+    sa.Column("document", sa.String(12), index=True),  # the paper it was made from, by its ref
     sa.Column("batch", sa.String(12), index=True),
     sa.Column("made_at", sa.String(32), nullable=False),
     sa.Column("decided_at", sa.String(32)),

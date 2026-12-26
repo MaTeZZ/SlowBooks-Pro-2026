@@ -17,6 +17,7 @@ class Rule:
     tier: str
     makes: str | None = None  # the table of the record it makes
     undo: tuple | None = None  # (method, path) that takes it back, "{id}" the record
+    alone: bool = False  # the app's no to this step does not stop the steps after it
 
 
 PROPOSABLE = {
@@ -38,6 +39,15 @@ PROPOSABLE = {
     ("POST", "/api/journal/{}/void"): Rule("void", "password"),
     ("POST", "/api/payments/{}/void"): Rule("void", "password"),
     ("POST", "/api/bill-payments/{}/void"): Rule("void", "password"),
+}
+# The steps of a bank statement (statements.py). The app itself makes them,
+# from a paper a person dropped: they are no part of PROPOSABLE, and so not an
+# AI connection's to send.
+OF_A_STATEMENT = {
+    ("POST", "/api/bank-import/import-csv/{}"): Rule("statement", "single"),
+    ("POST", "/api/banking/transactions/{}/restore"): Rule("statement_line", "single", alone=True),
+    ("POST", "/api/banking/transactions/{}/match"): Rule("statement_line", "single", alone=True),
+    ("POST", "/api/banking/transactions/{}/add"): Rule("statement_line", "single", alone=True),
 }
 _STRICTER = ("batch", "single", "password")
 
@@ -69,6 +79,7 @@ NOT_READ_UNDER = (
     "/api/collections/statements/due",
     "/api/attachments/download",
     "/api/ocr",
+    "/api/edition/statements",  # a bank's own paper, line by line
     "/api/csv/export",
     "/api/iif/export",
     "/api/reports/accountants-package",
@@ -84,6 +95,11 @@ def bare(template: str) -> str:
 
 def rule(method: str, template: str | None) -> Rule | None:
     return PROPOSABLE.get((method, bare(template))) if template else None
+
+
+def of_step(method: str, template: str) -> Rule | None:
+    """The rule of a step that is in the Inbox already."""
+    return rule(method, template) or OF_A_STATEMENT.get((method, bare(template)))
 
 
 def strictest(rules: list[Rule]) -> str:

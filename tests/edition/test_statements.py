@@ -1,0 +1,657 @@
+"""A bank statement into the books: every line once, whatever came first, and
+nothing a person did not see."""
+
+import json
+import random
+from collections import Counter
+from datetime import date, timedelta
+from decimal import Decimal as D
+
+import pytest
+
+from app.edition import policy, proposals, statements, store
+from app.edition.reading import statement as paper
+from app.models.banking import BankTransaction
+from app.models.transactions import Transaction
+from tests.edition.statement_books import Books, reading
+
+
+@pytest.fixture
+def books(client, seed_accounts, db_session):
+    return Books(client, db_session)
+
+
+def fates(seen) -> list:
+    return [(ln["fate"], ln["how"]) for ln in seen["lines"]]
+
+
+FUEL = "HARBOR FUEL 114 PORTLAND ME"
+SEPTEMBER = (("2026-09-02", "-42.50", FUEL), ("2026-09-02", "-42.50", FUEL), ("2026-09-05", "1200.00", "ACH CREDIT PINE STREET DENTAL"), ("2026-09-15", "-12.00", "MONTHLY SERVICE FEE"))
+
+
+def rules_for_all(books):
+    for name, pattern, account in (("Fuel", "harbor fuel", 0), ("Fee", "service fee", 1), ("Dental", "pine street", 2), ("Bank", "acme bank", 1)):
+        books.post("/api/bank-rules", name=name, pattern=pattern, account_id=books.spend[account])
+
+
+# -- the plain way -------------------------------------------------------------
+
+
+def test_from_the_paper_to_the_books_and_back(books):
+    books.spent("2026-09-03", "310.00", "Landlord")
+    before = books.balance()
+    ref = books.statement(*SEPTEMBER, ("2026-09-05", "-310.00", "CHECK 1052", "1052"))
+    seen = books.see(ref)
+    assert seen["state"] == "needs_you" and seen["account"]["name"] == "Checking" and books.page() == []
+    assert fates(seen) == [("ask", "no_category")] * 4 + [("there", "match")]
+    seen = books.say(ref, {"n": 1, "account_id": books.spend[1]}, {"n": 2, "account_id": books.spend[1]}, {"n": 3, "account_id": books.ids["4000"]})
+    assert "3 to enter, 1 needs you" in seen["title"] and books.page() == []
+
+    done = books.yes(ref)
+    assert done["state"] == "applied" and done["reason"] == "1 line waits on your bank page."
+    assert Counter(ln["match_status"] for ln in books.page()) == {"added": 3, "auto": 1, "unmatched": 1}
+    assert books.balance() == before - 85 + 1200
+    seen = books.see(ref)
+    assert seen["reconcile"] == {"account_id": books.bank, "statement_date": "2026-09-30", "statement_balance": "1793.00"}
+    assert [ln.get("done") for ln in seen["lines"]] == ["applied"] * 3 + [None, None]
+
+    assert seen["can_undo"] and books.undo(ref)["state"] == "undone"
+    assert books.balance() == before and {ln["match_status"] for ln in books.page()} == {"excluded"}
+    assert books.client.post(f"/api/edition/proposals/{ref}/undo").status_code == 409
+
+
+def test_what_the_card_says_is_what_the_app_does(books, db_session):
+    """300 lines of every sort, with words a stranger chose: entries near and
+    far, two that could both be it, checks, rules, lines there already."""
+    rng = random.Random(3)
+    books.post("/api/bank-rules", name="Fuel", pattern="harbor fuel", account_id=books.spend[0], amount_direction="out")
+    odd = ["\u2028", "\x85", "\r\n", '"', ",", "\u200b", "\ufeff", "é", "=SUM(A1)", "\x00", "\t", "\u202e", "'", "\ud83d\ude00"]
+    rows, there = [], []
+    for n in range(300):
+        on, amount = date(2026, 9, 1) + timedelta(days=rng.randint(0, 29)), D(rng.randint(100, 60000)) / 100
+        kind = rng.choice(["fuel", "book", "book two", "check", "plain", "plain", "there"])
+        words = {"fuel": FUEL, "check": f"CHECK {2000 + n}"}.get(kind, f"SHOP {n}{rng.choice(odd)}x{rng.choice(odd)}")
+        rows.append((str(on), f"-{amount}", words, str(2000 + n) if kind == "check" else None))
+        for k in range({"book": 1, "check": 1, "book two": 2}.get(kind, 0)):
+            near = str(on + timedelta(days=rng.randint(-7, 7)))
+            number = {"reference": str(2000 + n + rng.choice([0, 0, 1]))} if kind == "check" else {}
+            answer = books.client.post("/api/expenses", params={"allow_duplicate_check_number": "true"}, json={
+                "date": near, "expense_account_id": books.spend[1], "paid_from_account_id": books.bank, "amount": str(amount), "payee": f"P {n} {k}", **number})  # fmt: skip
+            assert answer.status_code == 201, answer.text
+        if kind == "there":
+            there.append(rows[-1])
+    first = books.statement(*there)
+    books.yes(first)
+
+    ref = books.statement(*rows)
+    seen = books.see(ref)
+    assert len(seen["lines"]) == 300 and Counter(ln["fate"] for ln in seen["lines"])["there"] > 80
+    before = {ln["id"] for ln in books.page()}
+    ledger = db_session.query(Transaction).count()
+    said = json.loads(statements._row(ref).data)["fates"]
+    assert books.yes(ref)["state"] == "applied"
+
+    db_session.expire_all()
+    new = {b.import_id: b for b in db_session.query(BankTransaction) if b.id not in before}
+    assert len(new) == sum("import_id" in f for f in said.values())
+    became = {"match": "auto", "in_books": "in_books", "rule": "added"}
+    for fate in said.values():
+        if "import_id" in fate:
+            line = new[fate["import_id"]]
+            assert line.match_status == became.get(fate["how"], "unmatched"), fate
+            assert fate["how"] != "match" or line.transaction_id == fate["entry_id"]
+    # every entry it made is one the card announced
+    assert db_session.query(Transaction).count() - ledger == sum(f["fate"] == "post" for f in said.values())
+
+
+# -- never twice ---------------------------------------------------------------
+
+
+def _by_feed(books):
+    """As a feed says it: the day of the purchase, and names of its own."""
+    books.feed(("2026-09-01", "-42.50", "Harbor Fuel"), ("2026-09-02", "-42.50", "Harbor Fuel"), ("2026-09-06", "1200.00", "Pine Street Dental"), ("2026-09-15", "-12.00", "Acme Bank"))
+
+
+def _by_the_banks_csv(books):
+    text = "Date,Description,Amount\n09/02/2026,HARBOR FUEL,-42.50\n09/02/2026,HARBOR FUEL,-42.50\n09/06/2026,PINE STREET DENTAL,1200.00\n09/15/2026,ACME BANK CHARGE,-12.00\n"
+    answer = books.client.post(f"/api/bank-import/import-csv/{books.checking}", files={"file": ("bank.csv", text.encode(), "text/csv")})
+    assert answer.status_code == 200 and answer.json()["total"] == 4, answer.text
+
+
+def _by_ofx(books):
+    books.feed(("2026-09-02", "-42.50", FUEL), ("2026-09-02", "-42.50", FUEL), ("2026-09-04", "1200.00", "PINE STREET"), ("2026-09-15", "-12.00", "MONTHLY SERVICE FEE"), source="ofx")
+
+
+def _by_hand(books):
+    books.spent("2026-09-01", "42.50", "Harbor Fuel")
+    books.spent("2026-09-02", "42.50", "Harbor Fuel")
+    books.spent("2026-09-14", "12.00", "The bank")
+    data = {"account_id": books.bank, "date": "2026-09-05", "amount": "1200.00", "payee": "Pine Street", "category_account_id": books.ids["4000"]}
+    books.post("/api/banking/transactions", **data)
+
+
+def _by_statement(books):
+    ref = books.statement(*SEPTEMBER)
+    if any(ln["fate"] in ("post", "list", "ask") for ln in books.see(ref)["lines"]):
+        assert books.yes(ref)["state"] == "applied"
+    return ref
+
+
+def _add_all(books):
+    """Everything on the bank page with a category goes into the books, the
+    way a person empties it with one click."""
+    books.post(f"/api/banking/accounts/{books.checking}/feed/add-all")
+
+
+@pytest.mark.parametrize("first", [_by_feed, _by_the_banks_csv, _by_ofx, _by_hand, _by_statement], ids=lambda f: f.__name__)
+def test_never_twice_when_the_statement_comes_second(books, first):
+    rules_for_all(books)
+    first(books)
+    _add_all(books)
+    ref = books.statement(*SEPTEMBER)
+    seen = books.see(ref)
+    assert {ln["fate"] for ln in seen["lines"]} == {"there"}, fates(seen)
+    if any(ln["how"] == "match" for ln in seen["lines"]):
+        assert books.yes(ref)["state"] == "applied"  # the entries are ticked, nothing is entered
+    else:
+        assert seen["checks"][-1]["code"] == "nothing"
+        assert books.client.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": seen["content_hash"]}).status_code == 409
+    _add_all(books)
+    assert books.balance() == D("1103.00")
+
+
+@pytest.mark.parametrize("second", [_by_feed, _by_the_banks_csv, _by_ofx, _by_statement], ids=lambda f: f.__name__)
+def test_never_twice_when_the_statement_comes_first(books, second):
+    rules_for_all(books)
+    _by_statement(books)
+    assert books.balance() == D("1103.00")
+    for _ in range(2):  # a feed brings the same days again and again
+        second(books)
+        _add_all(books)
+        assert books.client.post(f"/api/banking/accounts/{books.checking}/feed/auto-match").status_code == 200
+        _add_all(books)
+        assert books.balance() == D("1103.00")
+
+
+def test_a_second_real_payment_is_no_copy(books):
+    """One like it was set aside already, so this one is another payment: on
+    the feed after the statement, and on the statement after the feed."""
+    rules_for_all(books)
+    books.yes(books.statement(("2026-09-02", "-42.50", FUEL)))
+    books.feed(("2026-09-01", "-42.50", "Harbor Fuel"))
+    assert [ln["match_status"] for ln in books.page() if ln["import_source"] == "simplefin"] == ["in_books"]
+    books.feed(("2026-09-03", "-42.50", "Harbor Fuel"))
+    assert sorted(ln["match_status"] for ln in books.page() if ln["import_source"] == "simplefin") == ["in_books", "unmatched"]
+    books.feed(("2026-08-20", "-9.00", "Harbor Fuel"), ("2026-08-21", "-9.00", "Harbor Fuel"))
+    ref = books.statement(*[("2026-08-21", "-9.00", FUEL)] * 3, days=(date(2026, 8, 1), date(2026, 8, 31)))
+    assert Counter(ln["fate"] for ln in books.see(ref)["lines"]) == {"there": 2, "post": 1}
+
+
+def test_a_line_that_may_be_the_feeds_is_asked_about(books):
+    """Alike in amount only, and more than one could be it: nothing goes in
+    before a person has said."""
+    books.feed(("2026-09-20", "-12.00", "Blue Kettle Cafe"))
+    ref = books.statement(("2026-09-18", "-12.00", "MONTHLY FEE"), ("2026-09-22", "-12.00", "CITY PARKING"))
+    seen = books.see(ref)
+    assert fates(seen) == [("ask", "near"), ("ask", "no_category")] and seen["lines"][0]["question"]
+    assert "Blue Kettle Cafe" in seen["lines"][0]["why"]
+    refused = books.client.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": seen["content_hash"]})
+    assert refused.status_code == 409 and "answer" in refused.json()["detail"]
+    assert fates(books.say(ref, {"n": 1, "decision": "same"}))[0] == ("there", "near")
+    seen = books.say(ref, {"n": 1, "decision": "other", "account_id": books.spend[0]})
+    assert fates(seen)[0] == ("post", "person")
+    assert fates(seen)[1] == ("there", "near"), "then the feed's line can only be the other one"
+    assert books.yes(ref)["state"] == "applied" and len(books.page()) == 2
+
+
+def test_one_that_can_only_be_the_feeds_line_is_not_asked_about(books):
+    """The statement holds every line of its days, so a line of the feed has
+    to be on it, whatever the feed calls it."""
+    books.feed(("2026-09-14", "-12.00", "Acme Bank"))
+    ref = books.statement(*SEPTEMBER)
+    assert fates(books.see(ref))[3] == ("there", "near")
+    books.say(ref, opening="999.00")  # its sums do not agree any more: nothing says it is complete
+    assert fates(books.see(ref))[3] == ("ask", "near")
+
+
+@pytest.mark.parametrize("there", ["entry", "two entries", "bill", "invoice", "deposit", "inbox"])
+def test_what_the_books_may_have_is_asked_first(books, there):
+    """A rule knows the category. Entered with it, a paid bill or a check
+    written weeks ago would be in the books twice."""
+    rules_for_all(books)
+    line = ("2026-09-20", "-42.50", FUEL)
+    if there == "entry":
+        books.spent("2026-09-02", "42.50", "Harbor Fuel")
+    elif there == "two entries":
+        books.spent("2026-09-19", "42.50", "One")
+        books.spent("2026-09-21", "42.50", "Two")
+    elif there == "bill":
+        vendor = books.post("/api/vendors", name="Harbor Fuel Co")["id"]
+        books.post("/api/bills", vendor_id=vendor, date="2026-09-01", bill_number="7", lines=[{"account_id": books.spend[0], "quantity": 1, "rate": "42.50"}])
+    elif there in ("invoice", "deposit"):
+        line = ("2026-09-20", "1200.00", "PINE STREET DENTAL")
+        customer = books.post("/api/customers", name="Pine Street")["id"]
+        if there == "invoice":
+            books.post("/api/invoices", customer_id=customer, date="2026-09-01", tax_rate=0, lines=[{"description": "Work", "quantity": 1, "rate": "1200.00"}])
+        else:
+            books.post("/api/payments", customer_id=customer, date="2026-09-18", amount="1200.00")
+    else:
+        body = {"date": "2026-09-19", "expense_account_id": books.spend[0], "paid_from_account_id": books.bank, "amount": "42.50", "payee": "Harbor"}
+        proposals.save([{"method": "POST", "template": "/api/expenses", "path": "/api/expenses", "query": [], "body": body}], origin="document", proposer="x")
+    before, ref = books.balance(), books.statement(line)
+    seen = books.see(ref)
+    assert fates(seen) == [("ask", "double")] and seen["lines"][0]["question"], seen["lines"][0]
+    books.yes(ref)
+    assert books.balance() == before and [ln["match_status"] for ln in books.page()] == ["unmatched"]
+    books.undo(ref)
+
+    ref = books.statement(line)
+    seen = books.say(ref, {"n": 1, "decision": "same"})
+    assert fates(seen) == [("there", "match") if "entr" in there else ("list", "chosen")]
+    books.yes(ref)
+    assert books.balance() == before and [ln["match_status"] for ln in books.page()] == ["manual" if "entr" in there else "unmatched"]
+    books.undo(ref)
+
+    ref = books.statement(line)
+    assert fates(books.say(ref, {"n": 1, "decision": "other"})) == [("post", "rule")]
+    assert books.yes(ref)["state"] == "applied" and books.balance() == before + D(line[1])
+
+
+def test_what_the_opening_balance_counts_is_not_entered_again(books):
+    rules_for_all(books)
+    savings = books.post("/api/accounts", account_number="1005", name="Savings", account_type="asset", detail_type="bank", bank_kind="bank")["id"]
+    held = books.post("/api/banking/accounts", name="Savings", account_id=savings, last_four="8890", opening_balance="957.50", opening_date="2026-09-10")
+    rows = ("2026-09-02", "-42.50", FUEL), ("2026-09-20", "-42.50", FUEL)
+    ref = books.statement(*rows, last4="8890")
+    assert fates(books.see(ref)) == [("there", "opening"), ("post", "rule")]
+    books.yes(ref)
+    assert books.balance(savings) == D("915.00") and len(books.page(held["id"])) == 1
+    assert fates(books.say(books.statement(*rows, last4="8890", opening="999.00"), {"n": 1, "decision": "other"}))[0][0] == "post"
+
+
+def test_a_balance_entered_from_this_very_statement_counts_no_line(books):
+    rules_for_all(books)
+    savings = books.post("/api/accounts", account_number="1005", name="Savings", account_type="asset", detail_type="bank", bank_kind="bank")["id"]
+    books.post("/api/banking/accounts", name="Savings", account_id=savings, last_four="8890", opening_balance="1000.00", opening_date="2026-09-02")
+    ref = books.statement(("2026-09-02", "-42.50", FUEL), last4="8890")
+    assert fates(books.see(ref)) == [("post", "rule")]
+
+
+def test_the_same_statement_again_after_an_undo(books):
+    """The bank page has no way to take a line off, so undo sets them aside.
+    The next try has them back; what a person set aside stays so."""
+    rules_for_all(books)
+    books.spent("2026-09-14", "12.00", "The bank")
+    ref = books.statement(*SEPTEMBER)
+    books.yes(ref)
+    books.undo(ref)
+    before = books.balance()
+    again = books.statement(*SEPTEMBER)
+    assert again != ref and fates(books.see(again)) == [("post", "rule")] * 3 + [("there", "match")]
+    assert books.yes(again)["reason"] is None
+    assert books.balance() == before - 85 + 1200
+    assert Counter(ln["match_status"] for ln in books.page()) == {"added": 3, "manual": 1}
+    books.undo(again)
+    assert books.balance() == before
+
+    other = books.statement(("2026-09-28", "-7.00", "CITY PARKING"))
+    books.yes(other)
+    line = next(ln for ln in books.page() if ln["match_status"] == "unmatched")
+    books.post(f"/api/banking/transactions/{line['id']}/exclude")
+    third = books.statement(("2026-09-28", "-7.00", "CITY PARKING"), opening="5.00")
+    assert fates(books.see(third)) == [("there", "set_aside")]
+    assert fates(books.say(third, {"n": 1, "decision": "other", "account_id": books.spend[0]})) == [("post", "person")]
+    assert books.yes(third)["state"] == "applied" and next(ln for ln in books.page() if ln["id"] == line["id"])["match_status"] == "added"
+
+
+def test_what_changed_since_the_look_is_looked_at_again(books):
+    """The feed came in between: the yes was to something else."""
+    rules_for_all(books)
+    ref = books.statement(*SEPTEMBER)
+    shown = books.see(ref)["content_hash"]
+    _by_feed(books)
+    refused = books.client.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": shown})
+    assert refused.status_code == 409 and books.balance() == 0
+    assert {ln["fate"] for ln in books.see(ref)["lines"]} == {"there"}
+
+
+def test_an_entry_made_in_the_last_moment(books, monkeypatch):
+    """Entered by hand while the lines go in: that line stays on the bank page."""
+    rules_for_all(books)
+    ref, real = books.statement(*SEPTEMBER), statements.at_last
+
+    def late(ref_, step):
+        if not late.done:
+            late.done = True
+            books.spent("2026-09-14", "12.00", "The bank")
+        return real(ref_, step)
+
+    late.done = False
+    monkeypatch.setattr(statements, "at_last", late)
+    done = books.yes(ref)
+    assert done["state"] == "applied" and "1 line waits on your bank page. 1 line could not be entered: Your books have an entry for $12.00" in done["reason"]
+    assert books.balance() == D("1103.00")
+
+
+# -- a line at a time ----------------------------------------------------------
+
+
+def test_one_refused_line_does_not_stop_the_others(books, monkeypatch):
+    rules_for_all(books)
+    ref, real = books.statement(*SEPTEMBER), statements.at_last
+
+    def wrong(ref_, step):
+        ready, why = real(ref_, step)
+        if step["path"].endswith("/line-2/add"):
+            ready["body"] = {"category_account_id": 99999}
+        return ready, why
+
+    monkeypatch.setattr(statements, "at_last", wrong)
+    done = books.yes(ref)
+    assert [s["state"] for s in done["steps"]] == ["applied", "applied", "refused", "applied", "applied"]
+    assert done["state"] == "applied" and "Category account not found" in done["reason"]
+    assert books.balance() == D("1145.50") and proposals.can_undo(proposals.get(ref))
+
+
+def test_signed_out_in_the_middle_goes_on_later(books, monkeypatch):
+    """That is no word on one line: the item waits, and the next yes does the
+    rest without entering anything a second time."""
+    rules_for_all(books)
+    from app.edition import replay
+
+    ref, real = books.statement(*SEPTEMBER), replay.send
+
+    async def once(request, step, mark, jar, on_answer, closing=False):
+        if step["path"].endswith("/add") and len(once.sent) == 2:
+            answer = replay.Answer(401, [], b'{"detail": "Not signed in"}')
+            await on_answer(answer)
+            return answer
+        once.sent.append(step["path"])
+        return await real(request, step, mark, jar, on_answer, closing)
+
+    once.sent = []
+    monkeypatch.setattr(replay, "send", once)
+    item = books.yes(ref)
+    assert item["state"] == "failed" and "Done as far as step 2 of 5" in item["reason"]
+    assert books.client.post(f"/api/edition/statements/{ref}/lines", json={"content_hash": books.see(ref)["content_hash"], "remove": [1]}).status_code == 409
+    monkeypatch.setattr(replay, "send", real)
+    assert books.yes(ref)["state"] == "applied" and books.balance() == D("1103.00")
+
+
+def test_a_begun_statement_can_be_put_away_or_taken_back(books, monkeypatch):
+    rules_for_all(books)
+    ref = books.statement(*SEPTEMBER)
+    monkeypatch.setattr(statements, "at_last", lambda ref_, step: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        books.yes(ref)
+    monkeypatch.undo()
+    item = books.client.get(f"/api/edition/proposals/{ref}").json()
+    assert item["state"] == "failed" and item["can_undo"]
+    assert books.client.post(f"/api/edition/proposals/{ref}/reject", json={"content_hash": item["content_hash"]}).status_code == 200
+    assert proposals.get(ref)["reason"] == statements.WHAT_STAYS
+    assert books.undo(ref)["state"] == "undone" and {ln["match_status"] for ln in books.page()} == {"excluded"}
+
+
+def test_a_closed_month_only_goes_to_the_bank_page(books):
+    rules_for_all(books)
+    assert books.client.put("/api/settings", json={"closing_date": "2026-09-05"}).status_code == 200
+    ref = books.statement(*SEPTEMBER)
+    assert fates(books.see(ref)) == [("list", "closed")] * 3 + [("post", "rule")]
+    assert books.yes(ref)["reason"] == "3 lines wait on your bank page." and books.balance() == D("-12.00")
+
+
+def test_nothing_proved_enters_nothing(books):
+    rules_for_all(books)
+    ref = books.statement(*SEPTEMBER, opening="1000.00")
+    lost = reading(SEPTEMBER)
+    lost.closing = None
+    ref = statements.propose("OTHER", lost, None, "admin")
+    seen = books.see(ref)
+    assert {ln["fate"] for ln in seen["lines"]} == {"list"} and seen["reason"].startswith("The opening or the closing balance was not found")
+    seen = books.say(ref, closing="2103.00")  # typed in from the paper
+    assert {ln["fate"] for ln in seen["lines"]} == {"post"}
+    books.say(ref, closing="2103.10")
+    refused = books.client.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": books.see(ref)["content_hash"]})
+    assert refused.status_code == 409 and "$0.10 of money in is missing" in refused.json()["detail"]
+
+
+def test_what_somebody_else_read_is_not_entered_by_itself(books):
+    """An amount an AI read and nobody found on the page."""
+    rules_for_all(books)
+    account = reading(SEPTEMBER)
+    account.lines[0].doubt = "This amount could not be found on the page."
+    ref = statements.propose("AI", account, None, "admin")
+    assert fates(books.see(ref))[0] == ("ask", "doubt")
+    assert fates(books.say(ref, {"n": 1, "amount": "-42.50"}))[0] == ("post", "rule")
+
+
+# -- where a category comes from -----------------------------------------------
+
+
+def test_the_last_entries_for_a_name_say_the_category(books):
+    vendor = books.post("/api/vendors", name="Riverbend Hardware")["id"]
+    old = ("2026-07-03", "-88.10", "DEBIT CARD PURCHASE RIVERBEND HARDWARE #22 PORTLAND ME"), ("2026-07-09", "-55.00", "LUMEN PHONE CO AUTOPAY 0709"), ("2026-07-19", "-55.00", "LUMEN PHONE CO AUTOPAY 0719"), ("2026-07-20", "-20.00", "CHECK 1031", "1031")
+    july = date(2026, 7, 1), date(2026, 7, 31)
+    ref = books.statement(*old, days=july)
+    a, b, c = books.spend[:3]
+    books.say(ref, {"n": 1, "account_id": a, "vendor_id": vendor}, {"n": 2, "account_id": b}, {"n": 3, "account_id": c}, {"n": 4, "account_id": a})
+    books.yes(ref)
+    ref = books.statement(
+        ("2026-09-03", "-31.00", "RIVERBEND HARDWARE #19 REF 99821"), ("2026-09-09", "-55.00", "LUMEN PHONE CO AUTOPAY 0909"),
+        ("2026-09-12", "-20.00", "CHECK 1060", "1060"), ("2026-09-13", "31.00", "RIVERBEND HARDWARE #22 RETURN"),
+    )  # fmt: skip
+    seen = books.see(ref)
+    # one account for the name; two different ones; a check says nobody's name; money the other way
+    assert fates(seen) == [("post", "history")] + [("ask", "no_category")] * 3
+    assert seen["lines"][0]["account_id"] == a and seen["lines"][0]["vendor"] == "Riverbend Hardware"
+    books.yes(ref)
+    entry = next(ln for ln in books.page() if ln["match_status"] == "added" and ln["date"] == "2026-09-03")
+    assert books.db.get(Transaction, entry["transaction_id"]).vendor_id == vendor
+
+
+def test_a_payment_between_own_accounts(books):
+    """The checking line names the card: an idea, never entered by itself. The
+    card's own statement then finds the transfer there."""
+    ref = books.statement(("2026-09-10", "-900.00", "BIRCHWOOD CARD ONLINE PMT 5521"))
+    line = books.see(ref)["lines"][0]
+    assert line["fate"] == "ask" and line["idea"] == {"account_id": books.card_ledger, "account": line["idea"]["account"]} and "Business Card" in line["why"]
+    books.say(ref, {"n": 1, "account_id": books.card_ledger})
+    books.yes(ref)
+    card = books.statement(("2026-09-12", "900.00", "ONLINE PAYMENT THANK YOU"), ("2026-09-13", "-20.00", "BLUE KETTLE CAFE"), last4="5521", card=True, opening="900.00")
+    seen = books.say(card, {"n": 2, "account_id": books.spend[0]})
+    assert fates(seen) == [("there", "match"), ("post", "person")] and seen["account"]["closing"] == "20.00"
+    books.yes(card)
+    assert books.balance() == D("-900.00") and abs(books.balance(books.card_ledger)) == D("880.00")
+    # the transfer is void on both sides, and the card's line stays set aside with its own undo
+    assert books.undo(card)["state"] == "undone" and books.undo(ref)["state"] == "undone"
+    assert books.balance() == 0 and books.balance(books.card_ledger) == 0
+
+
+def test_always_do_this(books):
+    ref = books.statement(("2026-09-02", "-70.00", "SQ *JOES TRUCK WASH 0902"), ("2026-09-09", "-70.00", "SQ *JOES TRUCK WASH 0909"), ("2026-09-11", "-500.00", "ZELLE TO DANA REED"))
+    at = f"/api/edition/statements/{ref}/always"
+    assert books.client.post(at, json={"n": 1}).status_code == 422, "nobody chose a category yet"
+    books.say(ref, {"n": 1, "account_id": books.spend[0]}, {"n": 3, "account_id": books.spend[1]})
+    made = books.client.post(at, json={"n": 1}).json()
+    assert made["rule"]["pattern"] == "joes truck" and "JOES TRUCK" in made["sentence"]
+    assert fates(books.see(ref)) == [("post", "person"), ("post", "rule"), ("post", "person")]
+    no = books.client.post(at, json={"n": 3}).json()
+    assert no["no"] and "who it was" in no["sentence"]
+    assert books.client.post(at, json={"n": 1}).json()["no"], "the rule is there already"
+    assert len(books.client.get("/api/bank-rules").json()) == 1
+
+
+def test_no_rule_that_an_earlier_entry_speaks_against(books):
+    first = books.statement(("2026-08-02", "-70.00", "RIVERBEND HARDWARE #1"), days=(date(2026, 8, 1), date(2026, 8, 31)))
+    books.say(first, {"n": 1, "account_id": books.spend[0]})
+    books.yes(first)
+    ref = books.statement(("2026-09-02", "-71.00", "RIVERBEND HARDWARE #1"))
+    books.say(ref, {"n": 1, "account_id": books.spend[1]})
+    assert books.client.post(f"/api/edition/statements/{ref}/always", json={"n": 1}).json()["no"]
+    books.say(ref, {"n": 1, "account_id": books.spend[0]})
+    assert "1 line you entered before" in books.client.post(f"/api/edition/statements/{ref}/always", json={"n": 1}).json()["sentence"]
+
+
+# -- a person's word on it -----------------------------------------------------
+
+
+def test_lines_put_right_by_hand(books):
+    """Whatever is changed, the statement's sums are asked again."""
+    account = reading(SEPTEMBER)
+    account.lines[1].amount = account.lines[1].printed = D("-24.50")
+    ref = statements.propose("WRONG", account, None, "admin")
+    seen = books.see(ref)
+    assert seen["checks"][1]["code"] == "sum" and seen["checks"][1]["level"] == "stop"
+    seen = books.say(ref, {"n": 2, "amount": "-42.50", "payee": "Harbor Fuel", "date": "2026-09-03"})
+    assert not [c for c in seen["checks"] if c["level"] == "stop"]
+    assert seen["lines"][1]["was"] == {"date": "2026-09-02", "payee": FUEL, "amount": "-24.50"}
+    seen = books.say(ref, {"n": 2, "date": None, "payee": None}, remove=[4])
+    assert seen["lines"][1]["date"] == "2026-09-02" and [r["n"] for r in seen["removed"]] == [4]
+    assert seen["checks"][1]["level"] == "stop"
+    seen = books.say(ref, add=[{"date": "2026-09-15", "payee": "Fee\u2028 of the bank", "amount": "-12.00"}])
+    assert [ln["n"] for ln in seen["lines"]] == [1, 2, 3, 5] and seen["lines"][3]["added"]
+    assert not [c for c in seen["checks"] if c["level"] == "stop"]
+    seen = books.say(ref, {"n": 4, "removed": None}, remove=[5])
+    assert [ln["n"] for ln in seen["lines"]] == [1, 2, 3, 4] and seen["removed"] == []
+    for wrong in ({"n": 9}, {"n": 1, "account_id": 9999}, {"n": 1, "account_id": books.bank}, {"n": 1, "vendor_id": 77}, {"n": 1, "date": "soon"}, {"n": 1, "amount": "0"}, {"n": 1, "amount": "1.005"}, {"n": 1, "decision": "maybe"}):
+        books.say(ref, wrong, ok=422)
+    assert books.client.post(f"/api/edition/statements/{ref}/lines", json={"content_hash": "0" * 64, "remove": [1]}).status_code == 409
+    assert books.yes(ref)["state"] == "applied"
+
+
+def test_an_account_nobody_knows_is_asked_for(books):
+    ref = books.statement(*SEPTEMBER, last4="0932")
+    seen = books.see(ref)
+    assert seen["checks"][0]["code"] == "which_account" and seen["account"]["bank_account_id"] is None
+    assert books.client.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": seen["content_hash"]}).status_code == 409
+    chosen = books.client.post(f"/api/edition/statements/{ref}/account", json={"bank_account_id": books.checking}).json()
+    assert ("stop", "account") in [(c["level"], c["code"]) for c in chosen["checks"]], "its digits say another account"
+    assert books.client.post(f"/api/edition/statements/{ref}/account", json={"bank_account_id": 999}).status_code == 422
+    unknown = books.statement(*SEPTEMBER, last4=None)
+    chosen = books.client.post(f"/api/edition/statements/{unknown}/account", json={"bank_account_id": books.checking}).json()
+    assert [c["code"] for c in chosen["checks"] if c["level"] == "look"] == ["account", "same_days"] and books.yes(unknown)["state"] == "applied"
+
+
+def test_a_card_statement_is_stopped_on_a_bank_account(books):
+    account = reading([("2026-09-13", "-20.00", "BLUE KETTLE CAFE")], last4=None, card=True, opening="10.00")
+    ref = statements.propose("CARD", account, books.checking, "admin")
+    assert ("stop", "kind") in [(c["level"], c["code"]) for c in books.see(ref)["checks"]]
+    seen = books.client.post(f"/api/edition/statements/{ref}/account", json={"bank_account_id": books.card}).json()
+    assert not [c for c in seen["checks"] if c["level"] == "stop"] and seen["lines"][0]["amount"] == "-20.00"
+
+
+def test_next_to_the_other_statements(books):
+    """The same reading makes one item. A month that is missing is said."""
+    rules_for_all(books)
+    ref = books.statement(*SEPTEMBER)
+    assert books.statement(*SEPTEMBER) == ref and statements.of_document("PAPER1") == [ref]
+    other = books.statement(*SEPTEMBER[:3])
+    assert "same_days" in [c["code"] for c in books.see(other)["checks"]]
+    books.yes(ref)
+    october = date(2026, 10, 1), date(2026, 10, 31)
+    fits = books.statement(("2026-10-02", "-1.00", FUEL), days=october, opening="2103.00")
+    assert "gap" not in [c["code"] for c in books.see(fits)["checks"]]
+    gap = books.statement(("2026-10-02", "-1.00", FUEL), days=october, opening="1900.00")
+    assert "gap" in [c["code"] for c in books.see(gap)["checks"]]
+
+
+# -- taken back ----------------------------------------------------------------
+
+
+def test_undo_leaves_what_a_person_did_since(books):
+    rules_for_all(books)
+    ref = books.statement(*SEPTEMBER, ("2026-09-20", "-5.00", "CITY PARKING"))
+    books.yes(ref)
+    by_hand = next(ln for ln in books.page() if ln["match_status"] == "unmatched")
+    books.post(f"/api/banking/transactions/{by_hand['id']}/add", category_account_id=books.spend[0])
+    item = books.undo(ref)
+    assert item["state"] == "applied" and "1 line stays. It was entered or changed on the bank page since." in item["reason"]
+    assert books.balance() == D("-5.00")
+
+
+def test_undo_with_a_reconciled_line(books):
+    """What the app refuses stays, and is said; the other lines go."""
+    rules_for_all(books)
+    ref = books.statement(*SEPTEMBER)
+    books.yes(ref)
+    begun = books.post("/api/banking/reconciliations", account_id=books.bank, statement_date="2026-09-02", statement_balance="-85.00")
+    books.post(f"/api/banking/reconciliations/{begun['id']}/complete")
+    item = books.undo(ref)
+    assert item["state"] == "applied" and "2 lines stay" in item["reason"] and "reconciliation" in item["reason"]
+    assert books.balance() == D("-85.00")
+    assert Counter(ln["match_status"] for ln in books.page()) == {"added": 2, "excluded": 2}
+
+
+def test_undo_leaves_the_tick_a_person_had_set(books):
+    """A match ticks the entry as cleared, and taking it back unticks it, also
+    when it was ticked before."""
+    from app.models.transactions import TransactionLine
+
+    ticks = lambda: sorted(bool(ln.cleared) for ln in books.db.query(TransactionLine).filter(TransactionLine.account_id == books.bank))  # noqa: E731
+    first = books.spent("2026-09-14", "12.00", "The bank")
+    books.spent("2026-09-20", "7.00", "Parking")
+    line = books.db.query(TransactionLine).filter(TransactionLine.account_id == books.bank, TransactionLine.transaction_id == first["id"]).one()
+    books.post(f"/api/banking/registers/{books.bank}/lines/{line.id}/cleared", cleared=True)
+    ref = books.statement(SEPTEMBER[3], ("2026-09-20", "-7.00", "CITY PARKING"))
+    books.yes(ref)
+    books.db.expire_all()
+    assert ticks() == [True, True]
+    books.undo(ref)
+    books.db.expire_all()
+    assert ticks() == [False, True]
+
+
+# -- who may ---------------------------------------------------------------------
+
+
+def test_no_ai_connection_and_no_token_gets_near_it(books, unauthed_client):
+    ref = books.statement(*SEPTEMBER)
+    looked = books.see(ref)["content_hash"]
+    for label, role in (("AI assistant (x)", "bookkeeper"), ("Night job", "bookkeeper")):
+        token = books.client.post("/api/tokens", json={"label": label, "role": role}).json()["token"]
+        head = {"Authorization": f"Bearer {token}"}
+        for path, body in (("", None), ("/lines", {"content_hash": looked, "remove": [1]}), ("/account", {"bank_account_id": books.card}), ("/always", {"n": 1})):
+            at = f"/api/edition/statements/{ref}{path}"
+            answer = unauthed_client.post(at, json=body, headers=head) if body else unauthed_client.get(at, headers=head)
+            assert answer.status_code == 403, (label, path, answer.text)
+    assert not policy.may_read("/api/edition/statements/{ref}")
+    assert all(policy.rule(method, path) is None for method, path in policy.OF_A_STATEMENT)
+    head = {"Authorization": "Bearer " + books.client.post("/api/tokens", json={"label": "AI assistant (y)", "role": "bookkeeper"}).json()["token"]}
+    sent = unauthed_client.post(f"/api/bank-import/import-csv/{books.checking}", files={"file": ("a.csv", b"Date,Description,Amount\n09/02/2026,X,-1\n")}, headers=head)
+    assert sent.status_code == 403 and books.page() == []
+
+
+def test_the_items_own_change_page_does_not_take_a_statement(books):
+    ref = books.statement(*SEPTEMBER)
+    item = books.client.get(f"/api/edition/proposals/{ref}").json()
+    answer = books.client.post(f"/api/edition/proposals/{ref}/change", json={"content_hash": item["content_hash"], "fields": {}})
+    assert answer.status_code == 409 and "on the statement itself" in answer.json()["detail"]
+
+
+def test_a_paper_with_two_accounts_makes_two_items(books):
+    from tests.edition import statement_pages as made
+
+    pages, _ = made.two_accounts(random.Random(1))
+    refs = statements.from_pages("TWO", pages, "admin")
+    assert len(refs) == 2 == len({books.see(r)["account"]["last4"] for r in refs}) and statements.of_document("TWO") == refs
+    assert statements.from_pages("TWO", pages, "admin") == refs, "read again after a stop in the middle"
+    waiting = [ln for r in refs for ln in books.see(r)["lines"] if ln["how"] == "left_out"]
+    assert len(waiting) == 1 and "not booked it yet" in waiting[0]["why"]
+    with pytest.raises(proposals.Refused, match="too long"):
+        statements.from_pages("LONG", pages * 61, "admin")
+
+
+def test_an_older_company_file_gets_the_table(books):
+    with store.write() as c:
+        statements.table.drop(c)
+        store._set(c, "schema", "3")
+    ref = books.statement(*SEPTEMBER)
+    assert books.see(ref)["state"] == "needs_you"
+
+
+def test_the_reading_is_kept_as_it_was(books):
+    """What a person puts right is beside it, and the whole goes through JSON."""
+    account = reading(SEPTEMBER)
+    ref = statements.propose("KEEP", account, None, "admin")
+    books.say(ref, {"n": 1, "amount": "-1.00"})
+    assert paper.Account.of(json.loads(statements._row(ref).data)["account"]) == account
