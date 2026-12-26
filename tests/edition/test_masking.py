@@ -8,7 +8,9 @@ import pytest
 from app.main import app
 
 SSN, EIN, ROUTING, ACCOUNT = "536-90-4399", "98-7654321", "021000021", "000987654321"
-PLANTED = [SSN, SSN.replace("-", ""), EIN, EIN.replace("-", ""), ROUTING, ACCOUNT]
+# as a bank usually wants the company's id in a direct deposit file
+ACH_ID = "1" + EIN.replace("-", "")
+PLANTED = [SSN, SSN.replace("-", ""), EIN, EIN.replace("-", ""), ROUTING, ACCOUNT, ACH_ID]
 
 
 @pytest.fixture
@@ -20,7 +22,7 @@ def planted(client, seed_accounts):
         return made.json()
 
     make("/api/vendors", {"name": "Acme Supply", "tax_id": EIN, "notes": f"W-9: {SSN}", "is_1099_vendor": True})
-    make("/api/vendors", {"name": "Bolt", "tax_id": EIN.replace("-", ""), "account_number": ACCOUNT})
+    make("/api/vendors", {"name": "Bolt", "tax_id": EIN.replace("-", ""), "account_number": ACCOUNT, "notes": f"ACH: routing {ROUTING} account {ACCOUNT}"})
     make("/api/customers", {"name": "Bee Co", "tax_id": EIN, "notes": f"wire to routing no. {ROUTING}, acct # {ACCOUNT}"})
     person = {"first_name": "Ann", "last_name": "Lee", "pay_rate": 20, "ssn": SSN, "notes": f"SSN {SSN}"}
     ann = make("/api/employees", person)
@@ -29,7 +31,8 @@ def planted(client, seed_accounts):
     # changed once, so the change log holds the old and the new number
     first = client.get("/api/vendors").json()[0]
     assert client.put(f"/api/vendors/{first['id']}", json={"tax_id": EIN.replace("-", "")}).status_code == 200
-    client.put("/api/settings", json={"company_tax_id": EIN})
+    settings = {"company_tax_id": EIN, "ach_bank_routing": ROUTING, "ach_company_id": ACH_ID, "ach_immediate_origin": ACH_ID}
+    assert client.put("/api/settings", json=settings).status_code == 200
     return client
 
 
@@ -68,6 +71,8 @@ def test_the_numbers_were_there_to_be_hidden(planted, unauthed_client):
         ask = planted if not who else unauthed_client
         vendors = ask.get("/api/vendors", headers=who).text
         assert SSN in vendors and EIN.replace("-", "") in vendors
+        settings = ask.get("/api/settings", headers=who).json()
+        assert (settings["ach_bank_routing"], settings["ach_company_id"], settings["ach_immediate_origin"]) == (ROUTING, ACH_ID, ACH_ID)
 
 
 def test_the_rest_of_an_answer_is_untouched(planted, unauthed_client):
@@ -80,12 +85,72 @@ def test_the_rest_of_an_answer_is_untouched(planted, unauthed_client):
     assert small.headers["content-length"] == str(len(small.content))
 
 
+# what must be gone stands between < and >
+TOLD = """
+Routing: <021000021>
+EIN <98 7654321>
+FEIN <987654321>
+RTN <021000021>
+Acct # <0009876543>
+account number is <12345678>
+account number <801-555-0123>
+ACH: routing <021000021> account <000987654321>
+acct <000987654321>
+Bank account: <000987654321>
+account at Chase <000987654321>
+Checking account (Chase) <0009-8765-4321>
+a/c <000987654321>
+SSN <536.90.4399>
+SSN <536–90–4399>
+SSN: <536 90 4399>
+social <536904399>
+SSN <536-90-4399>.
+IBAN <GB29 NWBK 6016 1331 9268 19>
+IBAN <DE89 3704 0044 0532 0130 00>
+IBAN <DE89 3704 0044 0532 0130 01>
+pay to <DE89370400440532013000> today
+wire <BE68 5390 0754 7034> THIS WEEK
+on account since May, SSN <536904399>
+routing (on check) <021000021>
+"""
+KEPT = """
+Invoice 100234567
+paid in 12345678 parts
+account 1000 Checking
+from account 1000 to account 6000, $1,234.56
+call 555-010-1234
+check no. 1234567
+account since 2026-12-10
+account opened 12-10-2026
+account statement 20261210
+account number changed 2026-12-10
+routing slip of 2026-12-10
+Dated 12-10-2026, due 01-09-2027
+paid on account, invoice 100234567
+on account for order no. 45001234
+on account, cashier's check no. 1002345678
+Paid on account, ref 100234567
+EIN on file, invoice 100234567
+account, PO 45001234
+Account rep: Dana 801-555-0123
+account 801 555 0123
+account 1-801-555-0123
+account phone 8015550123
+account (801) 555-0123
+A/C unit 12345678
+PO2026001234
+SO202612000145 and INV2026120001
+tracking RR123456785US and 1Z999AA10123456784
+part 536.90.43991 on 10.100.25.2026
+"""
+
+
 def test_words_say_what_a_number_is():
     from app.edition.masking import HIDDEN, hide
 
-    for told in ("Routing: 021000021", "EIN 98 7654321", "Acct # 0009876543", "account number is 12345678"):
-        assert HIDDEN in hide(told), told
-    for kept in ("Invoice 100234567", "paid in 12345678 parts", "account 1000 Checking", "call 555-010-1234", "check no. 1234567"):
+    for told in TOLD.strip().splitlines():
+        assert hide(re.sub("[<>]", "", told)) == re.sub("<.+?>", HIDDEN, told)
+    for kept in KEPT.strip().splitlines():
         assert hide(kept) == kept
     change = {"field": "tax_id", "old": None, "new": "987654321", "record_id": 12345}
     assert hide(change) == {**change, "new": HIDDEN}

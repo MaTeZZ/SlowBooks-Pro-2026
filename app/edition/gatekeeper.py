@@ -44,6 +44,14 @@ PAUSED = (
     "Tell them: the switch is at the top of the Inbox."
 )
 RESTORING = "The books are being restored from a backup. Try again in a few minutes."
+TURNS_TEXT = (
+    "The text holds a hidden character that changes the order in which it is read, "
+    "such as U+202E. Leave it out and send it again."
+)
+# A name with one of these can show the amount beside it backwards. Only the
+# embeddings, overrides and isolates: ordinary names in Arabic, Hebrew or
+# Persian use the marks and joiners at U+200C to U+200F.
+_TURNS_TEXT = re.compile("[\u202a-\u202e\u2066-\u2069]")
 _REF_IN = re.compile(r"\$(\d+)\.([A-Za-z_]+(?:\.(?:\d+|[A-Za-z_]+))*)")
 _routes: tuple | None = None
 
@@ -246,6 +254,8 @@ async def _body(request):
         return None, refuse("The body is not valid JSON.", 400)
     if masking.HIDDEN in text:
         return None, refuse(masking.HIDDEN_SENT, 400)
+    if _TURNS_TEXT.search(text):
+        return None, refuse(TURNS_TEXT, 400)
     return body, None
 
 

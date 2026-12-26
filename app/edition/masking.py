@@ -34,16 +34,39 @@ AI_LABEL = AI_TOKEN_PREFIX
 # the chart of accounts' own number (1000 Checking), so it counts as a bank's
 # only beside a routing number or when it is as long as one.
 _SECRET_FIELD = re.compile(
-    r"(^|_)(ssn|itin|ein|tax_id|routing_number|fractional_routing|iban)(_|$)", re.I
+    r"(^|_)(ssn|itin|ein|tax_id|routing_number|fractional_routing|iban|"
+    # direct deposit's own: the two ids are usually 1 and the company's EIN
+    r"bank_routing|ach_company_id|ach_immediate_origin)(_|$)",
+    re.I,
 )
 _BANK_NUMBER = re.compile(r"^\s*\d[\d -]{6,}\d\s*$")
-_IN_TEXT = re.compile(r"(?<![\d-])(?:\d{3}-\d{2}-\d{4}|\d{2}-\d{7})(?![\d-])")
+_IN_TEXT = re.compile(
+    r"(?<![\d-])(?<!\d[.–])(?:\d{3}([-.–])\d{2}\1\d{4}|\d{2}-\d{7})(?![\d-]|[.–]\d)"
+)
 # In a sentence, a run of digits counts when the words before it say what it is.
 _NAMED_IN_TEXT = re.compile(
-    r"(\b(?:ssn|social security|itin|ein|tin|tax\s?id|taxpayer id|routing|aba|iban|"
-    r"(?:account|acct)\.?\s*(?:number|num|no|\#))(?![a-z])[^\d\n]{0,20})"
-    r"(?:\d[ -]?){7,16}\d",
+    r"\b(?P<name>ssn|social(?: security)?|itin|f?ein|tin|tax\s?id|taxpayer id|routing|rtn|aba|iban|"
+    r"(?:account|acct|a/c)\.?\s*(?:number|num|no|\#)|(?P<bare>account|acct|a/c(?!\s+[a-z])))(?![a-z])"
+    r"(?P<between>[^\d\n]{0,20})(?P<digits>(?:\d[ -]?){7,16}\d)",
     re.I,
+)
+# What comes between can say that the digits are something else, and so can
+# their own shape: a date, or a phone number after no more than "account".
+_SOMETHING_ELSE = re.compile(
+    r"\b(?:invoice|inv|order|po|p\.o|estimate|quote|receipt|job|permit|policy|claim|ticket|"
+    r"tracking|confirmation|ref|reference|serial|sku|part|phone|tel|telephone|call|cell|fax|text|"
+    r"date|dated|since)s?\b|\bche(?:ck|que)\s*(?:no\b|num|\#)",
+    re.I,
+)
+_DATE = re.compile(
+    r"(?:(?:19|20)\d\d-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])|\d\d?-\d\d?-(?:19|20)\d\d)(?!\d)"
+)
+_PHONE = re.compile(r"(?:1[ -])?\d{3}[ -]\d{3}[ -]\d{4}(?!\d)")
+# An IBAN is known by its shape and its own check digits: an invoice number
+# such as PO2026001234 has the one but not the other.
+_IBAN = re.compile(
+    r"(?P<named>\b(?i:iban)[^A-Za-z0-9\n]{0,5})?"
+    r"\b(?P<iban>[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?)\b"
 )
 # A row of a change list names its field beside the value: {"field": "ssn", "new": "..."},
 # and so does an Inbox card's: {"key": "1.body.tax_id", ...}, {"label": "Tax ID", "value": "..."}
@@ -83,7 +106,31 @@ def hide(value, key: str = "", beside_routing: bool = False):
         return HIDDEN
     if not isinstance(value, str):
         return value
-    return _NAMED_IN_TEXT.sub(rf"\g<1>{HIDDEN}", _IN_TEXT.sub(HIDDEN, value))
+    return _NAMED_IN_TEXT.sub(_named, _IN_TEXT.sub(HIDDEN, _IBAN.sub(_iban, value)))
+
+
+def _named(found) -> str:
+    name, between, digits = found["name"], found["between"], found["digits"]
+    if (
+        _SOMETHING_ELSE.search(between)
+        or _DATE.match(digits)
+        or (found["bare"] and _PHONE.match(digits))
+    ):
+        # "account since May, routing 0210...": a second name may stand nearer
+        return name + _NAMED_IN_TEXT.sub(_named, between + digits)
+    return f"{name}{between}{HIDDEN}"
+
+
+def _iban(found) -> str:
+    whole = found["iban"]
+    if found["named"]:
+        return found["named"] + HIDDEN
+    text = whole
+    while len(bare := text.replace(" ", "")) >= 15:
+        if int("".join(str(int(c, 36)) for c in bare[4:] + bare[:4])) % 97 == 1:
+            return HIDDEN + whole[len(text):]
+        text = text.rpartition(" ")[0]  # the next word can look like one more group
+    return whole
 
 
 def _refusal(status: int, detail: str) -> tuple[int, list, bytes]:
