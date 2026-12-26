@@ -126,8 +126,8 @@
 .ed-links { margin: 0 0 12px; }
 .ed-links a { margin-right: 14px; }
 .ed-error { margin: 0; color: var(--text-danger); font-weight: 700; }
-.ed-modes, #ed-auto { border: 0; margin: 0 0 12px; padding: 0; min-width: 0; }
-#ed-auto[hidden] { display: none; }
-.ed-modes legend, #ed-auto legend { margin-bottom: 4px; font-weight: 700; color: var(--qb-navy); }
+.ed-modes, #ed-where, #ed-auto { border: 0; margin: 0 0 12px; padding: 0; min-width: 0; }
+#ed-where[hidden], #ed-auto[hidden] { display: none; }
+.ed-modes legend, #ed-where legend, #ed-auto legend { margin-bottom: 4px; font-weight: 700; color: var(--qb-navy); }
 .ed-mode { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
 .ed-mode input { margin-top: 3px; }

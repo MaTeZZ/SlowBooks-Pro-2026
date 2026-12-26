@@ -14,7 +14,7 @@ import pytest
 import sqlalchemy as sa
 
 import app.database as database
-from app.edition import daily, schedules, store
+from app.edition import cards, daily, schedules, store
 from tests.edition.schedule_books import (  # noqa: F401  (fixtures)
     A_PW, YESTERDAY, _sign_in, approve, books, choose, counts, inbox, ledger, rows, schedule, served, smtp, sql,
 )
@@ -411,7 +411,30 @@ def test_not_this_holds_the_next_day_too(books, smtp, monkeypatch):
     assert len(smtp.mail) == 1 and len(ledger()) == 1 and inbox(books) == []
     choose(books, second, "auto")
     schedules.run()
-    assert len(smtp.mail) == 2
+    (again,) = inbox(books)  # saving the choice is no yes to the one that was refused
+    assert len(smtp.mail) == 1 and (again["state"], again["tier"]) == ("needs_you", "single")
+    assert f"not this to the one due {cards.day(YESTERDAY)}" in again["note"]
+    assert approve(books, again).json()["state"] == "applied"
+    sql("UPDATE recurring_invoices SET next_due = :d WHERE id = :i", d=date.today().isoformat(), i=second)
+    schedules.run()
+    assert len(smtp.mail) == 3 and inbox(books) == [], "the ones after it go by themselves"
+
+
+@pytest.mark.parametrize("change", ["UPDATE customers SET email = NULL", "DELETE FROM settings WHERE key = 'smtp_host'"], ids=["address", "server"])
+def test_what_waited_for_an_email_address_or_server_is_asked_again(books, smtp, change):
+    (host,), = sql("SELECT value FROM settings WHERE key = 'smtp_host'")
+    rid = schedule(books)
+    choose(books, rid, "auto")
+    sql(change)
+    schedules.run()
+    assert "not emailed" in inbox(books)[0]["note"]
+    sql("UPDATE customers SET email = 'ap@acme.test'")
+    sql("INSERT INTO settings (key, value) SELECT 'smtp_host', :h WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'smtp_host')", h=host)
+    schedules.run()
+    (card,) = inbox(books)
+    assert smtp.mail == [] and "still waits for you" in card["note"] and card["state"] == "ready"
+    assert approve(books, card).json()["state"] == "applied"
+    assert [to for to, _ in smtp.mail] == [["ap@acme.test"]]
 
 
 @pytest.fixture
@@ -435,6 +458,65 @@ def test_after_a_restore_it_asks_by_the_day_it_is_here(a_day_ahead, books, smtp)
     schedules.run()
     (card,) = inbox(books)
     assert "may have this invoice already" in card["note"] and smtp.mail == []
+
+
+def backup(client):
+    made = client.post("/api/backups", json={})
+    assert made.status_code in (200, 201), made.text
+    database.engine.dispose()
+    database.forget_company_engines()
+    return made.json()["filename"]
+
+
+def restore(client, name):
+    done = client.post("/api/backups/restore", json={"filename": name})
+    assert done.status_code == 200, done.text
+    assert _sign_in(client, "pat", A_PW).status_code == 200
+    client.get("/api/edition/count")
+
+
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+@pytest.mark.parametrize("used", [False, True], ids=["before the Inbox", "with the Inbox"])
+def test_a_restored_backup_sends_nothing_a_second_time(books, smtp, mode, used):
+    rid = schedule(books)
+    if used:
+        choose(books, rid, "press")
+    kept = backup(books)
+    choose(books, rid, "auto")
+    schedules.run()
+    assert len(smtp.mail) == 1
+    restore(books, kept)
+    choose(books, rid, mode)
+    schedules.run()
+    (card,) = inbox(books)
+    assert len(smtp.mail) == 1 and (card["state"], card["tier"], card["note"]) == ("needs_you", "single", store.MAY_HAVE_IT)
+
+
+@pytest.mark.parametrize("what", ["ready", "new address", "made elsewhere", "over the limit", "email refused"])
+def test_after_a_restore_every_waiting_card_says_so(books, smtp, what):
+    rid = schedule(books)
+    choose(books, rid, "auto" if what in ("new address", "made elsewhere") else "ask")
+    if what == "new address":
+        sql("UPDATE customers SET email = 'new@acme.test'")
+    if what == "made elsewhere":
+        books.post("/api/memorized/enter-due")
+    if what == "over the limit":
+        sql("UPDATE customers SET credit_limit = 10")
+    schedules.run()
+    (card,) = inbox(books)
+    if what == "email refused":
+        smtp.mode = "refuse"
+        approve(books, card)
+        smtp.mode = "ok"
+    kept = backup(books)
+    assert approve(books, card).json()["state"] == "applied" and len(smtp.mail) == 1
+    restore(books, kept)
+    schedules.run()
+    sql("UPDATE customers SET credit_limit = NULL")  # what it waited for before is gone
+    (again,) = inbox(books)
+    seen = books.get(f"/api/edition/proposals/{again['ref']}").json()
+    assert again["note"].count(store.MAY_HAVE_IT) == seen["note"].count(store.MAY_HAVE_IT) == 1
+    assert seen["state"] in ("needs_you", "failed") and seen["tier"] == "single", "never one of a batch"
 
 
 # -- made in another way ----------------------------------------------------------
@@ -487,11 +569,55 @@ def test_an_invoice_made_elsewhere_that_is_left_or_seen_to_stays_so(books, smtp)
     assert inbox(books) == [] and smtp.mail == []
 
 
-def test_the_days_limit_does_not_count_what_was_made_elsewhere(books, smtp, monkeypatch):
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_choice_saved_again_does_not_lose_what_was_made_elsewhere(books, smtp, paused):
+    rid = schedule(books)
+    choose(books, rid, "auto")
+    sql("UPDATE edition_schedule_rules SET set_at = '2020-01-01T00:00:00+00:00'")
+    store.save_setting("paused", "1" if paused else "0", "pat")
+    assert books.post("/api/memorized/enter-due").json()["invoices_created"] == 1
+    sql("UPDATE invoices SET created_at = '2020-01-02 00:00:00'")
+    choose(books, rid, "auto", max_amount="600")
+    store.save_setting("paused", "0", "pat")
+    schedules.run()
+    schedules.run()
+    (card,) = inbox(books)
+    assert "made, but not emailed" in card["note"] and smtp.mail == []
+    assert approve(books, card).json()["state"] == "applied" and len(smtp.mail) == 1
+
+
+@pytest.mark.parametrize("to", ["test mode", "the owner", "the customer"])
+def test_only_an_email_to_the_customer_closes_the_card(books, smtp, to):
+    rid = schedule(books)
+    choose(books, rid, "auto")
+    books.post("/api/memorized/enter-due")
+    schedules.run()
+    invoice = books.get("/api/invoices").json()[0]["id"]
+    if to == "test mode":
+        sql("INSERT INTO settings (key, value) VALUES ('email_safe_mode_enabled', 'true'), ('email_safe_mode_redirect_to', 'me@b.test')")
+    sent = books.post(f"/api/invoices/{invoice}/email", json={"recipient": "me@b.test", "cc": ""} if to == "the owner" else {})
+    assert sent.status_code == 200, sent.text
+    sql("UPDATE settings SET value = 'false' WHERE key = 'email_safe_mode_enabled'")
+    schedules.run()
+    schedules.run()
+    if to == "the customer":
+        assert inbox(books) == [] and ledger()[0]["state"] == "sent"
+        return
+    (card,) = inbox(books)
+    seen = books.get(f"/api/edition/proposals/{card['ref']}").json()
+    assert "already sent to me@b.test" in seen["reason"] and ledger()[0]["state"] == "made"
+    assert approve(books, card).json()["state"] == "applied"
+    assert [mail[0] for mail in smtp.mail] == [["me@b.test"], ["ap@acme.test"]]
+
+
+@pytest.mark.parametrize("saved_again", [False, True])
+def test_the_days_limit_does_not_count_what_was_made_elsewhere(books, smtp, monkeypatch, saved_again):
     monkeypatch.setattr(schedules, "A_DAY", 1)
     first, second = schedule(books), schedule(books)
     choose(books, first, "auto")
     books.post(f"/api/recurring/{first}/generate", json={})
+    if saved_again:
+        choose(books, first, "auto")
     choose(books, second, "auto")
     schedules.run()
     assert len(smtp.mail) == 1
@@ -572,6 +698,25 @@ def test_a_run_that_was_taken_for_left_behind_does_not_send_as_well(books, smtp,
     monkeypatch.setattr(recurring, "generate_one", slowly)
     schedules.run()
     assert len(smtp.mail) == 1 and [r["state"] for r in ledger()] == ["sent"] and inbox(books) == []
+
+
+def test_a_pause_is_said_with_every_schedule(books, smtp, monkeypatch):
+    woken = []
+    monkeypatch.setattr(daily, "wake", lambda: woken.append(1))
+    press, ask, auto = schedule(books), schedule(books), schedule(books)
+    choose(books, ask, "ask")
+    assert books.put("/api/edition/settings", json={"paused": True}).status_code == 200
+    assert "All automation is paused" in choose(books, auto, "auto")["suspended"], "it can be chosen, and the answer says so"
+    rules = books.get("/api/edition/schedules").json()["rules"]
+    assert all(rules[str(r)]["suspended"] == schedules.PAUSED and rules[str(r)]["off"] for r in (ask, auto))
+    assert rules[str(press)]["suspended"] is None
+    woken.clear()
+    books.put("/api/edition/settings", json={"paused": False})
+    assert woken, "what waited is looked at now"
+    rules = books.get("/api/edition/schedules").json()["rules"]
+    assert all(rules[str(r)]["suspended"] is None and not rules[str(r)]["off"] for r in (ask, auto))
+    schedules.run()
+    assert len(smtp.mail) == 1
 
 
 def test_the_servers_switch_is_said(books, smtp, monkeypatch):

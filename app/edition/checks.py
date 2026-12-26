@@ -271,7 +271,7 @@ class _Check:
         elif on > rec.next_due and self.origin == "schedule" and self.said_no(rec):
             self.say("stop", "not_next", f"You said not this to the one of {day(rec.next_due)}, and it still comes first. To go on without it, open Recurring Invoices, press \"Prepare and ask me\" beside this schedule and choose \"Skip this one\".")
         elif on > rec.next_due and self.origin == "schedule":  # its own claim keeps the order, and a batch goes by date
-            self.say("ok", "due", f"Due {day(on)}. The one of {day(rec.next_due)} comes first.")
+            self.say("ok", "later", f"Due {day(on)}. The one of {day(rec.next_due)} comes first.")
         elif on > rec.next_due:
             self.say("stop", "not_next", f"An earlier installment comes first: the one of {day(rec.next_due)}.")
         elif on > date.today():
@@ -401,6 +401,7 @@ class _Check:
         self.refuses("same_name", _refuse_duplicate_code, self.db, body.get("code"))
 
     def _invoice_email(self, step):
+        from app.services.contacts import send_addresses
         from app.services.email_service import _get_smtp_settings, email_test_address, parse_addresses
 
         db, books, invoice = self.db, self.books, self.books.target(step)
@@ -417,9 +418,11 @@ class _Check:
             self.say("stop", "bad_address", f"\"{to}\" is not one email address.", step, "body.recipient")
         else:
             self.say("ok", "address", f"It goes to {to}.")
-        known = self.addresses(who)
+        known, now = self.addresses(who), None
         if self.origin == "schedule":  # what a person typed in the schedule's own dialog
-            known |= self.typed_for(invoice)
+            typed = self.typed_for(invoice)
+            main, others = send_addresses(db, who, "invoice")
+            known, now = known | typed, {a.lower() for a in (main, *others)} | typed
         for field, value in (("recipient", to), ("cc", body.get("cc")), ("bcc", body.get("bcc"))):
             kept, bad = parse_addresses(value)
             if bad and field != "recipient":
@@ -427,6 +430,8 @@ class _Check:
             new = [a for a in kept if a.lower() not in known]
             if new:
                 self.say("look", "new_address", f"{new[0]} is not an address you have on file for this customer.", step, f"body.{field}")
+            elif now is not None and (gone := [a for a in kept if a.lower() not in now]):  # the card may be older than that
+                self.say("look", "gets_none", f"{gone[0]} is on file, but does not get this customer's invoices.", step, f"body.{field}")
         # said before anything is made: an invoice would stay behind, unsent
         if not _get_smtp_settings(db).get("smtp_host"):
             self.say("stop", "no_email", "Email is not set up yet. An administrator can do it in Settings, Email.")

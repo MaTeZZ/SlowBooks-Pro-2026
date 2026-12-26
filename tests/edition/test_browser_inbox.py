@@ -310,6 +310,21 @@ def test_not_this_says_that_a_schedule_waits_and_offers_to_skip(open_inbox):
     assert inbox.calls[-1] == ("POST", "/schedules/3/skip", {"occurrence": "2026-12-31"})
 
 
+@pytest.mark.parametrize("code, level, said", [("later", "ok", " Nothing was entered."), ("not_next", "stop", ""), ("ended", "stop", " Nothing was entered.")])
+def test_a_card_the_schedule_does_not_stand_at_offers_no_skip(open_inbox, code, level, said):
+    inbox = Inbox()
+    inbox.find("ANDER4")["checks"] = [{"level": level, "code": code, "text": "Another one."}]
+    page = open_inbox(inbox)
+    dialog = _look(page, "ANDER4")
+    assert dialog.get_by_role("button", name="Skip this one").count() == 0
+    dialog.get_by_role("button", name="Not this").click()
+    _gone(page, "ANDER4")
+    toasts = page.locator("#toast-container")
+    assert f"Not this: Invoice: Anders Cafe, $450.00.{said}" in toasts.inner_text()
+    assert "schedule" not in toasts.inner_text() and toasts.get_by_role("button", name="Skip it").count() == 0
+    assert ("Nothing was entered" in toasts.inner_text()) == bool(said)
+
+
 def test_what_must_be_changed_cannot_be_approved_and_change_puts_it_right(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)

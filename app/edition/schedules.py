@@ -39,6 +39,8 @@ A_DAY = 10  # emails that go out by themselves in one company
 OLDEST = 7  # days; what is due longer waits for a person
 MOST = 25  # installments of one schedule looked at together
 LEFT_BEHIND = 10  # minutes
+NOT_EMAILED = "The invoice is made, but not emailed."
+PAUSED = "All automation is paused. To start it again, open the Inbox and untick \"Pause all automation\"."
 
 
 def key_of(recurring_id: int, occurrence: str) -> str:
@@ -237,6 +239,7 @@ def rules() -> dict:
     with store.read() as c:
         chosen = {} if c is None else {r.recurring_id: r for r in c.execute(sa.select(R))}
         last = {} if c is None else {r.recurring_id: r for r in c.execute(sa.select(L).order_by(L.c.started_at))}
+    held = daily.OFF if daily.off() else PAUSED if store.setting("paused") == "1" else None
     out = {}
     with database.SessionLocal() as db:
         for rec in db.query(RecurringInvoice):
@@ -249,8 +252,8 @@ def rules() -> dict:
                 sent = last.get(rec.id)
                 out[rule.recurring_id] = {
                     **{k: getattr(rule, k) for k in ("mode", "max_amount", "ends_on", "recipient", "cc", "set_by", "set_at")},
-                    "suspended": standing(db, rule, rec, mail) if rule.mode == "auto" else daily.OFF if rule.mode == "ask" and daily.off() else None,
-                    "off": daily.off(),
+                    "suspended": None if rule.mode == "press" else held or (standing(db, rule, rec, mail) if rule.mode == "auto" else None),
+                    "off": held is not None,  # for every schedule, whatever was chosen for it
                     # of the last invoice, when it went out: a copy the mail server refused
                     "note": sent.detail if sent is not None and sent.state == "sent" and sent.started_at >= (rule.set_at or "") else None,
                     "sends_to": mail.to,
@@ -285,6 +288,7 @@ def choose(recurring_id: int, wanted: dict, actor: str) -> dict:
             why = standing(db, rule, rec, mail)
             if why:
                 raise proposals.Refused(why, 422)
+    _made_elsewhere(recurring_id)  # since the choice that is replaced here: the new one would not count them
     with store.write() as c:
         made = sa.select(L.c.key).where(L.c.key == P.c.subject).exists()  # its invoice exists: the card is about the email
         _take_back(c, P.c.subject.like(f"recurring:{recurring_id}:%") & ~made, "The choice for this schedule was saved again.")
@@ -440,7 +444,10 @@ def _look_after(recurring_id: int) -> None:
         restored = store._get(c, "restored_at")
         # as a day here, which is what a due date is: it is noted in UTC
         restored = datetime.fromisoformat(restored).astimezone().date().isoformat() if restored else ""
-        today = c.execute(sa.select(sa.func.count()).where(L.c.origin == "auto", L.c.day == date.today().isoformat())).scalar()
+        by_itself = (L.c.origin == "auto") & ~L.c.key.contains(":invoice-")  # those were made elsewhere
+        today = c.execute(sa.select(sa.func.count()).where(by_itself, L.c.day == date.today().isoformat())).scalar()
+        no = P.c.subject.like(f"recurring:{recurring_id}:%") & (P.c.state == "rejected") & P.c.decided_by.is_not(None)
+        refused = {s for (s,) in c.execute(sa.select(P.c.subject).where(no))}
     if rule is None:  # taken away a moment ago
         return
     with database.SessionLocal() as db:
@@ -453,17 +460,22 @@ def _look_after(recurring_id: int) -> None:
         if not due:
             return
         mail = mail_for(db, rule, rec)
+        asked_before = _take_back_unmailed(recurring_id, mail)
         why = standing(db, rule, rec, mail) if rule.mode == "auto" else None
         new_address = bool(why) and why == moved(rule, mail)
         late = None  # it waits for a person, but nothing about it is unusual
         if due[0] <= restored:
             new_address = False  # this comes first, and a yes to it says nothing about the next ones
-            why = "The books were restored from a backup since. The customer may have this invoice already."
+            why = store.MAY_HAVE_IT
         elif rule.mode == "auto" and not why:
-            if len(due) > 1:
+            if key_of(recurring_id, due[0]) in refused:  # a choice saved again is no yes to it
+                why = f"You said not this to the one due {cards.day(due[0])} before, so you are asked again."
+            elif len(due) > 1:
                 late = f"{len(due)} invoices of this schedule are due, so they wait for you."
             elif due[0] < (date.today() - timedelta(days=OLDEST)).isoformat():
                 late = f"This has been due since {cards.day(due[0])}, so it waits for you."
+            elif asked_before:
+                late = "This one can be emailed now. You were asked about it before, so it still waits for you."
             elif today >= A_DAY:
                 late = f"{A_DAY} invoices went out by themselves today. The others wait for you."
             elif auth.password_is_set(db) and not daily.someone_signed_in():
@@ -482,7 +494,7 @@ def _look_after(recurring_id: int) -> None:
         if not why:
             return
     if mail.problem:
-        why = f"{mail.problem} The invoice is made, but not emailed."
+        why = f"{mail.problem} {NOT_EMAILED}"
     elif mail.test is not None and not why:
         why = f"Email test mode is on: this goes to {mail.test or 'nobody'}, not to the customer."
     elif new_address:
@@ -525,6 +537,20 @@ def _take_back_stale(recurring_id: int, due: list[str]) -> None:
         why = "This invoice has been made already, or its schedule was stopped."
         with store.write() as c:
             _take_back(c, P.c.subject.in_(old) & ~made, why)
+
+
+def _take_back_unmailed(recurring_id: int, mail: Mail) -> bool:
+    """Cards that make the invoice without an email, for a reason that is
+    gone: _make_cards makes them anew, as things are now."""
+    which = P.c.subject.like(f"recurring:{recurring_id}:%") & P.c.note.contains(NOT_EMAILED)
+    if mail.problem:
+        which &= ~P.c.note.contains(mail.problem, autoescape=True)
+    with store.read() as c:
+        if c.execute(sa.select(P.c.id).where(which, P.c.state.in_(proposals.WAITING))).first() is None:
+            return False
+    with store.write() as c:
+        _take_back(c, which, "It said why the invoice could not be emailed, and that has changed.")
+    return True
 
 
 def _within_limit(rule, occurrence: str) -> tuple[str | None, str | None]:
@@ -710,14 +736,16 @@ def _recover() -> None:
             _emailed(db, row.key, row.invoice_id, invoice.invoice_number if invoice else "?", state, error, "system")
 
 
-def _made_elsewhere() -> None:
-    """Invoices of these schedules that Enter All Due, the server's cron or a
+def _made_elsewhere(only: int | None = None) -> None:
+    """Invoices of these schedules (or of one) that Enter All Due, the server's cron or a
     press on Generate made since the choice, and nobody has sent: a row for
     each, so that _offer_unsent asks about it, once."""
     from app.models.invoices import Invoice, InvoiceStatus
 
     with store.read() as c:
-        chosen = c.execute(sa.select(R).where(R.c.mode.in_(("ask", "auto")))).all()
+        if c is None:
+            return
+        chosen = c.execute(sa.select(R).where(R.c.mode.in_(("ask", "auto")), sa.true() if only is None else R.c.recurring_id == only)).all()
         known = {i for (i,) in c.execute(sa.select(L.c.invoice_id).where(L.c.invoice_id.is_not(None)))}
     for rule in chosen:
         with database.SessionLocal() as db:
@@ -748,9 +776,11 @@ def _utc(moment: datetime) -> str:
 
 def _offer_unsent() -> None:
     """An invoice that was made but not surely emailed: a card to send it, or
-    to leave it. Not when somebody has emailed it meanwhile, or voided it."""
+    to leave it. Not when somebody has emailed it to the customer meanwhile,
+    or voided it."""
     from app.models.email_log import EmailLog
     from app.models.invoices import Invoice, InvoiceStatus
+    from app.services import contacts
 
     with store.read() as c:
         rows = c.execute(sa.select(L).where(L.c.state.in_(("made", "failed", "unclear")), L.c.invoice_id.is_not(None))).all()
@@ -763,7 +793,10 @@ def _offer_unsent() -> None:
         with database.SessionLocal() as db:
             invoice = db.get(Invoice, row.invoice_id)
             gone = invoice is None or invoice.status == InvoiceStatus.VOID
-            sent = db.query(EmailLog.id).filter_by(entity_type="invoice", entity_id=row.invoice_id, status="sent").first() is not None
+            # a test, or a copy the owner sent to themselves, is not the customer's
+            theirs = _set_of(row.recipient) | _set_of(invoice and contacts.send_addresses(db, invoice.customer, "invoice")[0])
+            log_rows = db.query(EmailLog.recipient).filter_by(entity_type="invoice", entity_id=row.invoice_id, status="sent")
+            sent = any(_set_of(to) & theirs for (to,) in log_rows)
             if not gone and not sent and row.origin == "auto":
                 rule = SimpleNamespace(recipient=row.recipient, cc=copies.get(row.recurring_id))
                 mail = mail_for(db, rule, invoice)
@@ -781,6 +814,6 @@ def _offer_unsent() -> None:
             }[row.state]
             note = f"Invoice {number} {what} {row.detail or ''}".strip()
             if row.started_at <= restored:
-                note += " The books were restored from a backup since. The customer may have this invoice already."
+                note += f" {store.MAY_HAVE_IT}"
             proposals.save(_mail_steps(row.invoice_id, mail), origin="schedule", note=note, proposer="schedule", subject=row.key, tier="single")
             _write_down(row.key, origin="card")  # from here on it is the card's matter
