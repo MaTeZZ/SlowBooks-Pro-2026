@@ -24,7 +24,7 @@ const EditionInbox = {
         invoices: ['invoices', '#/invoices', () => T('invoice')],
         recurring: ['invoices', '#/invoices', () => T('invoice')],
         journal: ['transactions', '#/journal', () => 'journal entry'],
-        payments: ['payments', '#/payments', () => T('payment')],
+        payments: ['payments', '#/payments', () => Terms.text('payment')],
         'bill-payments': ['bill_payments', '#/bill-payments', () => 'bill payment'],
         vendors: ['vendors', '#/vendors', () => 'vendor'],
         customers: ['customers', '#/customers', () => T('customer')],
@@ -411,7 +411,7 @@ const EditionInbox = {
     async _decide(button, send, done) {
         const i = EditionInbox._item;
         await EditionInbox._doing(button, async () => {
-            const said = await send(`/edition/proposals/${encodeURIComponent(i.ref)}`, i);
+            const said = await send(encodeURIComponent(i.ref), i);
             if (said === null) return;
             if (said.state !== done) {
                 await App.refresh();
@@ -428,9 +428,9 @@ const EditionInbox = {
     submit(e) {
         e.preventDefault();
         const field = $('#ed-password-field');
-        return EditionInbox._decide(e.target.querySelector('[type="submit"]'), async (path, i) => {
+        return EditionInbox._decide(e.target.querySelector('[type="submit"]'), async (ref, i) => {
             try {
-                return await API.post(`${path}/approve`, { content_hash: i.content_hash, password: field.value || null });
+                return await API.post(`/edition/proposals/${ref}/approve`, { content_hash: i.content_hash, password: field.value || null });
             } catch (err) {
                 // what the server says when it wants the password, or it was wrong
                 if (!(err.status === 403 && /\byour password\b/i.test(err.message))) return { state: 'failed', reason: err.message };
@@ -444,7 +444,7 @@ const EditionInbox = {
     },
 
     reject(button) {
-        return EditionInbox._decide(button, (path, i) => API.post(`${path}/reject`, { content_hash: i.content_hash }), 'rejected');
+        return EditionInbox._decide(button, (ref, i) => API.post(`/edition/proposals/${ref}/reject`, { content_hash: i.content_hash }), 'rejected');
     },
 
     async resolve(button, went) {
