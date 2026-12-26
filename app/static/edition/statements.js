@@ -10,6 +10,8 @@ const EditionStatements = {
     _fix: false,    // its date, words and amount are open too
     _offer: null,   // the line a person just chose a category for
     _lists: null,
+    _saving: false,
+    _waits: [],     // choices made while the one before is being saved
 
     // [name, what it means, its name once the statement is decided], in the page's order
     GROUPS: {
@@ -310,8 +312,11 @@ const EditionStatements = {
 
     async _send(what, body, to, all, chosen = null) {
         const i = EditionInbox._item;
-        if (EditionInbox._busy) return;
-        EditionInbox._busy = true;
+        if (EditionInbox._busy) {
+            if (EditionStatements._saving) EditionStatements._waits.push([what, body, to, all, chosen]);
+            return;
+        }
+        EditionInbox._busy = EditionStatements._saving = true;
         let now = null;
         try {
             now = await API.post(`/edition/statements/${encodeURIComponent(i.ref)}/${what}`, body, { readOnly: true });
@@ -319,7 +324,17 @@ const EditionStatements = {
         } catch (err) { toast(err.message, 'error'); }
         // the answer is the statement as it is now; a refusal can mean that it changed
         try { EditionStatements._take(i, now || await API.get(`/edition/statements/${encodeURIComponent(i.ref)}`)); } catch (err) { toast(err.message, 'error'); }
-        EditionInbox._busy = false;
+        EditionInbox._busy = EditionStatements._saving = false;
+        const waits = EditionStatements._waits.splice(0);
+        if (waits.length && now && EditionInbox._item === i) {
+            const [next, ...rest] = waits;
+            // made on what this page showed; the answer in between is its own
+            if (next[1].content_hash) next[1].content_hash = i.content_hash;
+            const sent = EditionStatements._send(...next);
+            EditionStatements._waits.push(...rest);
+            return sent;
+        }
+        if (waits.length) toast('What you chose after that was not saved either. Choose it again.', 'error');
         if (!$('#ed-item') || EditionInbox._item !== i) return;
         EditionStatements._offer = chosen;
         if (all) {

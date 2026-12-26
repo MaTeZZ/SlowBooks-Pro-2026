@@ -22,6 +22,7 @@ const EditionDrop = {
         if (App.isLocked()) return '';
         EditionDrop._papers.ended = 0;  // said once, not at each visit
         EditionDrop._count(data);
+        EditionDrop._afterSignIn();
         return `<section class="ed-drop" id="ed-drop" data-write aria-labelledby="ed-drop-h">
             <div class="ed-drop__row"><h3 id="ed-drop-h">Drop receipts, bills or statements here</h3>
                 <button type="button" class="btn btn-primary" onclick="$('#ed-files').click()">Choose files</button>
@@ -35,12 +36,15 @@ const EditionDrop = {
     },
 
     // Where pages are read. A server's page may be open on a phone, so "this
-    // computer" would be wrong there.
+    // computer" would be wrong there. "Nobody" is said only when it is known.
     _whereHtml() {
         const s = EditionAIState.now;
         const where = s && s.pages ? EditionAIState.where() : '';
-        return where ? `PraxeumBooks reads the pages itself. One it cannot read goes to your AI. ${EditionAIState.labelHtml(where)}`
-            : 'PraxeumBooks reads the pages itself. They are not sent to anyone.';
+        const say = ['PraxeumBooks reads the pages itself.'];
+        if (where) say.push('One it cannot read goes to your AI.', EditionAIState.labelHtml(where));
+        if (s && s.assistant) say.push(`${escapeHtml(s.assistant)} can look at receipts and bills here${s.assistant === 'Claude Code' ? ', and what it looks at goes to Anthropic.' : ', and what it looks at goes to the company that makes it.'}`);
+        if (s && !where && !s.assistant) say.push('They are not sent to anyone.');
+        return say.join(' ');
     },
 
     _count(data) {
@@ -69,7 +73,7 @@ const EditionDrop = {
         } else if (p.left) {
             line = `${papers(p.left)} ${p.left === 1 ? 'waits' : 'wait'} to be read.${p.paused ? ' Automation is paused.' : ''}`;
         } else if (p.ended) {
-            line = p.ended === 1 ? 'The paper is done.' : `All ${p.ended} papers are done.`;
+            line = p.ended === 1 ? 'The paper is read. Look below at what it needs.' : `All ${p.ended} papers are read. Look below at what each one needs.`;
         }
         return `${line ? `<p class="ed-drop__line"><span id="ed-drop-line">${line}</span>${bar ? ` <progress aria-labelledby="ed-drop-line" value="${bar[0]}" max="${bar[1]}"></progress>` : ''}</p>` : ''}
             ${_said.length ? `<ul class="ed-drop__said">${_said.map(s => `<li><strong>${escapeHtml(s.name)}</strong>: ${escapeHtml(s.text)}${s.ref
@@ -85,6 +89,15 @@ const EditionDrop = {
         const html = EditionDrop._nowHtml();
         if (box.dataset.was !== html) { box.innerHTML = html; box.dataset.was = html; }
         if (heard) $('#ed-drop-heard').textContent = heard;
+    },
+
+    // Signing in draws the whole page anew: what was not taken in is kept for it.
+    _afterSignIn() {
+        try {
+            const kept = JSON.parse(sessionStorage.getItem('ed_drop_signed_out') || 'null');
+            sessionStorage.removeItem('ed_drop_signed_out');
+            if (kept && kept.name && kept.text) EditionDrop._said.push(kept);
+        } catch (e) { /* it is not said again */ }
     },
 
     clear() {
@@ -140,6 +153,17 @@ const EditionDrop = {
             say(`PraxeumBooks stopped answering.${rest ? ` ${rest} more ${rest === 1 ? 'file was' : 'files were'} not taken in.` : ''} Start it again and drop the files again. None is taken twice.`);
             return;
         }
+        if (r.status === 401 && window.PraxeumBooksAuth) {
+            const rest = EditionDrop._queue.splice(0).length;
+            EditionDrop._sent += rest;
+            // of the few sent together only the first says it
+            if (EditionDrop._said.some(s => s.signIn)) return;
+            const said = { name: file.name, signIn: true, text: 'This file was not taken in, and those after it neither: your sign-in had ended. Sign in again, then drop the files again. None is taken twice.' };
+            EditionDrop._said.push(said);
+            try { sessionStorage.setItem('ed_drop_signed_out', JSON.stringify({ name: said.name, text: said.text })); } catch (e) { /* only said here then */ }
+            window.PraxeumBooksAuth.promptAuth();
+            return;
+        }
         if (!r.ok) { say(await API.responseError(r, 'This file was not taken in')); return; }
         const took = await r.json().catch(() => null) || {};
         if (!took.again) EditionDrop._papers.most += 1;  // some may be read before the first look
@@ -161,7 +185,7 @@ const EditionDrop = {
         if (r.status !== 200 || !r.body) { EditionDrop._watch(); return; }
         const had = EditionDrop._papers.left;
         EditionDrop._count(r.body);
-        EditionDrop._draw(had && !EditionDrop._papers.left ? 'All papers are done.' : '');
+        EditionDrop._draw(had && !EditionDrop._papers.left ? 'All papers are read.' : '');
         EditionInbox.arrived(r.body);
     },
 
@@ -226,18 +250,23 @@ const EditionPaper = {
         Object.assign(EditionPaper, { _doc: doc, _n: 1, _size: 0, _turn: 0, _mark: null });
         const total = (doc.page_list || []).length;
         const none = doc.code === 'password' ? 'The page shows here once the file is open.' : 'PraxeumBooks cannot show this file. Try "Open the file".';
+        // words, not signs: the app hides a button that starts with "+" from who may only look
         const act = (label, call, text = label) => `<button type="button" class="btn btn-sm btn-secondary" ${text === label ? '' : `aria-label="${label}" title="${label}" `}onclick="EditionPaper.${call}">${text}</button>`;
         return `<section class="ed-paper" aria-label="The paper">
             <div class="ed-paper__bar">
                 <button type="button" class="btn btn-sm btn-secondary ed-paper__fold" aria-expanded="true" aria-controls="ed-paper-view" onclick="EditionPaper.fold(this)">Hide the paper</button>
                 ${total > 1 ? `${act('Page before', 'go(-1)', '&#8249;')}<span id="ed-paper-n" role="status"></span>${act('Next page', 'go(1)', '&#8250;')}` : ''}
-                ${total ? act('Smaller', 'size(-1)', '&#8722;') + act('Larger', 'size(1)', '+') + act('Turn', 'turn()') : ''}
+                ${total ? act('Smaller', 'size(-1)') + act('Larger', 'size(1)') + act('Turn', 'turn()') : ''}
                 <a href="/api/edition/documents/${encodeURIComponent(doc.ref)}/file" target="_blank" title="${escapeHtml(doc.name)}">Open the file</a></div>
             <div id="ed-paper-view" class="ed-paper__view${total ? '' : ' ed-paper__view--none'}"${total ? ' tabindex="0" role="group"' : ''}>
-                ${total ? `<div class="ed-paper__sheet"><div class="ed-paper__page"><img alt="" draggable="false" onerror="EditionPaper.broken()"><span class="ed-paper__mark" hidden></span></div></div>`
+                ${total ? EditionPaper._sheet()
                     : `<p class="ed-note">${none}</p>`}</div>
         </section>`;
     },
+
+    _sheet() { return '<div class="ed-paper__sheet"><div class="ed-paper__page"><img alt="" draggable="false" onerror="EditionPaper.broken()"><span class="ed-paper__mark" hidden></span></div></div>'; },
+
+    _src() { return `/api/edition/documents/${encodeURIComponent(EditionPaper._doc.ref)}/pages/${EditionPaper._n}?width=1400`; },
 
     _page() { return (EditionPaper._doc.page_list || [])[EditionPaper._n - 1]; },
 
@@ -260,7 +289,7 @@ const EditionPaper = {
         face.style.height = side ? `${(h / w) * 100}%` : '100%';
         face.style.transform = `translate(-50%, -50%) rotate(${turn * 90}deg)`;
         const img = face.querySelector('img');
-        const src = `/api/edition/documents/${encodeURIComponent(doc.ref)}/pages/${n}?width=1400`;
+        const src = EditionPaper._src();
         if (img.getAttribute('src') !== src) img.src = src;
         const name = `${total > 1 ? `Page ${n} of ${total}` : 'The page'} of ${doc.name}`;
         img.alt = name;
@@ -276,9 +305,34 @@ const EditionPaper = {
         }
     },
 
-    broken() {
+    // An img only says that it failed. Asked again, the server says why: a
+    // locked PDF's password is forgotten when the app closes.
+    async broken() {
+        const doc = EditionPaper._doc;
+        const r = await fetch(EditionPaper._src(), { credentials: 'same-origin' }).catch(() => null);
+        const why = r && !r.ok ? await API.responseError(r, 'This page cannot be shown') : 'This page cannot be shown.';
         const view = $('#ed-paper-view');
-        if (view) view.innerHTML = '<p class="ed-note">This page cannot be shown. Try "Open the file".</p>';
+        if (!view || EditionPaper._doc !== doc) return;
+        const tried = view.dataset.tried;
+        delete view.dataset.tried;
+        if (!r || r.status !== 423 || App.isLocked()) { view.innerHTML = `<p class="ed-note">${escapeHtml(why)} Try "Open the file".</p>`; return; }
+        view.innerHTML = `<div class="ed-note" data-write><p>${tried ? 'That password does not open this PDF.' : 'This PDF is locked. PraxeumBooks forgets its password when it is closed.'}</p>
+            <div class="form-group ed-part"><label for="ed-paper-password">Password of this file</label>
+                <input type="password" id="ed-paper-password" data-write autocomplete="off" onkeydown="if (event.key === 'Enter') { event.preventDefault(); $('#ed-paper-open').click(); }"></div>
+            <button type="button" id="ed-paper-open" class="btn btn-secondary ed-part" data-write onclick="EditionPaper.unlock(this)">Show the page</button></div>`;
+        if (tried) $('#ed-paper-password').focus();
+    },
+
+    async unlock(button) {
+        const word = $('#ed-paper-password').value;
+        if (!word) { $('#ed-paper-password').focus(); return; }
+        await Edition.working(button, async () => {
+            await API.post(`/edition/documents/${encodeURIComponent(EditionPaper._doc.ref)}/password`, { password: word });
+            const view = $('#ed-paper-view');
+            view.dataset.tried = '1';  // the server only keeps it: whether it was right, the page says
+            view.innerHTML = EditionPaper._sheet();
+            EditionPaper.draw();
+        });
     },
 
     go(by) {
@@ -356,6 +410,7 @@ const EditionPaper = {
 const EditionDocuments = {
     STATES: {
         entered: ['Entered', 'badge-paid'],
+        on_bank_page: ['On your bank page', 'badge-pending'],
         in_inbox: ['In the Inbox', 'badge-pending'],
         needs_you: ['Needs you', 'badge-pending'],
         waiting: ['Waits to be read', 'badge-draft'],
@@ -364,7 +419,7 @@ const EditionDocuments = {
         undone: ['Undone', 'badge-draft'],
         not_entered: ['Not entered', 'badge-draft'],
     },
-    KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Credit from a vendor', statement: 'Statement', other: 'Other paper' },
+    KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Vendor credit', statement: 'Statement', other: 'Other paper' },
     _query: '',
     _open: null,
 
@@ -417,7 +472,7 @@ const EditionDocuments = {
             ${facts ? `<section class="ed-part"><h3>What PraxeumBooks read</h3><dl class="ed-facts">${facts}</dl></section>` : ''}
             ${free && d.code === 'password' ? `<div class="form-group ed-part" data-write><label for="ed-doc-password">Password of this file</label>
                 <input type="password" id="ed-doc-password" autocomplete="off" aria-describedby="ed-doc-password-help">
-                <span id="ed-doc-password-help" class="ed-meta">It is used once and not kept.</span></div>` : ''}
+                <span id="ed-doc-password-help" class="ed-meta">PraxeumBooks remembers it only until it is closed. The words of the paper are kept with your books.</span></div>` : ''}
             ${main && d.code !== 'password' ? `<fieldset class="ed-modes" data-write><legend>What is it?</legend>${Object.entries(EditionDocuments.KINDS).filter(([k]) => k !== 'other').map(([k, label]) =>
                 `<label class="ed-mode"><input type="radio" name="ed-doc-kind" value="${k}" required${d.kind === k ? ' checked' : ''}> ${label}</label>`).join('')}
                 <span class="ed-meta">You fill in what is missing on the next screen. Nothing is entered until you say yes there.</span></fieldset>` : ''}
@@ -434,13 +489,22 @@ const EditionDocuments = {
         const say = (kind, html) => `<p class="note--${kind} ed-note">${html}</p>`;
         // a link may lead to another page only: never what a paper says
         const link = d.entry && /^#\//.test(d.entry.hash || '') ? ` <a href="${escapeHtml(d.entry.hash)}">Open the entry</a>` : '';
-        if (d.shown === 'entered') return say('ok', `It is in your books.${link}`);
+        const item = d.item ? ` <a href="#/inbox/${escapeHtml(d.item.ref)}">Look at its lines</a>` : '';
+        if (d.shown === 'entered') return say('ok', `It is in your books.${link}${d.kind === 'statement' ? item : ''}`);
+        if (d.shown === 'on_bank_page') return say('caution', `${EditionDocuments._linesText(d)}${item} <a href="#/banking">Open the bank page</a>`);
         if (d.shown === 'in_inbox') return say('caution', `It waits in your Inbox for your yes.${d.item ? ` <a href="#/inbox/${escapeHtml(d.item.ref)}">Look at the entry</a>` : ''}`);
         if (d.shown === 'reading') return say('plain', 'PraxeumBooks is reading it now.');
         if (d.shown === 'waiting') return say('plain', 'It waits to be read.');
         if (d.shown === 'aside') return say('plain', 'Kept here. Nothing was entered from it.');
         if (d.shown !== 'needs_you') return say('plain', escapeHtml(EditionDocuments.why(d)) + link);
         return say('caution', escapeHtml(EditionDocuments.why(d)));
+    },
+
+    // A statement on the bank page is in the books line by line, not as a whole.
+    _linesText({ lines }) {
+        if (!lines) return 'It is on your bank page. Not every line has a category yet.';
+        const n = Number(lines.waiting);
+        return `On your bank page: ${Number(lines.entered)} ${Number(lines.entered) === 1 ? 'line' : 'lines'} entered, ${n} ${n === 1 ? 'waits' : 'wait'} for a category.`;
     },
 
     submit(e) {
@@ -524,7 +588,7 @@ const EditionDocuments = {
             </form>
             ${data.documents.length ? `<ul class="ed-cards" id="ed-found">${data.documents.map(EditionDocuments._rowHtml).join('')}</ul>${EditionDocuments._moreHtml(data.next)}`
                 : `<div class="empty-state"><p>${EditionDocuments._query ? 'Nothing was found. Try fewer words, or another year.' : 'No papers yet. Drop receipts, bills or statements at the top of your <a href="#/inbox">Inbox</a>.'}</p></div>`}
-            ${files ? `<section class="ed-export" aria-labelledby="ed-export-h"><h3 id="ed-export-h">Take a year with you</h3>
+            ${files && !App.isLocked() ? `<section class="ed-export" aria-labelledby="ed-export-h"><h3 id="ed-export-h">Take a year with you</h3>
                 <p class="ed-lead">One zip file with every paper of that year in a folder for each vendor, and a list you can open in Excel. For your accountant, or to keep.</p>
                 <div class="ed-ai-row"><label for="ed-export-year">Year</label><select id="ed-export-year" data-no-search data-readonly-ok onchange="EditionDocuments.exportYear(this.value)">${years.map(y => `<option>${y}</option>`).join('')}</select>
                     <a id="ed-export" class="btn btn-secondary" target="_blank" hidden></a><span id="ed-export-none" role="status"></span></div></section>` : ''}`;
@@ -536,9 +600,11 @@ const EditionDocuments = {
         const [word, badge] = EditionDocuments.STATES[d.shown] || EditionDocuments.STATES.needs_you;
         const kind = EditionDocuments.KINDS[d.kind];
         const name = d.vendor ? `${escapeHtml(d.name)}. ` : '';
+        // the search and the year's zip file count it so (documents.py)
+        const undated = d.date || ['waiting', 'reading'].includes(d.shown) ? '' : `No date was read, so it counts as ${String(d.received_at).slice(0, 4)}. `;
         return `<li class="ed-card" data-ref="${escapeHtml(d.ref)}"><div class="ed-card__what">
             <a class="ed-title" href="#/documents/${escapeHtml(d.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(EditionDocuments.title(d))}</a> <span class="badge ${badge}">${word}</span>
-            <div class="ed-meta">${kind && d.kind !== 'other' ? `${kind}${d.date ? `, dated ${formatDate(d.date)}` : ''}. ` : ''}${name}Taken in ${EditionInbox._when(d.received_at)}.</div></div></li>`;
+            <div class="ed-meta">${kind && d.kind !== 'other' ? `${kind}${d.date ? `, ${d.kind === 'statement' ? 'up to' : 'dated'} ${formatDate(d.date)}` : ''}. ` : ''}${name}${d.shown === 'on_bank_page' && d.lines ? `${EditionDocuments._linesText(d)} ` : ''}${undated}Taken in ${EditionInbox._when(d.received_at)}.</div></div></li>`;
     },
 
     _moreHtml(next) {
@@ -663,4 +729,18 @@ Edition.install('Settings, the folder for papers', () => {
     });
     const connections = SettingsPage.loadSwitchboard;
     SettingsPage.loadSwitchboard = () => Promise.all([connections(), EditionFolder.load()]);
+});
+
+/* Settings, Backups: papers make a company file larger than upstream's 1 GB,
+   and the server takes such a backup (documents.BACKUP_MOST, the same number). */
+Edition.install('Settings, larger backups', () => {
+    const theirs = SettingsPage.restoreFromFile;
+    SettingsPage.RESTORE_FILE_MAX = 20 * 1024 ** 3;
+    SettingsPage.restoreFromFile = function (input) {
+        const file = input && input.files && input.files[0];
+        if (!file || file.size <= SettingsPage.RESTORE_FILE_MAX) return theirs.call(this, input);
+        input.value = '';
+        toast('This file is larger than 20 GB, more than any company backup. Nothing was changed.', 'error');
+        return undefined;
+    };
 });

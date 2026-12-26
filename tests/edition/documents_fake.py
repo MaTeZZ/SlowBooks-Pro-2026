@@ -59,7 +59,7 @@ def field(words, text, value=None, sure=True, page=1):
 def paper(ref, name, state="read", words=(RECEIPT,), size=(420, 640), **more):
     made = {
         "ref": ref, "name": name, "mime": "image/jpeg", "state": state, "why": None, "code": None, "kind": None, "origin": "drop", "received_at": WHEN, "received_by": "ana",
-        "vendor": None, "number": None, "date": None, "amount": None, "item": None, "entry": None, "how": "app", "pages": len(words), "facts": {}, "marks": {},
+        "vendor": None, "number": None, "date": None, "amount": None, "item": None, "lines": None, "entry": None, "how": "app", "pages": len(words), "facts": {}, "marks": {},
         "page_list": [{"n": n + 1, "width": size[0], "height": size[1], "source": "text", "read": True} for n in range(len(words))], "_words": words,
     } | more
     return made | {"shown": more.get("shown") or shown(made)}
@@ -77,7 +77,7 @@ def waits(ref):
     return {"ref": ref, "state": "needs_you"}
 
 
-SHORT = ("ref", "name", "mime", "origin", "state", "shown", "why", "code", "kind", "how", "received_at", "received_by", "pages", "vendor", "number", "date", "amount", "item", "entry")
+SHORT = ("ref", "name", "mime", "origin", "state", "shown", "why", "code", "kind", "how", "received_at", "received_by", "pages", "vendor", "number", "date", "amount", "item", "lines", "entry")
 
 
 def receipt_paper(ref="PSHELL", **more):
@@ -190,6 +190,8 @@ class Papers(Inbox):
         if picture_of:
             p = self.paper(picture_of[1])
             size = p["page_list"][0]
+            if p.get("_locked"):  # its password was forgotten when the app closed
+                return route.fulfill(status=423, json={"detail": "This PDF is locked with a password. Type the password to open it."})
             route.fulfill(status=200, content_type="image/jpeg", body=picture(p["_words"][int(picture_of[2]) - 1], size["width"], size["height"]))
         elif (req.method, path) == ("POST", "/documents"):
             name = re.search(rb'filename="([^"]*)"', req.post_data_buffer)[1].decode()
@@ -257,6 +259,9 @@ class Papers(Inbox):
         if method == "GET":
             return 200, {k: v for k, v in p.items() if not k.startswith("_")}
         what = parts[1]
+        if what == "password" and "_locked" in p:  # it was read already: the password is kept, and tried by the next page
+            p["_locked"] = body["password"] != "letmein"
+            return 200, {k: v for k, v in p.items() if not k.startswith("_")}
         if what == "password" and body["password"] != "letmein":
             return 403, {"detail": "That is not this file's password."}
         if what in ("again", "password"):
