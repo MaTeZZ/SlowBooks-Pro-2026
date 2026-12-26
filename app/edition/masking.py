@@ -47,9 +47,11 @@ _IN_TEXT = re.compile(
 _NAMED_IN_TEXT = re.compile(
     r"\b(?P<name>ssn|social(?: security)?|itin|f?ein|tin|tax\s?id|taxpayer id|routing|rtn|aba|iban|"
     r"(?:account|acct|a/c)\.?\s*(?:number|num|no|\#)|(?P<bare>account|acct|a/c(?!\s+[a-z])))(?![a-z])"
-    r"(?P<between>[^\d\n]{0,20})(?P<digits>(?:\d[ -]?){7,16}\d)",
+    r"(?P<between>[^\d\n]{0,20}(?:\n[ \t]*)?)(?P<digits>(?:\d[ -]?){7,16}\d)",  # it can stand on the next line
     re.I,
 )
+# "routing/account 021000021/000987654321": the second number has no name of its own.
+_AFTER_HIDDEN = re.compile(rf"(?P<before>{re.escape(HIDDEN)}\D{{0,20}}?)(?P<digits>(?:\d[ -]?){{5,16}}\d)(?!\d)")
 # What comes between can say that the digits are something else, and so can
 # their own shape: a date, or a phone number after no more than "account".
 _SOMETHING_ELSE = re.compile(
@@ -106,7 +108,17 @@ def hide(value, key: str = "", beside_routing: bool = False):
         return HIDDEN
     if not isinstance(value, str):
         return value
-    return _NAMED_IN_TEXT.sub(_named, _IN_TEXT.sub(HIDDEN, _IBAN.sub(_iban, value)))
+    text = _NAMED_IN_TEXT.sub(_named, _IN_TEXT.sub(HIDDEN, _IBAN.sub(_iban, value)))
+    for _ in range(3):  # a second account behind the first
+        text = _AFTER_HIDDEN.sub(_next_to_it, text)
+    return text
+
+
+def _next_to_it(found) -> str:
+    before, digits = found["before"], found["digits"]
+    if _SOMETHING_ELSE.search(before) or _DATE.match(digits) or _PHONE.match(digits):
+        return found[0]
+    return before + HIDDEN
 
 
 def _named(found) -> str:

@@ -112,6 +112,9 @@ pay to <DE89370400440532013000> today
 wire <BE68 5390 0754 7034> THIS WEEK
 on account since May, SSN <536904399>
 routing (on check) <021000021>
+ACH: routing/account <021000021>/<000987654321>
+ABA <021000021>, <000987654321>
+ABA <021000021> checking <000987654321> savings <000123456789>
 """
 KEPT = """
 Invoice 100234567
@@ -143,12 +146,22 @@ SO202612000145 and INV2026120001
 tracking RR123456785US and 1Z999AA10123456784
 part 536.90.43991 on 10.100.25.2026
 """
+# more than one line, and what may stand behind a hidden number
+OF_SEVERAL_LINES = (
+    "Routing number: <021000021>\nAccount number:\n<000987654321>",
+    "Routing <021000021>\n<000987654321>",
+    "Account number:\nInvoice 12345678",
+    "Routing <021000021>. Call 555 123 4567",
+    "ABA <021000021>, since 20260101",
+    "ABA <021000021>, invoice 12345678",
+    "Tax ID <12-3456789>, permit 20261234",
+)
 
 
 def test_words_say_what_a_number_is():
     from app.edition.masking import HIDDEN, hide
 
-    for told in TOLD.strip().splitlines():
+    for told in (*TOLD.strip().splitlines(), *OF_SEVERAL_LINES):
         assert hide(re.sub("[<>]", "", told)) == re.sub("<.+?>", HIDDEN, told)
     for kept in KEPT.strip().splitlines():
         assert hide(kept) == kept
