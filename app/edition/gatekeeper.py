@@ -39,6 +39,7 @@ ONLY_READS = (
     "changes: Settings, Connections, AI assistant."
 )
 CLOSED = "The Inbox cannot take this just now. Nothing was changed. Try again in a minute."
+NOT_IN_COPY = "This is an accountant's copy of the books: an AI connection only reads it."
 RESTORING = "The books are being restored from a backup. Try again in a few minutes."
 _REF_IN = re.compile(r"\$(\d+)\.([A-Za-z_]+(?:\.(?:\d+|[A-Za-z_]+))*)")
 _routes: tuple | None = None
@@ -140,7 +141,7 @@ async def judge(request):
 
 
 async def _judge(request, principal):
-    from app.services import auth
+    from app.services import accountants_copy, auth
 
     method, path = request.method, request.scope["path"]
     if path == "/api/mcp":
@@ -159,6 +160,8 @@ async def _judge(request, principal):
     template, route = find(request.app, method, path)
     if not linked and policy.rule(method, template) is None:
         return refuse(NOT_YET)
+    if await run_in_threadpool(accountants_copy.mode):
+        return refuse(NOT_IN_COPY)  # nobody could ever approve it there
     body, bad = await _body(request)
     if bad is not None:
         return bad
@@ -248,9 +251,19 @@ async def _linked(app, body):
             [(str(k), str(v)) for k, v in query.items()], one.get("body"), None, before=n - 1,
         )
         if bad is not None:
-            return None, None, bad
+            return None, None, _in_step(n, bad) if len(given) > 1 else bad
         steps.append(step)
     return steps, (note or "")[:1000] or None, None
+
+
+def _in_step(n: int, bad: JSONResponse) -> JSONResponse:
+    """The refusal, saying which of several steps it is about."""
+    detail = json.loads(bad.body)["detail"]
+    if isinstance(detail, list):
+        detail = [{**d, "loc": [f"step {n}", *(d.get("loc") or [])]} for d in detail]
+    else:
+        detail = f"Step {n}: {detail}"
+    return JSONResponse({"detail": detail}, bad.status_code)
 
 
 # -- one step's shape ----------------------------------------------------------
