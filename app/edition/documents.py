@@ -292,6 +292,7 @@ def _what_became(row) -> dict | None:
     reading = _open(data, password)
     for page in reading.pages:
         page.words = [w._replace(text=text) for w in page.words if (text := _print(w.text))]
+        page.across = [text for said in page.across if (text := _print(said))]
     found, how, looks = _facts_of(reading.pages), "app", []
     facts, accounts, pay = found if isinstance(found, tuple) else (found, None, None)
     _keep_pages(row.ref, "app", {p.n: p.plain() for p in reading.pages})
@@ -300,7 +301,7 @@ def _what_became(row) -> dict | None:
             facts, how, looks = _ask_ai(row.ref, data, reading, facts, password)
         except Exception:  # what the app read by itself stands without it
             log.exception("An AI could not be asked about paper %s", row.ref)
-    for name in ("vendor", "number"):
+    for name in ("vendor", "number", "to"):
         if v := getattr(facts, name):
             setattr(facts, name, v._replace(printed=_print(v.printed), value=_print(v.value)) if _print(v.value) else None)
     if not _keep(row, reading, facts, how, looks, pay):
@@ -506,6 +507,7 @@ def _joined(found: list, own: Facts) -> tuple[Facts, str, list]:
                 setattr(out, name, Value(value.printed or "", value.value, page.n, value.box or (0, 0, 0, 0)))
                 out.sure[name] = got.sure.get(name) is True
                 break
+    out.to = own.to
     out.sure["kind"] = out.kind == own.kind and own.sure.get("kind") is True
     out.currency = next((got.currency for _, got in found if got.currency), None)
     for _, got in found:

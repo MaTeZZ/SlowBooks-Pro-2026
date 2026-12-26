@@ -3,7 +3,7 @@
 import json
 import os
 import random
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
@@ -331,6 +331,35 @@ def test_the_due_date_from_the_terms_and_from_the_label_above():
     assert late.due.value == date(2026, 12, 1) and late.date.value == date(2026, 11, 9)
 
 
+@pytest.mark.parametrize("terms, day", (
+    ("Net 10", 12), ("10 days", 12), ("7 days from invoice date", 9), ("Net30", 32), ("n/15", 17), ("2/10 n/30", 32), ("14 Days Net", 16), ("Pay within 7 days", 9),
+    ("COD", 2), ("Upon receipt", 2), ("On receipt", 2), ("Net 10 EOM", None), ("Net 10th prox.", None), ("EOM", None), ("Net Fifteen", None), ("See contract", None),
+))
+def test_the_terms_as_people_write_them(terms, day):
+    """What was not understood gave 30 days without a word."""
+    for lines in ([f"Terms: {terms}"], [("Payment terms", terms)], [("PO", "Terms"), ("4521", terms)]):
+        due = find("Northgate", "Invoice 77310", "Date: 12/02/2026", *lines, ("Total", "$5.00")).due
+        assert value(due) == (day and date(2026, 12, 2) + timedelta(day - 2)), (lines, due)
+    assert find("Northgate", "Invoice 77310", "Date: 12/02/2026", ("Total", "$5.00"), "Pay within 10 days and take 2% off").due is None
+
+
+# -- made out to whom ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines, name", (
+    (["Bill to: Harbor Light Bakery, 40 Pier Road, Testville, TX 75002"], "Harbor Light Bakery"), (["Sold to:", "Harbor Light Bakery", "40 Pier Road"], "Harbor Light Bakery"),
+    ([("Bill to", "Ship to"), ("Harbor Light Bakery", "Moss Lane Studio LLC")], "Harbor Light Bakery"), (["Bill to: Dana Cole", "9 Elm Street"], "Dana Cole"), ([("Customer", "Harbor Light Bakery")], "Harbor Light Bakery"),
+    (["Bill to: Moss Lane Rentals LLC"], "Moss Lane Rentals LLC"),
+    (["Bill to: Moss Lane Studio LLC, 7 Trial Court"], None), (["Bill to: MOSS LANE STUDIOS"], None), (["Bill to: Moss Lane"], None), (["Bill to: Mos5 Lane Studio LLC"], None), (["Sold to:", "Dana Cole", "Moss Lane Studio LLC"], None),
+    ([("Bill to:", "Invoice 881"), ("Moss Lane Studio LLC", "12/02/2026")], None), (["Bill to: 7 Trial Court, Testville"], None), (["Customer No. 8812"], None), (["Customer charge   $18.50"], None), (["Bill to: Accounts Payable"], None),
+    (["Client trust account"], None), (["CUSTOMER COPY"], None), (["Customer service: 800-555-0144"], None), (["Bill to:", "Total   $5.00"], None),
+))
+def test_whom_it_is_made_out_to(lines, name):
+    f = find("Northgate Timber", "Invoice 77310", "Date: 12/02/2026", *lines, ("Total", "$5.00"))
+    assert value(f.to) == name
+    assert Facts.of(json.loads(json.dumps(f.plain()))) == f
+
+
 # -- in what money --------------------------------------------------------------------------------
 
 
@@ -399,6 +428,21 @@ def test_a_word_turns_the_paper_round_only_where_it_names_it(lines, kind, sure):
     """What is said elsewhere on it is asked later, of any paper (test_reading_turned.py)."""
     f = find(*lines)
     assert (f.kind, f.sure["kind"]) == (kind, sure)
+
+
+@pytest.mark.parametrize("line, sure", (
+    *((x, True) for x in (
+        "Order no. 5512", "Your purchase order: 8812", "Thank you for your order!", "Prices may change without notice.", "We do not accept cash.", "Seller keeps title until Buyer has paid in full.",
+        "Claims for shortage must be made in writing within 5 days of receipt.", "Payment terms begin on the date of receipt of goods.", "Invoices not paid within 30 days bear interest.", "Tip: keep toner cool and dry.",
+        "Subject to final approval of credit", "Goods remain ours until you have paid for them.", "TERMS OF SALE", "TERMS AND CONDITIONS OF SALE", "Point of sale")),
+    *((x, False) for x in (
+        "PAID", "Paid 12/15/2026", "PAID IN FULL", "PAID BY CHECK 1190", "Status: Paid", ("Payment status", "Paid"), "This was paid from your account on 12/12/2026.", "Cash received by driver", ("Cash", "$700.00"), ("Change", "$28.85"),
+        "RECEIPT", "INVOICE / RECEIPT", "Receipt no. 5512", "This is your receipt", "Approval code 004412", "Paid with Visa", "Card ending 4417", "PAYMENT ON 12/15/2026 - PAID IN FULL", "Do not pay again - PAID", ("Payment method", "PayPal"), "Billed to your Visa on file.")),
+))
+def test_an_invoice_with_a_due_date_is_a_receipt_only_by_a_payment(line, sure):
+    """An order's number or the seller's rules made it "not sure", on every bill of that vendor."""
+    f = find(BILL[0], "INVOICE", *BILL[1:], line)
+    assert (f.kind, f.sure["kind"], f.sure["total"]) == ("bill", sure, True)
 
 
 def test_a_credit_is_an_amount_given_back_however_it_is_printed():

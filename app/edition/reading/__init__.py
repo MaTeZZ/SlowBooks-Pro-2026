@@ -62,6 +62,7 @@ class Page:
     words: list[Word] = field(default_factory=list)
     unseen: dict[str, str] = field(default_factory=dict)  # why nobody can see it: the words
     ocr: str | None = None  # windows, apple, tesseract; none: nothing could read this picture
+    across: list[str] = field(default_factory=list)  # what stands slanted over it or is stamped on it: in no line, and without a place
     shown: str | None = None  # the amount a person sees where the file's own words say another total
 
     def plain(self) -> dict:
@@ -109,6 +110,7 @@ class Facts:
     tip: Value | None = None
     total: Value | None = None
     account_last4: Value | None = None
+    to: Value | None = None  # whom it is made out to, when that is somebody else
     adds: bool | None = None
     more_than_one: bool = False
     # Which of them are certain. Only when there is something to say: "paid"
@@ -119,7 +121,7 @@ class Facts:
     def plain(self) -> dict:
         """For JSON: amounts and dates as text."""
         out = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
-        for name in VALUES:
+        for name in (*VALUES, "to"):
             if (v := out[name]) is not None:
                 out[name] = [v.printed, v.value.isoformat() if isinstance(v.value, date) else str(v.value), v.page, list(v.box)]
         return out
@@ -127,7 +129,7 @@ class Facts:
     @classmethod
     def of(cls, plain: dict) -> "Facts":
         out = dict(plain)
-        for name in VALUES:
+        for name in (*VALUES, "to"):
             if out.get(name) is not None:
                 printed, value, page, box = out[name]
                 if name in ("date", "due"):

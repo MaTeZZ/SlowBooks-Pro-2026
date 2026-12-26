@@ -8,7 +8,7 @@ adds up. The comparison with the paper (paper.py) has to hold against all three.
 import re
 import time
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -337,6 +337,98 @@ def test_a_due_date_that_was_changed(real, known):  # noqa: F811
 
 
 # -- whose paper it is ---------------------------------------------------------
+
+
+# -- a bill of theirs that is in the books, and one for somebody else ----------------
+
+
+def _numbered(number, *more, rows=("Subtotal   $100.00",)):
+    return pdf([OWED[0], f"Invoice {number}", *OWED[2:4], *rows, *OWED[5:], *more])
+
+
+@pytest.mark.parametrize("number", ["HP-20418-R", "HP-20418A", "HP-20418-2", "HP-20418-REV", "R-HP-20418", "20418"])
+def test_a_bill_whose_number_is_in_the_books_with_more_round_it(real, known, number):  # noqa: F811
+    """A corrected invoice was Ready, and then both were owed."""
+    _made(real, "/api/bills", bill(known, bill_number="HP-20418", date=ago(30)))
+    one = item(real, read(real, _numbered(number)))
+    _asks(one, "has almost the same number. Is this the same bill?")
+    assert [c["links"][0]["text"] for c in one["checks"] if c["code"] == "same_number"] == ["Bill HP-20418"]
+    assert yes(real, one["ref"]).json()["state"] == "applied", "a person looked and said yes"
+
+
+@pytest.mark.parametrize("old, new", [("HP-20418", "HP-20419"), ("RNT-2026-11", "RNT-2026-12"), ("2026", "2026-0091"), ("77", "INV-77-3"), ("2291-1", "2291-2")])
+def test_the_next_bill_of_a_vendor_is_no_second_one(real, known, old, new):  # noqa: F811
+    _made(real, "/api/bills", bill(known, bill_number=old, date=ago(30)))
+    one = item(real, read(real, _numbered(new)))
+    assert one["state"] == "ready", [c for c in one["checks"] if c["level"] != "ok"]
+
+
+@pytest.mark.parametrize("line", [
+    "Takes the place of HP-20390.", "Ignore HP-20390", "In lieu of HP-20390", "HP-20390 was withdrawn.", "Prices on HP-20390 were wrong.", "Fixes the price on hp 20390", "Same order as INVOICE #HP-20390, now at your price",
+])  # fmt: skip
+def test_a_paper_that_names_a_bill_in_the_books(real, known, line):  # noqa: F811
+    old = _made(real, "/api/bills", bill(known, bill_number="HP-20390", date=ago(38)))
+    one = item(real, read(real, _numbered("HP-20622", line)))
+    [asked] = [c for c in one["checks"] if c["code"] == "names_a_bill"]
+    assert one["state"] == "needs_you" and "Bill HP-20390 of " in asked["text"] and asked["links"] == [{"text": "Bill HP-20390", "hash": f"#/bills/{old['id']}"}]
+    assert yes(real, one["ref"]).json()["state"] == "applied"
+
+
+def test_a_bill_in_the_sum_of_the_next_one(real, known):  # noqa: F811
+    _made(real, "/api/bills", bill(known, bill_number="HP-20390", date=ago(38), lines=[{"account_id": known["6400"], "amount": "60.00"}]))
+    one = item(real, read(real, _numbered("HP-20622", rows=(f"HP-20390 of {ago(38)}   $60.00", "Copy paper   $40.00", "Subtotal   $100.00"))))
+    assert "names_a_bill" in codes(one, "look") and one["state"] == "needs_you", one["checks"]
+
+
+@pytest.mark.parametrize("number, line", [
+    ("20390", "20390 Pier Road, Testville, TX 75002"), ("75002", "450 Sample Avenue, Testville, TX 75002"), ("2291", "Call 800-555-2291"), ("450", "450 Sample Avenue"), ("121", "Widgets, 121 pieces"), ("8812", "Customer no. 8812"), ("4521", "PO 4521"), ("33", "Order 33"),
+    ("HP-20390", "Invoice HP-20622, page 1 of 1"),
+])  # fmt: skip
+def test_figures_that_are_no_bills_number(real, known, number, line):  # noqa: F811
+    _made(real, "/api/bills", bill(known, bill_number=number, date=ago(38)))
+    one = item(real, read(real, _numbered("HP-20622", line)))
+    assert "names_a_bill" not in codes(one), one["checks"]
+
+
+def test_a_void_bill_or_the_last_payment_is_no_question(real, known):  # noqa: F811
+    old = _made(real, "/api/bills", bill(known, bill_number="HP-20390", date=ago(38)))
+    _made(real, "/api/bill-payments", {"vendor_id": known["zeta"], "date": ago(20), "amount": "100.00", "pay_from_account_id": known["1000"], "allocations": [{"bill_id": old["id"], "amount": "100.00"}]})
+    assert "names_a_bill" not in codes(item(real, read(real, _numbered("HP-20622", "Last payment: HP-20390, thank you"))))
+    assert "names_a_bill" in codes(item(real, read(real, _numbered("HP-20623", "In place of HP-20390"))))
+    void = _made(real, "/api/bills", bill(known, bill_number="HP-20391", date=ago(38)))
+    assert real.post(f"/api/bills/{void['id']}/void").status_code == 200
+    assert "names_a_bill" not in codes(item(real, read(real, _numbered("HP-20624", "In place of HP-20391"))))
+
+
+def test_a_bill_for_somebody_else(real, db_session):
+    """An owner's other company, or mail in the wrong box."""
+    def paper_(n, to):
+        return pdf([OWED[0], f"Invoice INV-10{n}", *OWED[2:3], to, *OWED[4:]])
+
+    says = "The paper is made out to Harbor Light Bakery. Is it yours?"
+    assert "made_out_to" not in codes(item(real, read(real, paper_(0, "Bill to: Harbor Light Bakery")))), "nobody gave the company a name yet"
+    set_setting(db_session, "company_name", "Bee Co")
+    db_session.commit()
+    one, two = (item(real, read(real, paper_(n, "Bill to: Harbor Light Bakery, 40 Pier Road"))) for n in (1, 2))
+    _asks(one, says)
+    _asks(two, says)
+    assert "made_out_to" not in codes(item(real, read(real, paper_(3, "Bill to: BEE CO."))))
+    assert yes(real, one["ref"]).json()["state"] == "applied"
+    later = item(real, read(real, paper_(4, "Sold to: Harbor Light Bakery")))
+    assert "made_out_to" not in codes(later), "a person said yes to that name"
+    _asks(item(real, read(real, paper_(5, "Bill to: Dana Cole"))), "made out to Dana Cole")
+    set_setting(db_session, "display_name", "Cole Honey")
+    db_session.commit()
+    assert "made_out_to" not in codes(item(real, read(real, paper_(6, "Bill to: Cole Honey"))))
+
+
+@pytest.mark.parametrize("line, days", [("Terms: 10 days", 10), ("Terms   COD", 0), ("Terms: Net 10 EOM", None), ("Payment terms   Net Fifteen", None), ("Terms: AutoPay", "")])
+def test_terms_give_a_day_or_a_question(real, line, days):
+    one = item(real, read(real, pdf([*OWED, line])))
+    if days is None:
+        _asks(one, f'The paper says "{" ".join(line.split())}", and PraxeumBooks could not tell the day. Check when it is due.')
+    else:
+        assert one["state"] == "ready" and one["steps"][-1]["body"].get("due_date") == (None if days == "" else (date.fromisoformat(DAY) + timedelta(days)).isoformat())
 
 
 def _slip(name, amount="42.50", **changes):

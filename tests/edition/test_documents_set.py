@@ -20,6 +20,7 @@ from app.models.banking import BankAccount
 from app.models.contacts import Vendor
 from app.models.transactions import Transaction, TransactionLine
 from app.services.name_case import normalize_name
+from app.services.settings_service import set_setting
 from tests.edition import papers_fake as fake
 from tests.edition.papers import make, ordinary
 from tests.edition.papers_fake import drop, item
@@ -43,6 +44,7 @@ def office(client, books, db_session, monkeypatch):  # noqa: F811
     monkeypatch.setattr(checks, "date", Then)
     fake.use(monkeypatch)
     monkeypatch.setattr(documents, "_facts_of", lambda pages: FIND(pages, "Moss Lane Studio LLC"))
+    set_setting(db_session, "company_name", "Moss Lane Studio LLC")
     db_session.add(BankAccount(name="Checking", account_id=books["1000"], last_four="0000"))
     db_session.commit()
     client.books, client.db = books, db_session
@@ -144,5 +146,5 @@ def test_ordinary_papers_with_their_fine_print(office, monkeypatch):
             ready.append(name)
             wrong += [name] * ((one["kind"], one["amount"]) != (p["kind"], f"{p['total']:.2f}"))
         office.post(f"/api/edition/proposals/{one['ref']}/reject", json={"content_hash": one["content_hash"]})
-    assert wrong == [] and len(ready) >= 139, sorted(set(ordinary.P) - set(ready))
+    assert wrong == [] and len(ready) >= 147, sorted(set(ordinary.P) - set(ready))
     assert len(turned) <= len(ordinary.P) // 20, turned

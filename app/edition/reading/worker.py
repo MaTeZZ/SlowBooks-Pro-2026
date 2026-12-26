@@ -38,6 +38,7 @@ PAGE_SECONDS = 15  # without a new page
 FACTS_SECONDS = 40  # for each answer of facts(): 200 full pages take 6 on a slow day
 FILE_SECONDS = 120  # of the child's own work for a file
 PAGES = 200
+MARKED = 4  # so many of its first pages are looked at for stamps
 # Of a whole file, as words the app then holds: a full statement page has 1,000 of 6,000 letters.
 WORDS, LETTERS = 250_000, 1_500_000
 # Of one line and one picture the child may hand back
@@ -59,8 +60,11 @@ def read(data: bytes, *, password: str | None = None, engine: str | None = None)
     with _READING, _Child({"op": "read", "password": password, "most": PAGES}, data) as child:
         count = child.answer()["pages"]
         while "done" not in (said := child.answer()):
+            if "marks" in said:
+                _read_marks(child, said, pages[said["of"] - 1], ocr, engine)
+                continue
             if "total" in said:
-                pages[said["page"] - 1].shown = _another_amount(child, said, ocr, engine)
+                pages[said["page"] - 1].shown = _another_amount(child, said, ocr, engine) or pages[said["page"] - 1].shown
                 continue
             page = Page.of(said["page"])
             if "picture" in said:
@@ -125,6 +129,20 @@ def _another_amount(child, said, ocr, engine) -> str | None:
     return seen
 
 
+def _read_marks(child, said, page, ocr, engine) -> None:
+    """Pictures that may be stamps. All but a stamp's own words is forgotten: the rest are logos."""
+    from app.edition.reading import turned
+
+    for ways in [[child.bytes(size) for size in ways] for ways in said["marks"]]:
+        for png in ways:
+            name, found = ocr.recognize(png, engine)
+            if name == "none":
+                return
+            if word := turned.stamp(" ".join(w.text for w in found)):
+                page.across += [word] * (word not in page.across)  # a frame and its letters are two pieces
+                break
+
+
 def _read_picture(child, said, page, ocr, engine) -> None:
     """A page that is a picture. When few sensible words come out it may lie
     on its side or on its head, so it is asked for again, turned."""
@@ -145,7 +163,7 @@ def _read_picture(child, said, page, ocr, engine) -> None:
         said = child.answer()
     if len(own[0]) > len(page.words):
         page.words, page.turned, page.width, page.height = own
-    child.say({"next": True})
+    child.say({"next": True, "turned": page.turned})
 
 
 def draw(data: bytes, n: int, *, width: int = 1400, turned: float = 0, password: str | None = None) -> bytes:
@@ -463,6 +481,8 @@ def _work(ask: dict, data: bytes, take, say) -> None:
         low, high = im.getextrema() if im else (0, 0)
         if low == high:  # the words are there, or it is one even colour: nothing to read
             say({"page": page.plain()})
+            if page.source == "text" and page.words and i < MARKED:
+                _marks(file, page, say)
             continue
         said = {"turn": 0}
         while "turn" in said:
@@ -473,10 +493,23 @@ def _work(ask: dict, data: bytes, take, say) -> None:
                 "size": [round(v / scale, 1) for v in size], "place": [k / scale, left / scale, top / scale],
             }, picture)
             said = json.loads(take.readline())
+        if i < MARKED:
+            page.turned = said["turned"]
+            _marks(file, page, say)
     if own and held.words < 60_000 and (drawn := _proven_total(file, own)):
         total, (line, place, alone) = drawn
         say({"total": total.printed, "page": total.page, "place": place, "pictures": [len(line), len(alone)]}, line + alone)
     say({"done": True})
+
+
+def _marks(file, page: Page, say) -> None:
+    """This is only a second look: the page was read, whatever happens here."""
+    try:
+        found = file.marks(page)
+    except Exception:
+        return
+    if found:
+        say({"marks": [[len(png) for png in ways] for ways in found], "of": page.n}, b"".join(png for ways in found for png in ways))
 
 
 def _proven_total(file, pages: list[Page]):
