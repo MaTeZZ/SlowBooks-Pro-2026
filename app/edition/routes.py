@@ -173,7 +173,7 @@ def _password_is_right(request: Request, given: str) -> bool:
     who = (database.served_company(), request.session["user_id"])
     count, since = _wrong.get(who, (0, 0.0))
     if count >= _MAX_WRONG and time.monotonic() - since < 600:
-        raise HTTPException(429, "Too many wrong passwords. Try again in ten minutes.")
+        raise HTTPException(403, "Too many wrong passwords. Try again in ten minutes.")  # the page replaces a 429's own sentence
     db = database.SessionLocal()
     try:
         user = db.get(User, request.session["user_id"])

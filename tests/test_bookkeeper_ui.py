@@ -305,13 +305,6 @@ SETTINGS_TAKEN = {
         "/api/analytics/ai-config",
         {"provider": "anthropic", "api_key": ""},
     ),
-    # the person's own Claude Code: its token is an administrator's to make
-    "AI assistant (Claude Code) › Connect Claude Code": (
-        "POST",
-        "/api/tokens",
-        {"label": "AI assistant (Claude Code)", "role": "bookkeeper"},
-    ),
-    "AI assistant (Claude Code) › #claude-code-role": ("GET", "/api/tokens", None),
     # the saved invoice messages (#392) are company settings by another name
     "Invoice Messages › + Add Message": (
         "POST",

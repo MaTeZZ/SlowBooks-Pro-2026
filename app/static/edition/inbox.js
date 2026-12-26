@@ -1,0 +1,645 @@
+/* The Inbox: what an assistant or a schedule prepared, and the person's yes
+   to it. Two groups, Ready and Needs you; one dialog per item, which holds
+   every decision. Nothing here posts by itself: each yes is a request the
+   server checks again (app/edition/routes.py). */
+
+const EditionInbox = {
+    _tag: null,
+    _busy: false,
+    _limits: { batch_most: 25, batch_total: '0' },
+    // what the person took the tick from, kept while the list is drawn again
+    _left: new Set(),
+    _item: null,
+
+    STATES: {
+        applied: ['Done', 'badge-paid'],
+        rejected: ['Not this', 'badge-draft'],
+        undone: ['Undone', 'badge-draft'],
+    },
+    // Where a step's record is seen: [its table, its address, its name].
+    // By the address the step was sent to.
+    RECORDS: {
+        expenses: ['transactions', '#/expenses', () => 'expense'],
+        bills: ['bills', '#/bills', () => 'bill'],
+        invoices: ['invoices', '#/invoices', () => T('invoice')],
+        recurring: ['invoices', '#/invoices', () => T('invoice')],
+        journal: ['transactions', '#/journal', () => 'journal entry'],
+        payments: ['payments', '#/payments', () => Terms.text('payment')],
+        'bill-payments': ['bill_payments', '#/bill-payments', () => 'bill payment'],
+        vendors: ['vendors', '#/vendors', () => 'vendor'],
+        customers: ['customers', '#/customers', () => T('customer')],
+    },
+
+    // ------------------------------------------------------------ the page
+
+    async render(query) {
+        const done = !!query && query.show === 'done';
+        const data = done ? await API.get(`/edition/inbox?group=done${query.before ? `&before=${Number(query.before)}` : ''}`)
+            : await API.get('/edition/inbox?group=open');
+        EditionInbox._limits = data;
+        const tab = (href, label, on) => `<a href="${href}"${on ? ' aria-current="page"' : ''}>${label}</a>`;
+        return `<div class="page-header page-header--filters">
+                <h2>Inbox</h2>
+                <div class="btn-group ed-tools">
+                    <label class="ed-switch" data-write><input type="checkbox" role="switch" id="ed-pause"${data.paused ? ' checked' : ''} onchange="EditionInbox.pause(this)"> Pause all automation</label>
+                    <button type="button" class="btn btn-secondary" data-write data-admin onclick="EditionInbox.showLimits()">Limits</button>
+                </div>
+            </div>
+            <nav class="ed-tabs" aria-label="Inbox">${tab('#/inbox', 'Waiting', !done)}${tab('#/inbox?show=done', 'Done', done)}</nav>
+            ${App.isLocked() ? '<p class="hint hint--locked ed-note">You can look at the Inbox. An administrator or a bookkeeper decides what is in it.</p>' : ''}
+            <p id="ed-paused" class="note--caution ed-note" role="status"${data.paused ? '' : ' hidden'}>Automation is paused: no recurring ${T('invoice')} is prepared or sent by itself. What is here already can still be decided.</p>
+            ${done ? EditionInbox._doneHtml(data) : EditionInbox._openHtml(data.items)}`;
+    },
+
+    _openHtml(items) {
+        const ready = items.filter(i => i.state === 'ready');
+        const look = items.filter(i => i.state !== 'ready');
+        const page = html => `<div id="ed-open" data-waiting="${items.filter(i => i.state !== 'applying').length}">
+            <p id="ed-news" class="ed-note note--plain" role="status" hidden></p>${html}</div>`;
+        if (!items.length) {
+            return page(`<div class="empty-state"><p>Nothing is waiting for you.</p>
+                <p>What <a href="#/settings" onclick="EditionInbox.toAssistant()">Claude Code</a> prepares, and the <a href="#/memorized">recurring ${T('invoices')}</a> you want to be asked about, wait here until you say yes.</p></div>`);
+        }
+        const picked = EditionInbox._firstPick(ready);
+        return page(`${ready.length ? `<section class="ed-group" aria-labelledby="ed-h-ready">
+                <h3 id="ed-h-ready">Ready (${ready.length})</h3>
+                <p class="ed-lead">Every check passed. Nothing is in your books until you say yes.</p>
+                <div class="ed-batch" data-write>
+                    <label><input type="checkbox" id="ed-all" onchange="EditionInbox.pickAll(this.checked)"> All</label>
+                    <span id="ed-sum" role="status"></span>
+                    <button type="button" id="ed-yes" class="btn btn-primary" onclick="EditionInbox.yesToAll()">Yes to all</button>
+                </div>
+                <ul class="ed-cards">${ready.map(i => EditionInbox._cardHtml(i, picked.has(i.ref))).join('')}</ul></section>` : ''}
+            ${look.length ? `<section class="ed-group" aria-labelledby="ed-h-look">
+                <h3 id="ed-h-look">Needs you (${look.length})</h3>
+                <p class="ed-lead">Look at these one at a time. Each says why.</p>
+                <ul class="ed-cards">${look.map(i => EditionInbox._cardHtml(i)).join('')}</ul></section>` : ''}`);
+    },
+
+    _cardHtml(i, picked) {
+        const title = escapeHtml(i.title);
+        const ready = i.state === 'ready';
+        return `<li class="ed-card${ready ? '' : ' ed-card--look'}" data-ref="${escapeHtml(i.ref)}" data-hash="${escapeHtml(i.content_hash)}" data-amount="${escapeHtml(i.amount || '0')}">
+            ${ready ? `<input type="checkbox" class="ed-pick" data-write aria-label="Choose ${title}"${picked ? ' checked' : ''} onchange="EditionInbox.pick(this)">` : ''}
+            <div class="ed-card__what">
+                ${EditionInbox._link(i)}
+                ${ready ? '' : `<div class="ed-why">${escapeHtml(EditionInbox._why(i))}</div>`}
+                ${i.origin === 'schedule' && i.note ? `<div class="ed-why">${escapeHtml(i.note)}</div>` : ''}
+                ${i.lines && i.lines.length ? `<div>${i.lines.map(escapeHtml).join(' &middot; ')}</div>` : ''}
+                <div class="ed-meta">${i.date ? `Dated ${formatDate(i.date)}. ` : ''}${EditionInbox._from(i)}</div>
+            </div>
+            <div class="ed-card__do">${ready ? `<button type="button" class="btn btn-primary" data-write aria-label="Yes to ${title}" onclick="EditionInbox.yes(this)">Yes</button>` : ''}
+                <a class="btn ${ready ? 'btn-secondary' : 'btn-primary'}" href="#/inbox/${escapeHtml(i.ref)}" aria-label="Look at ${title}" onclick="return App.openOver(event, this.getAttribute('href'))">Look</a></div>
+        </li>`;
+    },
+
+    _link(i) {
+        return `<a class="ed-title" href="#/inbox/${escapeHtml(i.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(i.title)}</a>`;
+    },
+
+    _from(i) {
+        const who = i.origin === 'schedule' ? `your recurring ${T('invoices')}` : escapeHtml(i.proposer || 'an assistant');
+        return `Prepared by ${who}, ${EditionInbox._when(i.made_at)}.`;
+    },
+
+    // PraxeumBooks takes a schedule's card back when its invoice is made or skipped elsewhere
+    _by(i) { return `Decided by ${i.decided_by || 'PraxeumBooks'}, ${EditionInbox._when(i.decided_at)}.`; },
+
+    _why(i) {
+        if (i.reason) return i.reason;
+        return i.state === 'applying' ? 'This is being entered right now.' : 'Look at this before you decide.';
+    },
+
+    _when(iso) {
+        return iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    },
+
+    _doneHtml(data) {
+        if (!data.items.length) return '<div class="empty-state"><p>Nothing has been decided yet.</p></div>';
+        return `<ul class="ed-cards">${data.items.map(i => {
+            const [word, badge] = EditionInbox.STATES[i.state];
+            // a void and a sent email cannot be taken back
+            const undo = i.state === 'applied' && !['void', 'invoice_email', 'invoice_mark_sent'].includes(i.kind);
+            return `<li class="ed-card" data-ref="${escapeHtml(i.ref)}">
+                <div class="ed-card__what">
+                    ${EditionInbox._link(i)} <span class="badge ${badge}">${word}</span>
+                    ${i.reason ? `<div class="ed-why">${escapeHtml(i.reason)}</div>` : ''}
+                    <div class="ed-meta">${i.date ? `Dated ${formatDate(i.date)}. ` : ''}${escapeHtml(EditionInbox._by(i))}</div>
+                </div>
+                <div class="ed-card__do">${undo ? `<button type="button" class="btn btn-secondary" data-write aria-label="Undo ${escapeHtml(i.title)}" onclick="EditionInbox.undo([this.closest('[data-ref]').dataset.ref])">Undo</button>` : ''}</div>
+            </li>`;
+        }).join('')}</ul>
+        ${data.next ? `<p class="ed-more"><a class="btn btn-secondary" href="#/inbox?show=done&amp;before=${Number(data.next)}">Show older ones</a></p>` : ''}`;
+    },
+
+    mount() { EditionInbox._sum(); },
+
+    toAssistant() {
+        try { sessionStorage.setItem('settings_focus', 'settings-claude-code'); } catch (e) { /* it opens at its top */ }
+    },
+
+    async pause(box) {
+        try {
+            const now = await API.put('/edition/settings', { paused: box.checked }, { readOnly: true });
+            box.checked = now.paused;
+            $('#ed-paused').hidden = !now.paused;
+        } catch (err) {
+            box.checked = !box.checked;
+            toast(err.message, 'error');
+        }
+    },
+
+    // ------------------------------------------- several with one yes
+
+    // An amount in ten-thousandths, whole numbers only: the server compares
+    // the total to the last cent.
+    _units(amount) {
+        const [whole, part = ''] = String(amount || '0').replace('-', '').split('.');
+        return Number(whole + (part + '0000').slice(0, 4));
+    },
+
+    // As many as one yes may take, bar the ones the tick was taken from.
+    _firstPick(ready) {
+        const { batch_most, batch_total } = EditionInbox._limits;
+        const most = EditionInbox._units(batch_total);
+        const picked = new Set();
+        let sum = 0;
+        for (const i of ready) {
+            const more = sum + EditionInbox._units(i.amount);
+            if (picked.size >= batch_most || more > most || EditionInbox._left.has(i.ref)) continue;
+            picked.add(i.ref);
+            sum = more;
+        }
+        return picked;
+    },
+
+    _picks() { return $$('#ed-open .ed-pick').filter(b => b.checked).map(b => b.closest('[data-ref]')); },
+
+    pick(box) {
+        const { ref } = box.closest('[data-ref]').dataset;
+        if (box.checked) EditionInbox._left.delete(ref);
+        else EditionInbox._left.add(ref);
+        EditionInbox._sum();
+    },
+
+    pickAll(on) {
+        for (const box of $$('#ed-open .ed-pick')) {
+            box.checked = on;
+            EditionInbox._left[on ? 'delete' : 'add'](box.closest('[data-ref]').dataset.ref);
+        }
+        EditionInbox._sum();
+    },
+
+    _total(cards) {
+        const sum = cards.reduce((n, c) => n + EditionInbox._units(c.dataset.amount), 0);
+        return { sum, text: `${Math.floor(sum / 10000)}.${String(sum % 10000).padStart(4, '0')}` };
+    },
+
+    _sum() {
+        const button = $('#ed-yes');
+        if (!button) return;
+        const { batch_most, batch_total } = EditionInbox._limits;
+        const cards = EditionInbox._picks();
+        const n = cards.length;
+        const every = $$('#ed-open .ed-pick').length;
+        const { sum, text } = EditionInbox._total(cards);
+        const all = $('#ed-all');
+        all.checked = n > 0 && n === every;
+        all.indeterminate = n > 0 && n < every;
+        const over = n > batch_most ? `One yes takes at most ${batch_most}. Untick some.`
+            : sum > EditionInbox._units(batch_total) ? `One yes covers at most ${formatCurrency(batch_total)}. Untick some, or say yes to large ones one at a time.` : '';
+        $('#ed-sum').textContent = n ? `${n} of ${every} chosen${sum ? `, ${formatCurrency(text)} in all` : ''}.${over ? ` ${over}` : ''}` : 'Tick the ones you want to say yes to.';
+        $('#ed-sum').classList.toggle('ed-why', !!over);
+        button.textContent = n === every ? `Yes to all ${n}` : `Yes to these ${n}`;
+        button.disabled = !n || !!over;
+    },
+
+    async yesToAll() {
+        const cards = EditionInbox._picks();
+        const { sum, text: shown } = EditionInbox._total(cards);
+        await EditionInbox._doing($('#ed-yes'), async () => {
+            const items = cards.map(c => ({ ref: c.dataset.ref, content_hash: c.dataset.hash }));
+            const said = await API.post('/edition/proposals/approve-batch', { items, shown_total: shown });
+            const stuck = said.results.filter(r => r.state !== 'applied');
+            if (stuck.length) toast(`${said.applied} of ${items.length} done. ${stuck[0].reason || ''}`, 'error');
+            else EditionInbox._saidYes(`Done: ${said.applied} item${said.applied === 1 ? '' : 's'}${sum ? `, ${formatCurrency(shown)}` : ''}`, items.map(i => i.ref));
+        }, true);
+    },
+
+    // --------------------------------------------------------- one yes
+
+    async yes(button) {
+        const { ref, hash } = button.closest('[data-ref]').dataset;
+        await EditionInbox._doing(button, async () => {
+            const said = await API.post(`/edition/proposals/${encodeURIComponent(ref)}/approve`, { content_hash: hash });
+            if (said.state === 'applied') EditionInbox._saidYes(`Done: ${said.title}`, [ref]);
+            else toast(said.reason, 'error');
+        }, true, ref);
+    },
+
+    _saidYes(text, refs) {
+        toastAction(text, 'Undo', () => EditionInbox.undo(refs), 10000, null, { posted: true });
+    },
+
+    // One decision at a time. The page is drawn again whatever came of it:
+    // a refusal too can have changed the item.
+    async _doing(button, work, redraw, ref) {
+        if (EditionInbox._busy) return;
+        EditionInbox._busy = true;
+        const words = button ? button.textContent : '';
+        if (button) { button.disabled = true; button.textContent = 'Working…'; }
+        try {
+            await work();
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            EditionInbox._busy = false;
+            if (button && button.isConnected) { button.disabled = false; button.textContent = words; }
+        }
+        if (redraw) await EditionInbox._again(ref);
+    },
+
+    // The list drawn again, the keyboard on the item that took this one's
+    // place, or on the heading when there is none. Only while the Inbox is
+    // what is in view: another page, or a form over this one, is not touched.
+    async _again(ref) {
+        if (!$('#page-content .ed-tabs') || App.dialogOpen()) return;
+        const links = () => $$('#page-content .ed-title');
+        const at = links().findIndex(a => a.closest('[data-ref]').dataset.ref === ref);
+        await App.navigate(location.hash);
+        const now = links();
+        const to = now.find(a => a.closest('[data-ref]').dataset.ref === ref) || now[Math.min(Math.max(at, 0), now.length - 1)] || $('#page-content h2');
+        if (!to) return;
+        if (to.tagName === 'H2') to.setAttribute('tabindex', '-1');
+        focusFor(to, _byKeyboard());
+    },
+
+    async undo(refs) {
+        let asked = false;
+        await EditionInbox._doing(null, async () => {
+            const all = await Promise.all(refs.map(ref => API.get(`/edition/proposals/${encodeURIComponent(ref)}`)));
+            const able = all.filter(i => i.can_undo);
+            if (!able.length) { toast('This cannot be undone here. Open the entry to change or void it.', 'error'); return; }
+            const mailed = able.some(i => i.steps.some(s => s.path.endsWith('/email') && s.state === 'applied'));
+            const what = able.length === 1 ? able[0].title : `${able.length} items`;
+            if (!confirm(`Undo ${what}? The entries are voided and stay on record.${mailed ? ' The email that went out cannot be called back.' : ''}`)) return;
+            asked = true;
+            let left = 0;
+            let why = '';
+            for (const i of able) {
+                try {
+                    const said = await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/undo`, null);
+                    if (said.state === 'undone') continue;
+                    why = said.reason;
+                } catch (err) { why = err.message; }
+                left += 1;
+            }
+            if (left) toast(able.length === 1 ? why : `${able.length - left} of ${able.length} undone. ${why}`, 'error');
+            else toast(`Undone: ${what}`);
+        });
+        if (!asked) return;
+        EditionInbox._close();
+        await EditionInbox._again(refs[0]);
+    },
+
+    // -------------------------------------------------- one item's dialog
+
+    async view(ref) {
+        const i = await API.get(`/edition/proposals/${encodeURIComponent(ref)}`);
+        EditionInbox._item = i;
+        const part = (title, html) => (html ? `<section class="ed-part"><h3>${title}</h3>${html}</section>` : '');
+        const list = (rows, cls = '') => (rows && rows.length ? `<ul class="${cls}">${rows.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>` : '');
+        const card = i.card;
+        const steps = card.steps && card.steps.length
+            ? `<ol>${card.steps.map(s => {
+                const kept = i.steps.find(k => k.position === s.position);
+                const word = kept && { applied: 'done', failed: 'did not go through', unclear: 'not known', undone: 'undone' }[kept.state];
+                return `<li>${escapeHtml(s.title)}${word ? ` <strong>(${word})</strong>` : ''}</li>`;
+            }).join('')}</ol>` : '';
+        openModal(i.title, `<form id="ed-item" class="ed-item" data-ref="${escapeHtml(i.ref)}" onsubmit="EditionInbox.submit(event)">
+            ${EditionInbox._stateHtml(i)}
+            ${i.note && i.origin === 'schedule' ? `<p class="note--caution ed-note">${escapeHtml(i.note)}</p>` : ''}
+            ${part('What it does to your books', list(card.lines) + list(card.notes, 'ed-notes'))}
+            ${part('In this order', steps)}
+            ${part('What was checked', EditionInbox._checksHtml(i.checks))}
+            ${card.rows && card.rows.length ? `<details class="ed-part"${['ready', 'needs_you', 'failed'].includes(i.state) ? ' open' : ''}><summary>Everything in it</summary>
+                <dl class="ed-facts">${card.rows.map(r => `<dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd>`).join('')}</dl></details>` : ''}
+            <p class="ed-part">${EditionInbox._from(i)}${i.note && i.origin !== 'schedule' ? ` It wrote: <q>${escapeHtml(i.note)}</q>` : ''}</p>
+            <details class="ed-part"><summary>History</summary><ul>${i.history.map(EditionInbox._eventHtml).join('')}</ul></details>
+            <div id="ed-password" class="form-group ed-part" hidden><label for="ed-password-field">Your password</label>
+                <input type="password" id="ed-password-field" autocomplete="current-password" aria-describedby="ed-password-help">
+                <span id="ed-password-help" class="ed-meta">Payments, voids and journal entries ask for it. You are not asked again for 15 minutes.</span></div>
+            <p id="ed-error" class="ed-error" role="alert"></p>
+            <div class="form-actions ed-actions">${EditionInbox._actionsHtml(i)}</div>
+        </form>`);
+    },
+
+    _stateHtml(i) {
+        const say = (kind, text) => `<p class="${kind} ed-note">${escapeHtml(text)}</p>`;
+        const by = EditionInbox._by(i);
+        const links = EditionInbox._links(i);
+        if (i.state === 'ready') return say('note--ok', 'Ready. Every check passed.');
+        if (i.state === 'applied') return say(i.reason ? 'note--alert' : 'note--ok', i.reason || `Done. ${by}`) + links;
+        if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by} Nothing was entered.`);
+        if (i.state === 'undone') return say('note--plain', `Undone. ${by}`) + links;
+        if (i.state === 'unclear') {
+            return say('note--alert', EditionInbox._why(i))
+                + '<p>Look in your books first, then say what you found. Nothing is sent again by itself.</p>' + links;
+        }
+        return say(i.state === 'failed' || i.checks.some(c => c.level === 'stop') ? 'note--alert' : 'note--caution', EditionInbox._why(i)) + links;
+    },
+
+    // To each record it made; for an unclear one with none known, to the list
+    // the record would be in.
+    _links(i) {
+        const found = new Map();
+        for (const s of i.steps) {
+            const place = EditionInbox.RECORDS[s.path.split('/')[2]];
+            if (!place) continue;
+            const [table, page, word] = place;
+            const made = (s.records || []).find(r => r[0] === table);
+            if (made && s.state !== 'waiting') found.set(`${page}/${Number(made[1])}`, `Open the ${word()}`);
+            else if (s.state === 'unclear') found.set(page === '#/bill-payments' ? '#/bills' : page, `Look for the ${word()}`);
+        }
+        return found.size ? `<p class="ed-links">${[...found].map(([href, text]) => `<a href="${href}">${text}</a>`).join(' ')}</p>` : '';
+    },
+
+    _checksHtml(checks) {
+        const marks = { ok: ['&#10003;', 'Passed'], look: ['!', 'Look at this'], stop: ['&#10007;', 'Must be changed'] };
+        if (!checks.length) return '';
+        const order = ['stop', 'look', 'ok'];
+        return `<ul class="ed-checks">${[...checks].sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level)).map(c => {
+            const [mark, name] = marks[c.level];
+            // a link may lead to another page only: never what a check quotes
+            const links = (c.links || []).filter(l => /^#\//.test(l.hash)).map(l => ` <a href="${escapeHtml(l.hash)}">${escapeHtml(l.text)}</a>`).join('');
+            return `<li class="ed-check--${c.level}"><span class="ed-mark" role="img" aria-label="${name}">${mark}</span><span>${escapeHtml(c.text)}${links}</span></li>`;
+        }).join('')}</ul>`;
+    },
+
+    _eventHtml(e) {
+        const who = e.actor === 'system' ? 'PraxeumBooks' : escapeHtml(e.actor || 'PraxeumBooks');
+        const why = e.data && (e.data.reason || e.data.problem || e.data.why);
+        const words = {
+            proposed: `Prepared by ${who}`,
+            changed: `Changed by ${who}`,
+            approved: `${who} said yes`,
+            applied: 'Done',
+            failed: 'It did not go through',
+            unclear: 'Not known whether it went through',
+            rejected: `${who} said not this`,
+            resolved: `${who} looked: it ${e.data && e.data.went_through ? 'went through' : 'did not go through'}`,
+            undone: `Undone by ${who}`,
+            undo_stopped: 'Not all of it could be undone',
+        }[e.event];
+        return words ? `<li>${EditionInbox._when(e.at)}: ${words}${why ? `. ${escapeHtml(why)}` : ''}</li>` : '';
+    },
+
+    _actionsHtml(i) {
+        const close = '<button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>';
+        const act = (label, call, cls = 'btn-secondary') => `<button type="button" class="btn ${cls}" data-write onclick="${call}">${label}</button>`;
+        if (i.state === 'applied') return (i.can_undo ? act('Undo', 'EditionInbox.undo([EditionInbox._item.ref])') : '') + close;
+        if (i.state === 'unclear') return close + act('It did not', 'EditionInbox.resolve(this, false)') + act('It went through', 'EditionInbox.resolve(this, true)', 'btn-primary');
+        if (!['ready', 'needs_you', 'failed'].includes(i.state)) return close;
+        const stop = i.checks.find(c => c.level === 'stop');
+        const begun = i.steps.some(s => s.state === 'applied');
+        const change = !begun && (i.card.fields || []).length;
+        return close + act('Not this', 'EditionInbox.reject(this)')
+            + (i.origin === 'schedule' && !begun ? act('Skip this one', 'EditionInbox.skip(this)') : '')
+            + (change ? act('Change', 'EditionInbox.change()', stop ? 'btn-primary' : 'btn-secondary') : '')
+            + `<button type="submit" class="btn btn-primary" data-write${stop ? ` disabled title="${escapeHtml(stop.text)}"` : ''}>${i.state === 'failed' ? 'Try again' : 'Yes'}</button>`;
+    },
+
+    _close() { if (App.dialogOpen() && $('#ed-item')) closeModal(); },
+
+    // A decision made in the dialog: done, it closes and the list goes on
+    // with the next one; not done, it says why and shows the item as it is.
+    async _decide(button, send, done) {
+        const i = EditionInbox._item;
+        await EditionInbox._doing(button, async () => {
+            const said = await send(encodeURIComponent(i.ref), i);
+            if (said === null) return;
+            if (said.state !== done) {
+                await App.refresh();
+                toast(said.reason || 'It did not go through.', 'error');
+                return;
+            }
+            EditionInbox._close();
+            if (done === 'applied') EditionInbox._saidYes(`Done: ${i.title}`, [i.ref]);
+            else toast(`Not this: ${i.title}. Nothing was entered.`);
+            await EditionInbox._again(i.ref);
+        });
+    },
+
+    submit(e) {
+        e.preventDefault();
+        const field = $('#ed-password-field');
+        return EditionInbox._decide(e.target.querySelector('[type="submit"]'), async (ref, i) => {
+            try {
+                return await API.post(`/edition/proposals/${ref}/approve`, { content_hash: i.content_hash, password: field.value || null });
+            } catch (err) {
+                // what the server says when it wants the password, or it was wrong
+                if (!(err.status === 403 && /\byour password\b/i.test(err.message))) return { state: 'failed', reason: err.message };
+                $('#ed-password').hidden = false;
+                $('#ed-error').textContent = field.value ? err.message : '';
+                field.value = '';
+                field.focus();
+                return null;
+            }
+        }, 'applied');
+    },
+
+    reject(button) {
+        return EditionInbox._decide(button, (ref, i) => API.post(`/edition/proposals/${ref}/reject`, { content_hash: i.content_hash }), 'rejected');
+    },
+
+    async resolve(button, went) {
+        const i = EditionInbox._item;
+        await EditionInbox._doing(button, async () => {
+            const said = await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/resolve`, { went_through: went });
+            if (said.state !== 'applied') { await App.refresh(); return; }
+            EditionInbox._close();
+            toast(`Done: ${i.title}`);
+            await EditionInbox._again(i.ref);
+        });
+    },
+
+    // subject: "recurring:<schedule>:<date>"
+    async skip(button) {
+        const i = EditionInbox._item;
+        const [, id, occurrence] = String(i.subject || '').split(':');
+        const done = await EditionSchedules.skipOne(id, occurrence, button);
+        if (!done) return;
+        EditionInbox._close();
+        await EditionInbox._again(i.ref);
+    },
+
+    // --------------------------------------------------------- Change
+
+    PICK: {
+        account: ['/accounts', a => accountLabel(a)],
+        vendor: ['/vendors?active_only=true', v => v.name],
+        customer: ['/customers?active_only=true', c => customerLabel(c)],
+        item: ['/items?active_only=true', x => x.name],
+    },
+
+    async change() {
+        const i = EditionInbox._item;
+        const lists = {};
+        try {
+            await Promise.all(Object.entries(EditionInbox.PICK).filter(([type]) => i.card.fields.some(f => f.type === type))
+                .map(async ([type, [path, name]]) => { lists[type] = (await API.get(path)).map(r => [String(r.id), name(r)]); }));
+        } catch (err) { toast(err.message, 'error'); return; }
+        openModal(`Change: ${i.title}`, `<form id="ed-change" onsubmit="EditionInbox.saveChange(event)" data-amount-form>
+            <div class="form-grid">${i.card.fields.map((f, n) => EditionInbox._fieldHtml(f, n, lists[f.type], i.checks)).join('')}</div>
+            <p id="ed-error" class="ed-error" role="alert"></p>
+            <div class="form-actions">
+                <button type="button" class="btn btn-secondary" onclick="App.refresh()">Cancel</button>
+                <button type="submit" class="btn btn-primary" data-write>Save the change</button>
+            </div></form>`);
+    },
+
+    _fieldHtml(f, n, list, checks) {
+        const id = `ed-field-${n}`;
+        const value = f.value === null || f.value === undefined ? '' : String(f.value);
+        const said = checks.find(c => c.field === f.key && c.level !== 'ok');
+        const attrs = `id="${id}"${f.required ? ' required' : ''}${said ? ` aria-describedby="${id}-why"` : ''}`;
+        let field;
+        if (list) {
+            const there = list.some(([v]) => v === value);
+            field = `<select ${attrs}><option value="">${f.required ? 'Select...' : 'None'}</option>${!there && value ? `<option value="${escapeHtml(value)}" selected>(as it is now)</option>` : ''}${list.map(([v, name]) =>
+                `<option value="${escapeHtml(v)}"${v === value ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`;
+        } else if (f.type === 'yesno') {
+            field = `<select ${attrs} data-no-search><option value="true"${f.value ? ' selected' : ''}>Yes</option><option value="false"${f.value ? '' : ' selected'}>No</option></select>`;
+        } else if (f.type === 'longtext') {
+            field = `<textarea ${attrs}>${escapeHtml(value)}</textarea>`;
+        } else {
+            const kind = { date: 'type="date"', money: 'type="number" step="any" class="money"' }[f.type] || 'type="text"';
+            field = `<input ${kind} ${attrs} value="${escapeHtml(value)}">`;
+        }
+        return `<div class="form-group${f.type === 'longtext' ? ' full-width' : ''}"><label for="${id}">${escapeHtml(f.label)}${f.required ? ' *' : ''}</label>${field}
+            ${said ? `<span id="${id}-why" class="ed-why">${escapeHtml(said.text)}</span>` : ''}</div>`;
+    },
+
+    async saveChange(e) {
+        e.preventDefault();
+        const i = EditionInbox._item;
+        const fields = {};
+        i.card.fields.forEach((f, n) => {
+            const el = $(`#ed-field-${n}`);
+            const now = el.value;
+            const was = f.type === 'yesno' ? String(!!f.value) : f.value === null || f.value === undefined ? '' : String(f.value);
+            if (now === was) return;
+            if (f.type === 'yesno') fields[f.key] = now === 'true';
+            else if (now === '') fields[f.key] = null;
+            else fields[f.key] = EditionInbox.PICK[f.type] ? Number(now) : now;
+        });
+        if (!Object.keys(fields).length) { App.refresh(); return; }
+        await EditionInbox._doing(e.target.querySelector('[type="submit"]'), async () => {
+            try {
+                await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/change`, { content_hash: i.content_hash, fields });
+            } catch (err) {
+                $('#ed-error').textContent = err.message;
+                return;
+            }
+            toast('Changed. Look at it again, then say yes.');
+            await App.refresh();
+        });
+    },
+
+    // --------------------------------------------------------- Limits
+
+    async showLimits() {
+        try {
+            const now = await API.get('/edition/settings');
+            openModal('Inbox limits', `<form id="ed-limits" onsubmit="EditionInbox.saveLimits(event)" data-amount-form>
+                <div class="form-grid">
+                    <div class="form-group"><label for="ed-batch-total">One yes covers at most *</label>
+                        <input type="number" class="money" id="ed-batch-total" data-field="batch_total" step="any" required value="${escapeHtml(now.batch_total)}" aria-describedby="ed-batch-total-help">
+                        <span id="ed-batch-total-help" class="ed-meta">For several Ready items together.</span></div>
+                    <div class="form-group"><label for="ed-password-from">Ask for the password from</label>
+                        <input type="number" class="money" id="ed-password-from" data-field="password_from" step="any" value="${escapeHtml(now.password_from || '')}" aria-describedby="ed-password-from-help">
+                        <span id="ed-password-from-help" class="ed-meta">Payments, voids and journal entries below this amount go through without it. Leave it empty to be asked every time.</span></div>
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save</button>
+                </div></form>`);
+        } catch (err) { toast(err.message, 'error'); }
+    },
+
+    async saveLimits(e) {
+        e.preventDefault();
+        await EditionInbox._doing(e.target.querySelector('[type="submit"]'), async () => {
+            try {
+                await API.put('/edition/settings', { batch_total: $('#ed-batch-total').value, password_from: $('#ed-password-from').value || null }, { readOnly: true });
+            } catch (err) {
+                AmountProblem.show(e.target, err);
+                throw err;
+            }
+            closeModal();
+            toast('Limits saved');
+            await App.navigate(location.hash);
+        });
+    },
+
+    // ------------------------------------------- the menu entry's number
+
+    // Quiet: API.revalidate never puts up the sign-in and never announces a
+    // change. The entry is offered once the server has answered for this
+    // sign-in: a role it refuses never sees it.
+    async count() {
+        const r = await API.revalidate('/edition/count', EditionInbox._tag);
+        if (r.status !== 200 || !r.body || typeof r.body.waiting !== 'number') return;
+        EditionInbox._tag = r.etag;
+        EditionInbox._offer();
+        const n = r.body.waiting;
+        const link = $('#sidebar .nav-link[data-page="inbox"]');
+        const badge = link && link.querySelector('.ed-count');
+        if (!badge) return;
+        badge.hidden = !n;
+        badge.dataset.n = n > 99 ? '99+' : String(n);
+        if (n) link.setAttribute('aria-label', `Inbox, ${n} waiting`);
+        else link.removeAttribute('aria-label');
+        EditionInbox._news(n);
+    },
+
+    // Hidden by the sidebar's own mark, so no other pass shows it.
+    _offer() {
+        const li = $('#sidebar .nav-link[data-page="inbox"]')?.closest('li');
+        if (!li || !li.dataset.hiddenKind) return;
+        li.dataset.hiddenKind = '';
+        App.syncSidebarHidden();
+    },
+
+    // Something came or went while the list is open: said, not drawn, so no
+    // button moves from under the pointer.
+    _news(n) {
+        const page = $('#ed-open');
+        if (!page || EditionInbox._busy) return;
+        const line = $('#ed-news');
+        line.hidden = Number(page.dataset.waiting) === n;
+        line.innerHTML = line.hidden ? '' : 'The Inbox has changed. <button type="button" class="btn btn-sm btn-secondary" onclick="App.navigate(location.hash)">Show it</button>';
+    },
+};
+
+Edition.install('the Inbox', () => {
+    App.routes['/inbox'] = { page: 'inbox', label: 'Inbox', render: (_id, query) => EditionInbox.render(query), mount: () => EditionInbox.mount() };
+    App.routes['/inbox/:id'] = { page: 'inbox', label: 'Inbox item', document: true,
+        render: (ref) => App.withDocument(() => EditionInbox.render(), () => EditionInbox.view(ref)), mount: () => EditionInbox.mount() };
+    FastRack.CATALOG.splice(1, 0, { id: 'edition_inbox', label: 'Inbox', kind: 'nav', target: '#/inbox', page: 'inbox', write: true });
+    // above Dashboard: the number is the first thing to see
+    $('#sidebar .nav-link[data-page="dashboard"]').closest('li').insertAdjacentHTML('beforebegin', `<li data-write data-hidden-kind="1" hidden>
+        <a href="#/inbox" class="nav-link" data-page="inbox"><span class="nav-icon" aria-hidden="true">&#9745;</span>
+        Inbox<span class="ed-count" hidden></span></a></li>`);
+    const count = () => EditionInbox.count();
+    document.addEventListener('DOMContentLoaded', count);
+    window.addEventListener('focus', count);
+    window.addEventListener('slowbooks:books-changed', count);
+    // a change made in another window of the same books
+    if (typeof BroadcastChannel === 'function') {
+        EditionInbox._channel = new BroadcastChannel('slowbooks-books');
+        EditionInbox._channel.onmessage = count;
+    }
+    // what an assistant prepares is made in no window: ask once a minute
+    setInterval(() => { if (!document.hidden) count(); }, 60000);
+});
