@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import httpx
+import pytest
 import sqlalchemy as sa
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -224,7 +225,7 @@ def _stop_at(point: str) -> None:
     from sqlalchemy import event
     from sqlalchemy.orm import Session
 
-    from app.edition import proposals, replay
+    from app.edition import documents, proposals, replay
     from app.edition.layer import REPLAY
 
     def die(*_a, **_k):
@@ -271,6 +272,18 @@ def _stop_at(point: str) -> None:
         event.listen(Session, "before_flush", lambda *_a: REPLAY.get() and naps and time.sleep(naps.pop()))
     elif point == "fails after":
         in_the_step("after_commit", fail)
+    elif point == "paper claimed":
+        after(documents, "_claim")
+    elif point == "paper opened":  # as a file does that breaks more than its own reader
+        documents._facts_of = die
+    elif point == "pages kept":
+        after(documents, "_keep_pages")
+    elif point == "paper kept":
+        after(documents, "_keep")
+    elif point == "paper has its item":
+        after(documents, "_propose")
+    elif point == "paper before its entry":
+        documents.link = die
     elif point:
         raise ValueError(point)
 
@@ -285,8 +298,10 @@ def _main() -> None:
     from app.edition import checks, proposals, store
     from app.main import app, lifespan
     from app.services import auth
+    from tests.edition import papers_fake
 
     checks.run = lambda steps, origin: []  # what makes an item ready has tests of its own
+    papers_fake.use(pytest.MonkeyPatch())
 
     async def once():
         async with lifespan(app):

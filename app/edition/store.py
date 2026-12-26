@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 from app import database
 
-SCHEMA = 3  # 2: agreed and asked, with the schedules; 3: what the AI cost
+SCHEMA = 4  # 2: agreed and asked, with the schedules; 3: what the AI cost; 4: documents
 MD = sa.MetaData()
 _LOCK = 7264099  # the advisory lock on Postgres; upstream uses 7264013
 
@@ -62,6 +62,7 @@ proposals = sa.Table(
     # the same request, however often an assistant sends it
     sa.Column("open_hash", sa.String(64), unique=True),
     sa.Column("subject", sa.String(80), index=True),  # e.g. recurring:12:2026-12-31
+    sa.Column("document", sa.String(12), index=True),  # the paper it was made from, by its ref
     sa.Column("batch", sa.String(12), index=True),
     sa.Column("made_at", sa.String(32), nullable=False),
     sa.Column("decided_at", sa.String(32)),
@@ -155,6 +156,66 @@ ai_spend = sa.Table(
     sa.Column("requests", sa.Integer, nullable=False),
     # requests whose answer said no numbers: theirs are guessed from the text
     sa.Column("unknown", sa.Integer, nullable=False),
+)
+# Papers: receipts, bills, credits and statements. The file itself is a row of
+# upstream's stored_files (kind edition_document); what was read, and what
+# became of it, is here.
+documents = sa.Table(
+    "edition_documents",
+    MD,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("ref", sa.String(12), nullable=False, unique=True),
+    sa.Column("sha256", sa.String(64), nullable=False, unique=True),  # of the file as it was received
+    sa.Column("name", sa.String(255), nullable=False),
+    sa.Column("mime", sa.String(100), nullable=False),  # of what is kept
+    sa.Column("received_bytes", sa.Integer, nullable=False),
+    sa.Column("kept_bytes", sa.Integer, nullable=False),
+    sa.Column("stored_file_id", sa.Integer, nullable=False),
+    sa.Column("origin", sa.String(12), nullable=False),  # drop | folder | assistant
+    sa.Column("received_at", sa.String(32), nullable=False),
+    sa.Column("received_by", sa.String(120)),
+    sa.Column("state", sa.String(12), nullable=False, index=True),  # waiting reading read stuck aside
+    sa.Column("why", sa.Text),  # why it needs a person, when it has no item to say so
+    sa.Column("code", sa.String(12)),  # password, damaged, slow ...
+    sa.Column("tries", sa.Integer, nullable=False),
+    sa.Column("boot_id", sa.String(32)),
+    sa.Column("started_at", sa.String(32)),
+    sa.Column("pages", sa.Integer),  # how many the file has
+    sa.Column("kind", sa.String(12)),  # receipt bill credit statement other
+    sa.Column("how", sa.String(8)),  # who read the fields: app | ai
+    sa.Column("facts", sa.Text),  # reading.Facts, JSON
+    sa.Column("said", sa.Text),  # {card field: value} a person typed on its card, JSON
+    # In plain text, so that a search finds it; the file beside it is no more
+    # private. Case is folded here: SQLite's lower() knows only A to Z.
+    sa.Column("search", sa.Text),
+    # as read, then as entered
+    sa.Column("vendor", sa.String(200)),
+    sa.Column("number", sa.String(100)),
+    sa.Column("dated", sa.String(10), index=True),
+    sa.Column("cents", sa.BigInteger, index=True),
+    # the entry it is attached to: expense | bill | vendor_credit, and its id
+    sa.Column("record_type", sa.String(20)),
+    sa.Column("record_id", sa.Integer, index=True),
+    sqlite_autoincrement=True,
+)
+# What was read of a page, so that it is not read twice, and an AI not paid twice
+page_reads = sa.Table(
+    "edition_page_reads",
+    MD,
+    sa.Column("document", sa.String(12), primary_key=True),
+    sa.Column("page", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("how", sa.String(20), primary_key=True),  # app: reading.Page; ai: reading.Facts
+    sa.Column("data", sa.LargeBinary, nullable=False),  # JSON, packed
+    sa.Column("made_at", sa.String(32), nullable=False),
+)
+# Where each vendor's papers asked to be paid, as keyed marks: a new one is
+# the sign of a forged bill
+vendor_paper = sa.Table(
+    "edition_vendor_paper",
+    MD,
+    sa.Column("vendor_id", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("marks", sa.Text, nullable=False),  # JSON
+    sa.Column("seen_at", sa.String(32), nullable=False),
 )
 
 OPEN = ("ready", "needs_you", "applying", "unclear", "failed")
@@ -353,10 +414,19 @@ def save_setting(key: str, value, actor: str) -> None:
         from app.edition import daily
 
         daily.wake()
+        daily.wake_reader()
 
 
 def forget_in_copy(cur) -> None:
-    """An accountant's copy leaves without the Inbox (H7, accountants_copy)."""
+    """An accountant's copy leaves without the Inbox (H7, accountants_copy),
+    and without the papers nobody has entered. One that belongs to an entry
+    goes along as its attachment. (The copy is written anew afterwards, so
+    nothing of what is deleted stays in the file.)"""
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'stored_files'").fetchone():
+        cur.execute(
+            "DELETE FROM stored_files WHERE kind = 'edition_document' "
+            "AND id NOT IN (SELECT stored_file_id FROM attachments WHERE stored_file_id IS NOT NULL)"
+        )
     names = cur.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'edition\\_%' ESCAPE '\\'"
     ).fetchall()

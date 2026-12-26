@@ -1,10 +1,12 @@
-"""The loop behind the schedules: every 15 minutes, for as long as the app runs.
+"""The two loops that run for as long as the app does: the schedules, every
+15 minutes, and the papers, as soon as one is there (documents.py, folder.py).
 
-Often, not once a day: it then notices a new day, a computer that slept, a
+The schedules often, not once a day: it then notices a new day, a computer that slept, a
 first sign-in and a changed choice without anyone telling it. What keeps
 anything from happening twice is the ledger (schedules.py), never the clock.
 
-SLOWBOOKS_AUTO_ENTER=0, upstream's switch for its own run, stops this one too.
+SLOWBOOKS_AUTO_ENTER=0, upstream's switch for its own run, stops the first
+one and the watched folder. A paper that a person drops is still read.
 """
 
 import asyncio
@@ -26,7 +28,8 @@ OFF = (
     "Whoever runs the server can take that setting out."
 )
 
-_runner = None
+_runner = None  # of the schedules
+_reader = None  # of the papers
 _signed_in: set = set()  # the companies someone has signed in to since the start
 
 
@@ -62,6 +65,11 @@ def wake() -> None:
         _runner.wake()
 
 
+def wake_reader() -> None:
+    if _reader is not None:
+        _reader.wake()
+
+
 def companies():
     """None is the company the app was started for. Another one on the same
     server only once a sign-in has opened it: to open it here would upgrade and
@@ -87,22 +95,47 @@ def tick(stopping=lambda: False) -> None:
             log.exception("The schedules of %s could not be run", company or "the company")
 
 
+def read_papers(stopping=lambda: False) -> None:
+    from app.edition import documents, folder
+
+    for company in companies():
+        for job in (folder.look, documents.run):
+            if stopping():
+                return
+            try:
+                with database.use_company(company):
+                    job(stopping)
+            except Exception:
+                log.exception("The papers of %s could not be looked at", company or "the company")
+
+
+def _until_the_next_paper() -> float:
+    """A watched folder is looked at every few seconds. Without one the drop
+    itself wakes the reader, and a minute is for what a crash left."""
+    from app.edition import folder
+
+    return folder.EVERY if folder.watched() else 60
+
+
 class Runner:
-    def __init__(self):
+    def __init__(self, work, rest, name: str, at_once: bool = True):
+        self._work, self._rest, self._at_once = work, rest, at_once
         self._stopping = threading.Event()  # asked between two items, in the worker thread
         self._awake = asyncio.Event()
         self._loop = asyncio.get_running_loop()
-        self._task = asyncio.create_task(self._run(), name="edition-schedules")
+        self._task = asyncio.create_task(self._run(), name=name)
 
     async def _run(self):
+        if not self._at_once:
+            await self._awake.wait()
         while not self._stopping.is_set():
             self._awake.clear()
             try:
-                await asyncio.to_thread(tick, self._stopping.is_set)
+                await asyncio.to_thread(self._work, self._stopping.is_set)
             except Exception:  # the loop has to outlive a bad quarter of an hour
-                log.exception("The schedules could not be looked at")
+                log.exception("%s stopped in the middle", self._task.get_name())
             try:
-                await asyncio.wait_for(self._awake.wait(), POLL_SECONDS)
+                await asyncio.wait_for(self._awake.wait(), self._rest())
             except asyncio.TimeoutError:
                 pass
 
@@ -113,29 +146,43 @@ class Runner:
             pass
 
     async def stop(self):
-        """An email being sent is let finish, for as long as there is time."""
+        """An email being sent is let finish, for as long as there is time.
+        False when there was not enough."""
         self._stopping.set()
         self._awake.set()
-        await asyncio.wait({self._task}, timeout=STOP_SECONDS)
+        return bool((await asyncio.wait({self._task}, timeout=STOP_SECONDS))[0])
+
+
+async def _stop() -> None:
+    global _runner, _reader
+    from app.edition import documents
+
+    schedules, papers, _runner, _reader = _runner, _reader, None, None
+    ended = await asyncio.gather(*(r.stop() for r in (papers, schedules) if r is not None))
+    if papers is not None and not ended[0]:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(documents.let_go), 2)
+        except Exception:  # the file is read again, and has one try less
+            log.exception("A paper was left in the middle")
 
 
 async def with_the_app(app, scope, receive, send):
-    """The app's start and end (the ASGI lifespan), with the loop inside it:
+    """The app's start and end (the ASGI lifespan), with the loops inside it:
     started when upstream's start is complete, ended before upstream's end
     begins, which closes the books and makes the backup."""
 
     async def sent(message):
-        global _runner
-        if message["type"] == "lifespan.startup.complete" and not off():
-            _runner = Runner()
+        global _runner, _reader
+        if message["type"] == "lifespan.startup.complete":
+            if not off():
+                _runner = Runner(tick, lambda: POLL_SECONDS, "edition-schedules")
+            _reader = Runner(read_papers, _until_the_next_paper, "edition-papers", at_once=not off())
         await send(message)
 
     async def received():
-        global _runner
         message = await receive()
-        if message["type"] == "lifespan.shutdown" and _runner is not None:
-            runner, _runner = _runner, None
-            await runner.stop()
+        if message["type"] == "lifespan.shutdown":
+            await _stop()
         return message
 
     await app(scope, received, sent)

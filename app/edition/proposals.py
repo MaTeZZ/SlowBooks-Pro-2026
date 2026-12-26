@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, policy, replay, schedules, store
+from app.edition import cards, checks, documents, paper, policy, replay, schedules, store
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -63,6 +63,12 @@ def hash_of(steps: list[dict]) -> str:
     return hashlib.sha256(json.dumps(same, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _open_hash(content: str, document: str | None) -> str:
+    """One open item for the same request, but two for two papers that say
+    the same: a second coffee of $4.50 is not the first one."""
+    return hashlib.sha256(f"{content}:{document}".encode()).hexdigest() if document else content
+
+
 def seen_hash(item: dict) -> str:
     """What the page is given to send back: this item, saying what it says
     now. A schedule or invoice it names may be edited under it, and the same
@@ -75,7 +81,7 @@ def seen_hash(item: dict) -> str:
     return hashlib.sha256(json.dumps(shown, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-def looked_at(steps: list[dict], origin: str) -> tuple[dict, list]:
+def looked_at(steps: list[dict], origin: str, document: str | None = None) -> tuple[dict, list]:
     """(the card, the checks). Neither may stop an item from being saved: what
     cannot be checked is for the person to look at."""
     unseen = []
@@ -86,7 +92,16 @@ def looked_at(steps: list[dict], origin: str) -> tuple[dict, list]:
         card = {"title": "An entry", "rows": [], "lines": [], "fields": []}
         unseen = [{"level": "look", "code": "no_card", "text": "PraxeumBooks could not put this item into words. Look at what was sent before you approve it."}]
     try:
-        found = checks.run(steps, origin) + unseen
+        # what the paper says comes first: "could not read the date" is clearer
+        # than the app's own refusal of an entry without one
+        seen = documents.of(document)
+        printed = paper.compare(steps, seen) if document or origin == "document" else []
+        asked_for = any(c["code"] == "needs" for c in printed)
+        found = printed + [c for c in checks.run(steps, origin) if not (asked_for and c["code"] == "refused")] + unseen
+        if seen:
+            if card.get("amount") is None and (total := seen.value("total")):  # the entry has none until its category is chosen
+                card["title"] += f", {cards.money_text(total)}"
+            card["fields"] = [*card["fields"], *paper.extra_fields(steps, printed)]
     except Exception:
         log.exception("An Inbox item could not be checked")
         found = [{"level": "look", "code": "unchecked", "text": "PraxeumBooks could not check this item. Look at it closely."}, *unseen]
@@ -135,14 +150,14 @@ def _voids_last(steps: list[dict]) -> list[dict]:
     return later if order != sorted(order) else steps
 
 
-def in_order(steps: list[dict], origin: str) -> tuple[list, dict, list]:
+def in_order(steps: list[dict], origin: str, document: str | None = None) -> tuple[list, dict, list]:
     """(the steps in the order they are done, the card, the checks). A void
     stays first where the new entry needs it: a payment of the same invoice or
     bill, or whatever the app refuses while the old entry stands."""
-    card, found = looked_at(steps, origin)
+    card, found = looked_at(steps, origin, document)
     later = _voids_last(steps)
     if later is not steps and not any(c["code"] == checks.OWED_AGAIN for c in found) and not checks.gives_room(steps):
-        then = looked_at(later, origin)
+        then = looked_at(later, origin, document)
         if _stops(then[1]) <= _stops(found):
             return later, *then
     return steps, card, found
@@ -155,12 +170,13 @@ def _stops(found: list) -> set:
 # -- made ----------------------------------------------------------------------
 
 
-def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, tier=None) -> tuple[str, bool]:
-    """(its ref, whether it was there already)."""
+def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, tier=None, document=None) -> tuple[str, bool]:
+    """(its ref, whether it was there already). `document` is the paper it
+    was made from, whoever read it: the entry is then compared with it."""
     rules = [policy.rule(s["method"], s["template"]) for s in steps]
     tier = tier or policy.strictest(rules)
     with store.read() as c:
-        same = P.c.open_hash.in_([hash_of(steps), hash_of(_voids_last(steps))])
+        same = P.c.open_hash.in_([_open_hash(hash_of(s), document) for s in (steps, _voids_last(steps))])
         there = c and c.execute(sa.select(P.c.ref).where(same)).first()
         if there:
             return there[0], True
@@ -168,7 +184,12 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
             waiting = sa.select(sa.func.count()).where(P.c.token_hash == token_hash, P.c.state.in_(WAITING))
             if c.execute(waiting).scalar() >= MAX_OPEN:
                 raise Refused(f"The Inbox already has {MAX_OPEN} items from this connection. Ask the person to go through them first.", 429)
-    steps, card, found = in_order(steps, origin)
+    if document and token_hash:
+        try:
+            documents.refuse_second(document)
+        except documents.Refused as exc:
+            raise Refused(str(exc)) from None
+    steps, card, found = in_order(steps, origin, document)
     content = hash_of(steps)
     state, reason = judge(tier, found)
     ref = store.new_ref()
@@ -180,14 +201,14 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
                 sa.insert(P).values(
                     ref=ref, origin=origin, proposer=proposer, token_hash=token_hash, kind=kind, tier=tier,
                     state=state, reason=reason, note=note, card=json.dumps(card), checks=json.dumps(found),
-                    amount=card.get("amount"), content_hash=content, open_hash=content, subject=subject, made_at=store.now(),
+                    amount=card.get("amount"), content_hash=content, open_hash=_open_hash(content, document), subject=subject, document=document, made_at=store.now(),
                 )
             )
             _put_steps(c, made.inserted_primary_key[0], steps)
             store.note(c, "proposed", ref, proposer, origin=origin, kind=kind, content=content)
     except sa.exc.IntegrityError:  # the same request a moment ago
         with store.read() as c:
-            there = c and c.execute(sa.select(P.c.ref).where(P.c.open_hash == content)).first()
+            there = c and c.execute(sa.select(P.c.ref).where(P.c.open_hash == _open_hash(content, document))).first()
         if not there:
             raise
         return there[0], True
@@ -222,7 +243,7 @@ def _step(row) -> dict:
 
 def _item(row, steps) -> dict:
     return {
-        **{k: getattr(row, k) for k in ("id", "ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "batch", "made_at", "decided_at", "decided_by")},
+        **{k: getattr(row, k) for k in ("id", "ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "document", "batch", "made_at", "decided_at", "decided_by")},
         "card": _load(row.card, {}), "checks": _load(row.checks, []), "steps": steps,
     }
 
@@ -264,7 +285,7 @@ def look_again(ref: str) -> dict:
     item = get(ref)
     if item["state"] not in WAITING:
         return item
-    card, found = looked_at(item["steps"], item["origin"])
+    card, found = looked_at(item["steps"], item["origin"], item["document"])
     found += [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
@@ -282,8 +303,9 @@ def look_again(ref: str) -> dict:
     return item
 
 
-def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
-    """The person's own correction. What was approved before no longer is."""
+def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: dict | None = None) -> dict:
+    """The person's own correction. What was approved before no longer is.
+    `typed` is what they filled in, which counts for more than a reading."""
     item = get(ref)
     _same(item, content_hash)
     if item["state"] not in WAITING:
@@ -294,11 +316,14 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
     # their ids, so that the item is not taken for a copy of itself
     steps = [old if old["state"] == "applied" else {**s, "id": old["id"], "position": old["position"]} for s, old in zip(steps, item["steps"])]
     begun = sum(s["state"] == "applied" for s in item["steps"])
+    if item["document"] and typed:
+        with store.write() as c:
+            documents.person_said(c, item["document"], typed, paper.total_of(steps))
     if begun:  # still one that stopped halfway: undo takes back what is done, a yes does the rest
-        card, found = looked_at(steps, item["origin"])
+        card, found = looked_at(steps, item["origin"], item["document"])
         state, reason = "failed", f"Done as far as step {begun} of {len(steps)}. The rest has not been done yet."
     else:
-        steps, card, found = in_order([{k: v for k, v in s.items() if k != "position"} for s in steps], item["origin"])
+        steps, card, found = in_order([{k: v for k, v in s.items() if k != "position"} for s in steps], item["origin"], item["document"])
         state, reason = judge(item["tier"], found)
     content = hash_of(steps)
     try:
@@ -306,7 +331,7 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
             done = c.execute(
                 sa.update(P)
                 .where(P.c.ref == ref, P.c.content_hash == item["content_hash"], P.c.state.in_(WAITING))
-                .values(content_hash=content, open_hash=content, state=state, reason=reason, card=json.dumps(card), checks=json.dumps(found), amount=card.get("amount"))
+                .values(content_hash=content, open_hash=_open_hash(content, item["document"]), state=state, reason=reason, card=json.dumps(card), checks=json.dumps(found), amount=card.get("amount"))
             )
             if done.rowcount != 1:
                 raise Refused("This item changed in the meantime. Look at it again.")
@@ -408,9 +433,18 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
         finally:  # whatever went wrong here, the item says where it stands
             await run_in_threadpool(_finish, item["id"], ref, actor)
         await run_in_threadpool(_say_it_whole, ref)
+        if item["document"]:
+            await run_in_threadpool(_keep_the_paper, item["document"])
         done = await run_in_threadpool(get, ref)
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
         return done
+
+
+def _keep_the_paper(document: str) -> None:
+    try:
+        documents.link(document)
+    except Exception:  # the entry is in the books: the queue attaches it later
+        log.exception("Paper %s could not be attached", document)
 
 
 def _say_it_whole(ref: str) -> None:
@@ -419,7 +453,7 @@ def _say_it_whole(ref: str) -> None:
     item = get(ref)
     if item["state"] != "applied" or not any(n.startswith(cards.DONE_ALREADY) for n in item["card"].get("notes") or []):
         return
-    card, _ = looked_at(item["steps"], item["origin"])
+    card, _ = looked_at(item["steps"], item["origin"], item["document"])
     with store.write() as c:
         c.execute(sa.update(P).where(P.c.id == item["id"]).values(card=json.dumps(card), amount=card.get("amount")))
 

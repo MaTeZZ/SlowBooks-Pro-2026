@@ -115,12 +115,12 @@ _MONEY = {"amount", "debit", "credit", "discount", "retainage_held", "credit_lim
 _LISTS = ("lines", "allocations")
 _PRINTED = {"terms", "po_number", "notes", "ship_to_country", "fair_value_description"} | {k for k in _LABELS if k.startswith(("bill_", "ship_")) and not k.endswith("_id")}
 _NOUNS = {
-    "expense": "Expense", "bill": "Bill", "invoice": "Invoice", "vendor": "Vendor", "customer": "Customer", "item": "Item",
+    "expense": "Expense", "bill": "Bill", "vendor_credit": "Vendor credit", "invoice": "Invoice", "vendor": "Vendor", "customer": "Customer", "item": "Item",
     "journal": "Journal entry", "payment": "Payment", "bill_payment": "Bill payment", "recurring": "Recurring invoice",
     "invoice_email": "Email", "invoice_mark_sent": "Mark as sent", "void": "Void",
 }
 # what a void, an email or "mark as sent" is about
-TARGETS = {"invoices": Invoice, "bills": Bill, "expenses": Transaction, "journal": Transaction, "payments": Payment, "bill-payments": BillPayment, "recurring": RecurringInvoice}
+TARGETS = {"invoices": Invoice, "bills": Bill, "expenses": Transaction, "journal": Transaction, "payments": Payment, "bill-payments": BillPayment, "vendor-credits": VendorCredit, "recurring": RecurringInvoice}
 
 # What a person may change, in the order shown: key, type, whether it must be
 # there. A key not sent is offered too, so that what is missing can be added.
@@ -129,6 +129,7 @@ _FIELDS = {
     "expense": (("date", "date", 1), ("vendor_id", "vendor", 0), ("payee", _TEXT, 0), ("expense_account_id", "account", 1), ("amount", "money", 1),
                 ("paid_from_account_id", "account", 1), ("reference", _TEXT, 0), ("memo", "longtext", 0)),
     "bill": (("vendor_id", "vendor", 1), ("bill_number", _TEXT, 0), ("date", "date", 1), ("due_date", "date", 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
+    "vendor_credit": (("vendor_id", "vendor", 1), ("ref_number", _TEXT, 0), ("date", "date", 1), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
     "invoice": (("customer_id", "customer", 1), ("date", "date", 1), ("due_date", "date", 0), ("po_number", _TEXT, 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
     "vendor": (("name", _TEXT, 1), ("email", _TEXT, 0), ("phone", _TEXT, 0), ("address1", _TEXT, 0), ("address2", _TEXT, 0), ("city", _TEXT, 0), ("state", _TEXT, 0),
                ("zip", _TEXT, 0), ("terms", _TEXT, 0), ("default_expense_account_id", "account", 0), ("notes", "longtext", 0)),
@@ -143,6 +144,7 @@ _FIELDS = {
 _LINE_FIELDS = {
     "expense": (("account_id", "account", 1), ("amount", "money", 1), ("description", _TEXT, 0)),
     "bill": (("account_id", "account", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0), ("amount", "money", 0)),
+    "vendor_credit": (("account_id", "account", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0)),
     "invoice": (("item_id", "item", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0)),
     "journal": (("account_id", "account", 1), ("debit", "money", 0), ("credit", "money", 0), ("description", _TEXT, 0)),
     "payment": (("amount", "money", 1),),
@@ -256,10 +258,10 @@ class Books:
 
     def parsed(self, step):
         """The body as upstream's own schema reads it."""
-        from app.schemas import bills, expenses, invoices, journal, payments
+        from app.schemas import bills, expenses, invoices, journal, payments, vendor_credits
 
         schema = {
-            "expense": expenses.ExpenseCreate, "bill": bills.BillCreate, "invoice": invoices.InvoiceCreate,
+            "expense": expenses.ExpenseCreate, "bill": bills.BillCreate, "vendor_credit": vendor_credits.VendorCreditCreate, "invoice": invoices.InvoiceCreate,
             "payment": payments.PaymentCreate, "bill_payment": bills.BillPaymentCreate, "journal": journal.JournalEntryCreate,
         }[self.kind(step)]
         data = schema.model_validate(self._numbers(step["body"] or {}))
@@ -299,6 +301,8 @@ class Books:
             return f"Invoice {record.invoice_number}" if record.id else "the new invoice"
         elif isinstance(record, Bill):
             return f"Bill {record.bill_number}" if record.bill_number else "the new bill"
+        elif isinstance(record, VendorCredit):
+            return f"Vendor credit {record.credit_number}"
         elif isinstance(record, Contact):
             text = " ".join(p for p in (record.first_name, record.last_name) if p) or record.email or "a contact"
         elif isinstance(record, CostCode):
@@ -470,6 +474,34 @@ class Books:
             out.notes.append(f"It is due {day(_due_date_from_terms(self.db, data.date, terms))} ({terms}).")
         return out
 
+    def _vendor_credit(self, step) -> Money:
+        """As routes/vendor_credits posts it: a bill the other way round."""
+        from app.services import inventory_service, purchase_posting as buying
+        from app.services.job_costing import line_cost_type
+
+        data = self.parsed(step)
+        vendor = self.get(Vendor, data.vendor_id)
+        _subtotal, tax, total = compute_line_totals(data.lines, data.tax_rate)
+        amounts = [_q(Decimal(str(ln.quantity)) * Decimal(str(ln.rate))) for ln in data.lines]
+        lines, costs = [], []
+        for n, (ln, amount, share) in enumerate(zip(data.lines, amounts, buying.spread(tax, amounts))):
+            item, cost_type = self.get(Item, ln.item_id), line_cost_type(self.db, ln.cost_code_id, ln.cost_type)
+            if amount <= 0:
+                continue
+            if item is not None and item.track_inventory:
+                account = inventory_service.get_inventory_asset_account_id(self.db, item)
+            else:
+                account = buying.expense_account_for(
+                    self.db, line_no=n + 1, description=ln.description, account_id=ln.account_id, item=item, vendor=vendor,
+                    cost_code_id=ln.cost_code_id, cost_type=cost_type,
+                )
+                costs.append((f"lines.{n}.account_id", account))
+            lines.append((self.get(Account, account), -amount - share))
+        lines.append((self.control("2000", "Accounts Payable", AccountType.LIABILITY), total))
+        out = Money(lines, total, total=total, costs=costs)
+        out.notes.append("It waits as a credit with this vendor until you use it on one of their bills.")
+        return out
+
     def _sale(self, lines, tax, total) -> list:
         """An invoice's postings, as invoices/helpers builds them."""
         plain = self.control("4000", "Service Income", AccountType.INCOME)
@@ -625,7 +657,7 @@ class Books:
         if isinstance(record, Transaction):
             return sum((ln.debit for ln in self._posted(record)), ZERO)
         amount = record.amount if isinstance(record, (Payment, BillPayment)) else record.total
-        return _q(Decimal(str(amount or 0)) * Decimal(str(record.exchange_rate or 1)))
+        return _q(Decimal(str(amount or 0)) * Decimal(str(getattr(record, "exchange_rate", None) or 1)))  # a vendor credit has none
 
     def _posted(self, record) -> list:
         """The ledger lines a void of `record` reverses."""
@@ -667,7 +699,8 @@ class Books:
             return f"Mark {self.called(target)} as sent"
         if kind == "void":
             return f"Void {self.called(target)}" + (f": {who}" if who else "") + cost
-        what = _NOUNS[kind] + (f" {body['bill_number']}" if body.get("bill_number") else "")
+        number = body.get("bill_number") or (body.get("ref_number") if kind == "vendor_credit" else None)
+        what = _NOUNS[kind] + (f" {number}" if number else "")
         return f"{what}: {who or 'nobody named'}{cost}"
 
     def called(self, record) -> str:

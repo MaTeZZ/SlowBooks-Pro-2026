@@ -202,6 +202,24 @@ class _Check:
         self.number(step, data)
         self.again(step)
 
+    def _vendor_credit(self, step):
+        from app.routes.invoices.helpers import warn_or_refuse_oversell
+
+        data, money = self.books.parsed(step), self.books.money(step)
+        if money.total <= 0:
+            self.say("stop", "zero", "This credit comes to $0.00. Give the amount the vendor owes you.")
+        self.short(self.refuses("stock", lambda: warn_or_refuse_oversell(self.db, data.lines, action="credit")))
+        name, number = self.books.party_name(self.books.party(step)), plain_number(data.ref_number)
+        for old in self.db.query(VendorCredit).filter(VendorCredit.vendor_id == data.vendor_id, VendorCredit.status != VendorCreditStatus.VOID).order_by(VendorCredit.id):
+            text, link = f"Vendor credit {old.credit_number} of {day(old.date)}, {money_text(old.total)}", [_link(f"Vendor credit {old.credit_number}", "vendor-credits", old.id)]
+            if number and plain_number(old.ref_number) == number:
+                self.say("stop", "same_number", f"{text}, has the number {data.ref_number} already.", step, "body.ref_number", link)
+                return
+            if old.total == money.total and abs(old.date - data.date) <= NEAR:
+                self.say("look", "same_amount", f"{text}, is for the same amount. Is this the same one?", links=link)
+                return
+        self.say("ok", "same_amount", f"No other credit from {name} has this number, or this amount within a week.")
+
     def number(self, step, data):
         """The vendor's own number is the best guard against paying twice.
         Upstream compares it letter by letter: "inv 0077" passes "INV-77"."""
@@ -594,7 +612,7 @@ class _Check:
 
     def known_party(self, step):
         kind, books = self.books.kind(step), self.books
-        if kind not in ("expense", "bill", "bill_payment"):
+        if kind not in ("expense", "bill", "vendor_credit", "bill_payment"):
             return
         party = books.party(step)
         if party is None:
@@ -613,7 +631,7 @@ class _Check:
         """A category is the person's own when their settings or their
         earlier entries say it. One only the AI chose is looked at."""
         kind, books = self.books.kind(step), self.books
-        if kind in ("expense", "bill"):
+        if kind in ("expense", "bill", "vendor_credit"):
             for place, account_id in books.money(step).costs:
                 account = books.get(Account, account_id)
                 if AccountType(account.account_type) not in (AccountType.EXPENSE, AccountType.COGS):
@@ -622,7 +640,7 @@ class _Check:
             return
         if kind == "journal":
             self.say("look", "category", "The AI chose the accounts of this journal entry.")
-        if kind not in ("expense", "bill"):
+        if kind not in ("expense", "bill", "vendor_credit"):
             return
         from app.services.bank_rules_engine import rule_for
 
@@ -643,7 +661,8 @@ class _Check:
             else:
                 used = sorted({books.name(self.db.get(Account, a)) for one in before for a in one})
                 why = f"Your last {times} for {name} went to {' and '.join(used)}." if used else "None of your own entries or rules says so yet."
-                self.say("look", "category", f"The AI chose the category {account}. {why}", step, f"body.{place}")
+                who = f"The AI chose the category {account}." if self.origin == "ai" else f"The category {account} is only an idea."
+                self.say("look", "category", f"{who} {why}", step, f"body.{place}")
 
     def earlier(self, vendor, payee) -> list:
         """The accounts of each of the last three entries for this vendor, or
@@ -753,6 +772,11 @@ def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
                 journal.assert_voidable_kind(record)
                 journal.assert_not_voided(db, record)
             assert_not_reconciled(record)
+        elif isinstance(record, VendorCredit):
+            if record.status == VendorCreditStatus.VOID:
+                return f"Vendor credit {record.credit_number} is void already."
+            if record.amount_applied:
+                return f"Vendor credit {record.credit_number} was used on a bill. Void it on its own page if that should be taken back too."
         elif isinstance(record, (Invoice, Bill)):
             name = f"Invoice {record.invoice_number}" if isinstance(record, Invoice) else f"Bill {record.bill_number}"
             if record.status in (InvoiceStatus.VOID, BillStatus.VOID):
@@ -826,7 +850,7 @@ def why_keep(kind: str, record_id: int, answer: dict | None = None) -> str | Non
     says = (answer or {}).get("says")
     if says and says != what_it_says(kind, record_id):
         return "This entry was changed since, so it stays as it is now. Open it and void it there if it should go."
-    model = {"vendor": Vendor, "customer": Customer, "item": Item, "expense": Transaction, "payment": Payment, "bill_payment": BillPayment}.get(kind)
+    model = {"vendor": Vendor, "customer": Customer, "item": Item, "expense": Transaction, "payment": Payment, "bill_payment": BillPayment, "vendor_credit": VendorCredit}.get(kind)
     db = database.SessionLocal()
     try:
         record = model and db.get(model, record_id)

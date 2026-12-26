@@ -200,11 +200,18 @@ async def _judge(request, principal):
     body, bad = await _body(request)
     if bad is not None:
         return bad
+    query, paper = request.query_params.multi_items(), None
+    if linked:
+        paper = body.pop("document", None) if isinstance(body, dict) else None
+    elif paper := request.query_params.get("document"):
+        query = [q for q in query if q[0] != "document"]
+    if paper is not None and (not isinstance(paper, str) or not await run_in_threadpool(_has_paper, paper)):
+        return refuse("There is no such paper in the Inbox. list_inbox_documents says which there are.", 422)
     if linked:
         steps, note, bad = await _linked(request.app, body)
     else:
         step, bad = await check_step(
-            request.app, method, path, request.query_params.multi_items(), body, request
+            request.app, method, path, query, body, request
         )
         steps, note = [step], None
     if bad is not None:
@@ -220,6 +227,7 @@ async def _judge(request, principal):
             proposer=principal["label"],
             token_hash=hashed,
             note=note,
+            document=paper,
         )
     except proposals.Refused as exc:
         return refuse(str(exc), exc.status)
@@ -232,6 +240,12 @@ async def _judge(request, principal):
         },
         202,
     )
+
+
+def _has_paper(ref: str) -> bool:
+    from app.edition import documents
+
+    return documents.of(ref) is not None
 
 
 async def _body(request):
@@ -270,8 +284,8 @@ async def _body(request):
 
 
 async def _linked(app, body):
-    """{"steps": [{"method", "path", "query"?, "body"?}], "note"?}: several
-    changes as one item. "$1.id" stands for the id of what step 1 makes."""
+    """{"steps": [{"method", "path", "query"?, "body"?}], "note"?, "document"?}:
+    several changes as one item, made from that paper. "$1.id" stands for the id of what step 1 makes."""
     wrong = 'Send {"steps": [{"method": "POST", "path": "/api/...", "body": {...}}], "note": "why"}.'
     if not isinstance(body, dict) or not isinstance(body.get("steps"), list):
         return None, None, refuse(wrong, 422)

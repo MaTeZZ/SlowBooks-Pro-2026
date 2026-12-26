@@ -15,7 +15,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, gatekeeper, proposals, replay, store
+from app.edition import cards, daily, documents, gatekeeper, paper, proposals, replay, store
 from app.schemas.common import StrictModel
 
 router = APIRouter(prefix="/api/edition", tags=["edition"], include_in_schema=False)
@@ -50,7 +50,7 @@ def _approver(request: Request, admin: bool = False) -> str:
 
 
 def _short(item: dict) -> dict:
-    keep = ("ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "batch", "made_at", "decided_at", "decided_by")
+    keep = ("ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "document", "batch", "made_at", "decided_at", "decided_by")
     card = item["card"]
     return {**{k: item[k] for k in keep}, "content_hash": proposals.seen_hash(item), **{k: card.get(k) for k in ("title", "party", "date", "lines")}}
 
@@ -61,7 +61,11 @@ def count(request: Request):
     if request.session.get("role") not in ("admin", "bookkeeper"):
         raise HTTPException(403, "Your role does not approve entries.")
     proposals.settle()  # after a crash this is the first to ask
-    return {**(n := proposals.waiting()), "waiting": n["ready"] + n["needs_you"]}
+    items, papers = proposals.waiting(), documents.counts()  # a paper nobody could read has no item to be counted by
+    if papers["to_read"]:  # also after a crash, on a server where nothing runs by itself
+        daily.wake_reader()
+    needs = items["needs_you"] + papers["needs_you"]
+    return {"ready": items["ready"], "needs_you": needs, "waiting": items["ready"] + needs, "to_read": papers["to_read"]}
 
 
 @router.get("/inbox")
@@ -79,6 +83,7 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
     rows = proposals.listed(states, 100 if group == "done" else 500, before)
     return {
         "items": [_short(r) for r in rows],
+        "documents": documents.without_an_item() if group in ("open", "needs_you") else [],
         "paused": store.setting("paused") == "1",
         "batch_most": proposals.MAX_BATCH,
         "batch_total": str(_batch_total()),
@@ -261,8 +266,14 @@ async def change(ref: str, body: Change, request: Request):
     actor = _approver(request)
     try:
         item = await run_in_threadpool(proposals.get, ref)
+        shown = {f["key"]: f["value"] for f in item["card"].get("fields") or []}
+        typed = {k: v for k, v in body.fields.items() if str(shown.get(k)) != str(v)}
+        # what a person says of the paper itself is no field of the entry
+        entry, known = {k: v for k, v in body.fields.items() if not (item["document"] and k in (paper.CALLED, paper.KNOWN_VENDOR))}, body.fields.get(paper.KNOWN_VENDOR)
         try:
-            steps = await run_in_threadpool(cards.with_fields, item["steps"], body.fields)
+            steps = await run_in_threadpool(cards.with_fields, item["steps"], entry)
+            if item["document"] and known not in (None, ""):
+                steps = paper.with_known_vendor(steps, known)
         except cards.BadField as exc:
             raise HTTPException(422, str(exc)) from None
         checked = []
@@ -274,7 +285,7 @@ async def change(ref: str, body: Change, request: Request):
             if bad is not None:
                 return bad
             checked.append(step)
-        return _short(await run_in_threadpool(proposals.change, ref, body.content_hash, checked, actor))
+        return _short(await run_in_threadpool(proposals.change, ref, body.content_hash, checked, actor, typed))
     except proposals.Refused as exc:
         raise _refused(exc) from None
 
