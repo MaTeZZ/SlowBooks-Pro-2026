@@ -27,8 +27,7 @@ const EditionAIState = {
     quietHtml() {
         const s = EditionAIState.now;
         if (!s || (s.ready && !s.off)) return '';
-        const link = App.isAdmin() ? ' <a href="#/settings" onclick="EditionAIState.toSettings()">AI settings</a>' : '';
-        return `<p class="ed-lead ed-ai-quiet">${escapeHtml(s.off ? 'All AI is turned off.' : s.why || 'No AI is connected yet.')}${link}</p>`;
+        return `<p class="ed-lead ed-ai-quiet">${escapeHtml(s.off ? 'All AI is turned off.' : s.why || 'No AI is connected yet.')} <a href="#/settings" data-admin data-write onclick="EditionAIState.toSettings()">AI settings</a></p>`;
     },
 
     toSettings() {
@@ -58,7 +57,7 @@ const EditionAIPage = {
     // It stands outside the Settings form, as Bank Feeds does: its boxes save
     // themselves, and Save Settings neither sends them nor calls them unsaved.
     section() {
-        const radio = (name, value, title, text) => `<label class="ed-mode"><input type="radio" name="${name}" value="${value}" data-admin onchange="EditionAIPage.${name === 'ed-ai-choice' ? 'choose' : 'books'}(this.value)">
+        const radio = (name, value, title, text) => `<label class="ed-mode"><input type="radio" name="${name}" value="${value}" data-admin data-write onchange="EditionAIPage.${name === 'ed-ai-choice' ? 'choose' : 'books'}(this.value)">
             <span><strong>${title}</strong>${text ? `<br>${text}` : ''}</span></label>`;
         return `<div class="settings-section" data-group="connections" id="settings-edition-ai" role="group" aria-labelledby="settings-h-edition-ai">
             <div class="settings-h-row"><h3 id="settings-h-edition-ai">AI</h3>${hintList('AI', [
@@ -430,7 +429,8 @@ Edition.install('Settings, AI', () => {
     SettingsPage._renderAiConfig = function (cfg) {
         cfg.providers = (cfg.providers || []).filter(p => p.key !== 'local');
         if (cfg.provider === 'local') Object.assign(cfg, { provider: cfg.api_key_provider || '', model: '', has_api_key: !!cfg.api_key_provider });
-        return form.call(this, cfg);
+        // in the Settings form this button was locked with the form
+        return form.call(this, cfg).replace('id="ai-settings-models-refresh"', '$& data-write');
     };
     // where the chosen company gives out keys, in the open: it is the first step
     const follow = SettingsPage._aiHintFollow;
