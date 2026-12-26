@@ -360,12 +360,13 @@ def test_it_decides_nothing(world, ai, db_session, monkeypatch, kind):
     assert world.post(f"/api/edition/proposals/{done}/approve", json={"content_hash": _hash(world, done)}).json()["state"] == "applied"
     send = ai(kind)
     hashes = {ref: _hash(world, ref) for ref in (waiting, done)}
-    for lost in ("nothing", "the gate", "the layer too"):
-        if lost == "the gate":
-            lose_the_gate(monkeypatch)
-        if lost == "the layer too":
-            monkeypatch.setattr(gatekeeper, "never", lambda *a: None)
-        with nothing_changes(db_session):
+    # the worst first: the gate, once there, takes the token's role down
+    for lost in ("the gate and the layer", "the gate", "nothing"):
+        with monkeypatch.context() as m, nothing_changes(db_session):
+            if lost != "nothing":
+                lose_the_gate(m)
+            if lost == "the gate and the layer":
+                m.setattr(gatekeeper, "never", lambda *a: None)
             for ref, content in hashes.items():
                 for method, path, body in _decisions(ref, content, send.token_id):
                     answer = send(method, path, json=body)

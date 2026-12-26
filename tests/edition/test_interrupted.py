@@ -147,7 +147,7 @@ def test_an_error_after_the_entry_was_made(office):
     office.stop()
 
 
-def test_eight_clicksat_once(office):
+def test_eight_clicks_at_once(office):
     office.start()
     ai, body = office.ai(), office.expense("Clicked")
     held = at_once(8, lambda: ai.post("/api/expenses", json=body))
@@ -280,3 +280,11 @@ def test_a_refusal_to_undo_is_not_an_undo(desk):
     back = desk.post(f"/api/edition/proposals/{ref}/undo").json()
     assert back["state"] == "applied" and "Already Paid Co" in back["reason"]
     assert desk.get("/api/payments").json()[0]["is_voided"] is False
+
+
+def test_two_workers_cannot_both_take_an_item(desk):
+    """Each has a queue of its own (Postgres, Docker); the row decides."""
+    item = proposals.get(desk.item(VENDOR))
+    proposals._claim(item, "pat", None)
+    with pytest.raises(proposals.Refused):
+        proposals._claim(item, "lee", None)
