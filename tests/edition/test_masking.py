@@ -54,7 +54,7 @@ def test_no_read_shows_a_planted_number(planted, unauthed_client):
         answer = unauthed_client.get(path, headers=ai)
         kind = answer.headers.get("content-type", "")
         assert kind.startswith("application/json") or not answer.content, (path, kind)
-        files += "not as files" in answer.text
+        files += "not as files" in answer.text or "cannot read this" in answer.text
         for number in PLANTED:
             assert number not in answer.text, f"{path} shows {number}"
         seen_plain += answer.status_code == 200

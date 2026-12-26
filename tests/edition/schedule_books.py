@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 import app.database as database
-from app.edition import checks, daily, store
+from app.edition import daily, store
 from app.main import app
 from tests.conftest import CHART_OF_ACCOUNTS
 from tests.test_served_companies import A_PW, _sign_in, served  # noqa: F401  (the fixture)
@@ -59,29 +59,6 @@ def smtp():
     server.server_close()
 
 
-def _outcome_until_checks_is_built(path, before, answer, since=None):
-    """checks.email_outcome as agreed, while app/edition/checks.py is a stub."""
-    from app.models.email_log import EmailLog
-    from app.services.email_errors import FailureReader
-
-    with database.SessionLocal() as db:
-        rows = db.query(EmailLog).filter_by(entity_type="invoice", entity_id=int(path.split("/")[3]))
-        new = rows.filter(EmailLog.id > before if since is None else EmailLog.sent_at >= sa.func.datetime(since)).all()
-        if any(r.status == "sent" for r in new):
-            return "applied", None
-        read = [FailureReader(db).read(r, False) for r in new]
-        if read and not any(f.unsure or f.reached for f in read):
-            return "failed", read[-1].sentence
-        if not read and answer is not None and answer.status == 400:
-            return "failed", answer.sentence()
-        return "unclear", "It is not clear whether the email went out."
-
-
-def _last_email():
-    with database.SessionLocal() as db:
-        return db.execute(sa.text("SELECT coalesce(max(id), 0) FROM email_log")).scalar()
-
-
 def set_up(company, port):
     """The accounts and the mail server a company needs."""
     from app.models.accounts import Account, AccountType
@@ -101,9 +78,6 @@ def books(served, smtp, monkeypatch):  # noqa: F811
     """A company with accounts and email; signed in to it as pat, its
     administrator. The loop itself does not run: the tests call it."""
     monkeypatch.setattr(daily, "_signed_in", set())
-    if "(stub)" in checks.__doc__:
-        monkeypatch.setattr(checks, "email_outcome", _outcome_until_checks_is_built)
-        monkeypatch.setattr(checks, "last_email", _last_email)
     set_up(None, smtp.server_address[1])
     client = TestClient(app)
     assert _sign_in(client, "pat", A_PW).status_code == 200
@@ -136,7 +110,9 @@ def inbox(client, group="open"):
 
 
 def approve(client, card):
-    return client.post(f"/api/edition/proposals/{card['ref']}/approve", json={"content_hash": card["content_hash"]})
+    """Yes, in the item's own dialog: to what it says when it is opened."""
+    at = f"/api/edition/proposals/{card['ref']}"
+    return client.post(f"{at}/approve", json={"content_hash": client.get(at).json()["content_hash"]})
 
 
 def rows(statement):

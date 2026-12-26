@@ -15,7 +15,7 @@ TIMEOUT = 120.0
 _FORWARD = {b"host", b"user-agent", b"accept-language", b"x-company-id"}
 CLOSING_PASSWORD = b"x-closing-date-password"
 _NEVER = ("/api/edition", "/api/mcp", "/api/auth", "/api/tokens", "/api/users")
-_running: set = set()
+_running: dict = {}  # {task: its save id}
 
 
 class Answer:
@@ -47,15 +47,23 @@ class Jar:
     batch must not run into the idle limit it keeps pushing back."""
 
     def __init__(self, request):
-        self._cookie = SimpleCookie(request.headers.get("cookie") or "")
+        # by hand: SimpleCookie gives up on the whole header at one odd cookie,
+        # and every program on this computer shares 127.0.0.1's
+        pairs = (part.strip().partition("=") for part in (request.headers.get("cookie") or "").split(";"))
+        self._cookie = {name: value for name, _, value in pairs if name}
 
     def take(self, answer: Answer) -> None:
         for raw in answer.cookies:
             for name, one in SimpleCookie(raw.decode("latin-1")).items():
-                self._cookie[name] = one.value
+                self._cookie[name] = one.coded_value
 
     def header(self) -> bytes:
-        return "; ".join(f"{k}={m.coded_value}" for k, m in self._cookie.items()).encode("latin-1")
+        return "; ".join(f"{k}={v}" for k, v in self._cookie.items()).encode("latin-1")
+
+
+def running(save_id: str) -> bool:
+    """Whether the app is still at work on this step."""
+    return save_id in _running.values()
 
 
 async def send(request, step: dict, mark: dict, jar: Jar, on_answer, closing_password: bool = False):
@@ -118,8 +126,8 @@ async def send(request, step: dict, mark: dict, jar: Jar, on_answer, closing_pas
         return answer
 
     task = asyncio.create_task(run())
-    _running.add(task)
-    task.add_done_callback(_running.discard)
+    _running[task] = mark["save_id"]
+    task.add_done_callback(lambda done: _running.pop(done, None))
     try:
         answer = await asyncio.wait_for(asyncio.shield(task), TIMEOUT)
     except asyncio.TimeoutError:

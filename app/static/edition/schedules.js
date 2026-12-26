@@ -63,7 +63,7 @@ const EditionSchedules = {
             <fieldset id="ed-auto" class="ed-part" disabled hidden><legend>How far it may go</legend>
                 <div class="form-grid">
                     ${field('to', 'Email it to *', 'email', to, 'required')}
-                    ${field('cc', 'Copy to', 'text', rule.cc)}
+                    ${field('cc', 'Copy to', 'text', rule.cc ?? rule.sends_cc)}
                     ${field('max', 'Never more than *', 'number', rule.max_amount || amount, 'class="money" data-field="max_amount" step="any" required')}
                     ${field('until', 'Ask me again after *', 'date', rule.ends_on || r.end_date || year, 'required')}
                     ${field('password', 'Your password *', 'password', '', 'required autocomplete="current-password"')}
@@ -92,7 +92,7 @@ const EditionSchedules = {
         const button = e.target.querySelector('[type="submit"]');
         const value = n => $(`#ed-auto-${n}`).value.trim();
         const body = mode === 'auto'
-            ? { mode, max_amount: value('max'), ends_on: value('until'), recipient: value('to'), cc: value('cc') || null, password: $('#ed-auto-password').value }
+            ? { mode, max_amount: value('max'), ends_on: value('until'), recipient: value('to'), cc: value('cc'), password: $('#ed-auto-password').value }
             : { mode };
         button.disabled = true;
         try {

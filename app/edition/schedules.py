@@ -192,16 +192,19 @@ def _schedule(db, recurring_id: int, lock: bool = False):
 
 
 def rules() -> dict:
-    """{recurring id: the choice made for it}, with why "auto" asks for now."""
+    """{recurring id: the choice made for it}, with why "auto" asks for now,
+    and where its invoices go. One without a choice waits for a press."""
     from app.models.recurring import RecurringInvoice
 
     with store.read() as c:
-        rows = [] if c is None else c.execute(sa.select(R)).all()
+        chosen = {} if c is None else {r.recurring_id: r for r in c.execute(sa.select(R))}
     out = {}
     with database.SessionLocal() as db:
-        for rule in rows:
-            rec = db.get(RecurringInvoice, rule.recurring_id)
-            if rec is not None:
+        for rec in db.query(RecurringInvoice):
+            rule = chosen.get(rec.id)
+            if rule is None:
+                rule = SimpleNamespace(recurring_id=rec.id, mode="press", max_amount=None, ends_on=None, recipient=None, cc=None, set_by=None, set_at=None)
+            if rec.customer is not None:
                 mail = mail_for(db, rule, rec)
                 out[rule.recurring_id] = {
                     **{k: getattr(rule, k) for k in ("mode", "max_amount", "ends_on", "recipient", "cc", "set_by", "set_at")},

@@ -52,7 +52,7 @@ def _approver(request: Request, admin: bool = False) -> str:
 def _short(item: dict) -> dict:
     keep = ("ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "batch", "made_at", "decided_at", "decided_by")
     card = item["card"]
-    return {**{k: item[k] for k in keep}, **{k: card.get(k) for k in ("title", "party", "date", "lines")}}
+    return {**{k: item[k] for k in keep}, "content_hash": proposals.seen_hash(item), **{k: card.get(k) for k in ("title", "party", "date", "lines")}}
 
 
 @router.get("/count")
@@ -60,6 +60,7 @@ def count(request: Request):
     """The number beside Inbox in the menu."""
     if request.session.get("role") not in ("admin", "bookkeeper"):
         raise HTTPException(403, "Your role does not approve entries.")
+    proposals.settle()  # after a crash this is the first to ask
     return {**(n := proposals.waiting()), "waiting": n["ready"] + n["needs_you"]}
 
 
@@ -95,7 +96,7 @@ def one(ref: str):
     out.update(card=item["card"], checks=item["checks"])
     out["steps"] = [{k: s[k] for k in ("position", "method", "path", "query", "body", "state", "records", "error")} for s in item["steps"]]
     out["history"] = _history(ref)
-    out["can_undo"] = item["state"] == "applied" and any(checks.undoable(s) for s in item["steps"])
+    out["can_undo"] = item["state"] in ("applied", "failed", "rejected") and any(checks.undoable(s) for s in item["steps"])
     return out
 
 
@@ -140,7 +141,8 @@ class Resolution(StrictModel):
 
 
 def _batch_total() -> Decimal:
-    return proposals.money(store.setting("batch_total")) or proposals.BATCH_TOTAL
+    chosen = proposals.money(store.setting("batch_total"))
+    return proposals.BATCH_TOTAL if chosen is None else chosen  # 0 is a choice
 
 
 def _check_password(request: Request, item: dict, given: str | None) -> None:
@@ -219,7 +221,7 @@ async def approve_batch(body: Batch, request: Request):
     if len({i["ref"] for i in items}) != len(items):
         raise HTTPException(422, "An item is named twice.")
     for one, item in zip(body.items, items):
-        if item["content_hash"] != one.content_hash or item["state"] != "ready" or item["tier"] != "batch":
+        if proposals.seen_hash(item) != one.content_hash or item["state"] != "ready" or item["tier"] != "batch":
             raise HTTPException(409, f"{item['card'].get('title') or 'An item'} is not ready any more. Look at the list again.")
     total = sum((abs(proposals.money(i["amount"]) or 0) for i in items), Decimal(0))
     if total != proposals.money(body.shown_total):

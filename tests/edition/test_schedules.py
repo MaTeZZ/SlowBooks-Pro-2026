@@ -68,7 +68,7 @@ def test_auto_takes_a_password_an_amount_and_an_address(books):
     assert "no email address" in books.put(url, json={**right, "max_amount": "500"}).json()["detail"]
     assert "not an email address: nobody" in books.put(url, json={**right, "max_amount": "500", "recipient": "nobody"}).json()["detail"]
     assert "one address" in books.put(url, json={**right, "max_amount": "500", "recipient": "a@b.test, c@d.test"}).json()["detail"]
-    assert books.get("/api/edition/schedules").json() == {"rules": {}}
+    assert books.get("/api/edition/schedules").json()["rules"][str(rid)]["mode"] == "press"
     saved = books.put(url, json={**right, "max_amount": "500", "recipient": "a@b.test"})
     assert saved.status_code == 200, saved.text
     rule = books.get("/api/edition/schedules").json()["rules"][str(rid)]
@@ -303,7 +303,7 @@ def test_a_step_that_cannot_be_sent_does_not_leave_the_card_in_the_middle(books,
 
     monkeypatch.setattr(proposals, "fill_in", no)
     (card,) = inbox(books)
-    assert approve(books, card).status_code == 409
+    assert approve(books, card).json()["state"] == "failed"
     assert inbox(books)[0]["state"] == "failed" and ledger() == []
 
 

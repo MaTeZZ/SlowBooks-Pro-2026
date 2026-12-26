@@ -17,7 +17,7 @@ def _journal(accounts):
 
 def _saved(step):
     ref, _ = proposals.save([step], origin="ai", proposer="AI assistant (Claude Code)")
-    return ref, proposals.get(ref)["content_hash"]
+    return ref, proposals.seen_hash(proposals.get(ref))
 
 
 def test_the_page_knows_the_servers_question_for_the_password(client, seed_accounts):

@@ -374,7 +374,8 @@ def test_the_header_value_is_never_answered_logged_or_audited(served, caplog):
         _bot(link, as_the_link=False).get("/api/customers"),
         _bot(link, client=LAN).get("/api/customers"),
     ]
-    assert answers[2].status_code in (200, 201), answers[2].text
+    # this edition holds what an AI sends in the Inbox (tests/edition)
+    assert answers[2].status_code in (200, 201, 202), answers[2].text
     for r in answers:
         assert right not in r.text
         assert all(right not in v for v in r.headers.values())

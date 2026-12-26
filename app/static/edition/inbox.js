@@ -47,7 +47,7 @@ const EditionInbox = {
             </div>
             <nav class="ed-tabs" aria-label="Inbox">${tab('#/inbox', 'Waiting', !done)}${tab('#/inbox?show=done', 'Done', done)}</nav>
             ${App.isLocked() ? '<p class="hint hint--locked ed-note">You can look at the Inbox. An administrator or a bookkeeper decides what is in it.</p>' : ''}
-            <p id="ed-paused" class="note--caution ed-note" role="status"${data.paused ? '' : ' hidden'}>Automation is paused: no recurring ${T('invoice')} is prepared or sent by itself. What is here already can still be decided.</p>
+            <p id="ed-paused" class="note--caution ed-note" role="status"${data.paused ? '' : ' hidden'}>Automation is paused: no recurring ${T('invoice')} is prepared or sent by itself, and no assistant can add anything. What is here already can still be decided.</p>
             ${done ? EditionInbox._doneHtml(data) : EditionInbox._openHtml(data.items)}`;
     },
 
@@ -340,7 +340,7 @@ const EditionInbox = {
         const links = EditionInbox._links(i);
         if (i.state === 'ready') return say('note--ok', 'Ready. Every check passed.');
         if (i.state === 'applied') return say(i.reason ? 'note--alert' : 'note--ok', i.reason || `Done. ${by}`) + links;
-        if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by} Nothing was entered.`);
+        if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by}${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`) + links;
         if (i.state === 'undone') return say('note--plain', `Undone. ${by}`) + links;
         if (i.state === 'unclear') {
             return say('note--alert', EditionInbox._why(i))
@@ -397,13 +397,14 @@ const EditionInbox = {
     _actionsHtml(i) {
         const close = '<button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>';
         const act = (label, call, cls = 'btn-secondary') => `<button type="button" class="btn ${cls}" data-write onclick="${call}">${label}</button>`;
-        if (i.state === 'applied') return (i.can_undo ? act('Undo', 'EditionInbox.undo([EditionInbox._item.ref])') : '') + close;
+        if (['applied', 'rejected'].includes(i.state)) return (i.can_undo ? act('Undo', 'EditionInbox.undo([EditionInbox._item.ref])') : '') + close;
         if (i.state === 'unclear') return close + act('It did not', 'EditionInbox.resolve(this, false)') + act('It went through', 'EditionInbox.resolve(this, true)', 'btn-primary');
         if (!['ready', 'needs_you', 'failed'].includes(i.state)) return close;
         const stop = i.checks.find(c => c.level === 'stop');
         const begun = i.steps.some(s => s.state === 'applied');
         const change = !begun && (i.card.fields || []).length;
-        return close + act('Not this', 'EditionInbox.reject(this)')
+        return close + (i.can_undo ? act('Undo what was done', 'EditionInbox.undo([EditionInbox._item.ref])') : '')
+            + act('Not this', 'EditionInbox.reject(this)')
             + (i.origin === 'schedule' && !begun ? act('Skip this one', 'EditionInbox.skip(this)') : '')
             + (change ? act('Change', 'EditionInbox.change()', stop ? 'btn-primary' : 'btn-secondary') : '')
             + `<button type="submit" class="btn btn-primary" data-write${stop ? ` disabled title="${escapeHtml(stop.text)}"` : ''}>${i.state === 'failed' ? 'Try again' : 'Yes'}</button>`;

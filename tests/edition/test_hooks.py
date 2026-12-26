@@ -5,13 +5,13 @@ from pathlib import Path
 
 from starlette.middleware.gzip import GZipMiddleware
 
-from app.edition.masking import HideFromAI
+from app.edition.layer import EditionLayer
 from app.main import _role_allows, app
 
 
 def test_h1_the_layer_is_the_innermost_one():
     layers = [m.cls for m in app.user_middleware]
-    assert layers[-1] is HideFromAI, "inside the sign-in gate and inside gzip"
+    assert layers[-1] is EditionLayer, "inside the sign-in gate and inside gzip"
     assert layers[-2] is GZipMiddleware
 
 

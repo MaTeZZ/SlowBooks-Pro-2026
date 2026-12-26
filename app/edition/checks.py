@@ -257,6 +257,8 @@ class _Check:
             self.say("stop", "paused", "This schedule is paused.")
         elif on is None or on < rec.next_due:
             self.say("stop", "not_next", f"This installment was made already: the schedule's next one is {day(rec.next_due)}.")
+        elif on > rec.next_due and self.origin == "schedule":  # its own claim keeps the order, and a batch goes by date
+            self.say("ok", "due", f"Due {day(on)}. The one of {day(rec.next_due)} comes first.")
         elif on > rec.next_due:
             self.say("stop", "not_next", f"An earlier installment comes first: the one of {day(rec.next_due)}.")
         elif on > date.today():

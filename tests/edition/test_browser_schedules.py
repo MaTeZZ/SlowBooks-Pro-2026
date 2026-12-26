@@ -65,7 +65,7 @@ def _dialog(page, n):
 @pytest.mark.parametrize("at", ["#/recurring", "#/memorized"])
 def test_each_schedule_shows_its_choice(open_page, at):
     fake = Inbox()
-    fake.rules = {"4": {**AUTO, "suspended": "The customer's email address changed."}}
+    fake.rules = {"4": {**AUTO, "sends_cc": "boss@tide.test", "suspended": "The customer's email address changed."}}
     page = open_page(at, fake)
     assert _schedule(page, 3).inner_text() == "Only when I press"
     assert _schedule(page, 4).inner_text() == "Create and send without asking"
@@ -114,16 +114,16 @@ def test_without_asking_needs_a_maximum_an_end_an_address_and_the_password(open_
     save.click()
     page.wait_for_function("() => document.querySelector('button[data-schedule=\"3\"]').innerText.startsWith('Create and send')")
     assert fake.calls[-1] == ("PUT", "/schedules/3", {
-        "mode": "auto", "max_amount": "450.00", "ends_on": "2027-06-30", "recipient": "books@anders.test", "cc": None, "password": "right-pass"})
+        "mode": "auto", "max_amount": "450.00", "ends_on": "2027-06-30", "recipient": "books@anders.test", "cc": "", "password": "right-pass"})
 
 
 def test_a_stopped_schedule_says_why_and_keeps_its_limits(open_page):
     fake = Inbox()
-    fake.rules = {"4": {**AUTO, "suspended": "The customer's email address changed."}}
+    fake.rules = {"4": {**AUTO, "sends_cc": "boss@tide.test", "suspended": "The customer's email address changed."}}
     page = open_page("#/recurring", fake)
     dialog = _dialog(page, 4)
     assert "The customer's email address changed." in dialog.inner_text()
-    assert [page.input_value(f"#ed-auto-{n}") for n in ("to", "max", "until", "password")] == ["ap@tide.test", "1200.00", "2027-06-30", ""]
+    assert [page.input_value(f"#ed-auto-{n}") for n in ("to", "cc", "max", "until", "password")] == ["ap@tide.test", "boss@tide.test", "1200.00", "2027-06-30", ""]
 
 
 def test_skip_this_one(open_page):

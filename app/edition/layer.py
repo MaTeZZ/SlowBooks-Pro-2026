@@ -9,7 +9,7 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
 
-from app.edition import daily, masking
+from app.edition import daily, gatekeeper, masking
 from app.services import audit, served_companies
 from app.services.request_context import acting_source
 
@@ -30,6 +30,12 @@ class EditionLayer:
             daily.note_sign_in(scope)
         mark = scope.get(SCOPE_KEY) if scope["type"] == "http" else None
         if mark is None:
+            if scope["type"] == "http" and masking.is_ai((scope.get("state") or {}).get("token_principal")):
+                # The gate (H2) has answered every write before this. Should an
+                # update lose it, an AI still changes nothing.
+                why = gatekeeper.never(scope["app"], scope["method"], scope["path"])
+                if why:
+                    return await gatekeeper.refuse(why)(scope, receive, send)
             return await self.masked(scope, receive, send)
         if (served_companies.current_file() or "") != mark["company"]:
             refusal = JSONResponse({"detail": "This item belongs to another company."}, 409)

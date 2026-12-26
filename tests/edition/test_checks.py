@@ -282,10 +282,10 @@ def test_an_equal_item_that_is_waiting(client, known):
     assert got["level"] == "look" and got["links"][0]["hash"] == f"#/inbox/{first}"
     # the first sees the second too, never itself
     assert "in_inbox" in {c["code"] for c in proposals.look_again(first)["checks"]}
-    proposals.reject(second, proposals.get(second)["content_hash"], "pat")
+    proposals.reject(second, proposals.seen_hash(proposals.get(second)), "pat")
     assert proposals.look_again(first)["state"] == "ready"
     # a person's own change does not make an item a copy of itself
-    r = client.post(f"/api/edition/proposals/{first}/change", json={"content_hash": proposals.get(first)["content_hash"], "fields": {"1.body.memo": "mine"}})
+    r = client.post(f"/api/edition/proposals/{first}/change", json={"content_hash": proposals.seen_hash(proposals.get(first)), "fields": {"1.body.memo": "mine"}})
     assert r.json()["state"] == "ready", r.text
 
 

@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import uuid
 import weakref
 from decimal import Decimal, InvalidOperation
@@ -30,11 +31,14 @@ log = logging.getLogger("praxeumbooks.edition")
 
 WAITING = ("ready", "needs_you", "failed")  # a person can still decide
 MAX_BATCH = 25
+MAX_OPEN = 200  # items one connection may have waiting
 BATCH_TOTAL = Decimal("10000")  # setting "batch_total"
 ONE_AT_A_TIME = {
     "single": "This kind of item is approved one at a time.",
     "password": "Payments, voids and journal entries are approved one at a time, with your password.",
 }
+_STARTED = store.now()
+_ALREADY_VOID = re.compile(r"already (been )?void(ed)?\.?$")
 SEARCH_TABLES = ("transactions", "bills", "invoices", "payments", "bill_payments", "vendors", "customers", "items", "bank_transactions")
 
 
@@ -56,19 +60,30 @@ def hash_of(steps: list[dict]) -> str:
     return hashlib.sha256(json.dumps(same, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def seen_hash(item: dict) -> str:
+    """What the page is given to send back: this item, saying what it says
+    now. A schedule or invoice it names may be edited under it, so what the
+    card says is in it as well as what will be sent."""
+    card = item["card"]
+    shown = [item["content_hash"], item["amount"], card.get("title"), card.get("party"), card.get("date"), card.get("lines")]
+    return hashlib.sha256(json.dumps(shown, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
 def looked_at(steps: list[dict], origin: str) -> tuple[dict, list]:
     """(the card, the checks). Neither may stop an item from being saved: what
     cannot be checked is for the person to look at."""
+    unseen = []
     try:
         card = cards.describe(steps)
     except Exception:
         log.exception("An Inbox card could not be made")
         card = {"title": "An entry", "rows": [], "lines": [], "fields": []}
+        unseen = [{"level": "look", "code": "no_card", "text": "PraxeumBooks could not put this item into words. Look at what was sent before you approve it."}]
     try:
-        found = checks.run(steps, origin)
+        found = checks.run(steps, origin) + unseen
     except Exception:
         log.exception("An Inbox item could not be checked")
-        found = [{"level": "look", "code": "unchecked", "text": "PraxeumBooks could not check this item. Look at it closely."}]
+        found = [{"level": "look", "code": "unchecked", "text": "PraxeumBooks could not check this item. Look at it closely."}, *unseen]
     asked = sorted({a for s in steps for a in s.get("asked") or []})
     if asked:
         found.append({"level": "look", "code": "asked", "text": "The AI asked to skip one of the app's own questions (" + ", ".join(asked) + "). It was not skipped."})
@@ -97,8 +112,8 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
             return there[0], True
         if c is not None and token_hash:
             waiting = sa.select(sa.func.count()).where(P.c.token_hash == token_hash, P.c.state.in_(WAITING))
-            if c.execute(waiting).scalar() >= 200:
-                raise Refused("The Inbox already has 200 items from this connection. Ask the person to go through them first.", 429)
+            if c.execute(waiting).scalar() >= MAX_OPEN:
+                raise Refused(f"The Inbox already has {MAX_OPEN} items from this connection. Ask the person to go through them first.", 429)
     card, found = looked_at(steps, origin)
     state, reason = judge(tier, found)
     ref = store.new_ref()
@@ -194,6 +209,7 @@ def look_again(ref: str) -> dict:
     if item["state"] not in WAITING:
         return item
     card, found = looked_at(item["steps"], item["origin"])
+    found += [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
         state, reason = "needs_you", store.RESTORED
@@ -226,14 +242,14 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
         with store.write() as c:
             done = c.execute(
                 sa.update(P)
-                .where(P.c.ref == ref, P.c.content_hash == content_hash, P.c.state.in_(WAITING))
+                .where(P.c.ref == ref, P.c.content_hash == item["content_hash"], P.c.state.in_(WAITING))
                 .values(content_hash=content, open_hash=content, state=state, reason=reason, card=json.dumps(card), checks=json.dumps(found), amount=card.get("amount"))
             )
             if done.rowcount != 1:
                 raise Refused("This item changed in the meantime. Look at it again.")
             c.execute(sa.delete(T).where(T.c.proposal_id == item["id"]))
             _put_steps(c, item["id"], steps)
-            store.note(c, "changed", ref, actor, before=content_hash, after=content)
+            store.note(c, "changed", ref, actor, before=item["content_hash"], after=content)
     except sa.exc.IntegrityError:
         raise Refused("Another item in the Inbox already says exactly this.") from None
     return get(ref)
@@ -242,11 +258,14 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
 def reject(ref: str, content_hash: str, actor: str, why: str | None = None) -> None:
     item = get(ref)
     _same(item, content_hash)
+    done = sum(s["state"] == "applied" for s in item["steps"])
+    stays = f"Step {done} of {len(item['steps'])} is in your books already and stays there, unless you undo it." if done == 1 else (
+        f"Steps 1 to {done} of {len(item['steps'])} are in your books already and stay there, unless you undo them.")
     with store.write() as c:
         done = c.execute(
             sa.update(P)
-            .where(P.c.ref == ref, P.c.state.in_(WAITING), P.c.content_hash == content_hash)
-            .values(state="rejected", open_hash=None, decided_at=store.now(), decided_by=actor)
+            .where(P.c.ref == ref, P.c.state.in_(WAITING), P.c.content_hash == item["content_hash"])
+            .values(state="rejected", open_hash=None, decided_at=store.now(), decided_by=actor, reason=stays if done else item["reason"])
         )
         if done.rowcount != 1:
             raise Refused("This item has been decided already.")
@@ -254,7 +273,7 @@ def reject(ref: str, content_hash: str, actor: str, why: str | None = None) -> N
 
 
 def _same(item: dict, content_hash: str) -> None:
-    if item["content_hash"] != content_hash:
+    if seen_hash(item) != content_hash:
         raise Refused("This item changed after it was shown to you. Look at it again.")
 
 
@@ -286,6 +305,7 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
             raise Refused(item["reason"] or "This item needs a look of its own.")
         await run_in_threadpool(_claim, item, actor, batch)
         jar = jar or replay.Jar(request)
+        outcome = answer = None
         try:
             for step in item["steps"]:
                 if step["state"] == "applied":
@@ -293,7 +313,7 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
                 outcome, answer = await _do(request, item, step, jar, closing_password)
                 if outcome != "applied":
                     break
-        finally:  # a step that cannot even be sent must not leave it "applying"
+        finally:  # whatever went wrong here, the item says where it stands
             await run_in_threadpool(_finish, item["id"], ref, actor)
         done = await run_in_threadpool(get, ref)
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
@@ -317,7 +337,11 @@ async def _do(request, item, step, jar, closing_password):
     from app.services import served_companies
 
     earlier = await run_in_threadpool(get, item["ref"])
-    ready = fill_in(step, earlier["steps"])
+    try:
+        ready = fill_in(step, earlier["steps"])
+    except Refused as exc:
+        await run_in_threadpool(_not_sent, step, str(exc))
+        return "failed", None
     save_id = await run_in_threadpool(_start, step)
     mail = step["template"].endswith("/email")
     before = await run_in_threadpool(checks.last_email) if mail else None
@@ -369,6 +393,11 @@ def _start(step: dict) -> str:
     return save_id
 
 
+def _not_sent(step: dict, why: str) -> None:
+    with store.write() as c:
+        c.execute(sa.update(T).where(T.c.id == step["id"]).values(state="failed", error=why))
+
+
 def written_under(save_id: str) -> list:
     """[[table, id], ...] of the records one step made or changed."""
     from app.models.audit import AuditLog
@@ -409,7 +438,7 @@ def _record(step: dict, save_id: str, answer, mail_before) -> str:
 def _settle_row(c, step_id: int) -> None:
     pid = c.execute(sa.select(T.c.proposal_id).where(T.c.id == step_id)).scalar()
     row = c.execute(sa.select(P).where(P.c.id == pid)).first()
-    if row is not None and row.state == "unclear":
+    if row is not None and row.state in ("unclear", "failed"):
         _conclude(c, row, row.decided_by)
 
 
@@ -432,7 +461,7 @@ def _conclude(c, row, actor) -> None:
     elif any(s in ("unclear", "applying") for s in states):
         values = {"state": "unclear", "reason": said + (error or "PraxeumBooks does not know yet whether this went through.")}
     else:
-        values = {"state": "failed", "reason": said + (error or "It did not go through. Nothing was posted.")}
+        values = {"state": "failed", "reason": said + (error or ("The rest has not been done yet." if done else "It did not go through. Nothing was posted."))}
     if values["state"] != row.state or values["reason"] != row.reason:
         c.execute(sa.update(P).where(P.c.id == row.id).values(**values))
         store.note(c, values["state"], row.ref, actor, reason=values["reason"])
@@ -445,27 +474,39 @@ def settle() -> None:
     from app.services.auth import BOOT_ID
 
     with store.read() as c:
-        left = [] if c is None else c.execute(
+        if c is None:
+            return
+        # A server on Postgres runs several workers, each a start of its own:
+        # there a step is left behind only when nobody can be at it any more.
+        several = c.dialect.name == "postgresql"
+        left = c.execute(
             sa.select(T).join(P, P.c.id == T.c.proposal_id)
-            .where(T.c.state == "applying", T.c.boot_id != BOOT_ID, P.c.state.in_(("applying", "unclear")))
+            .where(T.c.state == "applying", T.c.boot_id != BOOT_ID, P.c.state.in_(("applying", "unclear")),
+                   T.c.started_at < _minutes_ago(10) if several else sa.true())
         ).all()
-        lost = [] if c is None else c.execute(
+        lost = c.execute(
             sa.select(P).where(P.c.state == "applying", ~sa.exists().where(T.c.proposal_id == P.c.id, T.c.state == "applying"),
-                               P.c.decided_at < _minutes_ago(10))
+                               P.c.decided_at <= (_minutes_ago(10) if several else max(_STARTED, _minutes_ago(10))))
         ).all()
     for row in left:
         wrote = written_under(row.save_id)
+        makes = _makes(row.method, row.template)
+        made = _made(makes, wrote)
         if row.template.endswith("/email"):
             with store.read() as c:
                 steps = [_step(s) for s in c.execute(sa.select(T).where(T.c.proposal_id == row.proposal_id))]
-            path = fill_in(_step(row), steps)["path"]  # "$1.invoice_ids.0" is the invoice step 1 made
-            state, error = checks.email_outcome(path, None, None, since=row.started_at)
-        elif wrote:
+            try:
+                path = fill_in(_step(row), steps)["path"]  # "$1.invoice_ids.0" is the invoice step 1 made
+                state, error = checks.email_outcome(path, None, None, since=row.started_at)
+            except Refused:
+                state, error = "unclear", "PraxeumBooks was closed in the middle of this, so it cannot say whether the email went out."
+        elif made or (wrote and not makes):
             state, error = "applied", None
+        elif wrote:
+            state, error = "unclear", "PraxeumBooks was closed in the middle of this. Something was written, but not the entry itself. Look in your books."
         else:
             state, error = "failed", "PraxeumBooks was closed before this was posted. Nothing was written."
-        made = next((i for t, i in wrote if t == _makes(row)), None)
-        answer = {"id": made, "invoice_ids": [made]} if state == "applied" else None
+        answer = _answer_for(made) if state == "applied" else None
         with store.write() as c:
             c.execute(sa.update(T).where(T.c.id == row.id, T.c.state == "applying").values(state=state, error=error, records=json.dumps(wrote), answer=json.dumps(answer)))
             _conclude(c, c.execute(sa.select(P).where(P.c.id == row.proposal_id)).first(), "system")
@@ -474,9 +515,19 @@ def settle() -> None:
             _conclude(c, c.execute(sa.select(P).where(P.c.id == row.id)).first(), "system")
 
 
-def _makes(row) -> str | None:
-    rule = policy.rule(row.method, row.template)
+def _makes(method: str, template: str) -> str | None:
+    rule = policy.rule(method, template)
     return rule.makes if rule else None
+
+
+def _made(makes: str | None, wrote: list) -> int | None:
+    """The record the step was for, among what it wrote."""
+    return next((i for t, i in wrote if t == makes), None)
+
+
+def _answer_for(made: int | None) -> dict:
+    """What stands in for an answer that was lost."""
+    return {"id": made, "invoice_ids": [made]}
 
 
 def _minutes_ago(n: int) -> str:
@@ -490,11 +541,23 @@ def resolve(ref: str, went_through: bool, actor: str) -> dict:
     item = get(ref)
     if item["state"] != "unclear":
         raise Refused("This item is not waiting for that.")
+    asked = [s for s in item["steps"] if s["state"] in ("unclear", "applying")]
+    if any(replay.running(s["save_id"]) for s in asked):
+        raise Refused("PraxeumBooks is still working on this. Look again in a minute.")
+    found = {s["id"]: _made(_makes(s["method"], s["template"]), written_under(s["save_id"])) for s in asked if s["save_id"]}
+    if not went_through and any(found.values()):
+        # approving it once more would enter it twice
+        raise Refused("It is in your books: it went through. Say so, and then undo it if it should not be there.")
     with store.write() as c:
-        c.execute(
-            sa.update(T).where(T.c.proposal_id == item["id"], T.c.state.in_(("unclear", "applying")))
-            .values(state="applied" if went_through else "failed", error=None if went_through else "You said this did not go through.")
-        )
+        for s in asked:
+            c.execute(
+                sa.update(T).where(T.c.id == s["id"], T.c.state.in_(("unclear", "applying")))
+                .values(
+                    state="applied" if went_through else "failed",
+                    error=None if went_through else "You said this did not go through.",
+                    answer=json.dumps(s["answer"] or _answer_for(found.get(s["id"]))) if went_through else None,
+                )
+            )
         store.note(c, "resolved", ref, actor, went_through=went_through)
         _conclude(c, c.execute(sa.select(P).where(P.c.id == item["id"])).first(), actor)
     return get(ref)
@@ -508,9 +571,9 @@ async def undo(request, ref: str, actor: str, *, jar=None) -> dict:
     It stops at the first one the app refuses (paid, reconciled, closed)."""
     async with _lock():
         item = await run_in_threadpool(get, ref)
-        if item["state"] != "applied":
+        if item["state"] not in ("applied", "failed", "rejected") or not any(s["state"] == "applied" for s in item["steps"]):
             raise Refused("Only an item that is done can be undone.")
-        if not any((r := policy.rule(s["method"], s["template"])) and r.undo for s in item["steps"]):
+        if not any(s["state"] == "applied" and (r := policy.rule(s["method"], s["template"])) and r.undo for s in item["steps"]):
             raise Refused("This cannot be undone here. Open the entry to change or void it.")
         jar = jar or replay.Jar(request)
         problem = None
@@ -528,7 +591,7 @@ async def undo(request, ref: str, actor: str, *, jar=None) -> dict:
             said = {}
 
             async def on_answer(answer, step=step, said=said):
-                done = answer.ok or "already" in answer.sentence().lower()
+                done = answer.ok or bool(_ALREADY_VOID.search(answer.sentence()))
                 said["done"], said["why"] = done, answer.sentence()
                 if done:
                     await run_in_threadpool(_undone, step["id"])
@@ -565,5 +628,5 @@ def _after_undo(item: dict, actor: str, problem: str | None) -> None:
         if left:
             c.execute(sa.update(P).where(P.c.id == item["id"]).values(reason=f"Not all of it could be undone. {problem or ''}".strip()))
         else:
-            c.execute(sa.update(P).where(P.c.id == item["id"]).values(state="undone", reason=None))
+            c.execute(sa.update(P).where(P.c.id == item["id"]).values(state="undone", reason=None, open_hash=None))
         store.note(c, "undone" if not left else "undo_stopped", item["ref"], actor, problem=problem)
