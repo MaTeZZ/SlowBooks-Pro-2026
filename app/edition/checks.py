@@ -418,12 +418,13 @@ class _Check:
         else:
             self.say("ok", "address", f"It goes to {to}.")
         known = self.addresses(who)
+        if self.origin == "schedule":  # what a person typed in the schedule's own dialog
+            known |= self.typed_for(invoice)
         for field, value in (("recipient", to), ("cc", body.get("cc")), ("bcc", body.get("bcc"))):
             kept, bad = parse_addresses(value)
             if bad and field != "recipient":
                 self.say("stop", "bad_address", f"\"{bad[0]}\" is not an email address.", step, f"body.{field}")
-            # the schedule's own address was typed by a person
-            new = [a for a in kept if a.lower() not in known] if self.origin != "schedule" else []
+            new = [a for a in kept if a.lower() not in known]
             if new:
                 self.say("look", "new_address", f"{new[0]} is not an address you have on file for this customer.", step, f"body.{field}")
         # said before anything is made: an invoice would stay behind, unsent
@@ -436,6 +437,15 @@ class _Check:
             sent = db.query(EmailLog).filter(EmailLog.entity_type == "invoice", EmailLog.entity_id == invoice.id, EmailLog.status == "sent").order_by(EmailLog.id.desc()).first()
             if sent is not None:
                 self.say("look", "sent_before", f"{name} was already sent to {sent.recipient} on {day(sent.sent_at)}.")
+
+    def typed_for(self, invoice) -> set:
+        """The addresses kept with the choice of the schedule it is of."""
+        from app.services.email_service import parse_addresses
+
+        R, rec = store.schedule_rules, next((self.books.target(s) for s in self.books.steps if self.books.kind(s) == "recurring"), None)
+        with store.read() as c:
+            rule = c and c.execute(sa.select(R).where(R.c.recurring_id == (rec.id if rec else invoice.recurring_invoice_id))).first()
+        return {a.lower() for typed in (rule.recipient, rule.cc) for a in parse_addresses(typed)[0]} if rule else set()
 
     def addresses(self, customer) -> set:
         if customer is None or not customer.id:

@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 from app import database
 
-SCHEMA = 1
+SCHEMA = 2  # 2: agreed and asked, with the schedules
 MD = sa.MetaData()
 _LOCK = 7264099  # the advisory lock on Postgres; upstream uses 7264013
 
@@ -113,6 +113,10 @@ schedule_rules = sa.Table(
     sa.Column("cc", sa.Text),
     sa.Column("base_url", sa.Text),
     sa.Column("content_hash", sa.String(64)),
+    # JSON [address, copies]: where the invoices went when "auto" was chosen
+    # or last said yes to, and the new ones a card is asking about
+    sa.Column("agreed", sa.Text),
+    sa.Column("asked", sa.Text),
     # the newest proposal when the rule was saved: a "not now" said before
     # that no longer counts
     sa.Column("since", sa.Integer),
@@ -197,8 +201,13 @@ def _bring_up_to_date(c) -> None:
     if found > SCHEMA:
         raise NewerThanThisApp
     if found < SCHEMA:
-        # additive steps only, each guarded by the version it brings
+        # additive only: tables, and columns that may be empty
         MD.create_all(c)
+        for table in MD.sorted_tables:
+            there = {col["name"] for col in sa.inspect(c).get_columns(table.name)}
+            for col in table.columns:
+                if col.name not in there:
+                    c.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(c.dialect)}")
         _set(c, "schema", str(SCHEMA))
 
 
@@ -262,9 +271,10 @@ def read():
         if not _there(c):
             yield None
             return
-        if int(_get(c, "schema", "0") or 0) > SCHEMA:
+        found = int(_get(c, "schema", "0") or 0)
+        if found > SCHEMA:
             raise NewerThanThisApp
-        if _restore_mark(c) != (_get(c, "restore_mark") or ""):
+        if found < SCHEMA or _restore_mark(c) != (_get(c, "restore_mark") or ""):
             s.close()
             with write() as w:
                 yield w

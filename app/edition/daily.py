@@ -21,6 +21,11 @@ POLL_SECONDS = 15 * 60
 # The desktop launcher ends the server 10 seconds after asking it to stop.
 STOP_SECONDS = 7
 
+OFF = (
+    "PraxeumBooks does nothing by itself on this server: it was started with SLOWBOOKS_AUTO_ENTER=0. "
+    "Whoever runs the server can take that setting out."
+)
+
 _runner = None
 _signed_in: set = set()  # the companies someone has signed in to since the start
 
@@ -40,6 +45,11 @@ def note_sign_in(scope) -> None:
     if company not in _signed_in:
         _signed_in.add(company)
         wake()
+
+
+def off() -> bool:
+    """Whether the switch keeps the loop from starting."""
+    return os.environ.get(scheduler.ENV_SWITCH, "1").strip().lower() in ("0", "false", "off", "no")
 
 
 def someone_signed_in() -> bool:
@@ -116,8 +126,7 @@ async def with_the_app(app, scope, receive, send):
 
     async def sent(message):
         global _runner
-        off = os.environ.get(scheduler.ENV_SWITCH, "1").strip().lower() in ("0", "false", "off", "no")
-        if message["type"] == "lifespan.startup.complete" and not off:
+        if message["type"] == "lifespan.startup.complete" and not off():
             _runner = Runner()
         await send(message)
 

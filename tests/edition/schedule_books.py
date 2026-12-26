@@ -29,7 +29,7 @@ class _Talk(socketserver.StreamRequestHandler):
         while line := self.rfile.readline():
             word = line.decode("latin-1").strip()
             if word.upper().startswith("RCPT"):
-                if self.server.mode == "refuse":
+                if self.server.mode == "refuse" or word[8:].strip("<> ") in self.server.refuses:
                     say("550 5.1.1 User unknown")
                     continue
                 to.append(word[8:].strip("<> "))
@@ -52,7 +52,7 @@ def smtp():
         allow_reuse_address = daemon_threads = True
 
     server = Server(("127.0.0.1", 0), _Talk)
-    server.mode, server.mail = "ok", []
+    server.mode, server.mail, server.refuses = "ok", [], set()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
     server.shutdown()
@@ -78,6 +78,7 @@ def books(served, smtp, monkeypatch):  # noqa: F811
     """A company with accounts and email; signed in to it as pat, its
     administrator. The loop itself does not run: the tests call it."""
     monkeypatch.setattr(daily, "_signed_in", set())
+    monkeypatch.setenv("SLOWBOOKS_AUTO_ENTER", "1")  # the suite has it at 0
     set_up(None, smtp.server_address[1])
     client = TestClient(app)
     assert _sign_in(client, "pat", A_PW).status_code == 200

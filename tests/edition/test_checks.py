@@ -80,6 +80,7 @@ def test_an_ordinary_bill_and_invoice_are_ready(known):
 def _due_schedule(db, b, **more):
     rec = db.get(RecurringInvoice, b["rec"])
     rec.next_due = rec.start_date = TODAY - timedelta(days=1)
+    rec.customer.email = "someone@else.test"
     for k, v in more.items():
         setattr(rec, k, v)
     db.commit()

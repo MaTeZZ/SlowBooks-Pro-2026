@@ -114,7 +114,55 @@ def test_without_asking_needs_a_maximum_an_end_an_address_and_the_password(open_
     save.click()
     page.wait_for_function("() => document.querySelector('button[data-schedule=\"3\"]').innerText.startsWith('Create and send')")
     assert fake.calls[-1] == ("PUT", "/schedules/3", {
-        "mode": "auto", "max_amount": "450.00", "ends_on": "2027-06-30", "recipient": "books@anders.test", "cc": "", "password": "right-pass"})
+        "mode": "auto", "max_amount": "450.00", "ends_on": "2027-06-30", "recipient": None, "cc": None, "password": "right-pass"})
+
+
+def test_the_addresses_are_the_customers_own_until_others_are_typed(open_page):
+    fake = Inbox()
+    fake.rules = {"4": {**AUTO, "recipient": None, "sends_to": "ap@tide.test", "sends_cc": "boss@tide.test, cfo@tide.test",
+                        "own_to": "ap@tide.test", "own_cc": "boss@tide.test, cfo@tide.test"}}
+    page = open_page("#/recurring", fake)
+
+    def saved():
+        page.fill("#ed-auto-password", "right-pass")
+        page.click("#ed-schedule [type=submit]")
+        page.wait_for_selector("#modal-overlay.hidden", state="attached")
+        body = fake.calls[-1][2]
+        return body["recipient"], body["cc"]
+
+    def put(to, cc):
+        fake.rules["4"].update(sends_to="ap@tide.test", sends_cc="boss@tide.test, cfo@tide.test", own_to="ap@tide.test", own_cc="boss@tide.test, cfo@tide.test")
+        fake.rules["4"].update(recipient=None, cc=None)
+        page.evaluate("() => App.navigate(location.hash)")
+        page.wait_for_function("() => EditionSchedules._rule(4).own_to === 'ap@tide.test'")
+        _dialog(page, 4)
+        assert page.inner_text("#ed-own-to").startswith("The customer's own address.")
+        assert page.inner_text("#ed-own-cc").startswith("The customer's contacts who get invoices.")
+        page.fill("#ed-auto-to", to)
+        page.fill("#ed-auto-cc", cc)
+
+    put("ap@tide.test", "CFO@tide.test; boss@tide.test")
+    assert saved() == (None, None), "left as they were"
+    put("other@tide.test", "")
+    assert page.inner_text("#ed-own-to") == "Not the customer's own address, which is ap@tide.test."
+    assert page.inner_text("#ed-own-cc") == "Nobody gets a copy. The customer's contacts who get invoices are boss@tide.test, cfo@tide.test."
+    assert saved() == ("other@tide.test", ""), "emptied is nobody"
+    put("boss@tide.test", "cfo@tide.test")
+    assert saved() == ("boss@tide.test", None), "a contact who gets the invoice itself gets no copy"
+    put("ap@tide.test", "x@tide.test")
+    assert "Not the customer's contacts who get invoices, who are boss@tide.test" in page.inner_text("#ed-own-cc")
+    assert saved() == (None, "x@tide.test")
+
+
+def test_what_the_server_says_is_shown(open_page):
+    fake = Inbox()
+    fake.rules = {"3": {"mode": "ask", "suspended": "PraxeumBooks does nothing by itself on this server.", "off": True},
+                  "4": {**AUTO, "suspended": None, "note": "The mail server refused a copy to: gone@tide.test."}}
+    page = open_page("#/recurring", fake)
+    assert "nothing happens by itself on this server" in page.locator("tr", has=_schedule(page, 3)).inner_text()
+    assert "refused a copy to: gone@tide.test" in page.locator("tr", has=_schedule(page, 4)).inner_text()
+    dialog = _dialog(page, 3)
+    assert "PraxeumBooks does nothing by itself on this server." in dialog.inner_text() and "asks you for now" not in dialog.inner_text()
 
 
 def test_a_stopped_schedule_says_why_and_keeps_its_limits(open_page):
