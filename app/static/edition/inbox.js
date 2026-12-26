@@ -416,14 +416,14 @@ const EditionInbox = {
         if (i.state === 'unclear') return close + act('It did not', 'EditionInbox.resolve(this, false)') + act('It went through', 'EditionInbox.resolve(this, true)', 'btn-primary');
         if (!['ready', 'needs_you', 'failed'].includes(i.state)) return close;
         const stop = i.checks.find(c => c.level === 'stop');
-        const begun = i.steps.some(s => s.state === 'applied');
-        const change = !begun && (i.card.fields || []).length;
+        const takenBack = i.steps.some(s => s.state === 'undone');
+        const change = !takenBack && (i.card.fields || []).length;
         return close + (i.can_undo ? act('Undo what was done', 'EditionInbox.undo([EditionInbox._item.ref])') : '')
             + act('Not this', 'EditionInbox.reject(this)')
             + (EditionInbox._makes(i) ? act('Skip this one', 'EditionInbox.skip(this)') : '')
             + (change ? act('Change', 'EditionInbox.change()', stop ? 'btn-primary' : 'btn-secondary') : '')
             // once a part was taken back, going on would enter that part again
-            + (i.steps.some(s => s.state === 'undone') ? ''
+            + (takenBack ? ''
                 : `<button type="submit" class="btn btn-primary" data-write${stop ? ` disabled title="${escapeHtml(stop.text)}"` : ''}>${i.state === 'failed' ? 'Try again' : 'Yes'}</button>`);
     },
 

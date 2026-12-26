@@ -8,6 +8,7 @@ approving it will do. Nothing here writes: the session is closed uncommitted.
 
 import copy
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
@@ -18,7 +19,7 @@ from pydantic import ValidationError
 
 from app import database
 from app.edition import policy
-from app.edition.gatekeeper import _REF_IN
+from app.edition.gatekeeper import _DATES, _REF_IN
 from app.models.accounts import Account, AccountType
 from app.models.bills import Bill, BillPayment
 from app.models.classes import TxnClass
@@ -40,6 +41,7 @@ from app.services.accounting import _q, compute_line_totals, taxed_copy_lines
 from app.services.control_accounts import MissingControlAccount
 
 ZERO = Decimal("0")
+DONE_ALREADY = "Done already: "
 
 
 class BadField(ValueError):
@@ -70,7 +72,8 @@ def trouble(exc: Exception) -> str | None:
     """The sentence of a refusal the app itself would give, else None."""
     if isinstance(exc, HTTPException):
         detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
-        return str(detail)
+        # what it tells a program to send says nothing to a person
+        return re.sub(r" Send allow_\w+ to take it anyway\.| \(\w+_id\)", "", str(detail))
     if isinstance(exc, ValidationError):
         said = []
         for e in exc.errors():
@@ -109,7 +112,6 @@ MODELS = {
     "equipment_id": Equipment, "po_id": PurchaseOrder,
 } | {k: Account for k in _LABELS if k.endswith("account_id")}
 _MONEY = {"amount", "debit", "credit", "discount", "retainage_held", "credit_limit", "fair_value_amount"}
-_DATES = {"date", "due_date", "occurrence", "dated", "coi_expires", "as_of"}
 _LISTS = ("lines", "allocations")
 _PRINTED = {"terms", "po_number", "notes", "ship_to_country", "fair_value_description"} | {k for k in _LABELS if k.startswith(("bill_", "ship_")) and not k.endswith("_id")}
 _NOUNS = {
@@ -372,9 +374,10 @@ class Books:
             return Money()
 
     def amount(self) -> str | None:
-        """What the steps that are left move in all; None when no money does."""
+        """What the steps that are left move in all; None when no money does.
+        Never a net amount: the password and the limits go by it."""
         moved = [m for s in self.left if (m := self.priced(s).amount) is not None]
-        return f"{sum(moved):.2f}" if moved else None
+        return f"{sum(map(abs, moved)):.2f}" if moved else None
 
     def foreign(self, currency) -> str | None:
         """A document's currency when it is not the home one."""
@@ -387,6 +390,8 @@ class Books:
         """(currency when it is not the home one, the rate). Upstream looks a
         missing rate up on the internet; that waits for the approval."""
         code = self.foreign(data.currency)
+        if code and data.exchange_rate is not None and data.exchange_rate <= 0:
+            raise HTTPException(400, "The exchange rate has to be more than 0.")
         return code, Decimal(str(data.exchange_rate)) if code and data.exchange_rate else Decimal(1)
 
     def _document(self, lines, total, data, **more) -> Money:
@@ -408,9 +413,12 @@ class Books:
 
     def _expense(self, step) -> Money:
         from app.routes.expenses import _line_specs
+        from app.services.job_costing import line_cost_type
 
         data = self.parsed(step)
         specs = _line_specs(data)
+        for s in specs:
+            line_cost_type(self.db, s["cost_code_id"], s["cost_type"])  # refuses one that is not in the list
         total = sum((s["amount"] for s in specs), ZERO)
         lines = [(self.get(Account, s["account_id"]), s["amount"]) for s in specs]
         costs = [(f"lines.{n}.account_id" if data.lines else "expense_account_id", s["account_id"]) for n, s in enumerate(specs)]
@@ -520,6 +528,8 @@ class Books:
         for priced, own in zip(lines, rec.lines):
             priced.item_id = own.item_id
         _subtotal, tax, total = compute_line_totals(lines, rec.tax_rate or 0)
+        if step.get("state") == "applied" and (made := self.get(Invoice, f"${step['position']}.invoice_ids.0")):
+            lines, tax, total = made.lines, made.tax_amount, made.total  # the schedule can have changed since
         out = Money(self._sale(lines, tax, total), total, self._sale_notes(lines), total=total)
         out.notes.append("The schedule then moves on to its next date. Undoing this voids the invoice but does not move the schedule back.")
         return out
@@ -868,7 +878,7 @@ def _card(books: Books) -> dict:
     lines, rows, fields, notes = [], [], [], []
     for s in books.steps:
         if s not in steps:
-            notes.append(f"Done already: {books.title(s)}.")
+            notes.append(f"{DONE_ALREADY}{books.title(s)}.")
     for s in steps:
         kind = books.kind(s)
         # several steps have a "Date" each: say whose

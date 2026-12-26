@@ -594,6 +594,46 @@ def test_bodies_that_are_not_what_they_should_be(world, ai, db_session):
     assert proposals.listed(store.OPEN) == []
 
 
+@pytest.mark.parametrize("odd", ["2026-12-01T00:00:00", "2026-12-01 00:00", "2031-01-01T00:00:00Z", "20261201", 1765324800, 0])
+def test_a_date_is_a_day(world, ai, db_session, odd):
+    """The app takes a time with it. The card showed no date then, and nobody
+    was told that the entry was there already, or was dated 2031."""
+    send = ai("propose")
+    due = f"/api/recurring/{world.ids['rec_id']}/generate"
+    with nothing_changes(db_session):
+        for path, body in (
+            ("/api/expenses", {**world.good["/api/expenses"], "date": odd}),
+            ("/api/bills", {**world.good["/api/bills"], "due_date": odd}),
+            ("/api/vendors", {"name": "V", "coi_expires": odd}),
+            (due, {"occurrence": "2026-12-01", "dated": odd}),
+            (f"{due}?occurrence=2026-12-01&dated={odd}", None),
+        ):
+            answer = send("POST", path, json=body)
+            assert answer.status_code == 422, (path, answer.text)
+    assert proposals.listed(store.OPEN) == []
+
+
+def test_a_step_stands_for_a_record_and_for_nothing_else(world, ai, db_session):
+    """As a price or a rate, or as a total where an id belongs, it posted
+    another amount, or voided another invoice, than the card named."""
+    send = ai("propose")
+    sale, owed = world.good["/api/invoices"], world.good["/api/bills"]
+    line = {"description": "Work", "quantity": 1, "rate": "3"}
+    with nothing_changes(db_session):
+        for path, body in (
+            ("/api/invoices", {**sale, "lines": [{**line, "rate": "$1.total"}]}),
+            ("/api/invoices", {**sale, "lines": [{**line, "rate": "$1.id"}]}),
+            ("/api/invoices", {**sale, "lines": [{**line, "billed_costs": [{"bill_line_id": "$1.id", "amount": "3"}]}]}),
+            ("/api/bills", {**owed, "currency": "EUR", "exchange_rate": "$1.id"}),
+            ("/api/bill-payments", {"vendor_id": owed["vendor_id"], "date": "2026-12-01", "amount": "4", "allocations": [{"bill_id": "$1.total", "amount": "4"}]}),
+            ("/api/invoices/$1.total/void", None),
+        ):
+            answer = send("POST", "/api/edition/proposals", json={"steps": [{"path": "/api/invoices", "body": sale}, {"path": path, "body": body}]})
+            assert answer.status_code in (403, 422), (path, answer.text)
+    linked = [{"path": "/api/invoices", "body": sale}, {"path": "/api/invoices/$1.id/email", "body": {}}]
+    assert send("POST", "/api/edition/proposals", json={"steps": linked}).status_code == 202
+
+
 def test_the_note_cannot_break_the_inbox(world, ai):
     """An item is shown beside every other item: one that cannot be written
     out would take the whole list with it."""

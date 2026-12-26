@@ -862,7 +862,7 @@ def test_an_email_that_was_under_way_when_the_app_stopped(known, db_session):
 
 
 def _token(client):
-    r = client.post("/api/tokens", json={"label": "AI assistant (Test)", "role": "bookkeeper"})
+    r = client.post("/api/tokens", json={"label": f"AI assistant ({store.new_ref()})", "role": "bookkeeper"})
     assert r.status_code == 201, r.text
     return {"Authorization": "Bearer " + r.json()["token"]}
 
@@ -1030,3 +1030,247 @@ def test_a_check_never_hides_the_others(known):
             card = cards.describe([step(path, body)])
             got = checks.run([step(path, body)], "ai")
             assert json.dumps([card, got]) and any(c["level"] == "stop" for c in got), (path, body)
+
+
+def _change(client, item, **fields):
+    r = client.post(f"/api/edition/proposals/{item['ref']}/change", json={"content_hash": item["content_hash"], "fields": {k.replace("__", "."): v for k, v in fields.items()}})
+    assert r.status_code == 200, r.text
+    return client.get(f"/api/edition/proposals/{item['ref']}").json()
+
+
+def _done(client, ref):
+    return next(i for i in client.get("/api/edition/inbox?group=done").json()["items"] if i["ref"] == ref)
+
+
+def test_a_corrected_address_reaches_an_email_that_was_refused(client, known, db_session, monkeypatch):
+    """The invoice is made and stays as it is; only what is left is changed.
+    Under Done the item is again what it entered, not only its last part."""
+    item = _schedule_item(client, db_session, known)
+    _mail_server(monkeypatch, "failed", "[recipients someone@else.test 550] no such user")
+    _approve(client, item)
+    left = client.get(f"/api/edition/proposals/{item['ref']}").json()
+    assert {f["key"][:2] for f in left["card"]["fields"]} == {"2."}
+    left = _change(client, left, **{"2__body__recipient": "new@acme.test"})
+    assert left["state"] == "failed" and left["can_undo"] and left["reason"].startswith("Done as far as step 1 of 3.")
+    assert [s["state"] for s in left["steps"]] == ["applied", "waiting", "waiting"]
+    # what it was made from can change meanwhile, what was entered does not
+    db_session.get(RecurringInvoice, known["rec"]).lines[0].rate = 999
+    db_session.commit()
+    _mail_server(monkeypatch, "sent")
+    assert _approve(client, left).json()["state"] == "applied"
+    assert [m.recipient for m in db_session.query(EmailLog).order_by(EmailLog.id)] == ["someone@else.test", "new@acme.test"]
+    made = db_session.query(Invoice).filter_by(recurring_invoice_id=known["rec"]).one()
+    done = _done(client, item["ref"])
+    assert (done["title"], done["amount"], done["date"]) == ("Recurring invoice: Acme, $315.00", "315.00", made.date.isoformat())
+    assert "Accounts Receivable up $315.00" in done["lines"]
+    assert client.post(f"/api/edition/proposals/{item['ref']}/undo").json()["state"] == "undone"
+
+
+def test_an_item_a_person_finished_is_listed_whole(client, known, db_session, monkeypatch):
+    """The second try stayed unclear, and a person said that it went out."""
+    item = _schedule_item(client, db_session, known)
+    _mail_server(monkeypatch, "failed", "[recipients someone@else.test 550] no such user")
+    _approve(client, item)
+    _mail_server(monkeypatch, "failed", "[disconnected after-body]")
+    assert _approve(client, client.get(f"/api/edition/proposals/{item['ref']}").json()).json()["state"] == "unclear"
+    at = f"/api/edition/proposals/{item['ref']}/resolve"
+    assert client.post(at, json={"went_through": True}).json()["state"] == "failed"  # to be marked as sent still
+    assert _approve(client, client.get(f"/api/edition/proposals/{item['ref']}").json()).json()["state"] == "applied"
+    assert _done(client, item["ref"])["title"] == "Recurring invoice: Acme, $315.00"
+
+
+def test_a_rate_below_zero_does_not_hide_a_payment_from_the_password(client, known):
+    client.put("/api/edition/settings", json={"password_from": "500"})
+    owed = _made(client, "/api/bills", bill(known, lines=[{"account_id": known["6400"], "amount": "9000"}]))
+    pays = {"vendor_id": known["zeta"], "date": DAY, "amount": "9000", "pay_from_account_id": known["1000"], "allocations": [{"bill_id": owed["id"], "amount": "9000"}]}
+    euros = bill(known, bill_number="E-1", currency="EUR", exchange_rate="-1", lines=[{"account_id": known["6400"], "amount": "8900"}])
+    item = _propose(client, {"steps": [{"path": "/api/bill-payments", "body": pays}, {"path": "/api/bills", "body": euros}]})
+    assert "exchange rate has to be more than 0" in next(c for c in item["checks"] if c["level"] == "stop")["text"]
+    r = _approve(client, item, password=None)
+    assert r.status_code == 403 and r.headers["x-edition-password"] == "ask"
+    # and whatever the parts are worth, one never takes from another
+    from app.edition.cards import Books
+
+    parts = Books(db=None, steps=[step("/api/bills", {}), step("/api/bills", {})])
+    parts._money = {1: cards.Money(amount=cards.Decimal("9000")), 2: cards.Money(amount=cards.Decimal("-8900"))}
+    assert parts.amount() == "17900.00"
+
+
+# -- a void and what takes its place -------------------------------------------
+
+
+def _linked(client, *steps):
+    return _propose(client, {"steps": [{"path": path, "body": body} for path, body in steps]})
+
+
+def _stops(item):
+    return [c["text"] for c in item["checks"] if c["level"] == "stop"]
+
+
+def _paths(item):
+    return [s["path"] for s in item["steps"]]
+
+
+def _states(client, page):
+    return {i["id"]: i.get("status") or i["is_voided"] for i in client.get(f"/api/{page}").json()}
+
+
+def test_a_refused_correction_leaves_the_old_entry(client, known, monkeypatch):
+    """The void is done after the entry that takes its place."""
+    from fastapi import HTTPException
+
+    from app.routes import expenses as routes
+
+    old = _made(client, "/api/expenses", fuel(known))["id"]
+    away = f"/api/expenses/{old}/void"
+    item = _linked(client, (away, None), ("/api/expenses", fuel(known, amount="45.20")))
+    assert _paths(item) == ["/api/expenses", away] and not _stops(item)
+    assert item["title"] == "2 entries: Expense Shell, $45.20; Void expense Shell, $42.50" and item["kind"] == "void"
+    # sent once more it is the same item
+    assert _linked(client, (away, None), ("/api/expenses", fuel(known, amount="45.20")))["ref"] == item["ref"]
+    with monkeypatch.context() as m:
+        def refuse(*a, **k):
+            raise HTTPException(409, "Not now.")
+
+        m.setattr(routes, "refuse_duplicate", refuse)
+        assert _approve(client, item).json()["reason"] == "Not now."
+    assert _states(client, "expenses")[old] != "void"
+    assert _approve(client, client.get(f"/api/edition/proposals/{item['ref']}").json()).json()["state"] == "applied"
+    assert sorted(e["status"] for e in client.get("/api/expenses").json() if e["amount"] in ("42.50", "45.20", 42.5, 45.2))[-1] == "void"
+    assert _states(client, "expenses")[old] == "void"
+
+
+def test_a_void_moves_and_what_names_a_step_moves_with_it(client, known):
+    """An invoice made anew for a new customer, and emailed: the email waits
+    for the void, and each "$n.id" still means the same record."""
+    old = make_invoice(client, known)["id"]
+    away = f"/api/invoices/{old}/void"
+    sale = {"customer_id": "$2.id", "date": DAY, "lines": [{"description": "Work", "quantity": 1, "rate": "100"}]}
+    item = _linked(client, (away, None), ("/api/customers", {"name": "Omega"}), ("/api/invoices", sale), ("/api/invoices/$3.id/email", {"recipient": "o@omega.test"}))
+    assert _paths(item) == ["/api/customers", "/api/invoices", away, "/api/invoices/$2.id/email"]
+    assert item["steps"][1]["body"]["customer_id"] == "$1.id"
+    assert [s["title"] for s in item["card"]["steps"]] == ["New customer: Omega", "Invoice: Omega, $100.00", "Void invoice 1001: Acme, $100.00", "Email the new invoice to Omega"]
+    # each void with its own entry, and one whose answer is used stays where it is
+    a, b = (_made(client, "/api/expenses", fuel(known, amount=n))["id"] for n in ("11", "12"))
+    pairs = [(f"/api/expenses/{a}/void", None), ("/api/expenses", fuel(known, amount="13")), (f"/api/expenses/{b}/void", None), ("/api/expenses", fuel(known, amount="14"))]
+    assert _paths(_linked(client, *pairs)) == ["/api/expenses", pairs[0][0], "/api/expenses", pairs[2][0]]
+    named = [step(away), step("/api/invoices/$1.id/send")]
+    assert proposals._voids_last(named) == named
+    named.append(step("/api/invoices", sale | {"customer_id": 1}))
+    assert proposals._voids_last(named) is named
+
+
+@pytest.mark.parametrize("paid, again", [("100.00", "100.00"), ("50.00", "49.00")])
+def test_a_payment_is_corrected_in_one_item(client, known, paid, again):
+    """Its invoice is open again once the old payment is void, so here the
+    void comes first."""
+    inv = make_invoice(client, known)["id"]
+    pays = lambda amount, **more: {"customer_id": known["acme"], "date": DAY, "amount": amount, "allocations": [{"invoice_id": inv, "amount": amount}], **more}  # noqa: E731
+    old = _made(client, "/api/payments", pays(paid))["id"]
+    item = _linked(client, (f"/api/payments/{old}/void", None), ("/api/payments", pays(again, deposit_to_account_id=known["1000"], date=ago(1))))
+    assert _paths(item)[0].endswith("/void") and not _stops(item)
+    assert "Invoice 1001 is open once the old payment is void, and then owes $100.00." in [c["text"] for c in item["checks"]]
+    # more than it owes is said, and put right on the card
+    item = _change(client, item, **{"2__body__amount": "120", "2__body__allocations__0__amount": "120"})
+    assert _stops(item) == ["Invoice 1001 still owes $100.00, and this pays $120.00."]
+    item = _change(client, item, **{"2__body__amount": again, "2__body__allocations__0__amount": again})
+    assert _approve(client, item).json()["state"] == "applied"
+    assert client.get(f"/api/invoices/{inv}").json()["amount_paid"] in (again, float(again))
+
+
+def test_a_bill_payment_from_another_account_and_a_paid_invoice_voided(client, known):
+    owed = _made(client, "/api/bills", bill(known))["id"]
+    pays = {"vendor_id": known["zeta"], "date": DAY, "amount": "100.00", "pay_from_account_id": known["1000"], "allocations": [{"bill_id": owed, "amount": "100.00"}]}
+    old = _made(client, "/api/bill-payments", pays)["id"]
+    item = _linked(client, (f"/api/bill-payments/{old}/void", None), ("/api/bill-payments", {**pays, "pay_from_account_id": known["visa"]}))
+    assert not _stops(item) and _approve(client, item).json()["state"] == "applied"
+    assert client.get(f"/api/bills/{owed}").json()["status"] == "paid"
+    inv = make_invoice(client, known)["id"]
+    got = _made(client, "/api/payments", {"customer_id": known["acme"], "date": DAY, "amount": "40", "allocations": [{"invoice_id": inv, "amount": "40"}]})["id"]
+    both = [(f"/api/payments/{got}/void", None), (f"/api/invoices/{inv}/void", None)]
+    assert _stops(_linked(client, *both[::-1])) == ["Invoice 1001 has money applied to it. Void the payment first."]
+    item = _linked(client, *both)
+    assert not _stops(item) and _approve(client, item).json()["state"] == "applied"
+    assert _states(client, "invoices")[inv] == "void"
+
+
+def test_a_discount_is_asked_about_before_the_old_payment_goes(client, known):
+    """It would be refused after the void, and neither payment be there."""
+    _made(client, "/api/payment-terms", {"name": "2% 10 Net 30", "net_days": 30, "discount_percent": "2", "discount_days": 10})
+
+    def pays(inv, on, amount, off, account="6400"):
+        more = {"discount_account_id": known[account]} if off != "0" and account else {}
+        return {"customer_id": known["acme"], "date": on, "amount": amount, "allocations": [{"invoice_id": inv, "amount": amount, **({"discount": off} if off != "0" else {})}], **more}
+
+    def corrected(inv, old, *new):
+        return _linked(client, (f"/api/payments/{old}/void", None), ("/api/payments", pays(inv, *new)))
+
+    late = make_invoice(client, known, terms="2% 10 Net 30")["id"]
+    old = _made(client, "/api/payments", pays(late, ago(1), "50", "0"))["id"]
+    (why,) = _stops(corrected(late, old, DAY, "49", "1"))
+    assert why.startswith("Invoice 1001's discount had to be taken by") and "Send" not in why
+    assert _stops(corrected(late, old, ago(12), "49", "1", None)) == ["Pick the account the discount posts to."]
+    # one that took its discount in time is entered again with it, but not too late
+    inv = make_invoice(client, known, date=ago(15), terms="2% 10 Net 30")["id"]
+    old = _made(client, "/api/payments", pays(inv, ago(9), "98", "2"))["id"]
+    assert "had to be taken by" in _stops(corrected(inv, old, DAY, "98", "2"))[0]
+    item = corrected(inv, old, ago(8), "98", "2")
+    assert not _stops(item) and _approve(client, item).json()["state"] == "applied"
+    now = client.get(f"/api/invoices/{inv}").json()
+    assert now["status"] == "paid" and now["balance_due"] in ("0.00", 0.0, 0)
+
+
+def test_a_question_only_the_old_entry_raises_is_answered_on_the_card(client, known, db_session):
+    set_setting(db_session, "warn_duplicate_check_number", "true")
+    db_session.commit()
+    old = _made(client, "/api/expenses", fuel(known, reference="501"))["id"]
+    item = _linked(client, (f"/api/expenses/{old}/void", None), ("/api/expenses", fuel(known, reference="501", amount="45.20")))
+    assert _paths(item)[1].endswith("/void") and len(_stops(item)) == 1
+    item = _change(client, item, **{"1__query__allow_duplicate_check_number": True})
+    assert _approve(client, item).json()["state"] == "applied"
+
+
+def test_what_only_the_void_sets_free_is_not_missed(client, known, db_session):
+    """The last widgets, sold on the invoice that goes: the new one is
+    refused while the old one stands, so the void stays first."""
+    set_setting(db_session, "inventory_refuse_oversell", "true")
+    db_session.commit()
+    sale = lambda n: {"customer_id": known["acme"], "date": DAY, "lines": [{"item_id": known["widget"], "quantity": n, "rate": "9"}]}  # noqa: E731
+    old = _made(client, "/api/invoices", sale(8))["id"]
+    item = _linked(client, (f"/api/invoices/{old}/void", None), ("/api/invoices", sale(9)))
+    assert _paths(item)[0].endswith("/void") and not _stops(item)
+    assert _stops(_linked(client, (f"/api/invoices/{old}/void", None), ("/api/invoices", sale(11))))
+    assert _approve(client, item).json()["state"] == "applied"
+
+
+def test_a_cost_billed_on_the_invoice_that_goes_can_be_billed_anew(client, known):
+    job = _made(client, "/api/jobs", {"customer_id": known["acme"], "name": "Roof"})["id"]
+    _made(client, "/api/expenses", fuel(known, job_id=job, is_billable=True))
+    (cost,) = client.get(f"/api/jobs/{job}/unbilled-costs").json()["costs"]
+    sale = {"customer_id": known["acme"], "date": DAY, "lines": [{"description": "Fuel", "quantity": 1, "rate": "42.50", "billed_costs": [{"transaction_line_id": cost["transaction_line_id"], "amount": "42.50"}]}]}
+    old = _made(client, "/api/invoices", sale)["id"]
+    assert found(step("/api/invoices", sale), level="stop")["billed"]
+    item = _linked(client, (f"/api/invoices/{old}/void", None), ("/api/invoices", sale))
+    assert _paths(item)[0].endswith("/void") and not _stops(item)
+    assert _approve(client, item).json()["state"] == "applied"
+
+
+def test_a_deposit_applied_by_the_payment_that_goes_can_be_applied_anew(client, known, db_session):
+    held = Account(name="Retainers held", account_number="2777", account_type="liability", balance=0)
+    db_session.add(held)
+    db_session.commit()
+    set_setting(db_session, "customer_deposit_account_ids", json.dumps([held.id]))
+    db_session.commit()
+    _made(client, "/api/journal", {"date": ago(5), "description": "Deposit", "lines": [{"account_id": known["1000"], "debit": "60"}, {"account_id": held.id, "credit": "60"}]})
+    inv = make_invoice(client, known)["id"]
+    pays = lambda amount: {"customer_id": known["acme"], "date": DAY, "amount": amount, "deposit_to_account_id": held.id, "allocations": [{"invoice_id": inv, "amount": amount}]}  # noqa: E731
+    old = _made(client, "/api/payments", pays("50"))["id"]
+    assert "less than" in found(step("/api/payments", pays("40")), level="stop")["deposit"]["text"]
+    away = (f"/api/payments/{old}/void", None)
+    assert _stops(_linked(client, away, ("/api/payments", pays("61"))))
+    item = _linked(client, away, ("/api/payments", pays("60")))
+    assert not _stops(item) and _approve(client, item).json()["state"] == "applied"
+
+
+def test_a_cost_type_that_is_not_in_the_list(known):
+    assert "Unknown cost type 'fuel'" in found(expense_step(known, cost_type="fuel"), level="stop")["refused"]["text"]

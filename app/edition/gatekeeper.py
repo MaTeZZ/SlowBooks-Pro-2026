@@ -52,7 +52,12 @@ TURNS_TEXT = (
 # embeddings, overrides and isolates: ordinary names in Arabic, Hebrew or
 # Persian use the marks and joiners at U+200C to U+200F.
 _TURNS_TEXT = re.compile("[\u202a-\u202e\u2066-\u2069]")
-_REF_IN = re.compile(r"\$(\d+)\.([A-Za-z_]+(?:\.(?:\d+|[A-Za-z_]+))*)")
+# "$1.id" stands for a record, where a record is named, and for nothing else: as
+# a price, or a total in an id's place, it would post what the card did not say.
+_REF_IN = re.compile(r"\$(\d+)\.(id|invoice_ids\.0)")
+_NAMES_A_RECORD = {"vendor_id", "customer_id", "parent_customer_id", "item_id", "invoice_id", "bill_id"}
+_DATES = {"date", "due_date", "occurrence", "dated", "coi_expires", "as_of"}
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _routes: tuple | None = None
 
 
@@ -307,17 +312,20 @@ class _ShapeOf:
         self.headers, self.state = {}, type("S", (), {})()
 
 
-def _stand_ins(value, before: int, bad: list):
-    """`value` with 1 in place of each "$n.id", for the shape check."""
+def _stand_ins(value, before: int, bad: list, key: str | None = None):
+    """`value` with 1 in place of each "$n.id", for the shape check. `key` is
+    the field it was sent in; a part of the address has none."""
     if isinstance(value, dict):
-        return {k: _stand_ins(v, before, bad) for k, v in value.items()}
+        return {k: _stand_ins(v, before, bad, k) for k, v in value.items()}
     if isinstance(value, list):
-        return [_stand_ins(v, before, bad) for v in value]
+        return [_stand_ins(v, before, bad, key) for v in value]
     if isinstance(value, str) and "$" in value:
         whole = _REF_IN.fullmatch(value)
         if whole:
-            if not 1 <= int(whole.group(1)) <= before:
-                bad.append(value)
+            if key is not None and key not in _NAMES_A_RECORD:
+                bad.append(f"{value} cannot stand in {key}: it is the id of a record, such as a vendor_id.")
+            elif not 1 <= int(whole.group(1)) <= before:
+                bad.append(f"{value} points to a step that does not come before this one.")
             return 1
     return value
 
@@ -340,7 +348,7 @@ async def check_step(app, method, path, query, body, request=None, before: int =
         body = {k: v for k, v in body.items() if k not in policy.ANSWERS_IN_BODY}
     shape = _stand_ins(body, before, wrong)
     if wrong:
-        return None, refuse(f"{wrong[0]} points to a step that does not come before this one.", 422)
+        return None, refuse(wrong[0], 422)
     params = route.path_regex.match(plain_path).groupdict()
     d = route.dependant
     known = {f.alias for f in d.query_params}
@@ -364,6 +372,10 @@ async def check_step(app, method, path, query, body, request=None, before: int =
         answer = app.exception_handlers[RequestValidationError]
         shown = request or _ShapeOf(app, method, plain_path)
         return None, await answer(shown, RequestValidationError(errors, body=shape))
+    # the app also takes "2026-12-25T00:00:00" and 1765324800; the card and the checks read a day
+    sent = [*query, *(body.items() if isinstance(body, dict) else ())]
+    if (odd := next((v for k, v in sent if k in _DATES and v not in (None, "") and not _DAY.fullmatch(str(v))), None)) is not None:
+        return None, refuse(f"Write a date as YYYY-MM-DD, not {odd}.", 422)
     if policy.bare(template) == "/api/recurring/{}/generate" and not (
         dict(query).get("occurrence") or (isinstance(body, dict) and body.get("occurrence"))
     ):

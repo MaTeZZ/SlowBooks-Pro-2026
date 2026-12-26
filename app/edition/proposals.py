@@ -18,6 +18,8 @@ import re
 import uuid
 import weakref
 from decimal import Decimal, InvalidOperation
+from functools import partial
+from itertools import groupby
 
 import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
@@ -104,6 +106,52 @@ def judge(tier: str, found: list) -> tuple[str, str | None]:
     return ("ready", None) if tier == "batch" else ("needs_you", ONE_AT_A_TIME[tier])
 
 
+def _voids_last(steps: list[dict]) -> list[dict]:
+    """The same steps with each void behind the entries that follow it: when
+    the app refuses the new entry, the old one still stands. An email of the
+    new one waits for both. A list that needs its order comes back as it is."""
+    kinds = [policy.rule(s["method"], s["template"]).kind for s in steps]
+    order, voids = [], []
+    for void, run in groupby(range(len(steps)), lambda n: kinds[n] == "void"):
+        run = list(run)
+        if void:
+            voids = run
+            continue
+        entries = max((i for i, n in enumerate(run, 1) if kinds[n] not in ("invoice_email", "invoice_mark_sent")), default=0)
+        order += run[:entries] + voids + run[entries:]
+        voids = []
+    order += voids
+    now_at = {old + 1: new for new, old in enumerate(order, 1)}
+
+    def moved(m, before: int) -> str:
+        if now_at[int(m[1])] >= before:
+            raise LookupError
+        return f"${now_at[int(m[1])]}.{m[2]}"
+
+    try:
+        later = [_with_refs(steps[old], partial(moved, before=new)) for new, old in enumerate(order, 1)]
+    except LookupError:  # it names what a void answers, or a step that is not there
+        return steps
+    return later if order != sorted(order) else steps
+
+
+def in_order(steps: list[dict], origin: str) -> tuple[list, dict, list]:
+    """(the steps in the order they are done, the card, the checks). A void
+    stays first where the new entry needs it: a payment of the same invoice or
+    bill, or whatever the app refuses while the old entry stands."""
+    card, found = looked_at(steps, origin)
+    later = _voids_last(steps)
+    if later is not steps and not any(c["code"] == checks.OWED_AGAIN for c in found):
+        then = looked_at(later, origin)
+        if _stops(then[1]) <= _stops(found):
+            return later, *then
+    return steps, card, found
+
+
+def _stops(found: list) -> set:
+    return {c["text"] for c in found if c["level"] == "stop"}
+
+
 # -- made ----------------------------------------------------------------------
 
 
@@ -111,19 +159,21 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     """(its ref, whether it was there already)."""
     rules = [policy.rule(s["method"], s["template"]) for s in steps]
     tier = tier or policy.strictest(rules)
-    content = hash_of(steps)
     with store.read() as c:
-        there = c and c.execute(sa.select(P.c.ref).where(P.c.open_hash == content)).first()
+        same = P.c.open_hash.in_([hash_of(steps), hash_of(_voids_last(steps))])
+        there = c and c.execute(sa.select(P.c.ref).where(same)).first()
         if there:
             return there[0], True
         if c is not None and token_hash:
             waiting = sa.select(sa.func.count()).where(P.c.token_hash == token_hash, P.c.state.in_(WAITING))
             if c.execute(waiting).scalar() >= MAX_OPEN:
                 raise Refused(f"The Inbox already has {MAX_OPEN} items from this connection. Ask the person to go through them first.", 429)
-    card, found = looked_at(steps, origin)
+    steps, card, found = in_order(steps, origin)
+    content = hash_of(steps)
     state, reason = judge(tier, found)
     ref = store.new_ref()
-    kind = rules[0].kind if len(rules) == 1 else next((r.kind for r in rules if r.kind not in ("vendor", "customer", "item")), rules[0].kind)
+    # a void is final: the list offers no Undo for an item that holds one
+    kind = min((r.kind for r in rules), key=lambda k: (k != "void", k in ("vendor", "customer", "item")))
     try:
         with store.write() as c:
             made = c.execute(
@@ -148,7 +198,7 @@ def _put_steps(c, proposal_id: int, steps) -> None:
     for n, s in enumerate(steps, 1):
         c.execute(
             sa.insert(T).values(
-                proposal_id=proposal_id, position=n, method=s["method"], template=s["template"], path=s["path"],
+                proposal_id=proposal_id, position=s.get("position") or n, method=s["method"], template=s["template"], path=s["path"],
                 query=json.dumps(s["query"] or []), body=json.dumps(s["body"]), state="waiting",
             )
         )
@@ -238,12 +288,19 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
     _same(item, content_hash)
     if item["state"] not in WAITING:
         raise Refused("This item has been decided already.")
-    if any(s["state"] == "applied" for s in item["steps"]):
-        raise Refused("Part of this item is in the books already, so it cannot be changed here.")
-    content = hash_of(steps)
+    if any(s["state"] == "undone" for s in item["steps"]):
+        raise Refused(TAKEN_BACK)
+    # what is in the books already stays as it was sent; the others keep
     # their ids, so that the item is not taken for a copy of itself
-    card, found = looked_at([{**s, "id": old["id"]} for s, old in zip(steps, item["steps"])], item["origin"])
-    state, reason = judge(item["tier"], found)
+    steps = [old if old["state"] == "applied" else {**s, "id": old["id"], "position": old["position"]} for s, old in zip(steps, item["steps"])]
+    begun = sum(s["state"] == "applied" for s in item["steps"])
+    if begun:  # still one that stopped halfway: undo takes back what is done, a yes does the rest
+        card, found = looked_at(steps, item["origin"])
+        state, reason = "failed", f"Done as far as step {begun} of {len(steps)}. The rest has not been done yet."
+    else:
+        steps, card, found = in_order([{k: v for k, v in s.items() if k != "position"} for s in steps], item["origin"])
+        state, reason = judge(item["tier"], found)
+    content = hash_of(steps)
     try:
         with store.write() as c:
             done = c.execute(
@@ -253,8 +310,8 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
             )
             if done.rowcount != 1:
                 raise Refused("This item changed in the meantime. Look at it again.")
-            c.execute(sa.delete(T).where(T.c.proposal_id == item["id"]))
-            _put_steps(c, item["id"], steps)
+            c.execute(sa.delete(T).where(T.c.proposal_id == item["id"], T.c.state != "applied"))
+            _put_steps(c, item["id"], [s for s in steps if s.get("state") != "applied"])
             store.note(c, "changed", ref, actor, before=item["content_hash"], after=content)
     except sa.exc.IntegrityError:
         raise Refused("Another item in the Inbox already says exactly this.") from None
@@ -350,9 +407,21 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
                     break
         finally:  # whatever went wrong here, the item says where it stands
             await run_in_threadpool(_finish, item["id"], ref, actor)
+        await run_in_threadpool(_say_it_whole, ref)
         done = await run_in_threadpool(get, ref)
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
         return done
+
+
+def _say_it_whole(ref: str) -> None:
+    """An item that took more than one try: its card was last made of what was
+    left, and the list of what is done has to name what it entered."""
+    item = get(ref)
+    if item["state"] != "applied" or not any(n.startswith(cards.DONE_ALREADY) for n in item["card"].get("notes") or []):
+        return
+    card, _ = looked_at(item["steps"], item["origin"])
+    with store.write() as c:
+        c.execute(sa.update(P).where(P.c.id == item["id"]).values(card=json.dumps(card), amount=card.get("amount")))
 
 
 def _claim(item: dict, actor: str, batch: str | None) -> None:
@@ -384,25 +453,16 @@ async def _do(request, item, step, jar, closing_password):
 
     async def on_answer(answer):
         outcome["is"] = await run_in_threadpool(_record, ready, save_id, answer, before if mail else None)
+        await run_in_threadpool(_say_it_whole, item["ref"])  # an answer nobody waited for can be the last one
 
     mark = {"ref": item["ref"], "save_id": save_id, "company": served_companies.current_file() or ""}
     answer = await replay.send(request, ready, mark, jar, on_answer, closing_password)
     return ("unclear" if answer is None else outcome["is"]), answer
 
 
-def fill_in(step: dict, steps: list[dict]) -> dict:
-    """The step with every "$n.id" replaced by what step n made."""
+def _with_refs(step: dict, look_up) -> dict:
+    """The step with every "$n.id" replaced by what `look_up` says of it."""
     from app.edition.gatekeeper import _REF_IN
-
-    made = {s["position"]: s["answer"] for s in steps if s["state"] == "applied"}
-
-    def look_up(m):
-        value = made.get(int(m.group(1)))
-        for part in m.group(2).split("."):
-            value = value[int(part)] if isinstance(value, list) else (value or {}).get(part)
-        if value is None:
-            raise Refused(f"What {m.group(0)} stands for is not there.")
-        return value
 
     def fill(value):
         if isinstance(value, dict):
@@ -413,7 +473,22 @@ def fill_in(step: dict, steps: list[dict]) -> dict:
         return look_up(whole) if whole else value
 
     path = "/".join(str(fill(p)) for p in step["path"].split("/"))
-    return {**step, "path": path, "body": fill(step["body"]), "query": [[k, fill(v)] for k, v in step["query"]]}
+    return {**step, "path": path, "body": fill(step["body"]), "query": [[k, fill(v)] for k, v in step["query"] or []]}
+
+
+def fill_in(step: dict, steps: list[dict]) -> dict:
+    """The step with every "$n.id" replaced by what step n made."""
+    made = {s["position"]: s["answer"] for s in steps if s["state"] == "applied"}
+
+    def look_up(m):
+        value = made.get(int(m.group(1)))
+        for part in m.group(2).split("."):
+            value = value[int(part)] if isinstance(value, list) else (value or {}).get(part)
+        if value is None:
+            raise Refused(f"What {m.group(0)} stands for is not there.")
+        return value
+
+    return _with_refs(step, look_up)
 
 
 def _start(step: dict) -> str:
@@ -545,7 +620,9 @@ def settle() -> None:
         answer = _as_made(row.method, row.template, _answer_for(made)) if state == "applied" else None
         with store.write() as c:
             c.execute(sa.update(T).where(T.c.id == row.id, T.c.state == "applying").values(state=state, error=error, records=json.dumps(wrote), answer=json.dumps(answer)))
-            _conclude(c, c.execute(sa.select(P).where(P.c.id == row.proposal_id)).first(), "system")
+            item = c.execute(sa.select(P).where(P.c.id == row.proposal_id)).first()
+            _conclude(c, item, "system")
+        _say_it_whole(item.ref)
     for row in lost:
         with store.write() as c:
             _conclude(c, c.execute(sa.select(P).where(P.c.id == row.id)).first(), "system")
@@ -606,6 +683,7 @@ def resolve(ref: str, went_through: bool, actor: str) -> dict:
             )
         store.note(c, "resolved", ref, actor, went_through=went_through)
         _conclude(c, c.execute(sa.select(P).where(P.c.id == item["id"])).first(), actor)
+    _say_it_whole(ref)
     return get(ref)
 
 

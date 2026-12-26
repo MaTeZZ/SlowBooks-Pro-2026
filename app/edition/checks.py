@@ -14,6 +14,8 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from functools import partial
+from types import SimpleNamespace
 
 import sqlalchemy as sa
 from fastapi.exceptions import RequestValidationError
@@ -44,6 +46,7 @@ from app.services.voids import voided_transaction_ids
 NEAR = timedelta(days=7)
 OLD = timedelta(days=365)
 ZERO = Decimal("0")
+OWED_AGAIN = "owed_again"  # passed only because an earlier step voids the old payment
 MATCHED = ("auto", "manual", "added", "in_books")
 
 
@@ -227,6 +230,7 @@ class _Check:
 
     def _invoice(self, step):
         from app.routes.invoices.helpers import negative_sale_sentence, refuse_due_before_date, refuse_negative_lines, warn_or_refuse_oversell
+        from app.services.job_cost_billing import check_links
 
         books, data, money = self.books, self.books.parsed(step), self.books.money(step)
         try:
@@ -239,7 +243,10 @@ class _Check:
             self.say("stop", "zero", "This invoice comes to $0.00. Give a quantity and a rate on a line.")
         if data.due_date:
             self.refuses("due", refuse_due_before_date, data.date, data.due_date, step=step, field="body.due_date")
-        self.short(self.refuses("stock", warn_or_refuse_oversell, self.db, data.lines))
+        # what an invoice this item voids first took is there again
+        old = self.freed(step, Invoice)
+        self.short(self.refuses("stock", warn_or_refuse_oversell, self.db, data.lines, [ln for inv in old for ln in inv.lines]))
+        self.refuses("billed", partial(check_links, self.db, customer_id=books.id(data.customer_id), lines=data.lines, currency_is_home=not money.currency, invoice_id=old[0].id if old else None))
         self.asked(step)
         if self.origin in ("ai", "document") and (note := " ".join((data.notes or "").split())):
             self.say("look", "note", f"The AI wrote a note your customer will read: \"{note[:120]}{'…' if len(note) > 120 else ''}\"", step, "body.notes")
@@ -315,7 +322,9 @@ class _Check:
             self.bank(step, "body.deposit_to_account_id", into, "Choose the account the money went into.")
         self.settles(step, data, Invoice, "invoice_id", lambda inv: books.id(data.customer_id) == inv.customer_id or pays_for(self.db, data.customer_id, inv), "customer")
         applied = sum((a.amount for a in data.allocations), ZERO)
-        self.refuses("deposit", refuse_misuse, self.db, data.deposit_to_account_id, data.amount, applied, data.amount, False)
+        # what a payment this item voids first took from that account is there again
+        back = sum((p.amount for p in self.freed(step, Payment) if p.deposit_to_account_id == data.deposit_to_account_id), ZERO)
+        self.refuses("deposit", refuse_misuse, self.db, data.deposit_to_account_id, data.amount, applied, data.amount - back, False)
         self.same_document(step, Payment, Payment.amount, Payment.is_voided.isnot(True), data.customer_id, data.date, data.amount, "payments")
 
     def _bill_payment(self, step):
@@ -330,17 +339,33 @@ class _Check:
 
     def settles(self, step, data, model, key, theirs, party):
         """The bills or invoices a payment is for are open and owe enough."""
+        from app.services import early_pay_discounts as early
         from app.services.bill_holds import refuse_if_draft, refuse_if_held
+        from app.services.dimensions import require_dimensions
 
+        def number(doc):
+            return doc.bill_number if model is Bill else doc.invoice_number
+
+        noun = "bill" if model is Bill else "invoice"
         if data.amount <= 0:
             self.say("stop", "zero", "A payment has to be more than $0.00.", step, "body.amount")
+        self.refuses("refused", require_dimensions, self.db, data.class_id)
+        self.refuses("discount", early.discount_account, self.db, data.discount_account_id, [a.discount for a in data.allocations])
+        self.refuses("discount", early.refuse_doubled, data.allocations, key, noun, lambda i: number(self.books.get(model, i)))
         applied, owed = {}, {}
         for n, a in enumerate(data.allocations):
             doc, i = self.books.get(model, getattr(a, key)), getattr(a, key)
             name, field = self.books.name(doc), f"body.allocations.{n}.amount"
             code = self.books.foreign(doc.currency)
             applied[i] = applied.get(i, ZERO) + a.amount + a.discount
-            owed[i] = Decimal(str(doc.balance_due or 0))
+            back, discount_back = self.gives_back(step, doc)
+            owed[i] = Decimal(str(doc.balance_due or 0)) + back
+            if a.discount > 0 and code:
+                self.refuses("discount", early.refuse_foreign, doc, code, None, number(doc), noun)
+            elif a.discount > 0 and doc.id:
+                # the old payment's discount goes with it: without its id the document has none "already taken"
+                then = SimpleNamespace(id=None if discount_back else doc.id, date=doc.date, terms=doc.terms, payment_term_id=doc.payment_term_id)
+                self.refuses("discount", early.check_against_terms, self.db, then, noun, number(doc), a.discount, doc.total, data.date, False, step=step, field=field)
             if not theirs(doc):
                 self.say("stop", "not_theirs", f"{name} belongs to another {party}.")
             elif doc.status in (BillStatus.VOID, InvoiceStatus.VOID):
@@ -354,11 +379,33 @@ class _Check:
                 self.refuses("hold", refuse_if_held, doc)
             elif code != self.books.foreign(data.currency):
                 self.say("stop", "currency", f"{name} is in another currency than this payment. Pay each currency with a payment of its own.")
+            elif back:
+                self.say("ok", OWED_AGAIN, f"{name} is open once the old payment is void, and then owes {money_text(owed[i], code)}.")
             else:
                 self.say("ok", "owed", f"{name} is open and owes {money_text(owed[i], code)}.")
         paid = sum((a.amount for a in data.allocations), ZERO)
         if paid > data.amount:
             self.say("stop", "adds_up", f"It pays {money_text(paid)} of bills and invoices with {money_text(data.amount)}.", step, "body.amount")
+
+    def freed(self, step, model) -> list:
+        """The records of this kind that earlier steps of the item, still to
+        be done, void."""
+        gone = [self.books.target(s) for s in self.books.left if s["position"] < step["position"] and self.books.kind(s) == "void"]
+        return [r for r in gone if isinstance(r, model)]
+
+    def gives_back(self, step, doc) -> tuple:
+        """(what a bill or an invoice owes again once those are void, how much
+        of it was a discount)."""
+        old = [p for p in self.freed(step, BillPayment if isinstance(doc, Bill) else Payment) if doc.id and not p.is_voided]
+        ids = [p.id for p in old]
+        if isinstance(doc, Bill):
+            money = [a.amount for p in old for a in p.allocations if a.bill_id == doc.id]
+            credits = self.db.query(VendorCredit).filter(VendorCredit.discount_bill_payment_id.in_(ids), VendorCredit.original_bill_id == doc.id, VendorCredit.status != VendorCreditStatus.VOID)
+        else:
+            money = [a.amount for p in old for a in p.allocations if a.invoice_id == doc.id]
+            credits = self.db.query(CreditMemo).filter(CreditMemo.discount_payment_id.in_(ids), CreditMemo.original_invoice_id == doc.id, CreditMemo.status != CreditMemoStatus.VOID)
+        discounts = sum((c.total for c in credits), ZERO)
+        return sum(money, discounts), discounts
 
     def _journal(self, step):
         from app.routes.journal import _journal_lines
@@ -460,7 +507,8 @@ class _Check:
 
     def _void(self, step):
         record = self.books.target(step)
-        why = why_not_void(self.db, record, step["path"].split("/")[2])
+        back = self.gives_back(step, record)[0] if isinstance(record, (Invoice, Bill)) else ZERO
+        why = why_not_void(self.db, record, step["path"].split("/")[2], back)
         if why:
             self.say("stop", "void_refused", why)
         else:
@@ -659,9 +707,10 @@ def in_use(db, kind: str, i: int) -> bool:
     return len(voided_transaction_ids(db, spent)) < len(spent)
 
 
-def why_not_void(db, record, page: str) -> str | None:
+def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
     """Why the app would not void this entry (`page` is the word in its
-    address), before anyone has said yes to it."""
+    address), before anyone has said yes to it. `back` is what was paid on it
+    with payments that are void by then."""
     from app.routes import journal
     from app.services import job_cost_billing, qbo_documents
     from app.services.bank_posting import assert_not_reconciled
@@ -684,7 +733,7 @@ def why_not_void(db, record, page: str) -> str | None:
             name = f"Invoice {record.invoice_number}" if isinstance(record, Invoice) else f"Bill {record.bill_number}"
             if record.status in (InvoiceStatus.VOID, BillStatus.VOID):
                 return f"{name} is void already."
-            if (record.amount_paid or ZERO) > 0:
+            if (record.amount_paid or ZERO) > back:
                 return f"{name} has money applied to it. Void the payment first."
             if isinstance(record, Invoice) and record.pay_application_id is not None:
                 return f"{name} was made by a pay application. Void that instead."

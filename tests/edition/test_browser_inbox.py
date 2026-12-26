@@ -420,6 +420,17 @@ def test_what_was_partly_taken_back_is_not_sent_again(open_inbox):
     assert _look(page, "STUCK3").get_by_role("button").all_inner_texts() == ["Close", "Not this"]
 
 
+def test_what_is_left_of_an_item_can_be_changed(open_inbox):
+    """The invoice is made, and its email was refused for a wrong address."""
+    to = {"key": "2.body.recipient", "label": "Email: to", "type": "text", "value": "old@acme.example", "required": False}
+    half = item("HALFX3", "Email invoice 1001 to Acme", None, [], state="failed", can_undo=True, reason="Done as far as step 1 of 2. The email was not sent.",
+                steps=[step(1, "/api/recurring/1/generate", "applied"), step(2, "/api/invoices/$1.invoice_ids.0/email", "failed")])
+    half["card"]["fields"] = [to]
+    page = open_inbox(Inbox([half]))
+    dialog = _look(page, "HALFX3")
+    assert dialog.get_by_role("button").all_inner_texts() == ["Close", "Undo what was done", "Not this", "Change", "Try again"]
+
+
 def test_an_item_that_changed_meanwhile_is_shown_again(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)

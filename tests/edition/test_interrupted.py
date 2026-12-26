@@ -235,9 +235,9 @@ def test_an_error_while_the_result_was_written_down(desk, monkeypatch):
 
 def test_a_step_whose_earlier_result_is_not_there(desk):
     line = {"account_id": desk.spend, "amount": 70}
-    ref = desk.item(VENDOR, ("/api/bills", {"vendor_id": "$1.nothing", "date": DAY, "lines": [line]}))
+    ref = desk.item(VENDOR, ("/api/bills", {"vendor_id": "$1.invoice_ids.0", "date": DAY, "lines": [line]}))
     done = desk.yes(ref)
-    assert done.status_code == 200 and done.json()["state"] == "failed" and "$1.nothing" in done.json()["reason"]
+    assert done.status_code == 200 and done.json()["state"] == "failed" and "$1.invoice_ids.0" in done.json()["reason"]
 
 
 def test_a_late_answer_after_the_item_was_called_failed(desk):
@@ -346,7 +346,7 @@ def test_not_this_says_what_stays_and_whether_it_can_be_undone(desk, seed_accoun
     bad = _spend(desk, "Bad", account=seed_accounts["1100"].id)
     path, body = _spend(desk, "Shell")
     old = desk.post(path, json=body).json()["id"]
-    assert not_this(refused((f"{path}/{old}/void", None), bad)) == "Step 1 of 2 is in your books already and stays there."
+    assert not_this(refused((f"{path}/{old}/void", None), (f"{path}/999/void", None))) == "Step 1 of 2 is in your books already and stays there."
     assert not_this(refused(_spend(desk, "One"), bad)) == "Step 1 of 2 is in your books already and stays there, unless you undo it."
     # a vendor who was given a bill since stays, the expense after it does not
     ref = refused(VENDOR, _spend(desk, "Two"), ("/api/customers", {"name": "Bee Co"}), bad)
