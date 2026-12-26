@@ -879,6 +879,14 @@ def _ai_section_as_the_edition_has_it(request, monkeypatch):
     monkeypatch.setitem(swept.KEEPER_NOTES, "#/settings", notes)
 
 
+# A paper is sent, and its page asked for, with fetch() itself. That a refusal
+# is said in words there is tested in tests/edition/test_browser_papers.py.
+@pytest.fixture(autouse=True)
+def _papers_have_their_own_tests_of_a_refusal(request, monkeypatch):
+    if request.module.__name__ == "tests.test_direct_fetch_errors":
+        monkeypatch.setattr(request.module, "_NOT_IN_PROBE", {*request.module._NOT_IN_PROBE, "documents.js"})
+
+
 # The edition's own scripts and styles are held to every rule upstream's
 # tests hold app/static/js and app/static/css to: a test that lists
 # js/*.js or css/*.css there is given app/static/edition/ too. At import,
