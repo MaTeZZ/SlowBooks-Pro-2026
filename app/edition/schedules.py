@@ -795,8 +795,10 @@ def _offer_unsent() -> None:
             gone = invoice is None or invoice.status == InvoiceStatus.VOID
             # a test, or a copy the owner sent to themselves, is not the customer's
             theirs = _set_of(row.recipient) | _set_of(invoice and contacts.send_addresses(db, invoice.customer, "invoice")[0])
-            log_rows = db.query(EmailLog.recipient).filter_by(entity_type="invoice", entity_id=row.invoice_id, status="sent")
-            sent = any(_set_of(to) & theirs for (to,) in log_rows)
+            log_rows = db.query(EmailLog.recipient, EmailLog.subject).filter_by(entity_type="invoice", entity_id=row.invoice_id, status="sent")
+            real = [_set_of(to) for to, subject in log_rows if not (subject or "").startswith("[Test mode, for ")]
+            # with no address to compare with, or once a person marked it as sent, any other counts
+            sent = any(real) if not theirs or (not gone and invoice.status != InvoiceStatus.DRAFT) else any(to & theirs for to in real)
             if not gone and not sent and row.origin == "auto":
                 rule = SimpleNamespace(recipient=row.recipient, cc=copies.get(row.recurring_id))
                 mail = mail_for(db, rule, invoice)

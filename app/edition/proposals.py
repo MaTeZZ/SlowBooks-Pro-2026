@@ -141,7 +141,7 @@ def in_order(steps: list[dict], origin: str) -> tuple[list, dict, list]:
     bill, or whatever the app refuses while the old entry stands."""
     card, found = looked_at(steps, origin)
     later = _voids_last(steps)
-    if later is not steps and not any(c["code"] == checks.OWED_AGAIN for c in found):
+    if later is not steps and not any(c["code"] == checks.OWED_AGAIN for c in found) and not checks.gives_room(steps):
         then = looked_at(later, origin)
         if _stops(then[1]) <= _stops(found):
             return later, *then

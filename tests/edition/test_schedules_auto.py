@@ -610,6 +610,34 @@ def test_only_an_email_to_the_customer_closes_the_card(books, smtp, to):
     assert [mail[0] for mail in smtp.mail] == [["me@b.test"], ["ap@acme.test"]]
 
 
+def test_an_email_by_hand_counts_when_no_address_is_on_file(books, smtp):
+    rid = schedule(books, email=None)
+    choose(books, rid, "ask")
+    books.post("/api/memorized/enter-due")
+    schedules.run()
+    assert "not emailed" in inbox(books)[0]["note"]
+    invoice = books.get("/api/invoices").json()[0]["id"]
+    assert books.post(f"/api/invoices/{invoice}/email", json={"recipient": "real@acme.test"}).status_code == 200
+    schedules.run()
+    assert inbox(books) == [] and ledger()[0]["state"] == "sent"
+
+
+def test_a_refused_address_put_right_on_the_invoice_itself(books, smtp):
+    """The person did what the card said, from the invoice's own page."""
+    rid = schedule(books)
+    choose(books, rid, "auto")
+    smtp.mode = "refuse"
+    schedules.run()
+    schedules.run()
+    assert len(inbox(books)) == 1
+    smtp.mode = "ok"
+    invoice = books.get("/api/invoices").json()[0]["id"]
+    assert books.post(f"/api/invoices/{invoice}/email", json={"recipient": "real@acme.test"}).status_code == 200
+    books.post(f"/api/invoices/{invoice}/send")
+    schedules.run()
+    assert inbox(books) == [] and len(smtp.mail) == 1
+
+
 @pytest.mark.parametrize("saved_again", [False, True])
 def test_the_days_limit_does_not_count_what_was_made_elsewhere(books, smtp, monkeypatch, saved_again):
     monkeypatch.setattr(schedules, "A_DAY", 1)

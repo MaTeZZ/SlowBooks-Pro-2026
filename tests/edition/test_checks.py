@@ -1160,6 +1160,37 @@ def test_a_void_moves_and_what_names_a_step_moves_with_it(client, known):
     assert proposals._voids_last(named) is named
 
 
+def test_a_corrected_stock_bill_leaves_the_stock_at_its_right_cost(client, known, db_session):
+    """Upstream's cost is an average of what is there, so the wrong price has
+    to be out before the right one comes in."""
+    def bought(number, rate):
+        return bill(known, bill_number=number, lines=[{"item_id": known["widget"], "quantity": 10, "rate": rate}])
+
+    old = _made(client, "/api/bills", bought("S1", "9"))["id"]
+    before = db_session.get(Item, known["widget"]).quantity_on_hand
+    _made(client, "/api/invoices", {"customer_id": known["acme"], "date": DAY, "lines": [{"item_id": known["widget"], "quantity": float(before) - 5, "rate": "20"}]})
+    item = _linked(client, (f"/api/bills/{old}/void", None), ("/api/bills", bought("S1 (2)", "5")))
+    assert _paths(item)[0].endswith("/void")
+    assert _approve(client, item).json()["state"] == "applied"
+    db_session.expire_all()
+    left = db_session.get(Item, known["widget"])
+    assert left.quantity_on_hand == 5 and left.avg_cost > 1, left.avg_cost
+
+
+def test_an_invoice_is_split_within_the_credit_limit(client, known, db_session):
+    """The two new ones fit only once the old one is void."""
+    old = make_invoice(client, known)["id"]
+    db_session.get(Customer, known["acme"]).credit_limit = 170
+    db_session.commit()
+
+    def part(amount):
+        return "/api/invoices", {"customer_id": known["acme"], "date": DAY, "lines": [{"description": "Work", "quantity": 1, "rate": amount}]}
+
+    item = _linked(client, (f"/api/invoices/{old}/void", None), part("60"), part("40.50"))
+    done = _approve(client, item).json()
+    assert done["state"] == "applied", done["reason"]
+
+
 @pytest.mark.parametrize("paid, again", [("100.00", "100.00"), ("50.00", "49.00")])
 def test_a_payment_is_corrected_in_one_item(client, known, paid, again):
     """Its invoice is open again once the old payment is void, so here the

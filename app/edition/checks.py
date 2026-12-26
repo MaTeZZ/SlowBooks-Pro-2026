@@ -712,6 +712,25 @@ def in_use(db, kind: str, i: int) -> bool:
     return len(voided_transaction_ids(db, spent)) < len(spent)
 
 
+def gives_room(steps) -> bool:
+    """Whether a void here gives back stock, credit or money received: what
+    comes after it is sold, costed and allowed by what is there once it is
+    done, so it stays first."""
+    db = database.SessionLocal()
+    try:
+        books = cards.Books(db, steps)
+        for old in (books.target(s) for s in books.steps if books.kind(s) == "void"):
+            if isinstance(old, (Payment, BillPayment)):
+                return True
+            if isinstance(old, Invoice) and books.get(Customer, old.customer_id).credit_limit:
+                return True
+            if isinstance(old, (Invoice, Bill)) and any((i := ln.item_id and db.get(Item, ln.item_id)) and i.track_inventory for ln in old.lines):
+                return True
+        return False
+    finally:
+        db.close()
+
+
 def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
     """Why the app would not void this entry (`page` is the word in its
     address), before anyone has said yes to it. `back` is what was paid on it
