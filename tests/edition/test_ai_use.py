@@ -437,6 +437,29 @@ def test_odd_characters_and_numbers_do_not_stop_the_page(client, far):
 # -- what the pages show -------------------------------------------------------
 
 
+def test_state_names_the_assistant_that_is_connected(client):
+    """The drop area says who may look at papers, to everyone who drops one."""
+    name = lambda: ai_use.state()["assistant"]  # noqa: E731
+    made = lambda label: client.post("/api/tokens", json={"label": label, "role": "readonly"}).json()["id"]  # noqa: E731
+    made("Web shop")
+    assert name() == ""
+    other = made("AI assistant (Cursor)")
+    assert name() == "Cursor"
+    claude = made("AI assistant (Claude Code)")
+    assert name() == "Claude Code"
+    store.save_setting("ai_off", "1", "t")
+    assert name() == "", "nothing is let in while AI is off"
+    store.save_setting("ai_off", "0", "t")
+    store.save_setting("ai_books", "client", "t")
+    assert name() == "", "nor before the client agreed"
+    store.save_setting("ai_books", "own", "t")
+    for token in (other, claude):
+        client.put(f"/api/tokens/{token}", json={"is_active": False})
+    assert name() == ""
+    made("AI assistant")
+    assert name() == "Your AI assistant"
+
+
 def test_state(client, far, local, monkeypatch):
     now = ai_use.state()
     assert (now["provider"], now["where"], now["where_text"], now["ready"]) == ("", "", "", False) and "No AI is chosen" in now["why"]

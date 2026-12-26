@@ -23,7 +23,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app import database
 from app.edition import ai_local, store
+from app.models.api_tokens import ApiToken
 from app.services import ai_service
+from app.services import api_token_service as tokens
 
 log = logging.getLogger("praxeumbooks.edition")
 
@@ -533,6 +535,7 @@ def state() -> dict:
     finally:
         db.close()
     chosen = _choices()
+    shut = _shut(chosen)
     if not cfg["api_key"]:  # its key was taken away, and with it the choice
         cfg.update(provider="", model="")
     provider, model = cfg["provider"], cfg["model"]
@@ -543,7 +546,7 @@ def state() -> dict:
     if provider == ai_local.KEY:
         why = _missing_local(model)
     else:
-        why = _missing(spec, cfg, label) or _shut(chosen) or _over(limit, total, guessed)
+        why = _missing(spec, cfg, label) or shut or _over(limit, total, guessed)
     off = chosen["ai_off"] == "1"
     restored = off and chosen["ai_restored"] == "1"
     if off:
@@ -565,10 +568,29 @@ def state() -> dict:
         "pages": chosen["ai_pages"] == "1",  # it may read papers PraxeumBooks cannot read itself
         "page_cost": page_cost(provider, model),
         "assistant_photos": chosen["ai_assistant_photos"] == "1",  # page_ai.for_assistant
+        "assistant": "" if shut else assistant(),
         "month": {"spent": f"{total:.2f}", "limit": f"{limit:.2f}", "requests": requests, "estimated": guessed},
         "ready": why is None,
         "why": why or "",
     }
+
+
+def assistant() -> str:
+    """The name of an AI that is connected to these books, or "": it may look
+    at the receipts and bills that wait. For everyone who drops a paper, so
+    without the list of connections, which is the administrator's."""
+    db = database.SessionLocal()
+    try:
+        rows = db.query(ApiToken).filter(ApiToken.is_active.is_(True)).order_by(ApiToken.id).all()
+        named = [row.label for row in rows if tokens.is_ai_label(row.label) and not tokens.maker_gone(db, row)]
+    finally:
+        db.close()
+    if not named:
+        return ""
+    if any("claude code" in label.lower() for label in named):
+        return "Claude Code"
+    inside = re.search(r"\(([^()]{1,40})\)", named[0])  # "AI assistant (Cursor)"
+    return inside[1].strip() if inside and inside[1].strip() else "Your AI assistant"
 
 
 def _missing(spec, cfg: dict, label: str) -> str | None:

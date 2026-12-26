@@ -51,7 +51,8 @@ const EditionAI = {
                 If you let it prepare work, what it prepares waits in your <a href="#/inbox">Inbox</a> until a person here says yes,
                 and is then entered under that person's name.
                 It sees the receipts and bills in your Inbox as pictures, and keeps a copy of each one it looked at on this computer.
-                Tax IDs, Social Security numbers and bank account numbers are hidden from it, in those pictures too, and it cannot open other files, such as backups.
+                Tax IDs, Social Security numbers and bank account numbers in your books are hidden from it. In those pictures PraxeumBooks covers the ones it can find.
+                It cannot open other files, such as backups.
                 What Claude reads from the books goes to Anthropic, under your own agreement with them.` },
                 { id: 'settings-claude-code-how', text: `Install Claude Code and sign in once. Press Connect, copy the command, paste it into a terminal
                 (PowerShell on Windows) and press Enter. Then start <code>claude</code> and ask, for example,

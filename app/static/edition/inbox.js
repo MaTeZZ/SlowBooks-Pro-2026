@@ -90,7 +90,7 @@ const EditionInbox = {
                 <ul class="ed-cards">${ready.map(i => EditionInbox._cardHtml(i, picked.has(i.ref))).join('')}</ul></section>` : ''}
             ${look.length || papers.length ? `<section class="ed-group" aria-labelledby="ed-h-look">
                 <h3 id="ed-h-look">Needs you (${look.length + papers.length})</h3>
-                <p class="ed-lead">Look at these one at a time. Each says why.</p>
+                <p class="ed-lead">Look at these one at a time. Each says why. Nothing is in your books until you say yes.</p>
                 <ul class="ed-cards">${look.map(i => EditionInbox._cardHtml(i)).join('')}${papers.map(EditionDocuments.cardHtml).join('')}</ul></section>` : ''}`);
     },
 
@@ -145,7 +145,13 @@ const EditionInbox = {
     },
 
     _link(i) {
-        return `<a class="ed-title" href="#/inbox/${escapeHtml(i.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(i.title)}</a>`;
+        return `<a class="ed-title" href="#/inbox/${escapeHtml(i.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(EditionInbox._title(i))}</a>`;
+    },
+
+    // A decided statement has nothing "to enter" any more: what came of its
+    // lines stands under the title.
+    _title(i) {
+        return i.kind === 'statement' && EditionInbox.STATES[i.state] ? i.title.replace(/(: \d+ lines?), \d+ to enter.*$/, '$1') : i.title;
     },
 
     _from(i) {
@@ -283,7 +289,7 @@ const EditionInbox = {
         const { ref, hash } = button.closest('[data-ref]').dataset;
         await EditionInbox._doing(button, async () => {
             const said = await API.post(`/edition/proposals/${encodeURIComponent(ref)}/approve`, { content_hash: hash });
-            if (said.state === 'applied') EditionInbox._saidYes(`Done: ${said.title}`, [said]);
+            if (said.state === 'applied') EditionInbox._saidYes(`Done: ${EditionInbox._title(said)}`, [said]);
             else toast(said.reason, 'error');
         }, true, ref);
     },
@@ -375,6 +381,7 @@ const EditionInbox = {
 
     async view(ref) {
         const i = await API.get(`/edition/proposals/${encodeURIComponent(ref)}`);
+        i.title = EditionInbox._title(i);
         if (i.kind === 'statement') return EditionStatements.view(i);
         let paper = null;
         let missing = '';
@@ -446,6 +453,13 @@ const EditionInbox = {
         // "a vendor you have already" belongs beside the new one's name
         const known = rows.findIndex(([f]) => f.key === 'paper.vendor_id');
         if (known > 1) rows.splice(1, 0, ...rows.splice(known, 1));
+        // and a new vendor's name beside the list it is not in
+        const fresh = rows.findIndex(([f]) => f.key === 'paper.new_vendor');
+        const list = rows.findIndex(([f]) => f.type === 'vendor' && !f.key.startsWith('paper.'));
+        if (fresh >= 0 && list >= 0) {
+            const [row] = rows.splice(fresh, 1);
+            rows.splice(list < fresh ? list + 1 : list, 0, row);
+        }
         const first = ([f]) => f.required || f.key.startsWith('paper.') || EditionInbox._was(f) !== '' || EditionInbox._wrong(f, i.checks);
         const more = rows.filter(r => !first(r));
         return `<div class="ed-part"><div class="form-grid" data-amount-form>${rows.filter(first).map(r => r[1]).join('')}</div>
@@ -464,8 +478,12 @@ const EditionInbox = {
     _touched() {
         const button = $('#ed-item [type="submit"]');
         const i = EditionInbox._item;
+        EditionInbox._newVendor(i);
         if (!button || EditionInbox._busy) return;
-        const changed = Object.keys(EditionInbox._changes(i)).length > 0;
+        const changes = EditionInbox._changes(i);
+        const changed = Object.keys(changes).length > 0;
+        // "Choose a category." has no place under a category just chosen
+        i.card.fields.forEach((f, n) => { const why = $(`#ed-field-${n}-why`); if (why) why.hidden = f.key in changes; });
         const text = changed ? 'Save the change' : EditionInbox._yesText(i);
         if (button.textContent === text) return;
         button.textContent = text;
@@ -474,14 +492,26 @@ const EditionInbox = {
         SaveKeys.label($('#modal-body'));
     },
 
-    async _saveBeside(button, fields) {
+    // With a new vendor's name written, none has to be chosen from the list.
+    _newVendor(i) {
+        const at = i.card.fields.findIndex(f => f.key === 'paper.new_vendor');
+        const list = i.card.fields.findIndex(f => f.type === 'vendor' && !f.key.startsWith('paper.'));
+        const box = $(`#ed-field-${list}`);
+        if (at < 0 || !box) return;
+        box.required = i.card.fields[list].required && !$(`#ed-field-${at}`).value.trim();
+    },
+
+    // true: it was saved
+    async _saveBeside(button, fields, said = 'Changed. Look at it again, then say yes.') {
         const i = EditionInbox._item;
+        let saved = false;
         await EditionInbox._doing(button, async () => {
             $('#ed-error').textContent = '';
             try {
                 await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/change`, { content_hash: i.content_hash, fields });
             } catch (err) { $('#ed-error').textContent = err.message; return; }
             EditionInbox._stale = true;
+            saved = true;
             const now = await API.get(`/edition/proposals/${encodeURIComponent(i.ref)}`);
             const lists = await EditionInbox._lists(now);
             EditionInbox._item = now;
@@ -491,10 +521,11 @@ const EditionInbox = {
             $('#ed-item').innerHTML = EditionInbox._itemHtml(now, EditionInbox._paper, lists);
             SaveKeys.label($('#modal-body'));
             EditionInbox._shownAt = Date.now();
-            toast('Changed. Look at it again, then say yes.');
+            toast(said);
             const yes = $('#ed-item [type="submit"]');
             focusFor(yes.disabled ? $('#ed-item [aria-describedby*="-why"]') || $('#ed-item input') : yes, _byKeyboard());
         });
+        return saved;
     },
 
     // The next one with a paper, as the list has them; none after the last.
@@ -528,7 +559,13 @@ const EditionInbox = {
         }
     },
 
-    later() { return EditionInbox._goOn(EditionInbox._item.ref); },
+    // What was typed is saved with the item: later is not never.
+    async later(button) {
+        const i = EditionInbox._item;
+        const fields = EditionInbox._paper ? EditionInbox._changes(i) : {};
+        if (Object.keys(fields).length && !await EditionInbox._saveBeside(button, fields, 'Your changes are saved with it.')) return;
+        await EditionInbox._goOn(i.ref);
+    },
 
     _lastHtml() {
         const last = EditionInbox._last;
@@ -620,7 +657,7 @@ const EditionInbox = {
         const takenBack = i.steps.some(s => s.state === 'undone');
         // beside its paper the entry's fields are open as they are, and a statement's lines are
         const change = !takenBack && !EditionInbox._paper && i.kind !== 'statement' && (i.card.fields || []).length;
-        return close + (i.document && EditionInbox._next(i.ref) ? act('Decide later', 'EditionInbox.later()') : '')
+        return close + (i.document && EditionInbox._next(i.ref) ? act('Decide later', 'EditionInbox.later(this)') : '')
             + (i.can_undo ? act('Undo what was done', 'EditionInbox.undo([EditionInbox._item.ref])') : '')
             + act('Not this', 'EditionInbox.reject(this)')
             + (EditionInbox._makes(i) ? act('Skip this one', 'EditionInbox.skip(this)') : '')

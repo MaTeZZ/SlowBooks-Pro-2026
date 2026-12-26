@@ -117,6 +117,20 @@ def test_a_page_whose_words_were_not_found_waits_for_the_person(papers, client, 
     assert not out["isError"] and out["content"][0]["type"] == "image" and "painted over" not in out["content"][1]["text"]
 
 
+def test_scraps_of_a_grainy_photo_are_no_words(papers, client, unauthed_client):
+    """A text reader makes something of any grain. The number in it is not found by that."""
+    data, page = bill()
+    page.words = [w._replace(text=t) for w, t in zip(page.words, "ee: Re Ronee oe Leia — ce anes Bo a PAIRS Res - eS rr oo ’ < Le ay Co “‘ nee Oe 8, ’s 4 | ig".split() * 9)]
+    page.source, page.ocr = "picture", "tesseract"
+    papers["PH2T34"] = (data, page, "receipt")
+    assistant = Assistant(client, unauthed_client)
+    out = look(assistant, document="PH2T34")
+    assert out["isError"] and "could not read the words on this page" in out["content"][0]["text"] and len(out["content"]) == 1
+    # what was read well enough is shown, a few scraps or not
+    page.words = [*bill()[1].words, *page.words[:9]]
+    assert not look(assistant, document="PH2T34")["isError"]
+
+
 def test_a_statement_is_never_shown(papers, client, unauthed_client):
     papers["S2S2S2"] = (*statement()[:2], "statement")
     out = look(Assistant(client, unauthed_client), document="S2S2S2")

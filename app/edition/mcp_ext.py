@@ -9,7 +9,7 @@ by itself. Here a change goes to the Inbox instead, so:
     retries and answers that a proposal does not have;
   * one general tool, propose_entry, takes the place of upstream's three;
   * the papers in the Inbox can be looked at, a page at a time, with bank and
-    tax numbers covered, and a proposal says which paper it is from.
+    tax numbers it finds covered, and a proposal says which paper it is from.
 
 What is said depends on whether the connection proposes or only reads, which
 an administrator can change while it is open: SCOPE is set for each message.
@@ -319,7 +319,7 @@ def read_document_page(client: ApiClient, document: str, page: int = 1) -> str:
     if len(found["pictures"]) > 1:
         said.append(f"It is long, so it comes as {len(found['pictures'])} pictures from top to bottom. The end of each is repeated at the start of the next.")
     if found["covered"]:
-        said.append("Bank and tax numbers are painted over.")
+        said.append("The bank, card and tax numbers that were found on it are painted over. If you can still read one, do not write it down.")
     if found["unseen"]:
         said.append("The file also holds text that nobody can see on the page. It was left out. Tell the person.")
     if found["text"]:
@@ -450,8 +450,8 @@ def _own_tools() -> list[Tool]:
         ),
         Tool(
             "read_document_page", "Look at a page of a paper",
-            "One page of a paper as a picture, with the words PraxeumBooks found on it. Bank "
-            "and tax numbers are covered. Ask for one page at a time.",
+            "One page of a paper as a picture, with the words PraxeumBooks found on it. The bank "
+            "and tax numbers it finds are covered. Ask for one page at a time.",
             read_document_page, READ_ONLY,
             {"document": "The paper's code, from list_inbox_documents.", "page": "The page, from 1."},
         ),

@@ -128,7 +128,7 @@ const EditionAIPage = {
                 <label class="ed-switch"><input type="checkbox" role="switch" id="ed-ai-pages" data-admin aria-describedby="ed-ai-pages-help" onchange="EditionAIPage.pages(this.checked)"> Let the AI read pages the app cannot read itself</label>
                 <p id="ed-ai-pages-help" class="ed-meta"></p>
                 <div id="ed-ai-photos-row" hidden><label class="ed-switch"><input type="checkbox" role="switch" id="ed-ai-photos" data-admin aria-describedby="ed-ai-photos-help" onchange="EditionAIPage.photos(this.checked)"> Let Claude Code see pages whose numbers cannot be covered</label>
-                <p id="ed-ai-photos-help" class="ed-meta">Bank and tax numbers are covered before Claude Code sees a page. On a photo without words PraxeumBooks cannot tell where they are, so such a page is not shown to it unless you allow it here.</p></div></div>
+                <p id="ed-ai-photos-help" class="ed-meta">The bank and tax numbers PraxeumBooks can find are covered before Claude Code sees a page. On a photo without readable words it can find none, so such a page is not shown unless you allow it here.</p></div></div>
             <h4>Cost and the off switch</h4>
             <p id="ed-ai-month" class="ed-lead"></p>
             <div class="ed-ai-row"><label for="ed-ai-limit">Stop at this much in a month</label>
@@ -267,7 +267,8 @@ const EditionAIPage = {
         $('#ed-ai-pages-help').textContent = `PraxeumBooks reads most pages itself, and those are sent to nobody. ${!s.provider
             ? 'For the rest, connect a pay-per-use key or an AI on this computer first. Your Claude plan is not used for this.'
             : local ? 'The rest goes to your own AI, at no cost per page. It needs a model that can look at pictures.'
-                : `The rest is sent to ${s.label} as a picture, with everything that is on it. ${s.page_cost || 'A page costs about 1 to 10 cents with most models.'} It counts toward the limit below.`} You still say yes to every entry.`;
+                : `The rest is sent to ${s.label} as a picture. The bank and tax numbers PraxeumBooks can find are covered; a photo without readable words goes with everything that is on it. ${s.page_cost || 'A page costs about 1 to 10 cents with most models.'} It counts toward the limit below.`}${s.provider
+            ? ' For a vendor it has not seen before, it also asks this AI for a category, with the vendor\'s name and the names of your categories and nothing else.' : ''} You still say yes to every entry.`;
     },
 
     photos(allowed) { return EditionAIPage.save({ assistant_photos: allowed }, allowed ? 'Claude Code may see them now' : 'Claude Code does not see them now'); },

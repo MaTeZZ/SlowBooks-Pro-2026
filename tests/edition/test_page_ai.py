@@ -18,6 +18,7 @@ from app.edition.reading import words as reading_words
 from app.routes import analytics
 from app.services import ai_service
 from tests.edition.ai_server import LocalAI, far_away
+from tests.edition.papers_fake import lay
 from tests.edition.page_server import BILL, ORDERS, bill, far_reader, ollama, paper, schema_ok, statement
 from tests.edition.test_ai_use import KEY, spend_rows, use
 
@@ -200,6 +201,53 @@ def test_bank_and_tax_numbers_do_not_go_to_a_provider(client, far, monkeypatch):
         middle = shown[0].crop((int(w.x0 * scale), int(w.y0 * scale), int(w.x1 * scale), int(w.y1 * scale))).convert("L")
         dark = sum(middle.histogram()[:40]) / (middle.width * middle.height)
         assert (dark > 0.95) == (w.text.strip(",") in ("12-3456789", "123456780", "000123456789")), w.text
+
+
+THREE = "Account Number   Customer Service   Statement Period"
+LAYOUTS = {
+    "under its name, beside another column": [THREE, "000987654321   800-555-0100   11/01/2026 - 11/30/2026"],
+    "under its name, the last column": ["Statement Period   Account Number", "11/01/2026 - 11/30/2026   000987654321"],
+    "a day right behind it": ["Account Number   Statement Period", "000987654321   11/01/2026 - 11/30/2026"],
+    "behind the account's kind": ["Business Checking   000987654321"],
+    "in one line": ["Primary Account: 000987654321"],
+    "two accounts under one name": ["Account   Type   Balance", "000987654321   Checking   7,730.40", "000987654322   Savings   12,030.11"],
+    "a table of bank details": ["Bank   Routing   Account", "Example Bank   123456780   000987654321"],
+    "one word for both": ["ACH: routing/account 123456780/000987654321"],
+    "the foot of a check": ["PAY TO THE ORDER OF ZETA   100.00", ": 123456780 : 000987654321 1184"],
+    "a short account number beside the bank": ["Wire to: Example Bank", "ABA 123456780", "Beneficiary Zeta Supply", "Acct 7654321"],
+    "a card in fours": ["Visa 4111 1111 1111 1111   exp 11/28"],
+    "a card in one": ["Card Number: 4111111111111111"],
+    "an American Express card": ["Amex 3782 822463 10005"],
+    "a tax ID without its hyphen": ["Federal ID: 123456789"],
+    "a tax ID under its name": ["Tax ID   Terms   Bank account no.", "12-3456789   Net 30   98765432101"],
+    "an SSN in boxes": ["Social security number", "1 2 3 - 4 5 - 6 7 8 9"],
+    "a letter read for a digit": ["Example Bank", "Account 0009B7654321"],
+    "bank of another country": ["Sort Code 12-34-56   Account 12345678"],
+}
+OTHERS = ["INVOICE 10482213", "Order 123456780", "Phone 800-555-0100", "Date 11/03/2026   Due 2026-12-03", "ZIP 75002-1234", "MEMBER SAVINGS   4.00", "ITEM 012345678905   3.99", "Total   1,234.56"]
+
+
+@pytest.mark.parametrize("name", LAYOUTS)
+def test_a_number_is_covered_wherever_its_name_stands(name):
+    """By the words before it, by the column it stands in, or by its own check digits."""
+    page = lay([*OTHERS, "", *LAYOUTS[name]])
+    lines = reading_words.rows(page)
+    hidden = page_picture.secret(lines)
+    said = page_picture.text(lines, hidden)
+    mine = said.split("\n", len(OTHERS))[-1]
+    kept = {"800-555-0100", "11/01/2026", "11/30/2026", "7,730.40", "12,030.11", "100.00", "11/28"}
+    assert hidden and masking.HIDDEN in mine
+    assert not [w for w in mine.replace(masking.HIDDEN, "").split() if w not in kept and sum(c.isdigit() for c in w) > 3]
+    assert all(w in mine for w in kept if w in "\n".join(LAYOUTS[name]))
+    assert said.startswith("\n".join(OTHERS)), "what is no such number stays"
+    # the picture and the text leave out the same words
+    assert not {w.text for w in hidden} & set(mine.split())
+
+
+def test_on_a_statement_every_long_number_is_covered():
+    lines = reading_words.rows(lay(["Member   Ref", "11/03/2026   DEPOSIT 20938475610   1,250.00", "(800) 555-0100   Check 1051"]))
+    assert page_picture.secret(lines) == []
+    assert [w.text for w in page_picture.secret(lines, statement=True)] == ["20938475610"]
 
 
 def test_a_page_that_lay_on_its_side_is_drawn_upright_and_covered(client, far, monkeypatch):

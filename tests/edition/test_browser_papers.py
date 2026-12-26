@@ -64,7 +64,7 @@ def test_files_are_taken_one_request_each_and_their_cards_come_by_themselves(ope
     page.set_input_files("#ed-files", _files("a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"))
     page.wait_for_function("() => document.querySelectorAll('#ed-open .ed-card').length === 5")
     assert sorted(inbox.took) == ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"]
-    _says(page, "All 5 papers are done.")
+    _says(page, "All 5 papers are read. Look below at what each one needs.")
     assert page.locator(".ed-group h3").all_inner_texts() == ["Ready (5)"]
     assert page.text_content("#ed-yes") == "Yes to all 5"
 
@@ -84,7 +84,7 @@ def test_the_line_says_how_far_the_reading_is(open_inbox):
     for p in waiting[1:]:
         inbox.read(p)
     page.evaluate("EditionDrop._look()")
-    page.wait_for_function("() => document.getElementById('ed-drop-heard').textContent === 'All papers are done.'")
+    page.wait_for_function("() => document.getElementById('ed-drop-heard').textContent === 'All papers are read.'")
 
 
 def test_papers_that_only_wait_are_not_called_read(open_inbox):
@@ -165,6 +165,24 @@ def test_a_program_that_is_gone_is_said_once(open_inbox):
     assert "Taking in" not in said
 
 
+def test_a_sign_in_that_ended_is_said_once_and_asked_for(open_inbox):
+    inbox = Papers(items=[], papers=[])
+    page = open_inbox(inbox)
+    # each file's request is answered as api.js's own would be
+    page.evaluate("() => { window.asked = 0; window.PraxeumBooksAuth.promptAuth = async () => { window.asked += 1; return true; }; }")
+    inbox.refuse_file = {f"{n}.pdf": (401, "Not authenticated") for n in "abcdef"}
+    page.set_input_files("#ed-files", _files(*inbox.refuse_file))
+    page.wait_for_selector(".ed-drop__said")
+    page.wait_for_function("() => !EditionDrop._sending")
+    assert page.locator(".ed-drop__said li").count() == 1 and len(inbox.took) <= 3
+    assert "Sign in again, then drop the files again. None is taken twice." in page.inner_text(".ed-drop__said")
+    assert "Not authenticated" not in page.inner_text("#ed-drop") and page.evaluate("window.asked") >= 1
+    # signing in draws the page anew, and it is still said there
+    page.evaluate("() => { EditionDrop._said = []; return App.navigate('#/inbox'); }")
+    page.evaluate(SETTLE)
+    assert "Sign in again, then drop the files again." in page.inner_text(".ed-drop__said")
+
+
 def test_the_list_does_not_move_under_the_pointer(open_inbox):
     inbox = Papers(items=[receipt_item()], papers=[receipt_paper(), paper("W00001", "next.jpg", "reading", _looks=1)])
     page = open_inbox(inbox)
@@ -190,20 +208,25 @@ def test_a_tick_taken_off_stays_off_when_papers_arrive(open_inbox):
 
 
 @pytest.mark.parametrize("ai, said", [
-    (None, "They are not sent to anyone."),
+    (dict(), "They are not sent to anyone."),
     (dict(provider="anthropic", model="claude-sonnet-5-6"), "They are not sent to anyone."),
+    (dict(assistant="Claude Code"), "reads the pages itself. Claude Code can look at receipts and bills here, and what it looks at goes to Anthropic."),
+    (dict(assistant="Cursor"), "reads the pages itself. Cursor can look at receipts and bills here, and what it looks at goes to the company that makes it."),
+    (dict(provider="local", model="qwen3:14b", pages=True, assistant="Claude Code"), "Stays on this computer Claude Code can look"),
     (dict(provider="anthropic", model="claude-sonnet-5-6", pages=True), "One it cannot read goes to your AI. Sent to Anthropic Claude"),
     (dict(provider="local", model="qwen3:14b", pages=True), "One it cannot read goes to your AI. Stays on this computer"),
     (dict(provider="anthropic", model="claude-sonnet-5-6", pages=True, off=True), "They are not sent to anyone."),
 ])
 def test_one_line_says_where_pages_are_read(open_inbox, ai, said):
     page = open_inbox(Papers(items=[], papers=[]))
-    if ai:
-        AI(**ai).on(page)
-        page.evaluate("App.navigate('#/inbox')")
-        page.wait_for_function("() => EditionAIState.now")
-        page.evaluate(SETTLE)
-    assert said in " ".join(page.inner_text("#ed-drop").split())
+    # the server has not said: nothing is promised
+    assert "sent to anyone" not in page.inner_text("#ed-drop")
+    AI(**ai).on(page)
+    page.evaluate("App.navigate('#/inbox')")
+    page.wait_for_function("() => EditionAIState.now")
+    page.evaluate(SETTLE)
+    now = " ".join(page.inner_text("#ed-drop").split())
+    assert said in now and (said == "They are not sent to anyone." or "sent to anyone" not in now)
 
 
 def test_who_may_only_look_has_no_place_to_drop(open_inbox):
@@ -241,8 +264,8 @@ def test_a_field_shows_its_place_on_the_paper(open_inbox):
     total = field(RECEIPT, "42.50")["box"]
     page.focus("#ed-field-3")
     _covers(page.evaluate(MARK), total, 420, 640)
-    page.click('[aria-label="Larger"]')
-    page.click('[aria-label="Larger"]')
+    page.click('.ed-paper button:text-is("Larger")')
+    page.click('.ed-paper button:text-is("Larger")')
     _covers(page.evaluate(MARK), total, 420, 640)
     # what is marked is in sight in the paper's own box
     assert page.evaluate("""() => { const v = document.querySelector('#ed-paper-view').getBoundingClientRect(), m = document.querySelector('.ed-paper__mark').getBoundingClientRect();
@@ -293,6 +316,16 @@ def test_a_changed_field_is_saved_first_and_then_asked_about(open_inbox):
     page.keyboard.press("Enter")
     page.wait_for_selector('#ed-item[data-ref="STATE4"]')
     assert inbox.calls[1][1:] == ("/proposals/HARBR3/approve", {"content_hash": "c" * 64, "password": None})
+
+
+def test_what_was_wrong_with_a_field_goes_when_it_is_changed(open_inbox):
+    page = open_inbox(Papers())
+    _look(page, "HARBR3")
+    assert page.is_visible("#ed-field-4-why")
+    page.fill("#ed-field-4", "318.20")
+    assert page.is_hidden("#ed-field-4-why")
+    page.fill("#ed-field-4", "381.20")
+    assert page.is_visible("#ed-field-4-why")
 
 
 def test_a_change_the_app_refuses_stays_in_the_field(open_inbox):
@@ -364,6 +397,42 @@ def test_decide_later_changes_nothing_and_the_last_one_closes(open_inbox):
     assert inbox.calls == []
 
 
+def test_decide_later_keeps_what_was_typed(open_inbox):
+    inbox = Papers(items=[receipt_item(), bill_item()])
+    page = open_inbox(inbox)
+    _look(page, "SHELL2")
+    page.fill("#ed-field-1", "Shell on Main Street")
+    page.click('#ed-item button:text-is("Decide later")')
+    page.wait_for_selector('#ed-item[data-ref="HARBR3"]')
+    [(_, path, body)] = inbox.calls
+    assert path == "/proposals/SHELL2/change" and body["fields"] == {"1.body.payee": "Shell on Main Street"}
+    # refused: it stays, and says why
+    _look(page, "SHELL2")
+    inbox.find("SHELL2")["content_hash"] = "9" * 64
+    page.fill("#ed-field-0", "2020-01-02")
+    page.click('#ed-item button:text-is("Decide later")')
+    page.wait_for_function("() => document.getElementById('ed-error').textContent.includes('changed after it was shown')")
+    assert page.input_value("#ed-field-0") == "2020-01-02"
+
+
+def test_a_vendor_who_is_not_in_the_list_is_written(open_inbox):
+    it = bill_item(checks=[{"level": "stop", "code": "missing", "text": "PraxeumBooks could not read who it is from. Look at the paper and fill it in.", "field": "1.body.vendor_id"}])
+    it["card"]["fields"] = [{"key": "1.body.vendor_id", "label": "Vendor", "type": "vendor", "value": None, "required": True}, *it["card"]["fields"],
+                            {"key": "paper.new_vendor", "label": "Or a new vendor: name", "type": "text", "value": None, "required": False}]
+    inbox = Papers(items=[it])
+    page = open_inbox(inbox)
+    dialog = _look(page, "HARBR3")
+    assert [w.lower() for w in dialog.locator(".form-group label").all_inner_texts()[:2]] == ["vendor *", "or a new vendor: name"]
+    page.locator("#ed-item input[type=date]").first.fill("2026-12-20")
+    page.click("#ed-item [type=submit]")
+    assert inbox.calls == [], "one of the two is asked for"
+    dialog.get_by_label("Or a new vendor: name").fill("Corbel Print Works")
+    page.evaluate(SETTLE)
+    page.click("#ed-item [type=submit]")
+    page.wait_for_function("() => document.querySelector('#toast-container').innerText.includes('Changed.')")
+    assert inbox.calls[0][2]["fields"] == {"1.body.date": "2026-12-20", "paper.new_vendor": "Corbel Print Works"}
+
+
 def test_an_entry_without_a_paper_is_as_before(open_inbox):
     inbox = Papers(items=[item("PLAIN2", "Expense: Ferry, $9.00", "9.00", ["Travel up $9.00"]), receipt_item()])
     page = open_inbox(inbox)
@@ -403,6 +472,8 @@ def test_a_locked_file_opens_with_its_password(open_inbox):
     page = open_inbox(inbox)
     _card(page, "PLOCKD").get_by_role("link", name="Look at january-bill.pdf").click()
     page.wait_for_selector("#ed-doc")
+    said = page.inner_text("#ed-doc-password-help")
+    assert "remembers it only until it is closed" in said and "words of the paper are kept" in said and "used once" not in said
     assert page.evaluate("document.activeElement.type") != "submit"
     page.fill("#ed-doc-password", "wrong")
     page.keyboard.press("Enter")
@@ -412,6 +483,49 @@ def test_a_locked_file_opens_with_its_password(open_inbox):
     page.wait_for_selector("#modal-overlay.hidden", state="attached")
     assert inbox.calls[-1] == ("POST", "/documents/PLOCKD/password", {"password": "letmein"})
     assert page.evaluate("location.hash") == "#/inbox"
+
+
+def test_a_locked_file_is_opened_again_after_a_restart(open_inbox):
+    inbox = Papers(papers=[bill_paper(_locked=True), receipt_paper()])
+    page = open_inbox(inbox)
+    _look(page, "HARBR3")
+    page.wait_for_selector("#ed-paper-password")
+    assert "PraxeumBooks forgets its password when it is closed." in page.inner_text("#ed-paper-view")
+    page.fill("#ed-paper-password", "wrong")
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => document.getElementById('ed-paper-view').innerText.includes('That password does not open this PDF.')")
+    page.fill("#ed-paper-password", "letmein")
+    page.click('#ed-paper-view button:text-is("Show the page")')
+    page.wait_for_function("() => { const i = document.querySelector('#ed-paper-view img'); return i && i.naturalWidth > 0; }")
+    assert [c[1:] for c in inbox.calls] == [("/documents/PHARBR/password", {"password": w}) for w in ("wrong", "letmein")]
+    assert page.is_visible("#ed-item"), "the entry beside it is as it was"
+
+
+def test_who_may_only_look_can_make_the_paper_larger(open_inbox):
+    page = open_inbox(Papers(), role="readonly")
+    _look(page, "PSHELL", "#ed-doc", "#/documents/")
+    wide = "document.querySelector('.ed-paper__sheet').getBoundingClientRect().width"
+    was = page.evaluate(wide)
+    page.click('.ed-paper button:text-is("Larger")')
+    assert page.evaluate(wide) > was * 1.4
+    page.evaluate("App.navigate('#/documents')")
+    page.wait_for_selector("#ed-found")
+    assert page.locator("#ed-export").count() == 0, "the year's file is for who decides on papers"
+
+
+@pytest.mark.parametrize("lines, said", [
+    ({"entered": 3, "waiting": 15}, "On your bank page: 3 lines entered, 15 wait for a category."),
+    ({"entered": 1, "waiting": 1}, "On your bank page: 1 line entered, 1 waits for a category."),
+])
+def test_a_statement_on_the_bank_page_is_not_called_entered(open_inbox, lines, said):
+    inbox = Papers(papers=[paper("PSTATE", "tideland-september.pdf", kind="statement", vendor="Tideland Bank", date="2026-09-30", shown="on_bank_page", item={"ref": "STATE4", "state": "applied"}, lines=lines)])
+    page = open_inbox(inbox, "#/documents", ready="#ed-find")
+    row = page.inner_text("#ed-found")
+    assert "ON YOUR BANK PAGE" in row.upper() and said in row and "up to Sep 30, 2026" in row and "No date" not in row
+    dialog = _look(page, "PSTATE", "#ed-doc", "#/documents/")
+    assert said in dialog.inner_text() and "in your books" not in dialog.inner_text()
+    assert dialog.get_by_role("link", name="Open the bank page").get_attribute("href") == "#/banking"
+    assert dialog.get_by_role("link", name="Look at its lines").get_attribute("href") == "#/inbox/STATE4"
 
 
 def test_a_paper_nobody_could_place_is_entered_by_hand(open_inbox):
@@ -546,6 +660,12 @@ def test_older_papers_come_under_the_ones_shown(open_inbox):
     assert page.locator("#ed-more button").count() == 0
 
 
+def test_a_paper_without_a_date_says_which_year_it_counts_for(open_inbox):
+    page = open_inbox(Papers(papers=[receipt_paper(), receipt_paper("PNODAY", date=None), paper("PWAITS", "a.jpg", "waiting", _looks=9)]), "#/documents", ready="#ed-find")
+    rows = page.locator("#ed-found > li").all_inner_texts()
+    assert ["No date was read, so it counts as 2026." in r for r in rows] == [False, True, False]
+
+
 def test_a_year_can_be_saved(open_inbox):
     page = open_inbox(Papers(), "#/documents", ready="#ed-find")
     page.evaluate("""() => { const s = document.getElementById('ed-export-year'); s.innerHTML = '<option>2026</option><option>2025</option>'; EditionDocuments.mount(); }""")
@@ -605,6 +725,20 @@ def test_a_folder_says_what_is_wrong_with_it(open_settings):
     assert "3 files are only in the cloud." in said and "Always keep on this device" in said
 
 
+def test_a_backup_over_1_gb_can_be_restored_from_a_file(open_settings):
+    from app.edition import documents
+
+    page = open_settings(Papers(), AI())
+    assert page.evaluate("SettingsPage.RESTORE_FILE_MAX") == documents.BACKUP_MOST
+    sent = []
+    page.route("**/api/backups/restore/upload**", lambda route: (sent.append(route.request.url), route.fulfill(status=422, json={"detail": "not a backup"})))
+    choose = "size => { const f = new File(['x'], 'harbor.sqlite'); Object.defineProperty(f, 'size', { value: size }); return SettingsPage.restoreFromFile({ files: [f], value: 'x' }); }"
+    page.evaluate(choose, 1.2 * 1024**3)
+    assert len(sent) == 1
+    page.evaluate(choose, documents.BACKUP_MOST + 1)
+    assert len(sent) == 1 and "This file is larger than 20 GB" in page.inner_text("#toast-container")
+
+
 def test_a_server_offers_no_folder(open_settings):
     inbox = Papers()
     inbox.folder["available"] = False
@@ -615,8 +749,8 @@ def test_a_server_offers_no_folder(open_settings):
 
 @pytest.mark.parametrize("ai, may, said", [
     ({}, False, "connect a pay-per-use key or an AI on this computer first. Your Claude plan is not used for this."),
-    (dict(provider="anthropic", model="claude-sonnet-5-6"), True, "sent to Anthropic Claude as a picture, with everything that is on it. A page costs about 2 cents. It counts toward the limit below."),
-    (dict(provider="local", model="qwen3:14b"), True, "goes to your own AI, at no cost per page."),
+    (dict(provider="anthropic", model="claude-sonnet-5-6"), True, "a photo without readable words goes with everything that is on it. A page costs about 2 cents. It counts toward the limit below. For a vendor it has not seen before"),
+    (dict(provider="local", model="qwen3:14b"), True, "with the vendor's name and the names of your categories and nothing else."),
 ])
 def test_an_ai_reads_pages_only_when_it_was_let(open_settings, ai, may, said):
     ai = AI(**ai)

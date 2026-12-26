@@ -94,6 +94,19 @@ def test_choosing_goes_from_line_to_line_by_keyboard_alone(show):
     assert page.inner_text("#modal-title") == "Checking 4417, September 2026: 8 lines, 0 need you"
 
 
+def test_a_choice_made_while_the_one_before_is_saved_is_not_lost(show):
+    inbox = Papers()
+    page = show(inbox)
+    page.evaluate("""() => { const post = API.post; API.post = async (...a) => { await new Promise(r => setTimeout(r, 150)); return post.apply(API, a); }; }""")
+    # three lines, faster than the answers come
+    page.evaluate("() => Promise.all([[4, 8], [5, 4], [7, 9]].map(([n, account_id]) => EditionStatements._change([{ n, account_id }], n)))")
+    sent = [body for _, path, body in inbox.calls if path.endswith("/lines")]
+    assert [b["changes"][0]["n"] for b in sent] == [4, 5, 7]
+    assert len({b["content_hash"] for b in sent}) == 3, "each is made on the statement as the one before left it"
+    assert [x["account"] for x in inbox.statement["lines"] if x["n"] in (4, 5, 7)] == ["Meals", "Rent", "Tools"]
+    page.wait_for_function("() => document.querySelector('.ed-actions [type=submit]').textContent === 'Enter 7 lines'")
+
+
 def test_always_is_offered_after_a_person_chose_and_says_what_came_of_it(show):
     inbox = Papers()
     page = show(inbox)
@@ -411,3 +424,12 @@ def test_a_done_statement_can_be_reconciled(show):
     page.wait_for_function("() => window.shown === 77")
     assert sent == [{"account_id": 1, "statement_date": "2026-09-30", "statement_balance": "3715.69"}]
     assert page.evaluate("location.hash") == "#/banking/1"
+
+
+def test_a_done_statement_has_nothing_to_enter_in_its_title(open_inbox):
+    done = statement_item(state="applied", reason="3 lines wait on your bank page.") | {"title": "Checking 4417, September 2026: 8 lines, 4 to enter, 3 need you"}
+    page = open_inbox(Papers(items=[done]), "#/inbox?show=done")
+    assert page.inner_text(".ed-title") == "Checking 4417, September 2026: 8 lines" and "3 lines wait on your bank page." in page.inner_text(".ed-card")
+    page.click(".ed-title")
+    page.wait_for_selector("#ed-item")
+    assert page.text_content("#modal-title") == "Checking 4417, September 2026: 8 lines"
