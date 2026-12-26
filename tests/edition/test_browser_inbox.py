@@ -418,7 +418,11 @@ def test_an_administrator_sets_the_limits(open_inbox):
     page = open_inbox(inbox)
     page.get_by_role("button", name="Limits").click()
     page.wait_for_selector("#ed-limits")
-    page.get_by_label("One yes covers at most").fill("500")
+    most = page.get_by_label("One yes covers at most")
+    most.fill("")
+    page.click("#ed-limits [type=submit]")
+    assert "One yes covers at most is required." in page.inner_text("#ed-limits")
+    most.fill("500")
     page.click("#ed-limits [type=submit]")
     page.wait_for_function("() => document.getElementById('ed-sum')?.textContent.startsWith('2 of 3')")
     assert inbox.calls == [("PUT", "/settings", {"batch_total": "500", "password_from": None})]

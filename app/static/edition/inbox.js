@@ -484,7 +484,7 @@ const EditionInbox = {
             await Promise.all(Object.entries(EditionInbox.PICK).filter(([type]) => i.card.fields.some(f => f.type === type))
                 .map(async ([type, [path, name]]) => { lists[type] = (await API.get(path)).map(r => [String(r.id), name(r)]); }));
         } catch (err) { toast(err.message, 'error'); return; }
-        openModal(`Change: ${i.title}`, `<form id="ed-change" onsubmit="EditionInbox.saveChange(event)">
+        openModal(`Change: ${i.title}`, `<form id="ed-change" onsubmit="EditionInbox.saveChange(event)" data-amount-form>
             <div class="form-grid">${i.card.fields.map((f, n) => EditionInbox._fieldHtml(f, n, lists[f.type], i.checks)).join('')}</div>
             <p id="ed-error" class="ed-error" role="alert"></p>
             <div class="form-actions">
@@ -508,7 +508,7 @@ const EditionInbox = {
         } else if (f.type === 'longtext') {
             field = `<textarea ${attrs}>${escapeHtml(value)}</textarea>`;
         } else {
-            const kind = { date: 'type="date"', money: 'type="number" step="0.01" class="money"' }[f.type] || 'type="text"';
+            const kind = { date: 'type="date"', money: 'type="number" step="any" class="money"' }[f.type] || 'type="text"';
             field = `<input ${kind} ${attrs} value="${escapeHtml(value)}">`;
         }
         return `<div class="form-group${f.type === 'longtext' ? ' full-width' : ''}"><label for="${id}">${escapeHtml(f.label)}${f.required ? ' *' : ''}</label>${field}
@@ -546,13 +546,13 @@ const EditionInbox = {
     async showLimits() {
         try {
             const now = await API.get('/edition/settings');
-            openModal('Inbox limits', `<form id="ed-limits" onsubmit="EditionInbox.saveLimits(event)">
+            openModal('Inbox limits', `<form id="ed-limits" onsubmit="EditionInbox.saveLimits(event)" data-amount-form>
                 <div class="form-grid">
                     <div class="form-group"><label for="ed-batch-total">One yes covers at most *</label>
-                        <input type="number" class="money" id="ed-batch-total" min="0" step="0.01" required value="${escapeHtml(now.batch_total)}" aria-describedby="ed-batch-total-help">
+                        <input type="number" class="money" id="ed-batch-total" data-field="batch_total" step="any" required value="${escapeHtml(now.batch_total)}" aria-describedby="ed-batch-total-help">
                         <span id="ed-batch-total-help" class="ed-meta">For several Ready items together.</span></div>
                     <div class="form-group"><label for="ed-password-from">Ask for the password from</label>
-                        <input type="number" class="money" id="ed-password-from" min="0" step="0.01" value="${escapeHtml(now.password_from || '')}" aria-describedby="ed-password-from-help">
+                        <input type="number" class="money" id="ed-password-from" data-field="password_from" step="any" value="${escapeHtml(now.password_from || '')}" aria-describedby="ed-password-from-help">
                         <span id="ed-password-from-help" class="ed-meta">Payments, voids and journal entries below this amount go through without it. Leave it empty to be asked every time.</span></div>
                 </div>
                 <div class="form-actions">
@@ -565,7 +565,12 @@ const EditionInbox = {
     async saveLimits(e) {
         e.preventDefault();
         await EditionInbox._doing(e.target.querySelector('[type="submit"]'), async () => {
-            await API.put('/edition/settings', { batch_total: $('#ed-batch-total').value, password_from: $('#ed-password-from').value || null }, { readOnly: true });
+            try {
+                await API.put('/edition/settings', { batch_total: $('#ed-batch-total').value, password_from: $('#ed-password-from').value || null }, { readOnly: true });
+            } catch (err) {
+                AmountProblem.show(e.target, err);
+                throw err;
+            }
             closeModal();
             toast('Limits saved');
             await App.navigate(location.hash);

@@ -53,7 +53,7 @@ const EditionSchedules = {
         const year = todayISO().replace(/^\d+/, y => Number(y) + 1).replace('-02-29', '-02-28');
         const field = (n, label, type, value, extra = '') => `<div class="form-group"><label for="ed-auto-${n}">${label}</label>
             <input type="${type}" id="ed-auto-${n}" value="${escapeHtml(value || '')}" ${extra}></div>`;
-        openModal(`${r.customer_name || T('Recurring Invoices')}: on its date`, `<form id="ed-schedule" onsubmit="EditionSchedules.save(event)">
+        openModal(`${r.customer_name || T('Recurring Invoices')}: on its date`, `<form id="ed-schedule" onsubmit="EditionSchedules.save(event)" data-amount-form>
             <p class="ed-part">${r.is_active ? `Next on ${formatDate(r.next_due)}${amount ? `, ${formatCurrency(amount)}` : ''}.` : 'This schedule is paused or has ended: nothing is made until it is resumed.'}</p>
             ${rule.suspended ? `<p class="note--caution ed-note">It asks you for now. ${escapeHtml(rule.suspended)} Save your choice again to start it again.</p>` : ''}
             <fieldset class="ed-modes"><legend>When the date comes</legend>
@@ -64,7 +64,7 @@ const EditionSchedules = {
                 <div class="form-grid">
                     ${field('to', 'Email it to *', 'email', to, 'required')}
                     ${field('cc', 'Copy to', 'text', rule.cc)}
-                    ${field('max', 'Never more than *', 'number', rule.max_amount || amount, 'class="money" min="0.01" step="0.01" required')}
+                    ${field('max', 'Never more than *', 'number', rule.max_amount || amount, 'class="money" data-field="max_amount" step="any" required')}
                     ${field('until', 'Ask me again after *', 'date', rule.ends_on || r.end_date || year, 'required')}
                     ${field('password', 'Your password *', 'password', '', 'required autocomplete="current-password"')}
                 </div>
@@ -99,7 +99,7 @@ const EditionSchedules = {
             await API.put(`/edition/schedules/${Number(id)}`, body);
         } catch (err) {
             button.disabled = false;
-            $('#ed-error').textContent = err.message;
+            if (!AmountProblem.show(e.target, err)) $('#ed-error').textContent = err.message;
             return;
         }
         toast(`Saved: ${EditionSchedules.MODES[mode][0]}`);
