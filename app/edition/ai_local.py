@@ -628,6 +628,7 @@ def test(url: str, model: str, scope: str = "computer") -> dict:
         except ai_service.AIProviderError:
             said = ""  # many programs answer a model without tools with an error
         tools = bool(looked_up) and ("7316.40" in _amounts(said) or "7316.4" in _amounts(said))
+        too_slow = not tools and time.monotonic() - started >= TRIAL_SECONDS
         pages = False
         if _says_it_sees(here, model) is not False:
             try:
@@ -643,7 +644,8 @@ def test(url: str, model: str, scope: str = "computer") -> dict:
         words = "This model is good enough for AI Insights and for questions about your books."
     elif insights:
         words = "This model is good enough for AI Insights, but not for questions about your books: it " + (
-            "did not look up a figure when asked to." if not tools else "added three amounts wrong."
+            "is too slow on this computer. Try a smaller one." if too_slow
+            else "did not look up a figure when asked to." if not tools else "added three amounts wrong."
         )
     else:
         words = "This model is not good enough for your books: it " + (

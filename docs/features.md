@@ -501,9 +501,22 @@ curl -f -H "$H" http://localhost:3001/api/analytics/export.pdf > snapshot.pdf
 ```
 (Without the header every `/api/` path answers 401, and `-o` would save that JSON as the file.)
 
+### Choosing an AI
+
+**Settings → Connections → AI** asks which AI should help: **Claude Code** with your own Claude plan, a **pay-per-use key** from an AI company, an **AI on this computer or network**, or none. The label next to every AI button says where the figures go.
+
+- **AI on this computer or network** finds Ollama, LM Studio, Jan and similar programs, or takes the address of one in your own network. **Try it** asks the model small questions with invented figures, looks whether it can use the look-ups, and says what it is good enough for. Nothing goes to the internet, and models that run on their maker's servers are left out. When PraxeumBooks runs on a server, an administrator allows this first.
+- **A client's books** go to an online AI only after you have noted who said yes, and when.
+- **Cost** is counted from the makers' published prices and stops at a monthly amount you set. It is an estimate; the AI company's bill counts. A Claude plan is not part of it.
+- **Turn off all AI** stops Claude Code, AI Insights, the analyses and questions at once, and keeps the settings.
+
+### Ask about your books
+
+With a key or a local AI chosen, the **Inbox** and **Analytics** pages have a box for questions such as "Who owes us money?". The AI looks figures up with read-only tools over a database connection that refuses to write, so a question can never change the books. The answer lists what was looked up. A figure in the answer that is in none of the look-ups is marked: **Check this figure**. AI can still be wrong. With Claude Code, you ask in Claude Code instead.
+
 ### AI assistant (Claude Code)
 
-**Settings → Connections → AI assistant (Claude Code)** connects Claude Code on your computer, signed in with your own Claude plan, to this company's books. An administrator chooses whether Claude may only read, or read and prepare work for the Inbox, presses **Connect Claude Code**, and pastes the command shown into a terminal. PraxeumBooks must be open. There is no service in between: Claude Code speaks the Model Context Protocol straight to `/api/mcp` in PraxeumBooks, with an API token of its own (`AI assistant (Claude Code)`). Claude never changes the books: what it prepares waits in the Inbox, and is entered under the name of the person who says yes. Tax IDs, Social Security numbers and bank numbers are hidden from it, and it cannot open files such as backups. It can look at the receipts and bills in the Inbox a page at a time, as pictures with those numbers covered, and says which paper a proposal is from. Claude Code keeps a copy of the pictures it looked at on this computer. A connection made before the Inbox existed prepares work too, instead of posting. **Disconnect** revokes the token at once. What Claude reads goes to Anthropic under your own agreement with them.
+**Settings → Connections → AI**, with Claude Code chosen, connects Claude Code on your computer, signed in with your own Claude plan, to this company's books. It shows four lines: whether Claude Code is installed, whether it is signed in, whether it is connected, and whether the connection works, each with the command to put it right. An administrator chooses whether Claude may only read, or read and prepare work for the Inbox, presses **Connect Claude Code**, and pastes the command shown into a terminal. PraxeumBooks must be open. There is no service in between: Claude Code speaks the Model Context Protocol straight to `/api/mcp` in PraxeumBooks, with an API token of its own (`AI assistant (Claude Code)`). Claude never changes the books: what it prepares waits in the Inbox, and is entered under the name of the person who says yes. Tax IDs, Social Security numbers and bank numbers are hidden from it, and it cannot open files such as backups. It can look at the receipts and bills in the Inbox a page at a time, as pictures with those numbers covered, and says which paper a proposal is from. Claude Code keeps a copy of the pictures it looked at on this computer. Bank statements are never shown to it. A connection made before the Inbox existed prepares work too, instead of posting. **Disconnect** revokes the token at once. What Claude reads goes to Anthropic under your own agreement with them.
 
 ### Inbox
 
@@ -513,6 +526,21 @@ curl -f -H "$H" http://localhost:3001/api/analytics/export.pdf > snapshot.pdf
 - **Needs you** items say why. Payments, voids and journal entries are always approved one at a time, with your password.
 - **Change** corrects an item, **Not this** turns it down, and **Undo** in the **Done** list voids what was entered.
 - **Pause all automation** stops the schedules and the assistants. What is in the Inbox can still be decided.
+
+### Receipts, bills and vendor credits
+
+Drop files anywhere on the **Inbox** page, choose them, paste them, or take a photo with your phone's browser. PDFs, JPEG, PNG and TIFF are read, every page; an iPhone's HEIC photos are not, and PraxeumBooks says how to share them as JPEG. In the desktop app, **Settings → Connections** can also name a folder, such as one a scanner or OneDrive saves to: what arrives there is taken in, and the files are moved to **Done**.
+
+- **Reading happens on your computer.** A PDF's own words are used first; photos and scans go through the computer's own text reader (Windows and macOS have one, elsewhere Tesseract). Each file is opened in a limited process of its own.
+- **An amount counts only when it is printed on the page.** An entry is **Ready** only when the printed parts add up to the total and nothing on the paper speaks against it. Otherwise the item says what it is not sure of.
+- **Look at it beside the paper.** Click an item to see the page on one side and the entry on the other, with the place of each field marked.
+- **Changed payment details.** New bank details or a new mailing address on a known vendor's bill are a reason to stop and call the vendor.
+- **The paper is kept** in the company file, attached to its entry, and is part of every backup. Large photos are kept as a smaller copy; PDFs stay byte for byte. **Documents** finds any paper by words, vendor, year or amount, and saves a year as one zip.
+- **AI is not needed.** For pages the computer cannot read, **Let the AI read pages the app cannot read itself** (Settings → Connections → AI, off at first) sends them, a page at a time, to the AI you chose. Bank and tax numbers are covered before a page goes to an outside AI, and what it answers is checked against the page.
+
+### Bank statements in PDF
+
+Drop a statement like any other paper. PraxeumBooks reads each account's lines and checks that the opening balance and the lines come to the closing balance, to the cent; if they do not, nothing can be entered. The item shows the lines in groups: those that need you, those that will be entered, and those that are in the books already, for example from a bank feed or a CSV file. A line that needs you waits for a category or an answer; **Always do this?** makes a bank rule of it. One yes puts the statement on the bank page and enters the decided lines. **Undo** takes them all back. A layout PraxeumBooks has not seen may not be read right the first time: the sums then do not fit, and it says so. Statements with amounts written as 1.234,56 are not read.
 
 ### Recurring invoices on their date
 
@@ -1234,7 +1262,7 @@ All read endpoints accept `?period=month|quarter|year` (or `mtd/qtd/ytd`; `year`
 | `/api/analytics/ai-config/test` | POST | Smoke-test the configured provider with a one-word prompt |
 | `/api/analytics/ai-models` | GET, POST | The provider's models, listed by the provider (v2.22.2): GET for the saved settings, POST for what the Settings page holds (a key typed and not yet saved); what the picker shows |
 | `/api/analytics/ai-insights` | POST | Run the dashboard through the configured LLM; `?force=true` bypasses 10-min cache |
-| `/api/analytics/ai-query` | POST | Tool-calling Q&A — LLM autonomously calls 16 read-only tools to answer `?question=...` |
+| `/api/analytics/ai-query` | POST | Off in the Beeon.net edition (410): the question box, `/api/edition/ask`, took its place |
 | `/analytics` | GET | Backwards-compat 307 redirect to the SPA hash route `/#/analytics` |
 
 ## Sub-customers (Parent:Sub)

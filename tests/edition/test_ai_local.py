@@ -1,6 +1,7 @@
 """AI on this computer or network: which addresses are used and which never,
 against real sockets, and the programs' own ways of answering."""
 
+import re
 import json
 import socket
 import threading
@@ -432,7 +433,7 @@ def test_the_trial_says_what_a_model_is_good_for(answer, insights, ask_box, word
     store.save_setting("ai_local_url", None, "t")  # it is tried before it is chosen
     got = ai_local.test(server.url, "qwen3:14b")
     assert (got["insights"], got["ask"]) == (insights, ask_box) and words in got["sentence"]
-    assert got["seconds"] < 5 and "less than a second" in got["sentence"]
+    assert got["seconds"] < 5 and re.search(r"took (less than|about) a second", got["sentence"])
     assert ai_local.address() is None, "trying is not choosing"
 
 
@@ -531,6 +532,18 @@ def test_a_trial_ends(ai, monkeypatch):
     monkeypatch.setattr(ai_local, "TRIAL_SECONDS", 1.0)
     with pytest.raises(AIProviderError, match="too long"):
         ai_local.test(server.url, "m")
+
+
+def test_a_trial_that_ends_at_the_look_up_says_slow(ai, monkeypatch):
+    def answer(body):
+        if body.get("tools"):
+            time.sleep(1.5)
+        return good_model(body)
+
+    server = ai(answer)
+    monkeypatch.setattr(ai_local, "TRIAL_SECONDS", 1.2)
+    got = ai_local.test(server.url, "m")
+    assert got["insights"] and not got["ask"] and "too slow on this computer" in got["sentence"]
 
 
 def test_nothing_of_a_local_question_leaves(ai, monkeypatch):
