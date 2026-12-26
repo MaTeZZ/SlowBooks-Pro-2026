@@ -1,21 +1,750 @@
-"""The app's own checks. (stub)"""
+"""The app's own checks of an Inbox item, against the books as they are now.
+
+    stop   it cannot be approved until it is changed
+    look   a person approves it by itself, not with others
+    ok     passed; said on the card
+
+Upstream refuses a good deal by itself when the entry is posted. What is here
+is what it would accept without a word (an account that does not exist, the
+same bill under another spelling, a category nobody but the AI chose), and
+what it is better to hear before anything is posted.
+"""
+
+import json
+import re
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+import sqlalchemy as sa
+from fastapi.exceptions import RequestValidationError
+
+from app import database
+from app.edition import cards, policy, store
+from app.edition.cards import day, money_text, trouble
+from app.models.accounts import Account, AccountType
+from app.models.bank_rules import BankRule
+from app.models.banking import BankTransaction
+from app.models.bills import Bill, BillLine, BillPayment, BillStatus
+from app.models.contacts import Contact, Customer, Vendor
+from app.models.credit_memos import CreditMemo, CreditMemoStatus
+from app.models.email_log import EmailLog
+from app.models.estimates import Estimate
+from app.models.invoices import Invoice, InvoiceLine, InvoiceStatus
+from app.models.items import Item
+from app.models.jobs import Job
+from app.models.pay_applications import PayApplication
+from app.models.payments import Payment
+from app.models.purchase_orders import PurchaseOrder
+from app.models.recurring import RecurringInvoice, RecurringInvoiceLine
+from app.models.transactions import Transaction, TransactionLine
+from app.models.vendor_credits import VendorCredit, VendorCreditStatus
+from app.services.possible_duplicates import similar_payees
+from app.services.voids import voided_transaction_ids
+
+NEAR = timedelta(days=7)
+OLD = timedelta(days=365)
+ZERO = Decimal("0")
+MATCHED = ("auto", "manual", "added", "in_books")
 
 
-def run(steps, origin):
-    return []
+def run(steps, origin) -> list:
+    db = database.SessionLocal()
+    try:
+        return _Check(db, steps, origin).all()
+    finally:
+        db.close()
 
 
-def undoable(step):
-    return False
+class _Check:
+    def __init__(self, db, steps, origin):
+        self.db, self.origin = db, origin
+        self.books = cards.Books(db, steps)
+        self.found: list = []
+        self._earlier: dict = {}
+
+    def say(self, level, code, text, step=None, field=None, links=None):
+        out = {"level": level, "code": code, "text": text}
+        key = step and field and f"{step['position']}.{field}"
+        if key and key in {f["key"] for f in self.books.fields(step)}:
+            out["field"] = key
+        if links:
+            out["links"] = links
+        self.found.append(out)
+
+    def all(self) -> list:
+        sound = [s for s in self.books.left if self.there(s) and self.priced(s)]
+        for s in sound:
+            self.when(s)
+            if special := getattr(self, "_" + self.books.kind(s), None):
+                special(s)
+        if self.books.main in sound:
+            self.waiting(self.books.main)
+        said = [(self.books.kind(s), self.books.party_name(self.books.party(s)), self.books.dated(s), self.books.money(s).amount) for s in sound]
+        if twice := next((k for k in said if k[3] and said.count(k) > 1), None):
+            self.say("look", "twice", f"Two steps of this item are for the same amount, {money_text(twice[3])}, on the same day.")
+        # the milder reasons last: the first one found is what the list shows
+        for s in sound:
+            self.known_party(s)
+            self.categories(s)
+        return self.found
+
+    # -- every step
+
+    def there(self, step) -> bool:
+        """Every record it names exists and is in use."""
+        fine = True
+        for place, key, value in self.books.ids(step):
+            record, what = self.books.get(cards.MODELS[key], value), cards.label(key).lower()
+            if record is None:
+                fine = False
+                self.say("stop", "missing", f"The {what} it names (number {value}) is not in your books. Choose another.", step, f"body.{place}")
+            elif isinstance(record, (Account, Vendor, Customer, Item)) and record.is_active is False:
+                fine = False
+                self.say("stop", "inactive", f"{self.books.name(record)} is not in use any more. Choose another, or make it active again.", step, f"body.{place}")
+        kind = self.books.kind(step)
+        if kind in ("recurring", "void", "invoice_email", "invoice_mark_sent") and self.books.target(step) is None:
+            self.say("stop", "missing", f"{'The schedule' if kind == 'recurring' else 'The entry'} it is about is not in your books.")
+            return False
+        return fine
+
+    def priced(self, step) -> bool:
+        """What the app itself would refuse, in its own words."""
+        try:
+            money = self.books.money(step)
+        except Exception as exc:
+            if (why := trouble(exc)) is None:
+                raise
+            self.say("stop", "refused", why)
+            return False
+        if self.books.missing:
+            self.say("stop", "missing", f"The account {self.books.missing[0]} is missing from your chart of accounts, and this has to post to it.")
+            return False
+        if money.currency:
+            self.say("look", "currency", f"This is in {money.currency}, not in your own currency. Check the rate.")
+        if money.amount is not None and (step["body"] or {}).get("lines"):
+            self.say("ok", "adds_up", f"The lines add up to {money_text(money.total, money.currency)}.")
+        return True
+
+    def when(self, step) -> None:
+        from app.services.closing_date import get_closing_date
+
+        on = self.books.dated(step)
+        if on is None:
+            return
+        closed, today = get_closing_date(self.db), date.today()
+        if closed and on <= closed:
+            self.say("stop", "closed", f"{day(on)} is in a closed period: the books are closed through {day(closed)}.", step, "body.date")
+        elif self.books.kind(step) in ("void", "recurring"):
+            pass  # the original's date, or the schedule's
+        elif on > today + timedelta(days=1):  # the person's evening can be the server's tomorrow, or the other way round
+            self.say("look", "future", f"The date, {day(on)}, is in the future.", step, "body.date")
+        elif on < today - OLD:
+            self.say("look", "old", f"The date, {day(on)}, is more than a year ago.", step, "body.date")
+        else:
+            self.say("ok", "date", f"{day(on)} is in an open period.")
+
+    def refuses(self, code, ask, *args, step=None, field=None):
+        """Ask one of upstream's own guards; its refusal is a stop."""
+        try:
+            return ask(*args)
+        except Exception as exc:
+            if (why := trouble(exc)) is None:
+                raise
+            self.say("stop", code, why, step, field)
+            return None
+
+    def asked(self, step) -> None:
+        """Where the app asks before it goes on: it refuses until a person
+        has answered on the card."""
+        found = self.books.question(step)
+        if found is None:
+            return
+        key, text, alike = found
+        links = [{"text": a["name"], "hash": f"#/{self.books.kind(step)}s/{a['id']}"} for a in alike[:3]]
+        code = {"force": "similar_name", "allow_over_credit_limit": "credit_limit"}.get(key.split(".")[1], "check_number")
+        if self.books.answered(step, key):
+            self.say("look", code, f"{text} You chose to go on anyway.", step, key, links)
+        else:
+            self.say("stop", code, f"{text} To go on anyway, change the item and tick \"{cards.label(key.split('.')[1])}\".", step, key, links)
+
+    def bank(self, step, field, account, what) -> None:
+        if account is not None and not account.bank_kind:
+            self.say("stop", "not_a_bank", f"{self.books.name(account)} is not a bank or card account. {what}", step, field)
+
+    # -- by kind
+
+    def _expense(self, step):
+        data = self.books.parsed(step)
+        self.bank(step, "body.paid_from_account_id", self.books.get(Account, data.paid_from_account_id), "Choose the account the money came from.")
+        self.asked(step)
+        self.again(step)
+
+    def _bill(self, step):
+        from app.routes.invoices.helpers import refuse_due_before_date
+
+        data, money = self.books.parsed(step), self.books.money(step)
+        if money.total <= 0:
+            self.say("stop", "zero", "This bill comes to $0.00. Give the amount the vendor charged.")
+        if data.due_date:
+            self.refuses("due", refuse_due_before_date, data.date, data.due_date, "bill", step=step, field="body.due_date")
+        self.number(step, data)
+        self.again(step)
+
+    def number(self, step, data):
+        """The vendor's own number is the best guard against paying twice.
+        Upstream compares it letter by letter: "inv 0077" passes "INV-77"."""
+        given = (data.bill_number or "").strip()
+        if not plain_number(given):
+            self.say("look", "no_number", "This bill has no bill number, so PraxeumBooks cannot tell whether it was entered before.", step, "body.bill_number")
+            return
+        close = None
+        for bill in self.db.query(Bill).filter(Bill.vendor_id == data.vendor_id):
+            void, link = bill.status == BillStatus.VOID, [_link(f"Bill {bill.bill_number}", "bills", bill.id)]
+            if void and bill.bill_number == given:
+                self.say("stop", "same_number", f"A void bill already has the number {given}. Give this one another number, such as {given} (2).", step, "body.bill_number", link)
+                return
+            if void:
+                continue
+            text = f"Bill {bill.bill_number} of {day(bill.date)}, {money_text(bill.total)}"
+            if plain_number(bill.bill_number) == plain_number(given):
+                self.say("stop", "same_number", f"{text}, is in your books already.", step, "body.bill_number", link)
+                return
+            if plain_number(bill.bill_number).replace(" ", "") == plain_number(given).replace(" ", ""):
+                close = f"{text}, has almost the same number. Is this the same bill?", link
+        if close:
+            self.say("look", "same_number", close[0], step, "body.bill_number", close[1])
+            return
+        self.say("ok", "number", f"No other bill from this vendor has the number {given}.")
+
+    def _invoice(self, step):
+        from app.routes.invoices.helpers import negative_sale_sentence, refuse_due_before_date, refuse_negative_lines, warn_or_refuse_oversell
+
+        books, data, money = self.books, self.books.parsed(step), self.books.money(step)
+        try:
+            refuse_negative_lines(self.db, data.lines)
+        except RequestValidationError as exc:
+            self.say("stop", "negative", exc.errors()[0]["msg"].removeprefix("Value error, "))
+        if less := negative_sale_sentence(data.lines, data.tax_rate or 0, money.total):
+            self.say("stop", "negative", str(less))
+        elif money.total == 0:
+            self.say("stop", "zero", "This invoice comes to $0.00. Give a quantity and a rate on a line.")
+        if data.due_date:
+            self.refuses("due", refuse_due_before_date, data.date, data.due_date, step=step, field="body.due_date")
+        self.short(self.refuses("stock", warn_or_refuse_oversell, self.db, data.lines))
+        self.asked(step)
+        self.same_document(step, Invoice, Invoice.total, Invoice.status != InvoiceStatus.VOID, data.customer_id, data.date, money.total, "invoices")
+        if not any(c["code"] == "credit_limit" for c in self.found) and books.get(Customer, data.customer_id).credit_limit:
+            self.say("ok", "credit_limit", "The customer stays within their credit limit.")
+
+    def short(self, warnings):
+        for text in warnings or ():
+            self.say("look", "stock", str(text))
+
+    def same_document(self, step, model, total, live, customer_id, on, amount, page):
+        same = self.db.query(model).filter(model.customer_id == customer_id, live, total == amount, model.date.between(on - NEAR, on + NEAR)).first()
+        if same is not None:
+            what = self.books.called(same)
+            self.say("look", "same_amount", f"This customer already has {'a ' if model is Payment else ''}{what} for {money_text(amount)}, dated {day(same.date)}.", links=[_link(what[0].upper() + what[1:], page, same.id)])
+
+    def _recurring(self, step):
+        from app.routes.invoices.helpers import negative_sale_sentence, warn_or_refuse_oversell
+
+        rec, money, on = self.books.target(step), self.books.money(step), self.books.occurrence(step)
+        customer = self.db.get(Customer, rec.customer_id)
+        if rec.end_date and rec.next_due > rec.end_date:
+            self.say("stop", "ended", f"This schedule ended on {day(rec.end_date)}.")
+        elif not rec.is_active:
+            self.say("stop", "paused", "This schedule is paused.")
+        elif on is None or on < rec.next_due:
+            self.say("stop", "not_next", f"This installment was made already: the schedule's next one is {day(rec.next_due)}.")
+        elif on > rec.next_due:
+            self.say("stop", "not_next", f"An earlier installment comes first: the one of {day(rec.next_due)}.")
+        elif on > date.today():
+            self.say("look", "early", f"This installment is not due until {day(on)}.")
+        else:
+            self.say("ok", "due", f"This is the schedule's next installment, due {day(on)}.")
+        if less := negative_sale_sentence(rec.lines, rec.tax_rate or 0, money.total):
+            self.say("stop", "negative", str(less))
+        elif money.total == 0:
+            self.say("stop", "zero", "This schedule comes to $0.00. Open it and enter a rate on a line.")
+        self.short(self.refuses("stock", warn_or_refuse_oversell, self.db, rec.lines))
+        made = self.db.query(Invoice).filter(Invoice.recurring_invoice_id == rec.id, Invoice.date == self.books.dated(step), Invoice.status != InvoiceStatus.VOID).first()
+        if made is not None:
+            self.say("look", "made", f"This schedule already made invoice {made.invoice_number} for that date.", links=[_link(f"Invoice {made.invoice_number}", "invoices", made.id)])
+        if customer.is_active is False:
+            self.say("look", "inactive", f"{customer.name} is not an active customer any more. Is this schedule still wanted?")
+        if over := self.books.over_limit(customer, money.amount):  # upstream makes it without asking
+            self.say("look", "credit_limit", over)
+
+    def _payment(self, step):
+        from app.services.customer_deposit_accounts import configured_ids, refuse_misuse
+        from app.services.sub_customers import pays_for
+        from app.services.undeposited_funds import uf_account_id
+
+        books, data = self.books, self.books.parsed(step)
+        into = books.get(Account, data.deposit_to_account_id)
+        if into is not None and into.id != uf_account_id(self.db) and into.id not in configured_ids(self.db):
+            self.bank(step, "body.deposit_to_account_id", into, "Choose the account the money went into.")
+        self.settles(step, data, Invoice, "invoice_id", lambda inv: books.id(data.customer_id) == inv.customer_id or pays_for(self.db, data.customer_id, inv), "customer")
+        applied = sum((a.amount for a in data.allocations), ZERO)
+        self.refuses("deposit", refuse_misuse, self.db, data.deposit_to_account_id, data.amount, applied, data.amount, False)
+        self.same_document(step, Payment, Payment.amount, Payment.is_voided.isnot(True), data.customer_id, data.date, data.amount, "payments")
+
+    def _bill_payment(self, step):
+        books, data = self.books, self.books.parsed(step)
+        self.bank(step, "body.pay_from_account_id", books.pays_from(data), "Choose the account the money comes from.")
+        self.settles(step, data, Bill, "bill_id", lambda bill: bill.vendor_id == data.vendor_id, "vendor")
+        vendor = books.get(Vendor, data.vendor_id)
+        if vendor.vendor_type == "sub" and vendor.coi_expires and data.date > vendor.coi_expires:
+            self.say("stop", "insurance", f"{vendor.name}'s certificate of insurance expired on {day(vendor.coi_expires)}. Get a current one first.")
+        self.asked(step)
+        self.again(step)
+
+    def settles(self, step, data, model, key, theirs, party):
+        """The bills or invoices a payment is for are open and owe enough."""
+        from app.services.bill_holds import refuse_if_draft, refuse_if_held
+
+        if data.amount <= 0:
+            self.say("stop", "zero", "A payment has to be more than $0.00.", step, "body.amount")
+        applied, owed = {}, {}
+        for n, a in enumerate(data.allocations):
+            doc, i = self.books.get(model, getattr(a, key)), getattr(a, key)
+            name, field = self.books.name(doc), f"body.allocations.{n}.amount"
+            applied[i] = applied.get(i, ZERO) + a.amount + a.discount
+            owed[i] = Decimal(str(doc.balance_due or 0))
+            if not theirs(doc):
+                self.say("stop", "not_theirs", f"{name} belongs to another {party}.")
+            elif doc.status in (BillStatus.VOID, InvoiceStatus.VOID):
+                self.say("stop", "void", f"{name} is void.")
+            elif owed[i] <= 0:
+                self.say("stop", "paid", f"{name} is paid already.")
+            elif a.amount <= 0 or applied[i] > owed[i]:
+                self.say("stop", "too_much", f"{name} still owes {money_text(owed[i])}, and this pays {money_text(applied[i])}.", step, field)
+            elif model is Bill and doc.id and (doc.on_hold or doc.status == BillStatus.DRAFT):
+                self.refuses("hold", refuse_if_draft, doc)
+                self.refuses("hold", refuse_if_held, doc)
+            else:
+                self.say("ok", "owed", f"{name} is open and owes {money_text(owed[i])}.")
+        paid = sum((a.amount for a in data.allocations), ZERO)
+        if paid > data.amount:
+            self.say("stop", "adds_up", f"It pays {money_text(paid)} of bills and invoices with {money_text(data.amount)}.", step, "body.amount")
+
+    def _journal(self, step):
+        from app.routes.journal import _journal_lines
+
+        data = self.books.parsed(step)
+        lines = self.refuses("refused", _journal_lines, self.db, data)
+        if lines is None:
+            return
+        debits, credits = sum((ln["debit"] for ln in lines), ZERO), sum((ln["credit"] for ln in lines), ZERO)
+        if not lines:
+            self.say("stop", "zero", "This journal entry has no amounts.")
+        elif any(ln["debit"] and ln["credit"] or min(ln["debit"], ln["credit"]) < 0 for ln in lines):
+            self.say("stop", "adds_up", "Each line has either a debit or a credit, more than $0.00.")
+        elif debits != credits:
+            self.say("stop", "adds_up", f"The debits come to {money_text(debits)} and the credits to {money_text(credits)}. They have to be the same.")
+        same = self.db.query(Transaction).filter(Transaction.date == data.date, Transaction.source_type == "manual", Transaction.description == data.description).all()
+        same = [t for t in same if self.books.total_of(t) == debits and not voided_transaction_ids(self.db, [t.id])]
+        if same:
+            self.say("look", "same_amount", f"Your books already have this journal entry on {day(data.date)}.", links=[_link("Journal entry", "journal", t.id) for t in same[:3]])
+
+    def _vendor(self, step):
+        self.asked(step)
+        name = str((step["body"] or {}).get("name") or "")
+        if self.books.question(step) is None:
+            names = self.db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True))
+            alike = [v for v in names if similar_payees(name, v.name)]
+            if alike:
+                self.say("look", "similar_name", f"You already have a vendor called {alike[0].name}. Is this the same one?", links=[_link(v.name, "vendors", v.id) for v in alike[:3]])
+            else:
+                self.say("ok", "similar_name", "No vendor in your books has a name like this.")
+
+    def _customer(self, step):
+        self.asked(step)
+
+    def _item(self, step):
+        from app.routes.items import _refuse_duplicate_code, _refuse_duplicate_name
+
+        body = step["body"] or {}
+        self.refuses("same_name", _refuse_duplicate_name, self.db, body.get("name"), step=step, field="body.name")
+        self.refuses("same_name", _refuse_duplicate_code, self.db, body.get("code"))
+
+    def _invoice_email(self, step):
+        from app.services.email_service import _get_smtp_settings, email_test_address, parse_addresses
+
+        db, books, invoice = self.db, self.books, self.books.target(step)
+        name, body, who = books.name(invoice), step["body"] or {}, books.party_of(invoice)
+        if invoice.status == InvoiceStatus.VOID:
+            self.say("stop", "void", f"{name} is void, so it is not sent.")
+        elif invoice.id and invoice.status == InvoiceStatus.PAID:
+            self.say("look", "paid", f"{name} is paid already.")
+        to, copies = books.email_to(step)
+        kept, bad = parse_addresses(to)
+        if not to:
+            self.say("stop", "no_address", "There is no address to send it to. Give one.", step, "body.recipient")
+        elif bad or len(kept) != 1:
+            self.say("stop", "bad_address", f"\"{to}\" is not one email address.", step, "body.recipient")
+        else:
+            self.say("ok", "address", f"It goes to {to}.")
+        known = self.addresses(who)
+        for field, value in (("recipient", to), ("cc", body.get("cc")), ("bcc", body.get("bcc"))):
+            kept, bad = parse_addresses(value)
+            if bad and field != "recipient":
+                self.say("stop", "bad_address", f"\"{bad[0]}\" is not an email address.", step, f"body.{field}")
+            # the schedule's own address was typed by a person
+            new = [a for a in kept if a.lower() not in known] if self.origin != "schedule" else []
+            if new:
+                self.say("look", "new_address", f"{new[0]} is not an address you have on file for this customer.", step, f"body.{field}")
+        # said before anything is made: an invoice would stay behind, unsent
+        if not _get_smtp_settings(db).get("smtp_host"):
+            self.say("stop", "no_email", "Email is not set up yet. An administrator can do it in Settings, Email.")
+        test = email_test_address(db)
+        if test is not None:
+            self.say("look" if test else "stop", "test_mode", f"Email test mode is on: this goes to {test}, not to the customer." if test else "Email test mode is on without an address, so nothing can be sent.")
+        if invoice.id:
+            sent = db.query(EmailLog).filter(EmailLog.entity_type == "invoice", EmailLog.entity_id == invoice.id, EmailLog.status == "sent").order_by(EmailLog.id.desc()).first()
+            if sent is not None:
+                self.say("look", "sent_before", f"{name} was already sent to {sent.recipient} on {day(sent.sent_at)}.")
+
+    def addresses(self, customer) -> set:
+        if customer is None or not customer.id:
+            return set()
+        rows = self.db.query(Contact.email).filter(Contact.customer_id == customer.id, Contact.is_active.is_(True))
+        return {(e or "").strip().lower() for e in [customer.email, *(e for (e,) in rows)]} - {""}
+
+    def _invoice_mark_sent(self, step):
+        invoice = self.books.target(step)
+        if invoice.id and invoice.status != InvoiceStatus.DRAFT:
+            self.say("stop", "not_draft", f"{self.books.name(invoice)} is {invoice.status.value}, so there is nothing to mark.")
+
+    def _void(self, step):
+        record = self.books.target(step)
+        why = why_not_void(self.db, record, step["path"].split("/")[2])
+        if why:
+            self.say("stop", "cannot_void", why)
+        else:
+            self.say("ok", "can_void", "Nothing depends on it: it is not void, paid or reconciled.")
+
+    # -- entered before?
+
+    def again(self, step):
+        """The same money for a similar payee within a week, however it was
+        entered. Only a person can tell the second fill-up from a mistake."""
+        from app.services.bank_register import payees_for, source_link, source_word
+
+        db, books, kind = self.db, self.books, self.books.kind(step)
+        party, on, amount = books.party(step), books.dated(step), books.money(step).amount
+        name = books.party_name(party)
+        if not name or on is None or not amount:
+            return
+        near = (on - NEAR, on + NEAR)
+        out = (
+            db.query(Transaction)
+            .join(TransactionLine, TransactionLine.transaction_id == Transaction.id)
+            .join(Account, Account.id == TransactionLine.account_id)
+            .filter(Transaction.date.between(*near), TransactionLine.credit == amount, Account.bank_kind.isnot(None))
+            .filter(~sa.func.coalesce(Transaction.source_type, "").like("%\\_void", escape="\\"))
+            .distinct()
+            .all()
+        )
+        void = voided_transaction_ids(db, [t.id for t in out])
+        payees = payees_for(db, out)
+        out = [t for t in out if t.id not in void and similar_payees(name, payees[t.id])]
+        links = [{"text": f"{source_word(t.source_type)}, {day(t.date)}", "hash": (source_link(t) or f"/#/journal/{t.id}").removeprefix("/")} for t in out]
+        vendors = [party.id] if isinstance(party, Vendor) else [v.id for v in db.query(Vendor.id, Vendor.name) if similar_payees(name, v.name)]
+        if kind != "bill_payment":
+            bills = db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.status != BillStatus.VOID, Bill.total == amount, Bill.date.between(*near)).all()
+            links += [_link(f"Bill {b.bill_number}, {day(b.date)}", "bills", b.id) for b in bills]
+        if links:
+            self.say("look", "same_amount", f"Your books already have {money_text(amount)} for {name} within a week of {day(on)}. Is this the same one?", links=links[:5])
+        if kind == "expense":
+            seen = {b.id for b in bills}
+            for bill in db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.balance_due == amount, Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL))).order_by(Bill.date.desc()):
+                if bill.id not in seen:
+                    self.say("look", "open_bill", f"Bill {bill.bill_number} from {name} is open for the same amount. If this paid it, pay the bill instead.", links=[_link(f"Bill {bill.bill_number}", "bills", bill.id)])
+                    break
+        posted = {t.id for t in out}
+        for line in db.query(BankTransaction).filter(
+            BankTransaction.date.between(*near), BankTransaction.amount == -amount, sa.or_(BankTransaction.transaction_id.isnot(None), BankTransaction.match_status.in_(MATCHED))
+        ):
+            if line.transaction_id not in posted and (similar_payees(name, line.payee) or similar_payees(name, line.description)):
+                links = [_link("The entry it belongs to", "journal", line.transaction_id)] if line.transaction_id else None
+                self.say("look", "bank_line", f"The bank line of {day(line.date)} for {money_text(amount)} ({line.payee or line.description}) already belongs to an entry.", links=links)
+                break
+        if not any(c["code"] in ("same_amount", "open_bill", "bank_line") for c in self.found):
+            self.say("ok", "same_amount", f"Nothing else for {name} has this amount within a week.")
+
+    def waiting(self, step):
+        """Another item in the Inbox that says the same in other words. One
+        that says exactly the same is never saved twice."""
+        books, kind, on, amount = self.books, self.books.kind(step), self.books.dated(step), self.books.amount()
+        if amount is None or on is None or kind in ("recurring", "void"):
+            return
+        kinds = ("expense", "bill") if kind in ("expense", "bill") else (kind,)
+        P, T, mine = store.proposals, store.steps, [s["id"] for s in books.steps if s.get("id")]
+        with store.read() as c:
+            if c is None:
+                return
+            q = sa.select(P.c.ref, P.c.card).where(P.c.state.in_(store.OPEN), P.c.kind.in_(kinds), P.c.amount == amount)
+            if mine:
+                q = q.where(~P.c.id.in_(sa.select(T.c.proposal_id).where(T.c.id.in_(mine))))
+            rows = c.execute(q).all()
+        name = books.party_name(books.party(step))
+        for ref, card in rows:
+            card = json.loads(card or "{}")
+            if card.get("date") and abs(date.fromisoformat(card["date"]) - on) <= NEAR and similar_payees(name, card.get("party")):
+                self.say("look", "in_inbox", f"Another item in the Inbox looks the same: {card.get('title')}.", links=[{"text": card.get("title") or ref, "hash": f"#/inbox/{ref}"}])
+                return
+
+    # -- who, and what for
+
+    def known_party(self, step):
+        kind, books = self.books.kind(step), self.books
+        if kind not in ("expense", "bill", "bill_payment"):
+            return
+        party = books.party(step)
+        if party is None:
+            self.say("look", "nobody", "It does not say who was paid.", step, "body.payee")
+        elif isinstance(party, str):
+            if not self.earlier(None, party):
+                alike = [v for v in self.db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)) if similar_payees(party, v.name)]
+                text = f"You have a vendor called {alike[0].name}. If this is the same one, choose it." if alike else f"This is your first entry for {party}."
+                self.say("look", "first_time", text, step, "body.vendor_id")
+        elif not party.id:
+            self.say("look", "first_time", f"{party.name} is a new vendor. Check that you know them.")
+        elif not in_use(self.db, "vendor", party.id):
+            self.say("look", "first_time", f"This is your first entry for {party.name}. Check that it is the right vendor.", step, "body.vendor_id")
+
+    def categories(self, step):
+        """A category is the person's own when their settings or their
+        earlier entries say it. One only the AI chose is looked at."""
+        kind, books = self.books.kind(step), self.books
+        if kind in ("expense", "bill"):
+            for place, account_id in books.money(step).costs:
+                account = books.get(Account, account_id)
+                if AccountType(account.account_type) not in (AccountType.EXPENSE, AccountType.COGS):
+                    self.say("look", "not_an_expense", f"{books.name(account)} is not an expense account. Is this something you own, a loan or a transfer?", step, f"body.{place}")
+        if self.origin not in ("ai", "document"):
+            return
+        if kind == "journal":
+            self.say("look", "category", "The AI chose the accounts of this journal entry.")
+        if kind not in ("expense", "bill"):
+            return
+        from app.services.bank_rules_engine import rule_for
+
+        party, money = books.party(step), books.money(step)
+        name = books.party_name(party)
+        vendor = party if isinstance(party, Vendor) and party.id else None
+        rule = rule_for(self.db, name, -money.amount) if name else None
+        before = self.earlier(vendor, name)
+        times = {1: "entry", 2: "2 entries", 3: "3 entries"}.get(len(before))
+        for place, account_id in money.costs:
+            account = books.name(books.get(Account, account_id))
+            if vendor is not None and vendor.default_expense_account_id == account_id:
+                self.say("ok", "category", f"{account}, the usual category for {name}.")
+            elif rule is not None and rule.account_id == account_id:
+                self.say("ok", "category", f"{account}, as in your bank rule \"{rule.name}\".")
+            elif before and all(account_id in used for used in before):
+                self.say("ok", "category", f"{account}, as in your last {times} for {name}.")
+            else:
+                used = sorted({books.name(self.db.get(Account, a)) for one in before for a in one})
+                why = f"Your last {times} for {name} went to {' and '.join(used)}." if used else "None of your own entries or rules says so yet."
+                self.say("look", "category", f"The AI chose the category {account}. {why}", step, f"body.{place}")
+
+    def earlier(self, vendor, payee) -> list:
+        """The accounts of each of the last three entries for this vendor, or
+        for a payee who is no vendor of ours."""
+        key = vendor.id if vendor is not None else payee
+        if key not in self._earlier:
+            self._earlier[key] = _earlier(self.db, vendor, payee) if key else []
+        return self._earlier[key]
 
 
-def why_keep(kind, record):
+def _link(text, page, i) -> dict:
+    return {"text": text, "hash": f"#/{page}/{i}"}
+
+
+def plain_number(text) -> str:
+    """A bill number without what people type differently: "inv-0077",
+    "INV 77" and "Inv#77" are one bill, "77-1" and "771" are two."""
+    parts = re.findall(r"[^\W\d_]+|\d+", (text or "").upper())
+    return " ".join(p.lstrip("0") or "0" if p.isdigit() else p for p in parts)
+
+
+def _earlier(db, vendor, payee) -> list:
+    entries = db.query(Transaction).filter(Transaction.source_type.in_(("expense", "bank_entry")))
+    if vendor is not None:
+        entries = entries.filter(sa.or_(sa.and_(Transaction.source_type == "expense", Transaction.source_id == vendor.id), Transaction.vendor_id == vendor.id))
+        bills = db.query(Bill).filter(Bill.vendor_id == vendor.id, Bill.status != BillStatus.VOID).order_by(Bill.date.desc(), Bill.id.desc()).limit(3).all()
+    else:
+        entries, bills = entries.filter(Transaction.source_id.is_(None), sa.func.lower(Transaction.description) == f"expense: {payee}".lower()), []
+    entries = entries.order_by(Transaction.date.desc(), Transaction.id.desc()).limit(20).all()
+    void = voided_transaction_ids(db, [t.id for t in entries])
+    # a refund in the register debits the bank, which is no category
+    found = [(t.date, {ln.account_id for ln in t.lines if ln.debit > 0 and not ln.account.bank_kind}) for t in entries if t.id not in void][:3]
+    found += [(b.date, {ln.account_id for ln in b.lines if ln.account_id}) for b in bills]
+    return [used for _, used in sorted(found, key=lambda e: e[0], reverse=True)[:3] if used]
+
+
+# -- afterwards: taking it back ------------------------------------------------
+
+# where a vendor, a customer or an item is used by something that still counts
+_USES = {
+    "vendor": (
+        (Bill.vendor_id, Bill.status != BillStatus.VOID), (BillPayment.vendor_id, BillPayment.is_voided.isnot(True)),
+        (VendorCredit.vendor_id, VendorCredit.status != VendorCreditStatus.VOID), (PurchaseOrder.vendor_id, None),
+        (BankRule.vendor_id, None), (Transaction.vendor_id, None),
+    ),
+    "customer": (
+        (Invoice.customer_id, Invoice.status != InvoiceStatus.VOID), (Payment.customer_id, Payment.is_voided.isnot(True)),
+        (CreditMemo.customer_id, CreditMemo.status != CreditMemoStatus.VOID), (Estimate.customer_id, None),
+        (RecurringInvoice.customer_id, None), (Job.customer_id, None),
+    ),
+    "item": (
+        (InvoiceLine.item_id, InvoiceLine.invoice.has(Invoice.status != InvoiceStatus.VOID)),
+        (BillLine.item_id, BillLine.bill.has(Bill.status != BillStatus.VOID)), (RecurringInvoiceLine.item_id, None),
+    ),
+}
+
+
+def in_use(db, kind: str, i: int) -> bool:
+    for column, counts in _USES[kind]:
+        q = db.query(column).filter(column == i)
+        if (q if counts is None else q.filter(counts)).first():
+            return True
+    if kind != "vendor":
+        return False
+    spent = [t for (t,) in db.query(Transaction.id).filter(Transaction.source_type == "expense", Transaction.source_id == i).order_by(Transaction.id.desc()).limit(500)]
+    return len(voided_transaction_ids(db, spent)) < len(spent)
+
+
+def why_not_void(db, record, page: str) -> str | None:
+    """Why the app would not void this entry (`page` is the word in its
+    address), before anyone has said yes to it."""
+    from app.routes import journal
+    from app.services import job_cost_billing, qbo_documents
+    from app.services.bank_posting import assert_not_reconciled
+    from app.services.undeposited_funds import refuse_void_if_deposited
+
+    try:
+        if isinstance(record, Transaction):
+            if page == "expenses":
+                if record.source_type != "expense":
+                    return "There is no such expense in your books."
+                if voided_transaction_ids(db, [record.id]):
+                    return "This expense is void already."
+                if billed := job_cost_billing.expense_void_blocker(db, record):
+                    return str(billed)
+            else:
+                journal.assert_voidable_kind(record)
+                journal.assert_not_voided(db, record)
+            assert_not_reconciled(record)
+        elif isinstance(record, (Invoice, Bill)):
+            name = f"Invoice {record.invoice_number}" if isinstance(record, Invoice) else f"Bill {record.bill_number}"
+            if record.status in (InvoiceStatus.VOID, BillStatus.VOID):
+                return f"{name} is void already."
+            if (record.amount_paid or ZERO) > 0:
+                return f"{name} has money applied to it. Void the payment first."
+            if isinstance(record, Invoice) and record.pay_application_id is not None:
+                return f"{name} was made by a pay application. Void that instead."
+            if isinstance(record, Bill) and (billed := job_cost_billing.bill_void_blocker(db, record)):
+                return str(billed)
+        elif record.is_voided:
+            return "This payment is void already."
+        elif isinstance(record, BillPayment):
+            if record.transaction is not None:
+                assert_not_reconciled(record.transaction)
+        else:
+            if db.query(PayApplication.id).filter(PayApplication.deposit_payment_id == record.id, PayApplication.status == "approved").first():
+                return "This payment is used by a pay application. Void that instead."
+            refuse_void_if_deposited(db, record, qbo_documents.money_in_posting(db, record))
+    except Exception as exc:
+        if (why := trouble(exc)) is None:
+            raise
+        return why
     return None
 
 
-def last_email():
-    return 0
+def undoable(step) -> bool:
+    """Whether undo has something to take back here, and the books let it."""
+    from app.edition.proposals import _record_of
+    from app.services.closing_date import get_closing_date
+
+    rule = policy.rule(step["method"], step["template"])
+    record_id = _record_of(step, rule) if rule and rule.undo and step.get("state") == "applied" else None
+    if record_id is None:
+        return False
+    if rule.kind in _USES:
+        return why_keep(rule.kind, record_id) is None
+    page = rule.undo[1].split("/")[2]
+    db = database.SessionLocal()
+    try:
+        record, closed = db.get(cards.TARGETS[page], record_id), get_closing_date(db)
+        return record is not None and not (closed and record.date <= closed) and why_not_void(db, record, page) is None
+    finally:
+        db.close()
 
 
-def email_outcome(path, before, answer, since=None):
-    return ("applied", None) if answer and answer.ok else ("unclear", "?")
+def why_keep(kind: str, record_id: int) -> str | None:
+    """Why undo leaves a record alone, where the app itself would not object:
+    it lets a vendor with bills be taken off the list, and says "void
+    already" of an entry that was changed into a new one."""
+    model = {"vendor": Vendor, "customer": Customer, "item": Item, "expense": Transaction, "payment": Payment, "bill_payment": BillPayment}.get(kind)
+    db = database.SessionLocal()
+    try:
+        record = model and db.get(model, record_id)
+        if getattr(record, "replaced_by_id", None):
+            return "This entry was changed since, and a new one took its place. Void that one if it should go."
+        if record is not None and kind in _USES and in_use(db, kind, record_id):
+            return f"{record.name} is used by other entries, so it stays."
+        return None
+    finally:
+        db.close()
+
+
+# -- afterwards: was the email sent? -------------------------------------------
+
+
+def last_email() -> int:
+    db = database.SessionLocal()
+    try:
+        return db.query(sa.func.max(EmailLog.id)).scalar() or 0
+    finally:
+        db.close()
+
+
+NOT_KNOWN = "PraxeumBooks does not know whether this email went out. Ask the customer, or look in your sent mail, before you send it again."
+
+
+def email_outcome(path: str, before: int | None, answer, since: str | None = None) -> tuple[str, str | None]:
+    """What became of an email, from the app's own list of what it sent. The
+    HTTP status alone does not say: a message can be handed over and the
+    answer lost. `before` is the last entry of the list before the send; after
+    a restart there is only `since`, when it was started."""
+    from app.services.email_errors import FailureReader
+
+    invoice = re.fullmatch(r"/api/invoices/(\d+)/email", path)
+    db = database.SessionLocal()
+    try:
+        q = db.query(EmailLog).filter(EmailLog.entity_type == "invoice", EmailLog.entity_id == int(invoice[1])) if invoice else None
+        rows = q.filter(EmailLog.id > (before or 0)).order_by(EmailLog.id).all() if q is not None else []
+        if since is not None:
+            started = datetime.fromisoformat(since)
+            # SQLite gives the time back without its zone, which is UTC
+            rows = [r for r in rows if (r.sent_at if r.sent_at.tzinfo else r.sent_at.replace(tzinfo=timezone.utc)) >= started]
+        if any(r.status == "sent" for r in rows):
+            return "applied", None
+        read = FailureReader(db).read
+        for r in rows:
+            failure = read(r, admin=False)
+            if failure.unsure or failure.reached or "Unexpected error" in (r.error_message or ""):
+                return "unclear", NOT_KNOWN
+        if rows:
+            return "failed", f"The email was not sent. {read(rows[-1], admin=False).sentence}"
+    finally:
+        db.close()
+    if answer is not None and answer.ok:
+        return "applied", None
+    if answer is not None and 400 <= answer.status < 500:  # refused before anything was handed over
+        return "failed", answer.sentence()
+    return "unclear", NOT_KNOWN

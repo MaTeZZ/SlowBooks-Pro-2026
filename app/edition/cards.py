@@ -1,13 +1,901 @@
-"""An item in plain words. (stub)"""
+"""An Inbox item in plain words: what it does to the books, every field that
+was sent with names in place of ids, and what a person may change on it.
+
+What an entry posts is worked out with upstream's own functions (line totals,
+sales tax, use tax, the account a bill line lands on), so a card says what
+approving it will do. Nothing here writes: the session is closed uncommitted.
+"""
+
+import copy
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from app import database
+from app.edition import policy
+from app.edition.gatekeeper import _REF_IN
+from app.models.accounts import Account, AccountType
+from app.models.bills import Bill, BillPayment
+from app.models.classes import TxnClass
+from app.models.contacts import Contact, Customer, Vendor
+from app.models.cost_codes import CostCode
+from app.models.credit_memos import CreditMemo, CreditMemoStatus
+from app.models.invoices import Invoice
+from app.models.items import Item
+from app.models.job_costing import Equipment
+from app.models.jobs import Job
+from app.models.payment_terms import PaymentTerm
+from app.models.payments import Payment
+from app.models.purchase_orders import PurchaseOrder
+from app.models.recurring import RecurringInvoice
+from app.models.transactions import Transaction, TransactionLine
+from app.models.vendor_credits import VendorCredit, VendorCreditStatus
+from app.services import control_accounts
+from app.services.accounting import _q, compute_line_totals, taxed_copy_lines
+from app.services.control_accounts import MissingControlAccount
+
+ZERO = Decimal("0")
 
 
 class BadField(ValueError):
     """A field the card does not have, or a value it cannot take."""
 
 
-def describe(steps):
-    return {"title": "An entry", "rows": [], "lines": [], "fields": [], "amount": None}
+# -- words ---------------------------------------------------------------------
 
 
-def with_fields(steps, fields):
-    return steps
+def money_text(value, currency: str | None = None) -> str:
+    value = Decimal(str(value))
+    sign = "-" if value < 0 else ""
+    return f"{sign}{currency + ' ' if currency else '$'}{abs(value):,.2f}"
+
+
+def day(value) -> str:
+    """Dec 5, 2026."""
+    if isinstance(value, str):
+        value = date.fromisoformat(value)
+    return f"{value:%b} {value.day}, {value.year}"
+
+
+def percent(rate) -> str:
+    return f"{(Decimal(str(rate)) * 100).normalize():f}%"
+
+
+def trouble(exc: Exception) -> str | None:
+    """The sentence of a refusal the app itself would give, else None."""
+    if isinstance(exc, HTTPException):
+        detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
+        return str(detail)
+    if isinstance(exc, ValidationError):
+        said = []
+        for e in exc.errors():
+            place = next((label(p) for p in reversed(e["loc"]) if isinstance(p, str)), None)
+            text = str(e["msg"]).removeprefix("Value error, ").rstrip(".")
+            said.append(f"{place}: {text}." if place else f"{text}.")
+        return " ".join(said)
+    if isinstance(exc, MissingControlAccount):
+        return str(exc)
+    return None
+
+
+_LABELS = {
+    "vendor_id": "Vendor", "customer_id": "Customer", "item_id": "Item", "account_id": "Account",
+    "expense_account_id": "Category", "paid_from_account_id": "Paid from", "pay_from_account_id": "Paid from",
+    "deposit_to_account_id": "Deposit to", "discount_account_id": "Discount account",
+    "default_expense_account_id": "Usual category", "income_account_id": "Income account", "asset_account_id": "Inventory account",
+    "class_id": "Class", "job_id": "Job", "cost_code_id": "Cost code", "payment_term_id": "Terms", "contact_id": "Attention",
+    "equipment_id": "Equipment", "po_id": "Purchase order", "parent_customer_id": "Belongs under", "invoice_id": "Invoice", "bill_id": "Bill",
+    "due_date": "Due", "bill_number": "Bill number", "ref_number": "Reference", "po_number": "PO number", "reference": "Reference",
+    "tax_rate": "Tax rate", "is_1099_vendor": "Gets a 1099", "vendor_1099_type": "1099 type", "w9_on_file": "W-9 on file",
+    "tax_id": "Tax ID", "coi_expires": "Insurance expires", "coi_carrier": "Insurance carrier", "coi_policy_number": "Insurance policy",
+    "is_billable": "Billable", "is_taxable": "Taxable", "tax_exempt": "Tax exempt", "bill_with_parent": "Billed with the parent",
+    "occurrence": "Installment", "dated": "Invoice date", "recipient": "To", "cc": "Copy to", "bcc": "Blind copy to",
+    "check_number": "Check number", "no_online_payment": "No online payment", "fee_refunded": "The fee came back too",
+    "force": "Add it even though the name is alike", "allow_over_credit_limit": "Go over the credit limit",
+    "allow_duplicate_check_number": "Use this check number again",
+}
+MODELS = {
+    "vendor_id": Vendor, "customer_id": Customer, "parent_customer_id": Customer, "item_id": Item, "invoice_id": Invoice, "bill_id": Bill,
+    "class_id": TxnClass, "job_id": Job, "cost_code_id": CostCode, "payment_term_id": PaymentTerm, "contact_id": Contact,
+    "equipment_id": Equipment, "po_id": PurchaseOrder,
+} | {k: Account for k in _LABELS if k.endswith("account_id")}
+_MONEY = {"amount", "debit", "credit", "discount", "retainage_held", "credit_limit", "fair_value_amount"}
+_DATES = {"date", "due_date", "occurrence", "dated", "coi_expires", "as_of"}
+_LISTS = ("lines", "allocations")
+_NOUNS = {
+    "expense": "Expense", "bill": "Bill", "invoice": "Invoice", "vendor": "Vendor", "customer": "Customer", "item": "Item",
+    "journal": "Journal entry", "payment": "Payment", "bill_payment": "Bill payment", "recurring": "Recurring invoice",
+    "invoice_email": "Email", "invoice_mark_sent": "Mark as sent", "void": "Void",
+}
+# what a void, an email or "mark as sent" is about
+TARGETS = {"invoices": Invoice, "bills": Bill, "expenses": Transaction, "journal": Transaction, "payments": Payment, "bill-payments": BillPayment, "recurring": RecurringInvoice}
+
+# What a person may change, in the order shown: key, type, whether it must be
+# there. A key not sent is offered too, so that what is missing can be added.
+_TEXT = "text"
+_FIELDS = {
+    "expense": (("date", "date", 1), ("vendor_id", "vendor", 0), ("payee", _TEXT, 0), ("expense_account_id", "account", 1), ("amount", "money", 1),
+                ("paid_from_account_id", "account", 1), ("reference", _TEXT, 0), ("memo", "longtext", 0)),
+    "bill": (("vendor_id", "vendor", 1), ("bill_number", _TEXT, 0), ("date", "date", 1), ("due_date", "date", 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
+    "invoice": (("customer_id", "customer", 1), ("date", "date", 1), ("due_date", "date", 0), ("po_number", _TEXT, 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
+    "vendor": (("name", _TEXT, 1), ("email", _TEXT, 0), ("phone", _TEXT, 0), ("address1", _TEXT, 0), ("address2", _TEXT, 0), ("city", _TEXT, 0), ("state", _TEXT, 0),
+               ("zip", _TEXT, 0), ("terms", _TEXT, 0), ("default_expense_account_id", "account", 0), ("notes", "longtext", 0)),
+    "customer": (("name", _TEXT, 1), ("email", _TEXT, 0), ("phone", _TEXT, 0), ("bill_address1", _TEXT, 0), ("bill_address2", _TEXT, 0), ("bill_city", _TEXT, 0),
+                 ("bill_state", _TEXT, 0), ("bill_zip", _TEXT, 0), ("terms", _TEXT, 0), ("credit_limit", "money", 0), ("notes", "longtext", 0)),
+    "item": (("name", _TEXT, 1), ("description", "longtext", 0), ("rate", "money", 0), ("cost", "money", 0), ("income_account_id", "account", 0), ("expense_account_id", "account", 0), ("is_taxable", "yesno", 0)),
+    "journal": (("date", "date", 1), ("description", _TEXT, 1), ("reference", _TEXT, 0)),
+    "payment": (("date", "date", 1), ("amount", "money", 1), ("deposit_to_account_id", "account", 0), ("method", _TEXT, 0), ("check_number", _TEXT, 0), ("reference", _TEXT, 0), ("notes", "longtext", 0)),
+    "bill_payment": (("date", "date", 1), ("amount", "money", 1), ("pay_from_account_id", "account", 0), ("method", _TEXT, 0), ("check_number", _TEXT, 0), ("notes", "longtext", 0)),
+    "invoice_email": (("recipient", _TEXT, 0), ("cc", _TEXT, 0), ("subject", _TEXT, 0), ("message", "longtext", 0)),
+}
+_LINE_FIELDS = {
+    "expense": (("account_id", "account", 1), ("amount", "money", 1), ("description", _TEXT, 0)),
+    "bill": (("account_id", "account", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0), ("amount", "money", 0)),
+    "invoice": (("item_id", "item", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0)),
+    "journal": (("account_id", "account", 1), ("debit", "money", 0), ("credit", "money", 0), ("description", _TEXT, 0)),
+    "payment": (("amount", "money", 1),),
+    "bill_payment": (("amount", "money", 1),),
+}
+
+
+def lines_of(body: dict):
+    """(which list, place in it, line) of a body's lines or allocations."""
+    for name in _LISTS:
+        for n, line in enumerate(body.get(name) if isinstance(body.get(name), list) else ()):
+            if isinstance(line, dict):
+                yield name, n, line
+
+
+def label(key: str) -> str:
+    return _LABELS.get(key) or key.removesuffix("_id").replace("_", " ").capitalize()
+
+
+# -- reading the books ---------------------------------------------------------
+
+
+@dataclass
+class Money:
+    """What one step moves: (account, debit less credit) in home currency."""
+
+    lines: list = field(default_factory=list)
+    amount: Decimal | None = None
+    notes: list = field(default_factory=list)
+    currency: str | None = None  # of a document that is not in home currency
+    total: Decimal = ZERO  # the document's own total
+    costs: list = field(default_factory=list)  # (place in the body, account id) a category was chosen for
+
+
+class Books:
+    """The steps of one item, read against the books as they are now."""
+
+    def __init__(self, db, steps):
+        self.db = db
+        self.steps = [{**s, "position": s.get("position") or n} for n, s in enumerate(steps, 1)]
+        self.at = {s["position"]: s for s in self.steps}
+        # what is left to do; a step that is in the books already only names things
+        self.left = [s for s in self.steps if s.get("state") != "applied"] or self.steps
+        self.main = next((s for s in self.left if self.kind(s) not in ("vendor", "customer", "item")), self.left[0])
+        self._money: dict = {}
+        self._asked: dict = {}
+        self.missing: list = []  # accounts the app posts to that the chart does not have
+
+    @staticmethod
+    def kind(step) -> str:
+        return policy.rule(step["method"], step["template"]).kind
+
+    def id(self, value) -> int | None:
+        """The id a field holds. "$2.id" is what step 2 made, or minus 2 while
+        it has not been made: get() then answers with what it will be."""
+        ref = _REF_IN.fullmatch(value) if isinstance(value, str) else None
+        if ref is None:
+            whole = isinstance(value, int) and not isinstance(value, bool) or isinstance(value, str) and value.isdigit()
+            return int(value) if whole else None
+        step = self.at.get(int(ref[1]))
+        if step is None:
+            return None
+        if step.get("state") != "applied":
+            return -step["position"]
+        found = step.get("answer")
+        for part in ref[2].split("."):
+            found = found[int(part)] if isinstance(found, list) and part.isdigit() and int(part) < len(found) else found.get(part) if isinstance(found, dict) else None
+        return found if isinstance(found, int) else None
+
+    def get(self, model, value):
+        i = self.id(value)
+        if i is None or i >= 0:
+            return None if i is None else self.db.get(model, i)
+        step = self.at.get(-i)
+        if step is None:
+            return None
+        body, kind = step["body"] or {}, self.kind(step)
+        if model in (Vendor, Customer, Item) and policy.rule(step["method"], step["template"]).makes == model.__tablename__:
+            return model(**{k: v for k, v in body.items() if hasattr(model, k)})
+        if model is Bill and kind == "bill" or model is Invoice and kind in ("invoice", "recurring"):
+            total, dated = self.priced(step).total, self.dated(step)
+            new = {"date": dated, "total": total, "balance_due": total, "amount_paid": ZERO}
+            if model is Bill:
+                return Bill(vendor_id=self.id(body.get("vendor_id")), bill_number=body.get("bill_number"), **new)
+            whose = {"customer_id": getattr(self.target(step), "customer_id", None)} if kind == "recurring" else body
+            return Invoice(customer_id=self.id(whose.get("customer_id")), **new)
+        return None
+
+    def target(self, step):
+        """The record in the step's own address."""
+        parts = step["path"].strip("/").split("/")
+        model = TARGETS.get(parts[1])
+        return self.get(model, parts[2]) if model and len(parts) > 3 else None
+
+    def control(self, number: str, name: str, kind=AccountType.ASSET, made_when_needed=False) -> Account:
+        """An account the app posts to by its number."""
+        found = control_accounts.find(self.db, number)
+        if found:
+            return self.db.get(Account, found)
+        if not made_when_needed:
+            self.missing.append(f"{number} {name}")
+        return Account(name=name, account_type=kind)
+
+    def parsed(self, step):
+        """The body as upstream's own schema reads it."""
+        from app.schemas import bills, expenses, invoices, journal, payments
+
+        schema = {
+            "expense": expenses.ExpenseCreate, "bill": bills.BillCreate, "invoice": invoices.InvoiceCreate,
+            "payment": payments.PaymentCreate, "bill_payment": bills.BillPaymentCreate, "journal": journal.JournalEntryCreate,
+        }[self.kind(step)]
+        data = schema.model_validate(self._numbers(step["body"] or {}))
+        if schema is bills.BillPaymentCreate:  # upstream reads these as floats
+            for part in (data, *data.allocations):
+                part.amount = Decimal(str(part.amount))
+        return data
+
+    def _numbers(self, value):
+        if isinstance(value, dict):
+            return {k: self._numbers(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._numbers(v) for v in value]
+        return self.id(value) if isinstance(value, str) and _REF_IN.fullmatch(value) else value
+
+    def ids(self, step):
+        """(place in the body, key, value) of every id that was sent."""
+        body = step["body"] or {}
+        for k, v in body.items():
+            if k in MODELS and v is not None:
+                yield k, k, v
+        for name, n, line in lines_of(body):
+            for k, v in line.items():
+                if k in MODELS and v is not None:
+                    yield f"{name}.{n}.{k}", k, v
+
+    # -- names
+
+    def name(self, record) -> str:
+        from app.services.account_names import account_path
+
+        if isinstance(record, Account):
+            return account_path(record).replace(":", ": ")
+        if isinstance(record, Customer):
+            text = record.full_name
+        elif isinstance(record, Invoice):
+            return f"Invoice {record.invoice_number}" if record.id else "the new invoice"
+        elif isinstance(record, Bill):
+            return f"Bill {record.bill_number}" if record.bill_number else "the new bill"
+        elif isinstance(record, Contact):
+            text = " ".join(p for p in (record.first_name, record.last_name) if p) or record.email or "a contact"
+        elif isinstance(record, CostCode):
+            text = f"{record.code} {record.name}"
+        elif isinstance(record, PurchaseOrder):
+            text = record.po_number
+        else:
+            text = record.name
+        return text if record.id else f"the new {record.__tablename__.removesuffix('s')} {text}"
+
+    def shown(self, key: str, value) -> str:
+        if value is None or value == "":
+            return "Left empty"
+        if key in MODELS:
+            record = self.get(MODELS[key], value)
+            return self.name(record) if record is not None else f"Number {value}, which is not in the books"
+        if isinstance(value, bool):
+            return "Yes" if value else "No"
+        try:
+            if key in _DATES:
+                return day(value)
+            if key in _MONEY:
+                return money_text(value)
+            if key == "tax_rate":
+                return percent(value)
+        except (ValueError, InvalidOperation, TypeError):
+            pass
+        return value if isinstance(value, str) else json.dumps(value)
+
+    def party(self, step):
+        """The vendor or customer a step is about, a payee's name, or None."""
+        kind, body = self.kind(step), step["body"] or {}
+        if kind in ("vendor", "customer"):
+            return body.get("name")
+        if kind in ("recurring", "void", "invoice_email", "invoice_mark_sent"):
+            return self.party_of(self.target(step))
+        found = self.get(Vendor, body.get("vendor_id")) or self.get(Customer, body.get("customer_id"))
+        return found or (body.get("payee") or "").strip() or None
+
+    def party_of(self, record):
+        if record is None:
+            return None
+        if isinstance(record, Transaction):
+            if record.source_type != "expense":
+                return None
+            return (record.source_id and self.db.get(Vendor, record.source_id)) or (record.description or "").removeprefix("Expense").removeprefix(": ") or None
+        if hasattr(record, "vendor_id"):
+            return self.get(Vendor, record.vendor_id)
+        return self.get(Customer, record.customer_id)
+
+    @staticmethod
+    def party_name(party) -> str | None:
+        return getattr(party, "full_name", None) or getattr(party, "name", None) or party
+
+    # -- what it posts
+
+    def money(self, step) -> Money:
+        """Raises what `trouble` puts into words when upstream would refuse it."""
+        n = step["position"]
+        if n not in self._money:
+            find = getattr(self, "_" + self.kind(step), None)
+            self._money[n] = find(step) if find else Money()
+        return self._money[n]
+
+    def priced(self, step) -> Money:
+        """The same, and nothing for a step the app would refuse: the checks
+        say so, and a card must not claim what will not happen."""
+        try:
+            return self.money(step)
+        except Exception as exc:
+            if trouble(exc) is None:
+                raise
+            return Money()
+
+    def amount(self) -> str | None:
+        """What the steps that are left move in all; None when no money does."""
+        moved = [m for s in self.left if (m := self.priced(s).amount) is not None]
+        return f"{sum(moved):.2f}" if moved else None
+
+    def _rate(self, data) -> tuple[str | None, Decimal]:
+        """(currency when it is not the home one, the rate). Upstream looks a
+        missing rate up on the internet; that waits for the approval."""
+        from app.services.currency import home_currency
+
+        code = (data.currency or "").upper()
+        if not code or code == home_currency(self.db):
+            return None, Decimal(1)
+        return code, Decimal(str(data.exchange_rate)) if data.exchange_rate else Decimal(1)
+
+    def _document(self, lines, total, data, **more) -> Money:
+        code, rate = self._rate(data)
+        out = Money([(a, _q(v * rate)) for a, v in lines], _q(total * rate), currency=code, total=total, **more)
+        if code:
+            known = f"at {rate.normalize():f}" if data.exchange_rate else "at a rate PraxeumBooks looks up when you approve, so the amounts here are not final"
+            out.notes.append(f"This is in {code}. It is booked {known}.")
+        return out
+
+    def _expense(self, step) -> Money:
+        from app.routes.expenses import _line_specs
+
+        data = self.parsed(step)
+        specs = _line_specs(data)
+        total = sum((s["amount"] for s in specs), ZERO)
+        lines = [(self.get(Account, s["account_id"]), s["amount"]) for s in specs]
+        costs = [(f"lines.{n}.account_id" if data.lines else "expense_account_id", s["account_id"]) for n, s in enumerate(specs)]
+        return Money(lines + [(self.get(Account, data.paid_from_account_id), -total)], total, total=total, costs=costs)
+
+    def _bill(self, step) -> Money:
+        """As routes/bills._post_bill_lines posts it."""
+        from app.services import inventory_service, purchase_posting as buying
+        from app.services.job_costing import line_cost_type
+
+        data = self.parsed(step)
+        vendor = self.get(Vendor, data.vendor_id)
+        _subtotal, tax, total = compute_line_totals(data.lines, data.tax_rate)
+        amounts = [_q(Decimal(str(ln.quantity)) * Decimal(str(ln.rate))) for ln in data.lines]
+        lines, costs, use_tax = [], [], ZERO
+        for n, (ln, amount, share) in enumerate(zip(data.lines, amounts, buying.spread(tax, amounts))):
+            item = self.get(Item, ln.item_id)
+            cost_type = line_cost_type(self.db, ln.cost_code_id, ln.cost_type)
+            if amount <= 0:
+                continue
+            if item is not None and item.track_inventory:
+                account = inventory_service.get_inventory_asset_account_id(self.db, item)
+            else:
+                account = buying.expense_account_for(
+                    self.db, line_no=n + 1, description=ln.description, account_id=ln.account_id, item=item, vendor=vendor,
+                    cost_code_id=ln.cost_code_id, cost_type=cost_type, refuse_controls=True,
+                )
+                costs.append((f"lines.{n}.account_id", account))
+                owed = buying.use_tax_for(self.db, amount=amount, job_id=ln.job_id or data.job_id, cost_type=cost_type, bill_taxed=tax > 0, use_tax=ln.use_tax)
+                use_tax += owed
+                share += owed
+            lines.append((self.get(Account, account), amount + share))
+        held = _q(data.retainage_held or 0)
+        lines.append((self.control("2000", "Accounts Payable", AccountType.LIABILITY), held - total))
+        if held:
+            lines.append((self.control("2050", "Retainage Payable", AccountType.LIABILITY, made_when_needed=True), -held))
+        if use_tax:
+            lines.append((self.control("2220", "Use Tax Payable", AccountType.LIABILITY, made_when_needed=True), -use_tax))
+        out = self._document(lines, total, data, costs=costs)
+        if not (data.bill_number or "").strip():
+            out.notes.append("No bill number was given: PraxeumBooks makes one from the date and the vendor's initials.")
+        if data.due_date is None:
+            from app.routes.bills import _due_date_from_terms
+
+            terms = data.terms if "terms" in data.model_fields_set and (data.terms or "").strip() else getattr(vendor, "terms", None) or "Net 30"
+            out.notes.append(f"It is due {day(_due_date_from_terms(self.db, data.date, terms))} ({terms}).")
+        return out
+
+    def _sale(self, lines, tax, total) -> list:
+        """An invoice's postings, as invoices/helpers builds them."""
+        plain = self.control("4000", "Service Income", AccountType.INCOME)
+        out = [(self.control("1100", "Accounts Receivable"), total)]
+        for ln in lines:
+            item = self.get(Item, ln.item_id)
+            amount = _q(Decimal(str(ln.quantity)) * Decimal(str(ln.rate)))
+            out.append((self.get(Account, item.income_account_id) or plain if item is not None else plain, -amount))
+        if tax > 0:
+            out.append((self.control("2200", "Sales Tax Payable", AccountType.LIABILITY), -tax))
+        return out
+
+    def _sale_notes(self, lines) -> list:
+        out = ["The invoice gets its number when you approve it.", "It counts in your books at once, even while it shows as a draft: draft only means it has not been sent."]
+        stock = sorted({i.name for ln in lines if (i := self.get(Item, ln.item_id)) is not None and i.track_inventory})
+        if stock:
+            out.append(f"{' and '.join(stock)} also {'leaves' if len(stock) == 1 else 'leave'} your inventory, at cost.")
+        return out
+
+    def _invoice(self, step) -> Money:
+        from app.routes.invoices.helpers import _due_date_from_terms, resolve_line_taxable
+        from app.services.settings_service import default_sales_tax_rate
+        from app.services.tax_exemption import settle_tax_exempt
+
+        data = self.parsed(step)
+        customer = self.get(Customer, data.customer_id)
+        exempt = settle_tax_exempt(self.db, data.tax_exempt, customer, data.job_id)
+        for ln in data.lines:  # one made by an earlier step is not there to be asked
+            if ln.is_taxable is None and (self.id(ln.item_id) or 0) < 0:
+                ln.is_taxable = self.get(Item, ln.item_id).is_taxable
+        resolve_line_taxable(self.db, data.lines, customer, exempt)
+        default = data.tax_rate is None
+        if default:
+            data.tax_rate = default_sales_tax_rate(self.db)
+        _subtotal, tax, total = compute_line_totals(data.lines, data.tax_rate)
+        out = self._document(self._sale(data.lines, tax, total), total, data)
+        out.notes += self._sale_notes(data.lines)
+        if default and tax:
+            out.notes.append(f"The company's sales tax of {percent(data.tax_rate)} was added ({money_text(tax)}): no tax was stated.")
+        elif default and exempt and data.tax_rate:
+            out.notes.append("No sales tax was added: this sale is marked tax exempt.")
+        if data.due_date is None:
+            out.notes.append(f"It is due {day(_due_date_from_terms(self.db, data.date, data.terms))} ({data.terms}).")
+        return out
+
+    def _recurring(self, step) -> Money:
+        """As recurring_service prices an installment: from the schedule's
+        lines and the customer's tax treatment today."""
+        from app.services.tax_exemption import default_tax_exempt
+
+        rec = self.target(step)
+        if rec is None:
+            return Money()
+        customer = self.db.get(Customer, rec.customer_id)
+        lines = taxed_copy_lines(rec.lines, customer, default_tax_exempt(self.db, customer, rec.job_id))
+        for priced, own in zip(lines, rec.lines):
+            priced.item_id = own.item_id
+        _subtotal, tax, total = compute_line_totals(lines, rec.tax_rate or 0)
+        out = Money(self._sale(lines, tax, total), total, self._sale_notes(lines), total=total)
+        out.notes.append("The schedule then moves on to its next date. Undoing this voids the invoice but does not move the schedule back.")
+        return out
+
+    def occurrence(self, step) -> date | None:
+        sent = dict(map(tuple, step["query"] or [])).get("occurrence") or (step["body"] or {}).get("occurrence")
+        return date.fromisoformat(sent) if sent else None
+
+    def dated(self, step) -> date | None:
+        """The day the step's entry carries: a void's is its original's."""
+        kind, body = self.kind(step), step["body"] or {}
+        try:
+            if kind == "recurring":
+                sent = dict(map(tuple, step["query"] or [])).get("dated") or body.get("dated")
+                return date.fromisoformat(sent) if sent else self.occurrence(step)
+            if kind == "void":
+                return getattr(self.target(step), "date", None)
+            return date.fromisoformat(body["date"]) if body.get("date") else None
+        except (TypeError, ValueError):
+            return None
+
+    def _payment(self, step) -> Money:
+        data = self.parsed(step)
+        into = self.get(Account, data.deposit_to_account_id) or self.control("1200", "Undeposited Funds")
+        out = self._settled(data, into, self.control("1100", "Accounts Receivable"), 1)
+        if data.deposit_to_account_id is None:
+            out.notes.append(f"No account was named, so the money goes to {self.name(into)}, where it waits until you record the bank deposit.")
+        if (left := data.amount - sum(a.amount for a in data.allocations)) > 0:
+            out.notes.append(f"{money_text(left)} is not applied to an invoice. It stays as a credit for the customer.")
+        return out
+
+    def pays_from(self, data) -> Account | None:
+        from app.routes.bill_payments import _default_pay_from_account_id
+
+        if data.pay_from_account_id is not None:
+            return self.get(Account, data.pay_from_account_id)
+        usual = _default_pay_from_account_id(self.db)
+        return self.db.get(Account, usual) if usual else self.control("1000", "Checking")
+
+    def _bill_payment(self, step) -> Money:
+        data = self.parsed(step)
+        source = self.pays_from(data)
+        out = self._settled(data, source, self.control("2000", "Accounts Payable", AccountType.LIABILITY), -1)
+        if data.pay_from_account_id is None:
+            out.notes.append(f"No account was named, so it is paid from {self.name(source)}, the usual account for paying bills.")
+        if (left := data.amount - sum(a.amount for a in data.allocations)) > 0:
+            out.notes.append(f"{money_text(left)} is not applied to a bill. It stays as a prepayment to the vendor.")
+        out.notes.append("This records the payment. PraxeumBooks does not send any money.")
+        return out
+
+    def _settled(self, data, bank, owed, sign) -> Money:
+        """Money in (1) or out (-1), against what was owed. A discount taken
+        with it settles its share without money."""
+        discount = sum((a.discount for a in data.allocations), ZERO)
+        lines = [(bank, sign * data.amount), (owed, -sign * (data.amount + discount))]
+        if discount:
+            lines.append((self.get(Account, data.discount_account_id), sign * discount))
+        return self._document(lines, data.amount, data)
+
+    def _journal(self, step) -> Money:
+        data = self.parsed(step)
+        lines = [(self.get(Account, ln.account_id), ln.debit - ln.credit) for ln in data.lines]
+        total = sum((ln.debit for ln in data.lines), ZERO)
+        return Money(lines, total, total=total)
+
+    def _void(self, step) -> Money:
+        record = self.target(step)
+        if record is None:
+            return Money()
+        lines = [(ln.account, ln.credit - ln.debit) for ln in self._posted(record)]
+        amount = self.total_of(record)
+        out = Money(lines, amount, total=amount)
+        out.notes.append("The entry stays in your books, marked void, with a second entry that cancels it.")
+        if isinstance(record, Bill):
+            out.notes.append(f"The number {record.bill_number} stays taken: to enter the bill again, give it another one, such as {record.bill_number} (2).")
+        return out
+
+    def total_of(self, record) -> Decimal:
+        if isinstance(record, Transaction):
+            return sum((ln.debit for ln in self._posted(record)), ZERO)
+        amount = record.amount if isinstance(record, (Payment, BillPayment)) else record.total
+        return _q(Decimal(str(amount or 0)) * Decimal(str(record.exchange_rate or 1)))
+
+    def _posted(self, record) -> list:
+        """The ledger lines a void of `record` reverses."""
+        from app.services.payments.clearing import PROVIDER_NAMES, is_fee_line
+        from app.services.qbo_documents import reversed_already
+
+        db = self.db
+        ids = [record.id if isinstance(record, Transaction) else record.transaction_id]
+        if isinstance(record, Invoice):  # its cost of goods, and late fees not voided yet
+            more = db.query(Transaction).filter(Transaction.source_id == record.id, Transaction.source_type.in_(("invoice", "late_fee")))
+            ids += [t.id for t in more if t.source_type == "invoice" or not reversed_already(db, t)]
+        elif isinstance(record, Payment):
+            ids += [t for (t,) in db.query(CreditMemo.transaction_id).filter(CreditMemo.discount_payment_id == record.id, CreditMemo.status != CreditMemoStatus.VOID)]
+        elif isinstance(record, BillPayment):
+            ids += [t for (t,) in db.query(VendorCredit.transaction_id).filter(VendorCredit.discount_bill_payment_id == record.id, VendorCredit.status != VendorCreditStatus.VOID)]
+        lines = db.query(TransactionLine).filter(TransactionLine.transaction_id.in_({i for i in ids if i})).order_by(TransactionLine.id).all()
+        if isinstance(record, Payment) and record.method in PROVIDER_NAMES:
+            lines = [ln for ln in lines if not is_fee_line(ln.description, record.method)]  # the provider keeps its fee
+        return lines
+
+    # -- one step in words
+
+    def title(self, step) -> str:
+        kind, body, target = self.kind(step), step["body"] or {}, self.target(step)
+        who = self.party_name(self.party(step))
+        amount = self.priced(step).amount
+        cost = f", {money_text(amount)}" if amount is not None else ""
+        if kind in ("vendor", "customer", "item"):
+            return f"New {kind}: {body.get('name')}"
+        if kind == "journal":
+            return f"Journal entry: {body.get('description')}{cost}"
+        if kind == "payment":
+            return f"Payment from {who or 'a customer'}{cost}"
+        if kind == "bill_payment":
+            return f"Payment to {who or 'a vendor'}{cost}"
+        if kind == "invoice_email":
+            return f"Email {self.called(target)} to {who or 'the customer'}"
+        if kind == "invoice_mark_sent":
+            return f"Mark {self.called(target)} as sent"
+        if kind == "void":
+            return f"Void {self.called(target)}" + (f": {who}" if who else "") + cost
+        what = _NOUNS[kind] + (f" {body['bill_number']}" if body.get("bill_number") else "")
+        return f"{what}: {who or 'nobody named'}{cost}"
+
+    def called(self, record) -> str:
+        """A record in the middle of a sentence."""
+        if record is None:
+            return "an entry that is not in the books"
+        if isinstance(record, Transaction):
+            return "expense" if record.source_type == "expense" else f"journal entry {record.id}" + (f" ({record.description})" if record.description else "")
+        if isinstance(record, (Payment, BillPayment)):
+            return "customer payment" if isinstance(record, Payment) else "bill payment"
+        name = self.name(record)
+        return name[0].lower() + name[1:]
+
+    def effect(self, step) -> list:
+        """What the step does, a line each."""
+        kind, body = self.kind(step), step["body"] or {}
+        if kind in ("vendor", "customer", "item"):
+            return [f"Adds {body.get('name')} to your {kind}s. No money moves."]
+        if kind == "invoice_email":
+            return [f"Sends {self.called(self.target(step))} by email to {self.email_to(step)[0] or 'nobody: there is no address'}"]
+        if kind == "invoice_mark_sent":
+            return [f"Marks {self.called(self.target(step))} as sent. No money moves."]
+        moved: dict = {}
+        for account, value in self.priced(step).lines:
+            name = self.name(account) if account is not None else "An account that is not in the books"
+            # an asset or a cost goes up with a debit, everything else with a credit
+            up = account is None or AccountType(account.account_type) in (AccountType.ASSET, AccountType.EXPENSE, AccountType.COGS)
+            key = (getattr(account, "id", None), name)
+            moved[key] = moved.get(key, ZERO) + (value if up else -value)
+        out = [f"{name} {'up' if v > 0 else 'down'} {money_text(abs(v))}" for (_, name), v in moved.items() if v]
+        if kind == "void":
+            record = self.target(step)
+            what = self.called(record) + (f" of {day(record.date)}" if record is not None else "")
+            out.insert(0, f"Cancels {'the ' if not isinstance(record, (Invoice, Bill)) and record is not None else ''}{what}")
+        return out
+
+    def email_to(self, step) -> tuple[str, list]:
+        """(the address, the copies) the email goes to: what was sent with it,
+        else what upstream looks up when it sends."""
+        from app.services.contacts import send_addresses
+        from app.services.email_service import parse_addresses
+
+        body, invoice = step["body"] or {}, self.target(step)
+        to, copies = send_addresses(self.db, self.party_of(invoice), "invoice")
+        to = (body.get("recipient") or "").strip() or to
+        copies = parse_addresses(body.get("cc"))[0] if "cc" in body else [c for c in copies if c.lower() != to.lower()]
+        return to, copies
+
+    def notes(self, step) -> list:
+        kind, body = self.kind(step), step["body"] or {}
+        if kind != "invoice_email":
+            return self.priced(step).notes
+        out = ["An email cannot be taken back."]
+        to, copies = self.email_to(step)
+        if to and not (body.get("recipient") or "").strip():
+            out.append(f"No address was given, so it goes to {to}, the address you have on file.")
+        if copies and "cc" not in body:
+            out.append(f"A copy goes to {', '.join(copies)}.")
+        return out
+
+    def rows(self, step) -> list:
+        out, target = [], self.target(step)
+        if isinstance(target, RecurringInvoice):
+            from app.services.recurring_service import frequency_label
+
+            out.append(("Schedule", f"{self.party_name(self.party(step))}, {frequency_label(target.frequency).lower()}"))
+            for n, ln in enumerate(target.lines, 1):
+                what = ln.description or getattr(self.get(Item, ln.item_id), "name", None) or "No description"
+                rate = Decimal(str(ln.rate)).normalize()
+                price = money_text(rate) if rate == _q(rate) else f"${rate:f}"  # bulk goods are priced like $0.045
+                out.append((f"Line {n}", f"{what}, {Decimal(str(ln.quantity)).normalize():f} x {price}"))
+            if target.tax_rate:
+                out.append(("Tax rate", percent(target.tax_rate)))
+        elif self.kind(step) in ("void", "invoice_email", "invoice_mark_sent"):
+            called = self.called(target)
+            parts = [called[0].upper() + called[1:], self.party_name(self.party(step))]
+            if target is not None:
+                parts += [target.date and day(target.date), money_text(self.total_of(target))]
+            out.append(("Which one", ", ".join(p for p in parts if p)))
+        asked = [(k, {"true": True, "false": False}.get(v, v)) for k, v in step["query"] or []]
+        for k, v in [*asked, *(step["body"] or {}).items()]:
+            if k in _LISTS and isinstance(v, list):
+                for n, line in enumerate(v, 1):
+                    if isinstance(line, dict):
+                        out += [(f"Line {n}, {label(a).lower()}", self.shown(a, b)) for a, b in line.items()]
+            elif k == "pending_attachments":
+                out.append(("Files attached", str(len(v or []))))
+            else:
+                out.append((label(k), self.shown(k, v)))
+        return out
+
+    # -- what can be changed
+
+    def question(self, step) -> tuple | None:
+        """(the answer's key, what the app asks, the names alike) where
+        upstream asks a person before it goes on. An AI's answer is taken out
+        at the gate, so an answer that is there is a person's own."""
+        n = step["position"]
+        if n not in self._asked:
+            self._asked[n] = self._question(step)
+        return self._asked[n]
+
+    def _question(self, step) -> tuple | None:
+        from app.services.check_numbers import refuse_duplicate
+        from app.services.duplicate_detection import find_duplicates
+        from app.services.sub_customers import likely_duplicates
+
+        kind, body = self.kind(step), step["body"] or {}
+        if kind in ("vendor", "customer"):
+            name = str(body.get("name") or "")
+            if kind == "vendor":
+                alike = find_duplicates(name, self.db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)))
+            else:
+                alike = likely_duplicates(self.db, name, self.id(body.get("parent_customer_id")))
+            if alike:
+                return "query.force", f"You already have a {kind} called {alike[0]['name']}.", alike
+        elif kind == "invoice":
+            asked = self.over_limit(self.get(Customer, body.get("customer_id")), self.money(step).amount)
+            if asked:
+                return "body.allow_over_credit_limit", asked, []
+        elif kind in ("expense", "bill_payment"):
+            data = self.parsed(step)
+            source = self.get(Account, data.paid_from_account_id) if kind == "expense" else self.pays_from(data)
+            if source is not None and source.id:
+                try:
+                    refuse_duplicate(self.db, source.id, data.reference if kind == "expense" else data.check_number)
+                except HTTPException as exc:
+                    return "query.allow_duplicate_check_number", trouble(exc), []
+        return None
+
+    def over_limit(self, customer, amount) -> str | None:
+        from app.routes.invoices.helpers import confirm_credit_limit
+
+        if customer is None or not customer.id:
+            return None
+        try:
+            confirm_credit_limit(self.db, customer, amount, False)
+        except HTTPException as exc:
+            return trouble(exc)
+        return None
+
+    def answered(self, step, key: str) -> bool:
+        where, _, name = key.partition(".")
+        given = dict(map(tuple, step["query"] or [])).get(name) if where == "query" else (step["body"] or {}).get(name)
+        return str(given).lower() == "true"
+
+    def fields(self, step) -> list:
+        kind, body, n = self.kind(step), step["body"] or {}, step["position"]
+        out = []
+
+        def add(path, key, type_, required, holder, line=None):
+            value = holder.get(key)
+            if isinstance(value, str) and "$" in value and _REF_IN.fullmatch(value):
+                return  # what an earlier step makes is not a choice
+            if type_ == "percent":
+                type_, value = "text", None if value is None else percent(value)
+            text = f"Line {line}, {label(key).lower()}" if line else label(key)
+            out.append({"key": f"{n}.body.{path}{key}", "label": text, "type": type_, "value": value, "required": bool(required)})
+
+        for key, type_, required in _FIELDS.get(kind, ()):
+            if kind == "expense" and "lines" in body and key in ("expense_account_id", "amount") and key not in body:
+                continue  # split: each line has its own
+            add("", key, type_, required, body)
+        for name, i, line in lines_of(body):
+            # a bill line is an amount, or a quantity at a rate
+            counted = line.get("quantity") is not None or line.get("rate") is not None
+            for key, type_, required in _LINE_FIELDS.get(kind, ()):
+                if kind != "bill" or key in line or key not in (("amount",) if counted else ("quantity", "rate")):
+                    add(f"{name}.{i}.", key, type_, required, line, i + 1)
+        try:
+            asked = self.question(step)
+        except Exception as exc:
+            if trouble(exc) is None:
+                raise
+            asked = None
+        if asked:
+            out.append({"key": f"{n}.{asked[0]}", "label": label(asked[0].split(".")[1]), "type": "yesno", "value": self.answered(step, asked[0]), "required": False})
+        return out
+
+
+# -- the card ------------------------------------------------------------------
+
+
+def describe(steps) -> dict:
+    db = database.SessionLocal()
+    try:
+        return _card(Books(db, steps))
+    finally:
+        db.close()
+
+
+def _card(books: Books) -> dict:
+    steps, main = books.left, books.main
+    title, dated = books.title(main), books.dated(main)
+    several = len(books.steps) > 1
+    nouns = Counter(books.kind(s) for s in books.steps)
+    lines, rows, fields, notes = [], [], [], []
+    for s in books.steps:
+        if s not in steps:
+            notes.append(f"Done already: {books.title(s)}.")
+    for s in steps:
+        kind = books.kind(s)
+        # several steps have a "Date" each: say whose
+        whose = (_NOUNS[kind] + (f" {s['position']}" if nouns[kind] > 1 else "") + ": ") if several else ""
+        rows += [{"label": whose + (k.lower() if whose else k), "value": v} for k, v in books.rows(s)]
+        fields += [{**f, "label": whose + (f["label"].lower() if whose else f["label"])} for f in books.fields(s)]
+        lines += books.effect(s)
+        notes += books.notes(s)
+    card = {
+        "title": title,
+        "party": books.party_name(books.party(main)),
+        "date": dated.isoformat() if dated else None,
+        "amount": books.amount(),
+        "lines": lines,
+        "rows": rows,
+        "fields": fields,
+        "notes": list(dict.fromkeys(notes)),
+    }
+    if several:
+        card["steps"] = [{"position": s["position"], "title": books.title(s)} for s in books.steps]
+    return card
+
+
+def with_fields(steps, fields: dict) -> list:
+    """The steps with a person's values in place. Only what the card offers."""
+    offered = {f["key"]: f for f in describe(steps)["fields"]}
+    out = copy.deepcopy(list(steps))
+    at = {s.get("position") or n: s for n, s in enumerate(out, 1)}
+    for key, value in fields.items():
+        if key not in offered:
+            raise BadField(f"{key} is not something that can be changed here.")
+        spec = offered[key]
+        value = _taken(spec, key, value)
+        position, where, *path = key.split(".")
+        step = at[int(position)]
+        if where == "query":
+            step["query"] = [q for q in step["query"] or [] if q[0] != path[0]] + ([[path[0], "true"]] if value else [])
+            continue
+        if step["body"] is None:
+            step["body"] = {}
+        holder = step["body"]
+        for part in path[:-1]:
+            holder = holder[int(part)] if isinstance(holder, list) else holder[part]
+        if value is None:
+            holder.pop(path[-1], None)  # left empty: the app's own default
+        else:
+            holder[path[-1]] = value
+    return out
+
+
+def _taken(spec: dict, key: str, value):
+    """`value` as the request takes it, or BadField in a sentence."""
+    name, type_ = spec["label"], spec["type"]
+    if isinstance(value, str):
+        value = value.strip()
+    if value is None or value == "":
+        if spec["required"]:
+            raise BadField(f"{name} cannot be left empty.")
+        return None
+    if type_ == "yesno":
+        if str(value).lower() not in ("true", "false"):
+            raise BadField(f"{name} is yes or no.")
+        return str(value).lower() == "true"
+    if isinstance(value, (bool, dict, list)):
+        raise BadField(f"{name} cannot be that.")
+    if type_ in ("account", "vendor", "customer", "item"):
+        if not str(value).isdigit():
+            raise BadField(f"Choose the {type_} from the list.")
+        return int(value)
+    if type_ == "date":
+        try:
+            return date.fromisoformat(str(value)).isoformat()
+        except ValueError:
+            raise BadField(f"{name} is not a date.") from None
+    if type_ == "money" or key.endswith((".quantity", ".tax_rate")):
+        try:
+            number = Decimal(str(value).replace("$", "").replace(",", "").rstrip("%").strip())
+        except InvalidOperation:
+            number = Decimal("NaN")
+        if not number.is_finite():
+            raise BadField(f"{name} is not a number.")
+        return f"{number / 100 if key.endswith('.tax_rate') else number:f}"
+    return str(value)

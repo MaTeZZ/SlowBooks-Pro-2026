@@ -261,7 +261,7 @@ async def change(ref: str, body: Change, request: Request):
             raise HTTPException(422, str(exc)) from None
         checked = []
         for n, s in enumerate(steps):
-            step, bad = await gatekeeper.check_step(request.app, s["method"], s["path"], [tuple(q) for q in s["query"]], s["body"], None, before=n)
+            step, bad = await gatekeeper.check_step(request.app, s["method"], s["path"], [tuple(q) for q in s["query"]], s["body"], None, before=n, person=True)
             if bad is not None:
                 return bad
             checked.append(step)

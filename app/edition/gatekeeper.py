@@ -280,9 +280,10 @@ def _stand_ins(value, before: int, bad: list):
     return value
 
 
-async def check_step(app, method, path, query, body, request=None, before: int = 0):
+async def check_step(app, method, path, query, body, request=None, before: int = 0, person: bool = False):
     """(the step as it is kept, a refusal or None). The same checks of shape
-    the app makes, so an assistant hears at once what is wrong with a request."""
+    the app makes, so an assistant hears at once what is wrong with a request.
+    A person changing an item may answer the app's questions; an AI may not."""
     wrong: list = []
     plain_path = "/".join(str(_stand_ins(p, before, wrong)) for p in path.split("/"))
     template, route = find(app, method, plain_path)
@@ -290,8 +291,9 @@ async def check_step(app, method, path, query, body, request=None, before: int =
     if rule is None:
         return None, refuse(NOT_YET)
     asked = []
-    query = [(k, v) for k, v in query if not (k in policy.ANSWERS_IN_QUERY and asked.append(k) is None)]
-    if isinstance(body, dict):
+    if not person:
+        query = [(k, v) for k, v in query if not (k in policy.ANSWERS_IN_QUERY and asked.append(k) is None)]
+    if isinstance(body, dict) and not person:
         asked += [k for k in body if k in policy.ANSWERS_IN_BODY and body[k]]
         body = {k: v for k, v in body.items() if k not in policy.ANSWERS_IN_BODY}
     shape = _stand_ins(body, before, wrong)

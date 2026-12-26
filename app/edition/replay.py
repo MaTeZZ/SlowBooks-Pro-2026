@@ -86,7 +86,7 @@ async def send(request, step: dict, mark: dict, jar: Jar, on_answer, closing_pas
         "method": step["method"],
         "path": path,
         "raw_path": quote(path).encode("ascii"),
-        "query_string": urlencode(step["query"] or []).encode("ascii"),
+        "query_string": urlencode([tuple(q) for q in step["query"] or []]).encode("ascii"),
         "headers": headers,
         "state": {},  # never the outer request's
         SCOPE_KEY: mark,

@@ -193,8 +193,7 @@ def look_again(ref: str) -> dict:
     item = get(ref)
     if item["state"] not in WAITING:
         return item
-    left = [s for s in item["steps"] if s["state"] != "applied"]
-    card, found = looked_at(item["steps"] if len(left) == len(item["steps"]) else left, item["origin"])
+    card, found = looked_at(item["steps"], item["origin"])
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
         state, reason = "needs_you", store.RESTORED
@@ -220,7 +219,8 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str) -> dict:
     if any(s["state"] == "applied" for s in item["steps"]):
         raise Refused("Part of this item is in the books already, so it cannot be changed here.")
     content = hash_of(steps)
-    card, found = looked_at(steps, item["origin"])
+    # their ids, so that the item is not taken for a copy of itself
+    card, found = looked_at([{**s, "id": old["id"]} for s, old in zip(steps, item["steps"])], item["origin"])
     state, reason = judge(item["tier"], found)
     try:
         with store.write() as c:
@@ -321,7 +321,7 @@ async def _do(request, item, step, jar, closing_password):
     outcome = {}
 
     async def on_answer(answer):
-        outcome["is"] = await run_in_threadpool(_record, step, save_id, answer, before if mail else None)
+        outcome["is"] = await run_in_threadpool(_record, ready, save_id, answer, before if mail else None)
 
     mark = {"ref": item["ref"], "save_id": save_id, "company": served_companies.current_file() or ""}
     answer = await replay.send(request, ready, mark, jar, on_answer, closing_password)
@@ -452,7 +452,10 @@ def settle() -> None:
     for row in left:
         wrote = written_under(row.save_id)
         if row.template.endswith("/email"):
-            state, error = checks.email_outcome(row.path, None, None, since=row.started_at)
+            with store.read() as c:
+                steps = [_step(s) for s in c.execute(sa.select(T).where(T.c.proposal_id == row.proposal_id))]
+            path = fill_in(_step(row), steps)["path"]  # "$1.invoice_ids.0" is the invoice step 1 made
+            state, error = checks.email_outcome(path, None, None, since=row.started_at)
         elif wrote:
             state, error = "applied", None
         else:
