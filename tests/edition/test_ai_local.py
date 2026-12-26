@@ -11,6 +11,7 @@ import pytest
 from app.edition import ai_local, store
 from app.services import ai_service
 from app.services.ai_service import AIProviderError
+from tests.edition.page_server import picture
 from tests.edition.ai_server import THINKING, LocalAI, far_away, good_model, said, slowly
 
 LAN = ("192.168.1.20", "10.1.2.3", "172.16.0.9", "172.31.255.1", "fd12:3456::7")
@@ -22,6 +23,7 @@ def desktop(monkeypatch, db_engine):
     monkeypatch.delenv("SLOWBOOKS_SERVER_MODE", raising=False)
     monkeypatch.setenv("APP_PORT", "3001")
     monkeypatch.setattr(ai_local, "_own_ports", set())
+    monkeypatch.setattr(ai_local, "_known", {})
 
 
 @pytest.fixture
@@ -432,6 +434,96 @@ def test_the_trial_says_what_a_model_is_good_for(answer, insights, ask_box, word
     assert (got["insights"], got["ask"]) == (insights, ask_box) and words in got["sentence"]
     assert got["seconds"] < 5 and "less than a second" in got["sentence"]
     assert ai_local.address() is None, "trying is not choosing"
+
+
+def _with_eyes(right=True):
+    """A good model that sees: it answers what the drawn receipt says, which
+    here only the test knows."""
+    drawn, real = [], ai_local._drawn_receipt
+
+    def draw():
+        drawn.append(real())
+        return drawn[-1]
+
+    def answer(body):
+        asks = body["messages"][-1]["content"]
+        if isinstance(asks, list):
+            data = next(p["image_url"]["url"] for p in asks if p["type"] == "image_url")
+            assert data == drawn[-1][0] and picture(data.split(",", 1)[1])[0] > 800
+            return said(f"The total is ${drawn[-1][1] if right else '12.00'}.")
+        return good_model(body)
+
+    return draw, answer
+
+
+@pytest.mark.parametrize("own, right, pages, asked", [
+    ({}, True, True, 1),
+    ({}, False, False, 1),
+    ({"/api/show": {"capabilities": ["completion", "tools"]}}, True, False, 0),  # it says itself that it is blind
+])  # fmt: skip
+def test_the_trial_says_whether_a_model_reads_papers(own, right, pages, asked, ai, monkeypatch):
+    draw, answer = _with_eyes(right)
+    monkeypatch.setattr(ai_local, "_drawn_receipt", draw)
+    server = ai(answer, version=None, own=own)
+    got = ai_local.test(server.url, "vl:8b")
+    assert got["pages"] is pages and got["insights"] and got["ask"], "the rest is judged as before"
+    assert ("It read a receipt from a picture" in got["sentence"]) == pages and ("cannot read photos" in got["sentence"]) != pages
+    assert sum(isinstance(b["messages"][-1]["content"], list) for m, _, _, b in server.seen if b and "messages" in b) == asked
+    assert ai_local.sees("vl:8b") is pages, "what it showed is remembered"
+
+
+def test_a_program_that_takes_no_picture_fails_no_trial(ai):
+    def answer(body):
+        if isinstance(body["messages"][-1]["content"], list):
+            return 500, {"error": {"message": "image input is not supported"}}
+        return good_model(body)
+
+    got = ai_local.test(ai(answer, version=None).url, "m")
+    assert got["ask"] and got["pages"] is False
+
+
+def test_the_drawn_receipt_is_new_each_time():
+    totals = {ai_local._drawn_receipt()[1] for _ in range(20)}
+    assert len(totals) > 15
+    assert all(len(dots) == 35 for dots in ai_local._DOTS.values())
+
+
+@pytest.mark.parametrize("own, version, sees", [
+    ({"/api/show": {"capabilities": ["completion", "vision"]}}, "0.12.3", True),
+    ({"/api/show": {"capabilities": ["completion"]}}, "0.12.3", False),
+    ({"/api/show": (404, {"error": "model not found"})}, "0.12.3", None),
+    ({"/api/show": b"<html>"}, "0.12.3", None),
+    ({"/api/v1/models": {"models": [{"key": "other", "capabilities": {"vision": False}}, {"key": "vl", "capabilities": {"vision": True}}]}}, None, True),
+    ({"/api/v1/models": {"models": [{"key": "x", "loaded_instances": [{"id": "vl"}], "capabilities": {"vision": False}}]}}, None, False),
+    ({"/api/v1/models": {"models": [None, 3, {"key": "vl", "capabilities": "yes"}, {"key": "vl"}]}}, None, None),
+    ({"/api/v1/models": []}, None, None),
+])  # fmt: skip
+def test_whether_a_model_sees_is_asked_of_the_program(own, version, sees, ai):
+    server = ai(own=own, version=version)
+    assert ai_local.sees("vl") is sees
+    before = len(server.seen)
+    assert ai_local.sees("vl") is sees and len(server.seen) == before, "and not at every page"
+
+
+def test_whether_a_model_sees_when_nothing_is_there(ai):
+    store.save_setting("ai_local_url", None, "t")
+    assert ai_local.sees("vl") is None
+    store.save_setting("ai_local_url", "http://localhost:1", "t")
+    assert ai_local.sees("vl") is None
+
+
+@pytest.mark.parametrize("answer", [b"no", b"[]", {"message": 3}, {"message": {"content": 5}}, {}, (500, {"error": "llama runner stopped"})])
+def test_whatever_ollamas_own_address_sends_the_person_gets_a_sentence(answer, ai):
+    ai(own={"/api/chat": answer})
+    with pytest.raises(AIProviderError) as e:
+        ai_local._reads_a_picture("vl")
+    assert str(e.value).endswith((".", '"'))
+
+
+def test_words_alone_go_to_ollama_as_before(ai):
+    server = ai(own={"/api/chat": (500, {})})
+    ask()
+    assert [p for m, p, _, _ in server.seen if m == "POST"] == ["/v1/chat/completions"]
 
 
 def test_a_trial_ends(ai, monkeypatch):

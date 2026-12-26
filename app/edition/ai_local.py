@@ -8,10 +8,14 @@ looked up, so that a name cannot mean one thing when it is checked and another
 when it is used.
 """
 
+import base64
 import functools
+import io
 import ipaddress
+import json
 import os
 import re
+import secrets
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +24,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 import httpx
+from PIL import Image
 
 from app.edition import store
 from app.services import ai_service, support_diagnostics
@@ -45,10 +50,13 @@ ON_LAN = "That address is on another computer. Choose \"on my network\" to use i
 OURS = "That is the address of PraxeumBooks itself. The AI program has an address of its own."
 SERVER_OFF = "PraxeumBooks runs on a server here, so this means an AI on the server or its network. An administrator turns that on first."
 IN_THE_CLOUD = "This model does not run on your computer: the program sends it on to its maker's servers. Choose another model."
+BLIND = "This AI model cannot look at pictures. An administrator can choose another under Settings, Connections, AI."
 
 
 class BadAddress(ai_service.AIProviderError):
     """An address that is not used, and why, for the person."""
+
+    code = "off"  # as page_ai.Unread has it: nothing goes until this is put right
 
 
 class TooMuch(httpx.HTTPError):
@@ -256,7 +264,11 @@ def send(method: str, url: str, headers: dict | None, body) -> httpx.Response:
     seconds = SECONDS if method != "GET" else 10.0
     if tried:
         seconds = min(seconds, max(1.0, tried[1] - time.monotonic()))
-    return _connect(here, resolve(here), method, url, headers, body, seconds)
+    ips = resolve(here)
+    if method == "POST" and _shows_a_picture(body) and _is_ollama(here):
+        answer = _connect(here, ips, "POST", f"{here.scheme}://{here.netloc}/api/chat", headers, to_ollama(body), seconds)
+        return from_ollama(answer) if answer.status_code == 200 else answer
+    return _connect(here, ips, method, url, headers, body, seconds)
 
 
 def _connect(here, ips, method, url, headers, body, seconds, connect=5.0):
@@ -271,6 +283,163 @@ def _connect(here, ips, method, url, headers, body, seconds, connect=5.0):
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 failed = exc
     raise failed
+
+
+# -- pages ---------------------------------------------------------------------
+# On a computer with less than 24 GB of graphics memory Ollama gives a request
+# 4096 tokens in all, and /v1 has no way to ask for more. A page with its words
+# and the answer needs more; what does not fit, Ollama drops without a word,
+# and a model that never saw the page makes one up. So a request with a picture
+# goes to Ollama's own address, which takes the size and says when it is short.
+
+CONTEXT = 16384
+_known: dict = {}  # what a program said of itself or of a model: (until, answer)
+
+
+def _remembered(key: tuple, ask):
+    until, said = _known.get(key, (0.0, None))
+    return said if time.monotonic() < until else _learn(key, ask())
+
+
+def _learn(key: tuple, said):
+    _known[key] = (time.monotonic() + (30 if said is None else 600), said)
+    return said
+
+
+def _shows_a_picture(body) -> bool:
+    messages = body.get("messages") if isinstance(body, dict) else None
+    return any(isinstance(p, dict) and p.get("type") == "image_url" for m in messages or [] if isinstance(m.get("content"), list) for p in m["content"])
+
+
+def _ask_program(here: Address, method: str, path: str, body=None) -> dict:
+    """One of the program's own addresses, beside /v1. {} when it has none."""
+    try:
+        answer = _connect(here, resolve(here), method, f"{here.scheme}://{here.netloc}{path}", None, body, 5.0, connect=2.0)
+        got = answer.json() if answer.status_code == 200 else None
+    except (httpx.HTTPError, BadAddress, ValueError, RecursionError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _is_ollama(here: Address) -> bool:
+    return bool(_remembered(("ollama", here.base), lambda: isinstance(_ask_program(here, "GET", "/api/version").get("version"), str) or None))
+
+
+def to_ollama(body: dict) -> dict:
+    """A /v1/chat/completions request (words, pictures, a form; no tools) as
+    /api/chat takes it."""
+    messages, takes = [], 0
+    for m in body["messages"]:
+        parts = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
+        said = {"role": m["role"], "content": "\n".join(p["text"] for p in parts if p["type"] == "text")}
+        shown = [p["image_url"]["url"].split(",", 1)[-1] for p in parts if p["type"] == "image_url"]
+        takes += len(said["content"]) // 3 + 3600 * len(shown)
+        messages.append({**said, "images": shown} if shown else said)
+    wanted = body.get("max_tokens") or 8192
+    context = CONTEXT if takes + min(wanted, 6000) <= CONTEXT else 2 * CONTEXT
+    out = {
+        "model": body["model"],
+        "messages": messages,
+        "stream": False,
+        "truncate": False,  # an error, and not a page left out
+        "shift": False,
+        "options": {"num_ctx": context, "num_predict": max(1024, min(wanted, context - takes)), "temperature": body.get("temperature", 0)},
+    }
+    form = (body.get("response_format") or {}).get("json_schema")
+    return {**out, "format": form["schema"]} if form else out
+
+
+def from_ollama(answer: httpx.Response) -> httpx.Response:
+    """Its answer in the form of /v1."""
+    try:
+        got = answer.json()
+    except (ValueError, RecursionError):
+        return answer  # the caller says that it is none
+    got = got if isinstance(got, dict) else {}
+    message = got.get("message") if isinstance(got.get("message"), dict) else {}
+    said = {
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": message.get("content")}, "finish_reason": got.get("done_reason") or "stop"}],
+        "usage": {"prompt_tokens": got.get("prompt_eval_count"), "completion_tokens": got.get("eval_count")},
+    }
+    return httpx.Response(200, content=json.dumps(said).encode("utf-8"), request=answer.request)
+
+
+def sees(model: str) -> bool | None:
+    """Whether this model can look at a picture, as the program says or as it
+    has shown. None when that is not known: a model that cannot see answers
+    all the same, with a page it made up."""
+    try:
+        here = address()
+    except BadAddress:
+        here = None
+    return None if here is None else _remembered(("sees", here.base, model), lambda: _says_it_sees(here, model))
+
+
+def can_see(model: str) -> bool:
+    """The same, and proved with the drawn receipt where nobody says."""
+    said = sees(model)
+    if said is None:
+        here = _in_use()
+        said = _learn(("sees", here.base, model), _reads_a_picture(model))
+    return bool(said)
+
+
+def _says_it_sees(here: Address, model: str) -> bool | None:
+    can = _ask_program(here, "POST", "/api/show", {"model": model}).get("capabilities")  # Ollama
+    if isinstance(can, list):
+        return "vision" in can
+    rows = _ask_program(here, "GET", "/api/v1/models").get("models")  # LM Studio
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        loaded = [i.get("id") for i in row.get("loaded_instances") or [] if isinstance(i, dict)]
+        can = row.get("capabilities")
+        if model in (row.get("key"), *loaded) and isinstance(can, dict) and isinstance(can.get("vision"), bool):
+            return can["vision"]
+    return None
+
+
+# Letters five dots wide and seven high, for the drawn receipt: the Mac build
+# has no other way to draw a letter.
+_DOTS = {
+    "0": "01110100011001110101110011000101110", "1": "00100011000010000100001000010001110",
+    "2": "01110100010000100010001000100011111", "3": "11111000100010000010000011000101110",
+    "4": "00010001100101010010111110001000010", "5": "11111100001111000001000011000101110",
+    "6": "00110010001000011110100011000101110", "7": "11111000010001000100010000100001000",
+    "8": "01110100011000101110100011000101110", "9": "01110100011000101111000010001001100",
+    "A": "01110100011000111111100011000110001", "E": "11111100001000011110100001000011111",
+    "L": "10000100001000010000100001000011111",
+    "O": "01110100011000110001100011000101110", "P": "11110100011000111110100001000010000",
+    "R": "11110100011000111110101001001010001", "T": "11111001000010000100001000010000100",
+    ".": "00000000000000000000000000110001100",
+}  # fmt: skip
+
+
+def _drawn_receipt() -> tuple:
+    """(a receipt as a data address, its total). New figures each time: only
+    who sees the picture knows them."""
+    paper, tape = (secrets.randbelow(80000) + 1000 for _ in range(2))
+    rows = [("PAPER", paper), ("TAPE", tape), ("TOTAL", total := paper + tape)]
+    small = Image.new("L", (110, 12 * len(rows) + 8), 255)
+    for n, (name, cents) in enumerate(rows):
+        amount = f"{cents // 100}.{cents % 100:02d}"
+        for text, left in ((name, 6), (amount, 104 - 6 * len(amount))):
+            for i, letter in enumerate(text):
+                for dot, ink in enumerate(_DOTS[letter]):
+                    if ink == "1":
+                        small.putpixel((left + 6 * i + dot % 5, 6 + 12 * n + dot // 5), 0)
+    out = io.BytesIO()
+    small.resize((small.width * 8, small.height * 8), Image.Resampling.NEAREST).convert("RGB").save(out, "JPEG", quality=90)
+    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii"), f"{total // 100}.{total % 100:02d}"
+
+
+def _reads_a_picture(model: str) -> bool:
+    picture, total = _drawn_receipt()
+    request = _build_request(KEY, NO_KEY, model, "Answer in one short line, from the picture only.", "")
+    request["json"]["messages"][-1]["content"] = [{"type": "text", "text": "What is the total on this receipt?"}, {"type": "image_url", "image_url": {"url": picture}}]
+    with ai_service._hardened_client(SECONDS) as c:
+        body = c.request(request["method"], request["url"], headers=request["headers"], json=request["json"]).json()
+    return total in _amounts(_parse_response(KEY, body))
 
 
 # -- the provider, for upstream's code -----------------------------------------
@@ -435,8 +604,9 @@ def _figures_right(ask) -> tuple:
 
 
 def test(url: str, model: str, scope: str = "computer") -> dict:
-    """Four small questions with invented figures, through the same way out as
-    every other question, and what this model is good enough for."""
+    """Four small questions with invented figures and a drawn receipt, through
+    the same way out as every other question, and what this model is good
+    enough for."""
     here = parse(url, scope)
     started, asked, looked_up = time.monotonic(), [0], []
 
@@ -458,9 +628,17 @@ def test(url: str, model: str, scope: str = "computer") -> dict:
         except ai_service.AIProviderError:
             said = ""  # many programs answer a model without tools with an error
         tools = bool(looked_up) and ("7316.40" in _amounts(said) or "7316.4" in _amounts(said))
+        pages = False
+        if _says_it_sees(here, model) is not False:
+            try:
+                asked[0] += 1
+                pages = _reads_a_picture(model)
+            except ai_service.AIProviderError:
+                pass  # so does a program whose model takes no picture
+        _learn(("sees", here.base, model), pages)
     seconds = round((time.monotonic() - started) / asked[0], 1)
     insights = reads and honest
-    good = {"insights": insights, "ask": insights and adds and tools}
+    good = {"insights": insights, "ask": insights and adds and tools, "pages": pages}
     if good["ask"]:
         words = "This model is good enough for AI Insights and for questions about your books."
     elif insights:
@@ -471,5 +649,6 @@ def test(url: str, model: str, scope: str = "computer") -> dict:
         words = "This model is not good enough for your books: it " + (
             "read an amount wrong." if not reads else "made up a figure it did not have."
         ) + " Try a larger one."
+    words += " It read a receipt from a picture, so it can help with photos and scans." if pages else " It cannot read photos and scans of papers."
     pace = "less than a second" if seconds < 1 else "about a second" if seconds < 1.5 else f"about {round(seconds)} seconds"
     return {**good, "seconds": seconds, "sentence": f"{words} An answer took {pace}."}
