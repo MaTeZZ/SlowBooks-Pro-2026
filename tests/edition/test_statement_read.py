@@ -100,6 +100,19 @@ def test_no_balance_is_said_and_proves_nothing():
     assert said["no_balances"] == "look" and "sum" not in said
 
 
+def test_a_day_outside_the_statement_stops_it():
+    """The sums do not see a day. A card may print a purchase of weeks before."""
+    pages, _ = made.signed(random.Random(3))
+    account = statement.read(pages)[0]
+    account.lines[4].date = date(2026, 7, 20)
+    said = [text for level, code, text in statement.prove(account, "4417", False) if (level, code) == ("stop", "dates")]
+    assert said == ["1 line has no day within the statement's period. The first is line 5."]
+    pages, _ = made.card(random.Random(3))
+    account = statement.read(pages)[0]
+    account.lines[4].date = date(2025, 11, 20)
+    assert "dates" not in [code for _, code, _ in statement.prove(account, "5521", True)]
+
+
 def _page(rows, **more):
     p = made.Page()
     for cells in rows:
