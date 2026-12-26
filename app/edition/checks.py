@@ -599,7 +599,7 @@ class _Check:
         if kind == "bill" and paid:
             self.say("look", "same_amount", f"You paid {money_text(amount)} to {name} on {day(paid[0].date)}. Was that this bill?", links=[link(t) for t in paid[:5]])
         elif not paid and (t := next((t for t in out if t.id not in gone and self.in_the_banks_words(t, payees[t.id], name, vendors, near)), None)):
-            self.say("look", "same_amount", f"Your bank page has {money_text(amount)} on {day(t.date)}, \"{payees[t.id]}\", in your books already. Is this the same one?", links=[link(t)])
+            self.say("look", "same_amount", f"Your bank page has {money_text(amount)} on {day(t.date)}, \"{quote(payees[t.id])}\", in your books already. Is this the same one?", links=[link(t)])
         if kind == "expense":
             seen = {b.id for b in bills}
             for bill in db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.balance_due == amount, Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL))).order_by(Bill.date.desc(), Bill.id):
@@ -732,6 +732,13 @@ class _Check:
 
 def _link(text, page, i) -> dict:
     return {"text": text, "hash": f"#/{page}/{i}"}
+
+
+def quote(line: str) -> str:
+    """What stands on a paper or a bank page, in a sentence of ours: of a long
+    number only its end, for an AI connection reads the sentence too."""
+    plain = " ".join(line.split())
+    return re.sub(r"\d(?:[ -]?\d){8,}", lambda m: "..." + m[0][-4:], plain[:100])
 
 
 def plain_number(text) -> str:

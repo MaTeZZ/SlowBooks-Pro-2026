@@ -321,6 +321,10 @@ def test_a_purchase_the_bank_page_entered_in_its_own_words(client, known, words)
     assert found(owed)["same_amount"]["level"] == ("look" if "SHELL" in words else "ok")
 
 
+def test_of_a_long_number_only_its_end_is_said():
+    assert checks.quote("ACH  000555666777 ZETA, ref 2026-12-26") == "ACH ...6777 ZETA, ref 2026-12-26"
+
+
 def test_a_bank_line_of_somebody_else(client, known):
     line = {"account_id": known["1000"], "date": ago(1), "amount": "-42.50", "category_account_id": known["fuel"]}
     _made(client, "/api/banking/transactions", {**line, "payee": "ZETA SUPPLY 0423"})

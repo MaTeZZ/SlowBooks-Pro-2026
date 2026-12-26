@@ -385,7 +385,7 @@ class _Compare:
         if word and self.kind == "vendor_credit":
             self.say("look", "not_this_kind", f"The paper says \"{word}\". If the money was paid back to you, or the credit is used already, there is none left to use on a bill.")
         elif word:
-            self.say("look", "not_this_kind", f"The paper says \"{_quote(word)}\". Check that this money was really spent.")
+            self.say("look", "not_this_kind", f"The paper says \"{checks.quote(word)}\". Check that this money was really spent.")
         elif self.kind != "vendor_credit" and self.paper.kind and self.paper.facts.kind == "credit":
             self.say("look", "not_this_kind", "The paper looks like money that came back. Check that this money was really spent.")
         if paid:
@@ -401,7 +401,7 @@ class _Compare:
         for before, line, after in zip(lines, lines[1:], lines[2:]):
             whole = " ".join(([before] if line[:1].islower() else []) + [line] + ([after] if after[:1].islower() else []))
             if any(word.search(line) and not but.search(whole) for word, but in pairs):
-                return _quote(line)
+                return checks.quote(line)
         return None
 
     def twice(self) -> bool:
@@ -530,7 +530,7 @@ class _Compare:
         elif printed is not None and not self.paper.sure("due"):
             self.say("look", "paper_due", f"The due date was hard to read. Compare {day(printed)} with the paper.", "body.due_date")
         elif printed is None and (line := next((x for x in self.paper.lines if any(_DUE.search(c) and not _NOT_DUE.search(c) for c in x.split("   "))), None)):
-            self.say("look", "paper_due", f"The paper says \"{_quote(line)}\", and PraxeumBooks could not tell the day. Check when it is due.", "body.due_date")
+            self.say("look", "paper_due", f"The paper says \"{checks.quote(line)}\", and PraxeumBooks could not tell the day. Check when it is due.", "body.due_date")
 
     def number(self) -> None:
         key = {"bill": "bill_number", "vendor_credit": "ref_number"}.get(self.kind)
@@ -641,12 +641,6 @@ _DUE = re.compile(
 )
 _NOT_DUE = re.compile(r"(?i)\b(total|amount|balance|payment|now|sum|tax|charges|change) due\b\W*((usd|eur|gbp|cad|aud)\b\W*)?(\d|$)|\bpast due\b|\bover ?due\b|\blate\b|\bafter\b|\bif\b")
 _NO_TOTAL = re.compile(r"(?i)\bsav(ed|ings?)\b|\bpoints?\b|\bitems?\b|\bhours?\b|\btax\b|\brewards?\b|\bdiscounts?\b|\bchange\b")
-
-
-def _quote(line: str) -> str:
-    """A line in a sentence of ours, and of a long number only its end."""
-    plain = " ".join(line.split())
-    return re.sub(r"\d(?:[ -]?\d){8,}", lambda m: "..." + m[0][-4:], plain[:100])
 
 
 # -- how to pay, as printed ----------------------------------------------------
