@@ -94,7 +94,7 @@ def test_what_the_card_says_is_what_the_app_does(books, db_session):
     db_session.expire_all()
     new = {b.import_id: b for b in db_session.query(BankTransaction) if b.id not in before}
     assert len(new) == sum("import_id" in f for f in said.values())
-    became = {"match": "auto", "in_books": "in_books", "rule": "added"}
+    became = {"match": "auto", "rule": "added"}
     for fate in said.values():
         if "import_id" in fate:
             line = new[fate["import_id"]]
@@ -265,9 +265,11 @@ def test_what_the_books_may_have_is_asked_first(books, there):
 
     ref = books.statement(line)
     seen = books.say(ref, {"n": 1, "decision": "same"})
-    assert fates(seen) == [("there", "match") if "entr" in there else ("list", "chosen")]
+    known = there == "entry"  # of two entries nobody knows which one was meant
+    assert fates(seen) == [("there", "match") if known else ("list", "chosen")]
+    assert ("more than one it could be" in seen["lines"][0]["why"]) == (there == "two entries")
     books.yes(ref)
-    assert books.balance() == before and [ln["match_status"] for ln in books.page()] == ["manual" if "entr" in there else "unmatched"]
+    assert books.balance() == before and [ln["match_status"] for ln in books.page()] == ["manual" if known else "unmatched"]
     books.undo(ref)
 
     ref = books.statement(line)
@@ -1055,17 +1057,18 @@ def test_a_no_to_the_bank_page_is_none_to_the_books(books):
 
 
 def test_a_wrong_match_put_right_asks_about_the_right_one(books):
-    """The entry goes free for the line it belongs to, and this line's own is asked about."""
+    """The app's match goes by amount and day alone. Nothing of the line's name
+    is in it, and another line has it: so it is asked, and each has its own."""
     rules_for_all(books)
     books.spent("2026-09-17", "25.00", "City Water")
     books.spent("2026-09-01", "25.00", "Harbor Fuel")
     ref = books.statement(("2026-09-09", "-25.00", "CITY WATER DEPT"), ("2026-09-20", "-25.00", FUEL))
-    assert fates(books.see(ref))[1] == ("there", "match")
-    seen = books.say(ref, {"n": 2, "decision": "other"})
+    seen = books.see(ref)
     assert fates(seen) == [("ask", "double")] * 2
-    assert "City Water" in seen["lines"][0]["why"].split(";")[0] and "Harbor Fuel" in seen["lines"][1]["why"] and "City Water" not in seen["lines"][1]["why"]
+    assert "City Water" in seen["lines"][0]["why"].split(";")[0] and "Harbor Fuel" in seen["lines"][1]["why"].split(";")[0]
     seen = books.say(ref, {"n": 1, "decision": "same"}, {"n": 2, "decision": "same"})
     assert fates(seen) == [("there", "match")] * 2
+    assert seen["lines"][1]["why"] == "You said it is the entry of Sep 1, 2026 (Harbor Fuel)."
     done = books.yes(ref)
     assert done["state"] == "applied" and done["reason"] is None and books.balance() == D("-50.00")
     assert sorted(ln["match_status"] for ln in books.page()) == ["manual"] * 2
@@ -1122,3 +1125,190 @@ def test_how_it_was_paid_is_no_name(books):
     books.post(f"/api/banking/transactions/{books.page()[0]['id']}/add", category_account_id=books.spend[1])
     ref = books.statement(("2026-09-07", "-500.00", "ZELLE TO MARIA LOPEZ"), ("2026-09-08", "-500.00", "ZELLE TO JUAN ORTIZ"))
     assert fates(books.see(ref)) == [("ask", "no_category"), ("there", "near")]
+
+
+SEP, OCT, NOV = ((date(2026, m, 1), date(2026, m, d)) for m, d in ((9, 30), (10, 31), (11, 30)))
+
+
+def _add_line(books, category):
+    """The line that waits on the bank page is added there."""
+    line = next(ln for ln in books.page() if ln["match_status"] == "unmatched")
+    books.post(f"/api/banking/transactions/{line['id']}/add", category_account_id=category)
+
+
+@pytest.mark.parametrize("added", [True, False], ids=["added", "waiting"])
+def test_a_feeds_line_the_day_before_the_statement_begins(books, added):
+    """Bought on October 31, booked on November 1, under another name."""
+    books.post("/api/bank-rules", name="Amazon", pattern="amzn", account_id=books.spend[1])
+    books.feed(("2026-10-31", "-46.18", "Amazon"))
+    if added:
+        _add_line(books, books.spend[1])
+    ref = books.statement(("2026-11-01", "-46.18", "AMZN MKTP US*2K4 WA"), ("2026-11-09", "-7.00", "AMZN DIGITAL"), days=NOV)
+    seen = books.see(ref)
+    assert fates(seen) == [("ask", "near"), ("post", "rule")] and "Oct 31, 2026, \"Amazon\"" in seen["lines"][0]["why"]
+    assert fates(books.say(ref, {"n": 1, "decision": "same"}))[0] == ("there", "near")
+    assert books.yes(ref)["state"] == "applied" and books.balance() == D("-53.18" if added else "-7.00")
+
+
+def test_the_last_line_of_the_statement_before_is_not_asked_about(books):
+    """What a statement brought stood on that one: only a feed's day can differ."""
+    rules_for_all(books)
+    books.yes(books.statement(("2026-10-31", "-4.50", FUEL), days=OCT))
+    assert fates(books.see(books.statement(("2026-11-01", "-4.50", "MONTHLY SERVICE FEE"), opening="995.50", days=NOV))) == [("post", "rule")]
+
+
+def test_a_match_that_may_be_anothers_is_asked(books):
+    """Two helpers and one entry: the app gives it to the first line of that
+    amount, and the other's payment would be entered a second time."""
+    books.post("/api/bank-rules", name="Helpers", pattern="zelle to", account_id=books.spend[2])
+    books.spent("2026-09-11", "500.00", "Juan Ortiz")
+    ref = books.statement(("2026-09-11", "-500.00", "ZELLE TO MARIA LOPEZ"), ("2026-09-12", "-500.00", "ZELLE TO JUAN ORTIZ"))
+    seen = books.see(ref)
+    assert fates(seen) == [("ask", "double")] * 2 and "Juan Ortiz" in seen["lines"][0]["why"]
+    seen = books.say(ref, {"n": 1, "decision": "other"}, {"n": 2, "decision": "same"})
+    assert fates(seen) == [("post", "rule"), ("there", "match")]
+    done = books.yes(ref)
+    assert done["reason"] is None and books.balance() == D("-1000.00")
+    assert [ln["match_status"] for ln in sorted(books.page(), key=lambda ln: ln["date"])] == ["added", "manual"]
+
+
+def test_half_a_name_is_not_the_name(books):
+    """Two shops that begin alike: the nearest entry is the other one's."""
+    books.spent("2026-09-21", "25.00", "Northgate Hardware")
+    books.spent("2026-09-29", "25.00", "Northgate Office Supply")
+    ref = books.statement(("2026-09-14", "-25.00", "CHECKCARD 0912 NORTHGATE HARDWARE"), ("2026-09-18", "-25.00", "NORTHGATE OFFICE SUPPLY"))
+    seen = books.see(ref)
+    assert fates(seen) == [("ask", "double")] * 2 and "Office Supply" in seen["lines"][1]["why"].split(";")[0]
+    books.say(ref, {"n": 1, "decision": "same"}, {"n": 2, "decision": "same"})
+    assert books.yes(ref)["reason"] is None and books.balance() == D("-50.00")
+    assert {ln["payee"][:9]: ln["match_status"] for ln in books.page()} == {"CHECKCARD": "manual", "NORTHGATE": "manual"}
+
+
+def test_an_entry_of_which_another_line_has_the_whole_name(books):
+    books.post("/api/bank-rules", name="Water", pattern="city water", account_id=books.spend[1])
+    books.spent("2026-09-17", "88.10", "City Water")
+    ref = books.statement(("2026-09-16", "-88.10", "POS PURCHASE CITY PARKING"), ("2026-09-20", "-88.10", "CITY WATER DEPT ONLINE PMT"))
+    assert fates(books.see(ref)) == [("ask", "double")] * 2
+
+
+def test_a_match_is_not_asked_about_when_nothing_else_is_meant(books):
+    """A name of the bank's own, and next to it one of that amount whose entry
+    has its name: only one entry is left. Nor one with its check's number."""
+    books.spent("2026-09-14", "12.00", "The bank")
+    books.spent("2026-09-17", "12.00", "City Parking")
+    books.spent("2026-09-20", "60.00", "Elm Street Rentals", reference="1071")
+    books.spent("2026-09-22", "60.00", "Lumen Phone")
+    ref = books.statement(("2026-09-15", "-12.00", "MONTHLY SERVICE FEE"), ("2026-09-17", "-12.00", "CITY PARKING"), ("2026-09-22", "-60.00", "CHECK 1071", "1071"))
+    assert fates(books.see(ref)) == [("there", "match")] * 3
+
+
+def test_a_match_that_may_be_a_bills_is_asked(books):
+    """A transfer typed in, and an open bill of that amount whose payment the line is."""
+    vendor = books.post("/api/vendors", name="Stone Leasing")["id"]
+    books.post("/api/bills", vendor_id=vendor, date="2026-09-01", bill_number="7", lines=[{"account_id": books.spend[0], "quantity": 1, "rate": "250.00"}])
+    books.post("/api/transfers", date="2026-09-15", from_account_id=books.bank, to_account_id=books.card_ledger, amount="250.00")
+    said = books.see(books.statement(("2026-09-14", "-250.00", "ONLINE PMT STONE LEASING")))["lines"][0]
+    assert said["question"] and said["why"].index("bill from Stone Leasing") < said["why"].index("Transfer")
+
+
+def test_to_is_nobodys_name(books):
+    books.post("/api/bank-rules", name="Maria", pattern="maria lopez", account_id=books.spend[2])
+    books.feed(("2026-09-23", "-500.00", "Business Card"), ("2026-09-28", "-500.00", "Zelle to Maria Lopez"))
+    ref = books.statement(("2026-09-23", "-500.00", "ONLINE TRANSFER TO CARD 5521"), ("2026-09-30", "-500.00", "ZELLE TO MARIA LOPEZ"))
+    seen = books.see(ref)
+    assert fates(seen) == [("there", "near")] * 2 and "Business Card" in seen["lines"][0]["why"] and "Maria" in seen["lines"][1]["why"]
+
+
+def test_a_yes_to_a_bill_is_none_to_last_months_payment(books):
+    """The rent of October is an open bill, November's was paid."""
+    vendor, bills = books.post("/api/vendors", name="Elm Street Rentals")["id"], {}
+    for m in (10, 11):
+        bills[m] = books.post("/api/bills", vendor_id=vendor, date=f"2026-{m}-01", bill_number=f"R{m}", lines=[{"account_id": books.spend[0], "quantity": 1, "rate": "1200.00"}])["id"]
+    books.post("/api/bill-payments", vendor_id=vendor, date="2026-11-02", amount="1200.00", pay_from_account_id=books.bank, allocations=[{"bill_id": bills[11], "amount": "1200.00"}])
+    ref = books.statement(("2026-10-05", "-1200.00", "ACH DEBIT ELM STREET RENTALS"), days=OCT)
+    seen = books.say(ref, {"n": 1, "decision": "same"})
+    assert fates(seen) == [("list", "chosen")] and "match it there" in seen["lines"][0]["why"]
+    books.yes(ref)
+    ref = books.statement(("2026-11-03", "-1200.00", "ACH DEBIT ELM STREET RENTALS"), days=NOV, opening="-200.00")
+    assert fates(books.see(ref)) == [("there", "match")]
+
+
+def test_a_waiting_payment_is_named_by_its_customer(books):
+    for name in ("Oak Elm", "Alice Pine"):
+        books.post("/api/payments", customer_id=books.post("/api/customers", name=name)["id"], date="2026-09-05", amount="300.00")
+    said = books.see(books.statement(("2026-09-07", "300.00", "ZELLE FROM ALICE PINE")))["lines"][0]
+    assert said["why"].index("from Alice Pine in Undeposited Funds") < said["why"].index("from Oak Elm")
+
+
+def test_three_statements_at_once_and_a_balance_dated_today(books):
+    """The list says of none of them that everything is there: the balance is
+    the first one's, although that one still waits. Whichever is read first."""
+    savings = books.post("/api/accounts", account_number="1005", name="Savings", account_type="asset", detail_type="bank", bank_kind="bank")["id"]
+    books.post("/api/banking/accounts", name="Savings", account_id=savings, last_four="8890", opening_balance="1000.00", opening_date="2026-12-26")
+    refs = [books.statement((f"2026-{days[0]:%m}-12", paid, FUEL), last4="8890", opening=opening, days=days) for days, opening, paid in ((NOV, "850.00", "-30.00"), (OCT, "900.00", "-50.00"), (SEP, "1000.00", "-100.00"))]
+    said = {i["ref"]: i["reason"] for i in books.client.get("/api/edition/inbox").json()["items"]}
+    assert len(said) == 3 and not any("already" in reason for reason in said.values()), said
+    assert [fates(books.see(ref)) for ref in refs] == [[("ask", "no_category")]] * 3
+
+
+@pytest.mark.parametrize("second", ["the transfer", "a parking line"])
+def test_what_waits_for_a_person_is_not_matched_by_the_next_statement(books, second):
+    """"Yes, it is the bill's payment" left it on the bank page. The import of
+    another month would give it any entry of that amount."""
+    vendor = books.post("/api/vendors", name="Tallpine Insurance")["id"]
+    books.post("/api/bills", vendor_id=vendor, date="2026-10-10", bill_number="7", lines=[{"account_id": books.spend[0], "quantity": 1, "rate": "500.00"}])
+    ref = books.statement(("2026-10-29", "-500.00", "ACH DEBIT TALLPINE INSURANCE"), days=OCT)
+    books.say(ref, {"n": 1, "decision": "same"})
+    books.yes(ref)
+    books.post("/api/transfers", date="2026-11-01", from_account_id=books.bank, to_account_id=books.card_ledger, amount="500.00")
+    transfer = second == "the transfer"
+    ref = books.statement(("2026-11-02", "-500.00", "ONLINE TRANSFER TO CARD 5521") if transfer else ("2026-11-08", "-7.00", "PARKING"), days=NOV, opening="500.00")
+    said = books.see(ref)["lines"][0]
+    if transfer:
+        assert said["how"] == "double" and said["why"].index("Transfer: Checking") < said["why"].index("Tallpine")
+        books.say(ref, {"n": 1, "decision": "same"})
+    done = books.yes(ref)
+    assert done["state"] == "applied" and "could not" not in (done["reason"] or "")
+    assert {ln["payee"][:9]: ln["match_status"] for ln in books.page()} == {"ACH DEBIT": "unmatched", "ONLINE TR" if transfer else "PARKING": "unmatched"}
+    assert books.balance() == D("-500.00")
+
+
+@pytest.mark.parametrize("name, words, status", [("Amazon", "AMAZON MKTPL", "unmatched"), ("Northgate Office", "NORTHGATE OFFICE SUPPLY", "in_books")])
+def test_a_feeds_line_of_a_statements_last_days(books, name, words, status):
+    """Bought on September 29, booked on October 1: it is not on September's
+    statement, and must not go missing as a copy of what is."""
+    books.post("/api/bank-rules", name="Office", pattern="northgate", account_id=books.spend[1])
+    books.yes(books.statement(("2026-09-26", "-25.00", "NORTHGATE OFFICE SUPPLY"), days=SEP))
+    books.feed(("2026-09-29", "-25.00", name))
+    assert [ln["match_status"] for ln in books.page() if ln["import_source"] == "simplefin"] == [status]
+    ref = books.statement(("2026-10-01", "-25.00", words), days=OCT, opening="975.00")
+    assert fates(books.see(ref)) == [("ask", "near")]
+    seen = books.say(ref, {"n": 1, "decision": "same"})
+    if status == "in_books":  # then it was no copy, and comes back
+        assert fates(seen) == [("list", "chosen")]
+        assert books.yes(ref)["reason"] == "1 line waits on your bank page."
+    else:
+        assert fates(seen) == [("there", "near")]
+    _add_line(books, books.spend[1])
+    assert books.balance() == D("-50.00")
+
+
+def test_two_shops_of_one_day_and_amount(books):
+    """The bank page has the first one: the second is not in the books through it."""
+    rows = ("2026-09-08", "-25.00", FUEL), ("2026-09-08", "-25.00", "BLUE KETTLE CAFE")
+    books.feed(("2026-09-08", "-25.00", FUEL))
+    _add_line(books, books.spend[1])
+    ref = books.statement(*rows)
+    assert fates(books.see(ref)) == [("there", "on_page"), ("ask", "no_category")]
+    books.say(ref, {"n": 2, "account_id": books.spend[2]})
+    assert books.yes(ref)["reason"] is None and books.balance() == D("-50.00")
+
+
+def test_another_shop_beside_a_waiting_line_with_an_entry(books):
+    """The import matches the feed's line, and would set the other shop's aside for it."""
+    books.feed(("2026-09-29", "-88.10", "Joes Truck Wash"))
+    books.spent("2026-09-30", "88.10", "Joes Truck Wash")
+    ref = books.statement(("2026-09-29", "-88.10", "NORTHGATE HARDWARE"), ("2026-09-30", "-88.10", "SQ *JOES TRUCK WASH"))
+    assert fates(books.see(ref)) == [("ask", "no_category"), ("there", "near")]
+    assert books.yes(ref)["reason"] == "1 line waits on your bank page."
+    assert {ln["payee"]: ln["match_status"] for ln in books.page()} == {"Joes Truck Wash": "auto", "NORTHGATE HARDWARE": "unmatched"}

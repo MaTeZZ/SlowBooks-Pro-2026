@@ -165,7 +165,7 @@ const EditionStatements = {
             ${l.idea && !l.account_id ? `<p>An idea: <strong>${escapeHtml(l.idea.account)}</strong> ${act('Use it', `choose(${Number(l.idea.account_id)})`)}</p>` : ''}`;
         // of what is on the bank page word for word there is no second one
         const same = l.question ? `<div class="ed-line__do ed-part">${act('Yes, it is the same', "decide('same')", 'id="ed-st-same" ')}${l.how === 'mixed_up' ? '' : act('No, another one', "decide('other')")}</div>`
-            : group === 'there' && (['opening', 'match', 'in_books', 'near', 'set_aside'].includes(l.how) || l.decision === 'same') ? act('It is another one', "decide('other')") : '';
+            : group === 'there' && (['opening', 'match', 'near', 'set_aside'].includes(l.how) || l.decision === 'same') ? act('It is another one', "decide('other')") : '';
         const always = l.how === 'person' && group === 'post' ? act('Always do this?', `always(${Number(l.n)})`) : '';
         const fix = EditionStatements._fix || l.how === 'no_day';
         const correct = !fix ? act('Correct this line', 'fix()') : `<div class="form-grid" data-amount-form>

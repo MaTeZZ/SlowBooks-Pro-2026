@@ -13,7 +13,7 @@ from app.edition import gatekeeper, policy, replay, statements
 from app.main import app
 from app.routes import bank_rules, banking
 from app.schemas import bank_rules as rule_schemas
-from app.services import bank_csv_import, bank_dedupe, bank_matching, bank_rules_engine, closing_date, ofx_import, undeposited_funds, voids
+from app.services import bank_csv_import, bank_dedupe, bank_matching, bank_register, bank_rules_engine, closing_date, ofx_import, undeposited_funds, voids
 from tests.edition.statement_books import Books
 
 CALLED = [
@@ -24,6 +24,7 @@ CALLED = [
     (statements._apps_own, ["db", "bank_account", "rows"]),
     (bank_matching.auto_match, ["db", "bank_account", "rows"]),
     (bank_matching.candidate_lines, ["db", "account_id", "amount", "on_date", "window_days", "exclude_line_ids"]),
+    (bank_register.payees_for, ["db", "txns"]),
     (bank_rules_engine.rule_for, ["db", "payee", "amount", "description"]),
     (bank_rules_engine.escape_pattern, ["text"]),
     (bank_rules_engine._hit, ["rule", "payee", "vendor_names", "amount", "description"]),
