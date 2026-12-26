@@ -76,10 +76,30 @@ const EditionAI = {
             const [tokens, may] = await Promise.all([API.get('/tokens'), API.get('/edition/connections')]);
             EditionAI.may = true;
             EditionAI.live = tokens.some(t => may[t.id] && !t.maker_gone);
-            $('#claude-code-state').innerHTML = EditionAI.html(tokens, may);
+            EditionAI._show($('#claude-code-state'), EditionAI.html(tokens, may));
             SettingsPage._showSection(section, true);
             EditionAIPage.draw();
         } catch (e) { /* not an administrator: the section stays hidden */ }
+    },
+
+    // What it says, and the four lines above it, are of the same moment.
+    async again() {
+        EditionAIPage._asked = false;
+        await EditionAI.load();
+        EditionAIPage.draw();  // for who may not read the list
+    },
+
+    // Unchanged: nothing is drawn. A choice not pressed yet, and the
+    // keyboard's place, outlive a change.
+    _show(state, html) {
+        if (state.dataset.was === html) return;
+        const chosen = $('#claude-code-may') && $('#claude-code-may').value;
+        const held = state.contains(document.activeElement) ? document.activeElement.outerHTML : '';
+        state.innerHTML = html;
+        state.dataset.was = html;
+        if (chosen) $('#claude-code-may').value = chosen;
+        const same = held && [...state.querySelectorAll('button, select')].find(el => el.outerHTML === held);
+        if (same) same.focus({ preventScroll: true });
     },
 
     // `may`: {token id: "propose" or "read"}, as the server enforces it
@@ -109,7 +129,7 @@ const EditionAI = {
             await API.put(`/edition/connections/${Number(id)}`, { scope }, { readOnly: true });
             toast(scope === 'read' ? 'It only reads now' : 'It may prepare work now. You say yes to it in the Inbox.');
         } catch (err) { toast(err.message, 'error'); }
-        await EditionAI.load();
+        await EditionAI.again();
         SettingsPage.loadApiTokens();
     },
 
@@ -146,7 +166,7 @@ const EditionAI = {
             $('#claude-code-again').hidden = !taken.has(EditionAI.LABEL);
             $('#claude-code-reveal').hidden = false;
             if (scope === 'propose') await API.put(`/edition/connections/${Number(made.id)}`, { scope }, { readOnly: true }).catch(err => toast(`It can only read for now. ${err.message}`, 'error'));
-            EditionAI.load();
+            EditionAI.again();
             SettingsPage.loadApiTokens();
         } catch (err) { toast(err.message, 'error'); }
     },
@@ -162,7 +182,7 @@ const EditionAI = {
             await API.put(`/tokens/${id}`, { is_active: false });
             $('#claude-code-reveal').hidden = true;
             toast('Disconnected. To remove it from Claude Code too, run: ' + EditionAI.call + ' mcp remove --scope user praxeumbooks');
-            EditionAI.load();
+            EditionAI.again();
             SettingsPage.loadApiTokens();
         } catch (err) { toast(err.message, 'error'); }
     },

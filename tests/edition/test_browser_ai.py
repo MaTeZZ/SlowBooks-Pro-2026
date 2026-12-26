@@ -103,7 +103,9 @@ def test_the_key_form_is_upstreams_own_and_there_once(settings):
     assert page.locator("#ai-config-container").count() == page.locator("#settings-ai").count() == 1
     # the AI on this computer is a choice of its own, and takes no key
     assert page.locator("#ai-settings-provider option").all_inner_texts() == ["Anthropic Claude", "OpenAI"]
+    assert page.get_attribute("#ai-settings-key", "placeholder") == "Paste the key here"
     page.select_option("#ai-settings-provider", "openai")
+    assert page.get_attribute("#ai-settings-key", "placeholder") == "Paste the key here"
     assert page.get_attribute("#ed-ai-getkey a", "href") == "https://keys.example.test/"
     page.fill("#ai-settings-key", "sk-test")
     page.select_option("#ai-settings-model-select", "__custom__")
@@ -136,6 +138,43 @@ def test_no_ai_is_the_switch_and_looking_elsewhere_does_not_turn_it_on(settings)
     assert ai.calls[-1] == ("PUT", AI_PUT, {"off": False})
     assert _chosen(page) == "key"
     assert page.evaluate("document.activeElement.id") == "ed-ai-off", "the button that had the focus is gone"
+
+
+@pytest.mark.parametrize("provider", ["openai", "local"])
+def test_an_ai_in_use_can_be_stopped_and_claude_stays_the_choice(settings, provider):
+    ai = AI(provider, "some-model")
+    ai.config |= {"endpoint_url": "https://gateway.example.test/v1"}
+    page = settings(ai, tokens=[TOKEN])
+    page.click("text=Stop using this AI")
+    page.wait_for_function("() => document.getElementById('ed-ai-now').innerText.includes('have no AI yet')")
+    # upstream empties what is left out; the key is not named, so it is kept
+    assert ai.calls == [("PUT", "/analytics/ai-config", {"provider": "", "model": "", "cloudflare_account_id": "", "worker_url": "",
+                                                        "endpoint_url": "https://gateway.example.test/v1"})]  # fmt: skip
+    assert _chosen(page) == "claude" and page.evaluate("document.activeElement.value") == "claude"
+    assert page.locator("text=Stop using this AI").count() == 0
+    # the kept key is found again, with its own company
+    _choose(page, "key")
+    assert page.input_value("#ai-settings-provider") == "openai" and page.is_visible("#ai-settings-key-saved")
+    page.evaluate("App.refresh()")
+    page.wait_for_function("() => document.querySelector('[name=\"ed-ai-choice\"]:checked')?.value === 'claude'")
+
+
+def test_a_removed_key_leaves_its_form_open_for_the_next(settings):
+    ai = AI("openai", "gpt-x")
+    page = settings(ai)
+    page.click("#ai-settings-key-remove")
+    page.wait_for_function("() => document.getElementById('ed-ai-now').innerText === 'AI Insights and questions have no AI yet.'")
+    assert page.is_visible("#ai-settings-key") and _chosen(page) == "key"
+
+
+def test_books_from_a_backup_say_why_ai_is_off(settings):
+    ai = AI("openai", "gpt-x", off=True, restored=True, books="client")
+    page = settings(ai)
+    said = _text(page, "#ed-ai-now")
+    assert said.startswith("These books were restored from a backup, so AI is off. Nothing from your books goes to an AI until an administrator turns it on again.")
+    assert "Note the client's yes again too. This month's cost is counted from what the backup had." in said
+    page.click("text=Turn AI on again")
+    page.wait_for_function("() => !document.getElementById('ed-ai-now').innerText.includes('backup')")
 
 
 def test_a_switch_that_did_not_work_does_not_look_off(settings):
@@ -212,14 +251,40 @@ def test_a_clients_books_need_the_clients_yes(settings):
 def test_the_month_is_told_and_its_limit_set(settings):
     ai = AI("openai", "gpt-x")
     page = settings(ai)
-    assert _text(page, "#ed-ai-month").startswith("This month: about $1.24 of $25.00. A paid AI was asked 14 times.")
+    # not how many requests: one question sends several, and nobody asked "14 times"
+    assert _text(page, "#ed-ai-month") == "This month: about $1.24 of $25.00. The AI company's own bill is what counts."
     page.fill("#ed-ai-limit", "40.50")
     page.press("#ed-ai-limit", "Enter")
     page.wait_for_function("() => document.getElementById('ed-ai-month').textContent.includes('of $40.50')")
     assert ai.calls == [("PUT", AI_PUT, {"month_limit": "40.50"})]
     page.fill("#ed-ai-limit", "")
-    page.click("#ed-ai-limit-save")
+    page.press("#ed-ai-limit", "Tab")
+    page.wait_for_selector(".toast:has-text('The limit was not changed.')")
     assert len(ai.calls) == 1, "an empty box is asked about, not sent"
+    assert page.input_value("#ed-ai-limit") == "40.50"
+
+
+def test_save_settings_saves_a_new_limit_too(settings):
+    ai = AI("openai", "gpt-x")
+    page = settings(ai)
+    page.fill("#ed-ai-limit", "5")
+    page.click("#settings-savebar button[type=submit]")
+    page.wait_for_function("() => document.getElementById('ed-ai-month').textContent.includes('of $5.00')")
+    assert ai.calls == [("PUT", AI_PUT, {"month_limit": "5"})]
+    ai.refuse["PUT /edition/ai"] = (503, "The books are busy. Try again.")
+    page.fill("#ed-ai-limit", "3")
+    page.press("#ed-ai-limit", "Tab")
+    page.wait_for_function("() => document.getElementById('ed-ai-limit').value === '5.00'")
+
+
+def test_what_is_typed_and_not_saved_yet_stays_when_the_page_is_drawn_again(settings):
+    page = settings(AI("local", "qwen3:14b", books="client"))
+    page.fill("#ed-ai-url", "http://192.168.1.20:11434")
+    page.fill("#ed-ai-who", "Ana Ruiz")
+    page.fill("#ed-ai-limit", "5")
+    page.press("#ed-ai-limit", "Tab")
+    page.wait_for_function("() => document.getElementById('ed-ai-month').textContent.includes('of $5.00')")
+    assert [page.input_value(box) for box in ("#ed-ai-url", "#ed-ai-who")] == ["http://192.168.1.20:11434", "Ana Ruiz"]
 
 
 def test_a_bookkeeper_may_only_turn_it_off(settings):
@@ -228,7 +293,6 @@ def test_a_bookkeeper_may_only_turn_it_off(settings):
     assert _text(page, "#settings-edition-ai [data-admin-note] >> nth=0") == "AI settings are changed by an administrator."
     for locked in ('[name="ed-ai-choice"] >> nth=0', '[name="ed-ai-books"] >> nth=0', "#ed-ai-limit"):
         assert page.is_disabled(locked), locked
-    assert page.locator("#ed-ai-limit-save").is_hidden()
     page.check("#ed-ai-off")
     page.wait_for_function("() => document.getElementById('ed-ai-now').innerText.includes('All AI is off')")
     assert ai.calls == [("PUT", AI_PUT, {"off": True})]
@@ -260,6 +324,54 @@ def test_they_are_checked_again_when_the_person_comes_back(settings):
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     page.wait_for_function("() => document.getElementById('ed-cc-lines').innerText.includes('says you are signed in')")
     assert page.evaluate("document.activeElement.id") == "ed-cc-lines"
+
+
+def _line_4(page, words):
+    page.wait_for_function("w => document.querySelector('#ed-cc-lines li:last-child').innerText.includes(w)", arg=words)
+
+
+def test_the_fourth_line_follows_the_connection(settings):
+    tokens, ai = [], AI()
+    page = settings(ai, "claude", tokens=tokens)
+    _line_4(page, "is not connected to these books yet")
+    page.select_option("#claude-code-may", "propose")
+    page.route("**/api/edition/connections", lambda route: route.fulfill(json={str(t["id"]): "read" for t in tokens}))
+    tokens.append(TOKEN)
+    ai.code["lines"][3] = {"key": "connected", "ok": True, "text": "Connected to these books. Last used today."}
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    _line_4(page, "Last used today")
+    page.wait_for_selector("text=is connected: it only reads, not used yet")
+    assert page.input_value("#claude-code-may") == "propose", "a choice not pressed yet is not lost"
+    page.route("**/api/tokens/1", lambda route: (tokens.clear(), route.fulfill(json={})))
+    ai.code["lines"][3] = {"key": "connected", "ok": False, "text": "Claude Code is not connected to these books yet. Press Connect."}
+    page.click("text=Disconnect")
+    _line_4(page, "is not connected to these books yet")
+
+
+def test_lines_asked_for_twice_are_the_newest(settings):
+    ai = AI()
+    page = settings(ai, "claude")
+    page.evaluate("""() => { const ask = API.revalidate; window.waiting = [];
+        API.revalidate = async (path, ...a) => { const r = await ask.call(API, path, ...a);
+            if (path.endsWith('/claude-code')) await new Promise(go => window.waiting.push(go));
+            return r; };
+        EditionAIPage.check(); }""")
+    page.wait_for_function("() => window.waiting.length === 1")
+    ai.code["lines"][3] = {"key": "connected", "ok": True, "text": "Connected to these books. Never used."}
+    page.evaluate("() => { EditionAIPage.check(); window.waiting[0](); }")
+    page.wait_for_function("() => window.waiting.length === 2")
+    page.evaluate("() => window.waiting[1]()")
+    _line_4(page, "Connected to these books")
+
+
+def test_turning_ai_on_again_asks_the_lines_again(settings):
+    ai = AI(off=True)
+    ai.code["lines"][3] = {"key": "connected", "ok": None, "text": "Connected, but AI is turned off here."}
+    page = settings(ai, "claude", tokens=[TOKEN])
+    _line_4(page, "but AI is turned off here")
+    ai.code["lines"][3] = {"key": "connected", "ok": True, "text": "Connected to these books. Last used today."}
+    page.click("#ed-ai-now >> text=Turn AI on again")
+    _line_4(page, "Last used today")
 
 
 def test_the_connect_line_starts_claude_the_way_it_starts_here(settings):
@@ -341,15 +453,44 @@ def test_nothing_found_says_what_to_do_and_an_error_is_a_sentence(settings):
 
 
 def test_an_address_in_the_network(settings):
-    ai = AI(test=(502, "The AI program did not answer."))
-    page = settings(ai, "local")
+    ai = AI("local", "qwen3:14b", test=(502, "The AI program did not answer."))
+    page = settings(ai)
     page.fill("#ed-ai-url", "http://192.168.1.20:11434")
     page.press("#ed-ai-url", "Enter")
     page.wait_for_selector("#ed-ai-model:not([disabled])")
-    assert ai.calls[0] == ("PUT", AI_PUT, {"local_url": "http://192.168.1.20:11434", "local_scope": "network"})
+    assert ai.calls == [("POST", "/edition/ai/local/look", {"url": "http://192.168.1.20:11434", "scope": "network"})]
+    assert ai.local["url"] == "" and "Stays on this computer" in _text(page, "#ed-ai-now"), "a look changes nothing"
     page.click("#ed-ai-try")  # its one model is chosen already
     page.wait_for_function("() => document.getElementById('ed-ai-said').textContent === 'The AI program did not answer.'")
     assert ai.calls[-1][2] == {"url": "http://192.168.1.20:11434", "model": "gemma3:27b", "scope": "network"}
+    page.click("#ed-ai-use")
+    page.wait_for_function("() => document.getElementById('ed-ai-now').innerText.includes('Stays on your network')")
+    assert ai.local["url"] == "http://192.168.1.20:11434"
+
+
+def test_an_address_where_nothing_answers_leaves_the_ai_in_use(settings):
+    ai = AI("local", "qwen3:14b", look=(502, "The AI program did not answer. Start it on its computer."))
+    page = settings(ai)
+    page.fill("#ed-ai-url", "http://192.168.77.8:11434")
+    page.click("#ed-ai-look")
+    page.wait_for_selector(".toast:has-text('The AI program did not answer.')")
+    assert ai.local["url"] == "" and [c for c in ai.calls if c[0] == "PUT"] == []
+    assert page.input_value("#ed-ai-url") == "http://192.168.77.8:11434"
+
+
+def test_an_ai_chosen_while_all_is_off_is_kept_and_not_called_in_use(settings):
+    ai = AI(off=True)
+    page = settings(ai, "local")
+    page.click("text=Find it")
+    page.wait_for_selector("#ed-ai-model:not([disabled])")
+    page.select_option("#ed-ai-model", label="qwen3:14b")
+    page.click("#ed-ai-use")
+    page.wait_for_selector(".toast")
+    assert page.locator(".toast").all_inner_texts() == ['Saved. AI is still off: press "Turn AI on again".']
+    page.evaluate(SETTLE)
+    assert _chosen(page) == "local" and page.is_visible("#ed-ai-use"), "the person stays where they are"
+    page.click("#ed-ai-now >> text=Turn AI on again")
+    page.wait_for_function("() => document.getElementById('ed-ai-now').innerText.includes('Stays on this computer')")
 
 
 def test_on_a_server_it_is_allowed_first(settings):
@@ -382,6 +523,52 @@ def test_insights_and_analyses_say_where_the_words_go(open_page):
     page.evaluate("App.refresh()")
     page.wait_for_function("() => document.querySelector('.ai-insights-title .ed-where')?.textContent === 'Stays on this computer'")
     assert page.inner_text(".ai-insights-meta .ed-where") == "Sent to OpenAI"
+
+
+def test_an_analysis_names_the_ai_that_made_it(open_page):
+    ai = AI("local", "qwen3:14b")
+    page = open_page(ai, "#/analytics", ".ai-actions-card")
+    page.select_option("#ai-actions-select", "cash")
+    page.click(".ai-actions-form button")
+    page.wait_for_selector(".ai-actions-meta")
+    assert _text(page, ".ai-actions-meta").upper() == "CASH THIS MONTH · AI ON THIS COMPUTER OR NETWORK · QWEN3:14B"
+    ai.config |= {"provider": "openai", "model": "gpt-x", "has_api_key": True}
+    page.evaluate("App.refresh()")
+    page.wait_for_function("() => document.querySelector('.ai-actions-title .ed-where')?.textContent === 'Sent to OpenAI'")
+    assert "ON THIS COMPUTER OR NETWORK" in _text(page, ".ai-actions-meta").upper()
+
+
+@pytest.mark.parametrize("press", ["#analytics-ai-run", ".ai-actions-form button"])
+def test_an_ai_changed_elsewhere_is_said_before_anything_is_sent(open_page, press):
+    ai = AI("local", "qwen3:14b")
+    page = open_page(ai, "#/analytics", ".ai-actions-card")
+    page.select_option("#ai-actions-select", "cash")
+    ai.config |= {"provider": "openai", "model": "gpt-x", "has_api_key": True}
+    page.click(press)
+    page.wait_for_selector(".toast:has-text('The AI in use has changed. Sent to OpenAI from now on.')")
+    assert ai.calls == []
+    assert page.locator(".ai-insights-title .ed-where, .ai-actions-title .ed-where").all_inner_texts() == ["Sent to OpenAI"] * 2
+    assert page.input_value("#ai-actions-select") == "cash"
+    page.click(press)
+    page.wait_for_selector(".ai-insights-meta, .ai-actions-meta")
+    assert len(ai.calls) == 1 and page.locator(".ed-where").all_inner_texts() == ["Sent to OpenAI"] * 2
+
+
+def test_an_answer_says_where_the_server_made_it(open_page):
+    ai = AI("local", "qwen3:14b", made="Sent to OpenAI")  # changed between the look and the press
+    page = open_page(ai, "#/analytics", ".ai-actions-card")
+    _run_insights(page)
+    page.wait_for_selector(".ai-insights-meta .ed-where")
+    assert page.inner_text(".ai-insights-meta .ed-where") == "Sent to OpenAI"
+
+
+def test_ai_that_went_off_elsewhere_is_not_asked(open_page):
+    ai = AI("openai", "gpt-x")
+    page = open_page(ai, "#/analytics", ".ai-actions-card")
+    ai.off = True
+    page.click("#analytics-ai-run")
+    page.wait_for_selector(".ai-insights-card .ed-ai-quiet")
+    assert ai.calls == [] and page.is_disabled("#analytics-ai-run")
 
 
 def test_all_ai_off_is_one_quiet_line_on_each(open_page):
@@ -442,6 +629,32 @@ def test_a_question_and_its_answer(open_page):
     assert ai.calls[-1][2]["history"] == []
 
 
+def test_a_question_waits_when_the_ai_was_changed_elsewhere(open_page):
+    ai = AI("local", "qwen3:14b")
+    page = open_page(ai, "#/inbox", "#ed-ask")
+    ai.config |= {"provider": "openai", "model": "gpt-x", "has_api_key": True}
+    _ask(page, "Who owes us?")
+    page.wait_for_selector(".toast:has-text('Nothing was sent yet')")
+    assert ai.calls == [] and _text(page, "#ed-ask .ed-where") == "Sent to OpenAI"
+    assert page.input_value("#ed-question") == "Who owes us?" and page.evaluate("document.activeElement.id") == "ed-question"
+    page.press("#ed-question", "Enter")
+    page.wait_for_selector(".ed-answer .ed-where")
+    ai.off = True
+    page.fill("#ed-question", "And now?")
+    page.press("#ed-question", "Enter")
+    page.wait_for_selector(".ed-ai-quiet")
+    assert len(ai.calls) == 1 and page.locator(".ed-answer").count() == 1
+
+
+def test_a_question_is_not_sent_while_the_server_cannot_say_where_it_goes(open_page):
+    ai = AI("openai", "gpt-x")
+    page = open_page(ai, "#/inbox", "#ed-ask")
+    ai.refuse["GET /edition/ai"] = (500, "x")
+    _ask(page, "Who owes us?")
+    page.wait_for_selector(".toast:has-text('could not check which AI is in use')")
+    assert ai.calls == [] and _text(page, "#ed-ask .ed-where") == "Sent to OpenAI"
+
+
 def test_an_answer_is_text_whatever_the_ai_writes(open_page):
     bad = '## Fuel\n<img src=x onerror="window.hit=1"> **<b>x</b>**\n- [pay here](https://evil.example.test)\n- two\n![p](https://evil.example.test/p.png)'
     ai = AI("openai", "gpt-x", answer=lambda body: (200, {"answer": bad, "used": [{"tool": "t", "words": bad}], "where_text": "Sent to OpenAI", "as_of": "2026-12-24"}))
@@ -495,6 +708,7 @@ def test_an_answer_that_comes_after_the_page_was_left_is_there_later(open_page):
 @pytest.mark.parametrize("ai, role, line", [
     ({"off": True}, None, "All AI is turned off. AI settings"),
     ({"off": True}, "bookkeeper", "All AI is turned off."),
+    ({"off": True, "restored": True}, "bookkeeper", "These books were restored from a backup, so AI is off."),
     ({}, None, "No AI is connected yet. AI settings"),
     ({}, "bookkeeper", None),  # nothing to say to who cannot connect one
     ({"provider": "openai", "model": "gpt-x", "books": "client"}, "bookkeeper", "These are a client's books. Note the client's yes first."),
@@ -503,6 +717,11 @@ def test_with_no_ai_ready_the_box_gives_way_to_one_line(open_page, ai, role, lin
     page = open_page(AI(**ai), "#/inbox", ".ed-tabs", role=role)
     assert page.locator("#ed-ask").count() == 0
     assert page.locator(".ed-ai-quiet").all_inner_texts() == ([line] if line else [])
+
+
+def test_who_chose_claude_code_is_not_asked_for_another_ai(open_page):
+    page = open_page(AI(), "#/inbox", ".ed-tabs", tokens=[TOKEN])
+    assert page.locator(".ed-ai-quiet, #ed-ask").count() == 0
 
 
 def test_who_may_ask(open_page):
@@ -549,7 +768,7 @@ def test_its_words_can_be_read_in_both_themes(settings, theme):
         page.evaluate("document.getElementById('toast-container').replaceChildren()")  # still fading in
         swept[theme, choice] = page.evaluate(PAGE_SWEEP)
     ai.off, ai.books = False, "own"
-    ai.config |= {"provider": "openai", "model": "gpt-x"}
+    ai.config |= {"provider": "openai", "model": "gpt-x", "has_api_key": True}
     page.evaluate("App.navigate('#/inbox')")
     page.wait_for_selector("#ed-ask")
     _ask(page, "How much?")
