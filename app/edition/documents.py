@@ -634,6 +634,12 @@ def install() -> None:
 
     keep_papers._ours = replace_and_follow._ours = True
     file_store.delete_stored, replace_transaction.replace = keep_papers, replace_and_follow
+    larger_backups()
+
+
+def larger_backups() -> None:
+    """The papers are in the company file, so its backups pass upstream's
+    limit. The launcher opens a backup before the app runs, and calls this too."""
     backup_files.TOO_LARGE_MESSAGE = backup_files.TOO_LARGE_MESSAGE.replace(
         f"{backup_files.BACKUP_FILE_MAX_BYTES // 1024**3} GB", f"{BACKUP_MOST // 1024**3} GB"
     )

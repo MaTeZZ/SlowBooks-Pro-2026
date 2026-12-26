@@ -384,6 +384,21 @@ def test_void_keeps_the_paper_too(desk, db_session):
     assert len(_attachments(db_session, "expense", entry)) == 1 and documents.listed(q="shell")
 
 
+def test_the_first_screen_opens_a_large_backup_too(monkeypatch, tmp_path):
+    """Moving to a new computer: the launcher opens the backup, before the app has run."""
+    import desktop_launcher
+
+    monkeypatch.setattr(backup_files, "BACKUP_FILE_MAX_BYTES", 1024**3)
+    seen = []
+    monkeypatch.setattr(backup_files, "add_company_from_backup", lambda *a, **k: seen.append(backup_files.BACKUP_FILE_MAX_BYTES) or {"error": "no"})
+    screen = next(c for c in vars(desktop_launcher).values() if isinstance(c, type) and hasattr(c, "_open_backup_path"))
+    asked = screen.__new__(screen)
+    monkeypatch.setattr(screen, "_set_startup_status", lambda *a: None)
+    asked._backup_choice = None
+    screen._open_backup_path(asked, str(tmp_path / "b.sbbackup"))
+    assert seen == [documents.BACKUP_MOST]
+
+
 def test_upstream_calls_the_functions_put_in():
     """An update that takes them by another way loses papers without a word."""
     assert file_store.delete_stored._ours and replace_transaction.replace._ours

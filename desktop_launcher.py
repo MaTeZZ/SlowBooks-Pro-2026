@@ -2754,8 +2754,10 @@ class PickerApi:
         return self._open_backup_path(self._backup_choice, recovery_key)
 
     def _open_backup_path(self, path: str, recovery_key: str = "") -> dict:
+        from app.edition.documents import larger_backups
         from app.services import backup_files
 
+        larger_backups()
         # the dialog has returned: the page's start-up watch shows these
         self._set_startup_status("Opening the backup")
         out = backup_files.add_company_from_backup(
