@@ -187,7 +187,7 @@ def at_the_right(*texts):
 
 @pytest.mark.parametrize("says, shown", (
     (("$908.25", "908.25"), "$908.25"), (("$108.25",), None), (("$908.25", "$108.25"), None), (("$908.25", "$968.25"), None),
-    (("$9O8.25",), None), (("8108.25",), None),  # letters are no amount, and a $ is easily read as an 8
+    (("$9O8.25",) * 2, None), (("8108.25",) * 2, None),  # letters are no amount, and a $ is easily read as an 8
 ))
 def test_the_drawn_total_is_compared_with_the_stored_one(monkeypatch, says, shown):
     engine(monkeypatch, at_the_right(*says))
