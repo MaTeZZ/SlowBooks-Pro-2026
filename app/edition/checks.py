@@ -82,6 +82,8 @@ class _Check:
         said = [(self.books.kind(s), self.books.party_name(self.books.party(s)), self.books.dated(s), self.books.money(s).amount) for s in sound]
         if twice := next((k for k in said if k[3] and said.count(k) > 1), None):
             self.say("look", "twice", f"Two steps of this item are for the same amount, {money_text(twice[3])}, on the same day.")
+        if self.origin in ("ai", "document") and (several := len(self.books.entries)) > 1:
+            self.say("look", "several", f"This item holds {several} entries. Look at each of them.")
         # the milder reasons last: the first one found is what the list shows
         for s in sound:
             self.known_party(s)
@@ -134,8 +136,8 @@ class _Check:
         closed, today = get_closing_date(self.db), date.today()
         if closed and on <= closed:
             self.say("stop", "closed", f"{day(on)} is in a closed period: the books are closed through {day(closed)}.", step, "body.date")
-        elif self.books.kind(step) in ("void", "recurring"):
-            pass  # the original's date, or the schedule's
+        elif self.books.kind(step) == "void" or self.books.kind(step) == "recurring" and on == self.books.occurrence(step):
+            pass  # the original's date, or the schedule's own
         elif on > today + timedelta(days=1):  # the person's evening can be the server's tomorrow, or the other way round
             self.say("look", "future", f"The date, {day(on)}, is in the future.", step, "body.date")
         elif on < today - OLD:
@@ -174,8 +176,15 @@ class _Check:
     # -- by kind
 
     def _expense(self, step):
+        from app.services.purchase_posting import _line_label, refuse_control_account
+
         data = self.books.parsed(step)
         self.bank(step, "body.paid_from_account_id", self.books.get(Account, data.paid_from_account_id), "Choose the account the money came from.")
+        for n, (place, account_id) in enumerate(self.books.money(step).costs):
+            what = _line_label(n + 1, data.lines[n].description) if data.lines else "The expense"
+            self.refuses("refused", refuse_control_account, self.books.get(Account, account_id), what, step=step, field=f"body.{place}")
+            if account_id == data.paid_from_account_id:
+                self.say("stop", "refused", "The category is the account it was paid from. Choose another category.", step, f"body.{place}")
         self.asked(step)
         self.again(step)
 
@@ -198,7 +207,7 @@ class _Check:
             self.say("look", "no_number", "This bill has no bill number, so PraxeumBooks cannot tell whether it was entered before.", step, "body.bill_number")
             return
         close = None
-        for bill in self.db.query(Bill).filter(Bill.vendor_id == data.vendor_id):
+        for bill in self.db.query(Bill).filter(Bill.vendor_id == data.vendor_id).order_by(Bill.id):
             void, link = bill.status == BillStatus.VOID, [_link(f"Bill {bill.bill_number}", "bills", bill.id)]
             if void and bill.bill_number == given:
                 self.say("stop", "same_number", f"A void bill already has the number {given}. Give this one another number, such as {given} (2).", step, "body.bill_number", link)
@@ -232,6 +241,8 @@ class _Check:
             self.refuses("due", refuse_due_before_date, data.date, data.due_date, step=step, field="body.due_date")
         self.short(self.refuses("stock", warn_or_refuse_oversell, self.db, data.lines))
         self.asked(step)
+        if self.origin in ("ai", "document") and (note := " ".join((data.notes or "").split())):
+            self.say("look", "note", f"The AI wrote a note your customer will read: \"{note[:120]}{'…' if len(note) > 120 else ''}\"", step, "body.notes")
         self.same_document(step, Invoice, Invoice.total, Invoice.status != InvoiceStatus.VOID, data.customer_id, data.date, money.total, "invoices")
         if not any(c["code"] == "credit_limit" for c in self.found) and books.get(Customer, data.customer_id).credit_limit:
             self.say("ok", "credit_limit", "The customer stays within their credit limit.")
@@ -241,7 +252,7 @@ class _Check:
             self.say("look", "stock", str(text))
 
     def same_document(self, step, model, total, live, customer_id, on, amount, page):
-        same = self.db.query(model).filter(model.customer_id == customer_id, live, total == amount, model.date.between(on - NEAR, on + NEAR)).first()
+        same = self.db.query(model).filter(model.customer_id == customer_id, live, total == amount, model.date.between(on - NEAR, on + NEAR)).order_by(model.id).first()
         if same is not None:
             what = self.books.called(same)
             self.say("look", "same_amount", f"This customer already has {'a ' if model is Payment else ''}{what} for {money_text(amount)}, dated {day(same.date)}.", links=[_link(what[0].upper() + what[1:], page, same.id)])
@@ -257,6 +268,8 @@ class _Check:
             self.say("stop", "paused", "This schedule is paused.")
         elif on is None or on < rec.next_due:
             self.say("stop", "not_next", f"This installment was made already: the schedule's next one is {day(rec.next_due)}.")
+        elif on > rec.next_due and self.origin == "schedule" and self.said_no(rec):
+            self.say("stop", "not_next", f"You said not this to the one of {day(rec.next_due)}, and it still comes first. To go on without it, open Recurring Invoices, press \"Prepare and ask me\" beside this schedule and choose \"Skip this one\".")
         elif on > rec.next_due and self.origin == "schedule":  # its own claim keeps the order, and a batch goes by date
             self.say("ok", "due", f"Due {day(on)}. The one of {day(rec.next_due)} comes first.")
         elif on > rec.next_due:
@@ -270,13 +283,26 @@ class _Check:
         elif money.total == 0:
             self.say("stop", "zero", "This schedule comes to $0.00. Open it and enter a rate on a line.")
         self.short(self.refuses("stock", warn_or_refuse_oversell, self.db, rec.lines))
-        made = self.db.query(Invoice).filter(Invoice.recurring_invoice_id == rec.id, Invoice.date == self.books.dated(step), Invoice.status != InvoiceStatus.VOID).first()
+        made = self.db.query(Invoice).filter(Invoice.recurring_invoice_id == rec.id, Invoice.date == self.books.dated(step), Invoice.status != InvoiceStatus.VOID).order_by(Invoice.id).first()
         if made is not None:
             self.say("look", "made", f"This schedule already made invoice {made.invoice_number} for that date.", links=[_link(f"Invoice {made.invoice_number}", "invoices", made.id)])
         if customer.is_active is False:
             self.say("look", "inactive", f"{customer.name} is not an active customer any more. Is this schedule still wanted?")
         if over := self.books.over_limit(customer, money.amount):  # upstream makes it without asking
             self.say("look", "credit_limit", over)
+
+    def said_no(self, rec) -> bool:
+        """Whether a person has turned down the card of the schedule's next
+        date, and it has not been made anew since (schedules._make_cards)."""
+        from app.edition import schedules
+
+        P, R = store.proposals, store.schedule_rules
+        with store.read() as c:
+            if c is None:
+                return False
+            since = c.execute(sa.select(R.c.since).where(R.c.recurring_id == rec.id)).scalar() or 0
+            rows = c.execute(sa.select(P).where(P.c.subject == schedules.key_of(rec.id, rec.next_due.isoformat()), P.c.id > since)).all()
+        return any(r.state == "rejected" and r.decided_by for r in rows) and not any(r.state in store.OPEN for r in rows)
 
     def _payment(self, step):
         from app.services.customer_deposit_accounts import configured_ids, refuse_misuse
@@ -312,6 +338,7 @@ class _Check:
         for n, a in enumerate(data.allocations):
             doc, i = self.books.get(model, getattr(a, key)), getattr(a, key)
             name, field = self.books.name(doc), f"body.allocations.{n}.amount"
+            code = self.books.foreign(doc.currency)
             applied[i] = applied.get(i, ZERO) + a.amount + a.discount
             owed[i] = Decimal(str(doc.balance_due or 0))
             if not theirs(doc):
@@ -321,12 +348,14 @@ class _Check:
             elif owed[i] <= 0:
                 self.say("stop", "paid", f"{name} is paid already.")
             elif a.amount <= 0 or applied[i] > owed[i]:
-                self.say("stop", "too_much", f"{name} still owes {money_text(owed[i])}, and this pays {money_text(applied[i])}.", step, field)
+                self.say("stop", "too_much", f"{name} still owes {money_text(owed[i], code)}, and this pays {money_text(applied[i], code)}.", step, field)
             elif model is Bill and doc.id and (doc.on_hold or doc.status == BillStatus.DRAFT):
                 self.refuses("hold", refuse_if_draft, doc)
                 self.refuses("hold", refuse_if_held, doc)
+            elif code != self.books.foreign(data.currency):
+                self.say("stop", "currency", f"{name} is in another currency than this payment. Pay each currency with a payment of its own.")
             else:
-                self.say("ok", "owed", f"{name} is open and owes {money_text(owed[i])}.")
+                self.say("ok", "owed", f"{name} is open and owes {money_text(owed[i], code)}.")
         paid = sum((a.amount for a in data.allocations), ZERO)
         if paid > data.amount:
             self.say("stop", "adds_up", f"It pays {money_text(paid)} of bills and invoices with {money_text(data.amount)}.", step, "body.amount")
@@ -354,7 +383,7 @@ class _Check:
         self.asked(step)
         name = str((step["body"] or {}).get("name") or "")
         if self.books.question(step) is None:
-            names = self.db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True))
+            names = self.db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)).order_by(Vendor.id)
             alike = [v for v in names if similar_payees(name, v.name)]
             if alike:
                 self.say("look", "similar_name", f"You already have a vendor called {alike[0].name}. Is this the same one?", links=[_link(v.name, "vendors", v.id) for v in alike[:3]])
@@ -461,14 +490,14 @@ class _Check:
             self.say("look", "same_amount", f"Your books already have {money_text(amount)} for {name} within a week of {day(on)}. Is this the same one?", links=links[:5])
         if kind == "expense":
             seen = {b.id for b in bills}
-            for bill in db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.balance_due == amount, Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL))).order_by(Bill.date.desc()):
+            for bill in db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.balance_due == amount, Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL))).order_by(Bill.date.desc(), Bill.id):
                 if bill.id not in seen:
                     self.say("look", "open_bill", f"Bill {bill.bill_number} from {name} is open for the same amount. If this paid it, pay the bill instead.", links=[_link(f"Bill {bill.bill_number}", "bills", bill.id)])
                     break
         posted = {t.id for t in out}
         for line in db.query(BankTransaction).filter(
             BankTransaction.date.between(*near), BankTransaction.amount == -amount, sa.or_(BankTransaction.transaction_id.isnot(None), BankTransaction.match_status.in_(MATCHED))
-        ):
+        ).order_by(BankTransaction.id):
             if line.transaction_id not in posted and (similar_payees(name, line.payee) or similar_payees(name, line.description)):
                 links = [_link("The entry it belongs to", "journal", line.transaction_id)] if line.transaction_id else None
                 self.say("look", "bank_line", f"The bank line of {day(line.date)} for {money_text(amount)} ({line.payee or line.description}) already belongs to an entry.", links=links)
@@ -490,7 +519,7 @@ class _Check:
             q = sa.select(P.c.ref, P.c.card).where(P.c.state.in_(store.OPEN), P.c.kind.in_(kinds), P.c.amount == amount)
             if mine:
                 q = q.where(~P.c.id.in_(sa.select(T.c.proposal_id).where(T.c.id.in_(mine))))
-            rows = c.execute(q).all()
+            rows = c.execute(q.order_by(P.c.id)).all()
         name = books.party_name(books.party(step))
         for ref, card in rows:
             card = json.loads(card or "{}")
@@ -509,7 +538,7 @@ class _Check:
             self.say("look", "nobody", "It does not say who was paid.", step, "body.payee")
         elif isinstance(party, str):
             if not self.earlier(None, party):
-                alike = [v for v in self.db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)) if similar_payees(party, v.name)]
+                alike = [v for v in self.db.query(Vendor.id, Vendor.name).filter(Vendor.is_active.is_(True)).order_by(Vendor.id) if similar_payees(party, v.name)]
                 text = f"You have a vendor called {alike[0].name}. If this is the same one, choose it." if alike else f"This is your first entry for {party}."
                 self.say("look", "first_time", text, step, "body.vendor_id")
         elif not party.id:
@@ -678,6 +707,8 @@ def undoable(step) -> bool:
         return False
     if rule.kind in _USES:
         return why_keep(rule.kind, record_id) is None
+    if why_keep(rule.kind, record_id, step["answer"]):
+        return False
     page = rule.undo[1].split("/")[2]
     db = database.SessionLocal()
     try:
@@ -687,10 +718,31 @@ def undoable(step) -> bool:
         db.close()
 
 
-def why_keep(kind: str, record_id: int) -> str | None:
+def what_it_says(kind: str, record_id: int) -> list | None:
+    """What tells an entry from another one, for those a person can rewrite
+    in place under the same id. Not what a payment or a late email changes."""
+    model = {"bill": Bill, "invoice": Invoice, "recurring": Invoice, "journal": Transaction}.get(kind)
+    db = database.SessionLocal()
+    try:
+        record = model and db.get(model, record_id)
+        if record is None:
+            return None
+        if model is Transaction:
+            return [record.date.isoformat(), record.description, *sorted([ln.account_id, str(ln.debit), str(ln.credit)] for ln in record.lines)]
+        number, whose = (record.bill_number, record.vendor_id) if model is Bill else (record.invoice_number, record.customer_id)
+        return [record.date.isoformat(), number, whose, str(record.total)]
+    finally:
+        db.close()
+
+
+def why_keep(kind: str, record_id: int, answer: dict | None = None) -> str | None:
     """Why undo leaves a record alone, where the app itself would not object:
-    it lets a vendor with bills be taken off the list, and says "void
-    already" of an entry that was changed into a new one."""
+    it lets a vendor with bills be taken off the list, says "void already" of
+    an entry that was changed into a new one, and voids a bill whatever it
+    has been made into. `answer` is what the step kept when it was made."""
+    says = (answer or {}).get("says")
+    if says and says != what_it_says(kind, record_id):
+        return "This entry was changed since, so it stays as it is now. Open it and void it there if it should go."
     model = {"vendor": Vendor, "customer": Customer, "item": Item, "expense": Transaction, "payment": Payment, "bill_payment": BillPayment}.get(kind)
     db = database.SessionLocal()
     try:

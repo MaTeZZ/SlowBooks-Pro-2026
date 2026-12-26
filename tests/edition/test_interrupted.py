@@ -283,6 +283,81 @@ def test_a_refusal_to_undo_is_not_an_undo(desk):
     assert desk.get("/api/payments").json()[0]["is_voided"] is False
 
 
+def _spend(desk, payee, amount="10.00", on=DAY, account=None):
+    return "/api/expenses", {"date": on, "payee": payee, "expense_account_id": account or desk.spend, "paid_from_account_id": desk.bank, "amount": amount}
+
+
+def _spent(desk):
+    return sorted((e["payee"], e["status"]) for e in desk.get("/api/expenses").json())
+
+
+@pytest.mark.parametrize("first", ["void", "new"])
+def test_a_correction_is_not_undone_by_half(desk, first):
+    """The new entry could be voided and the old one not brought back: what
+    was really spent would be in the books no more."""
+    path, body = _spend(desk, "Shell")
+    old = desk.post(path, json=body).json()["id"]
+    steps = [(f"{path}/{old}/void", None), _spend(desk, "Shell again")]
+    ref = desk.item(*(steps if first == "void" else steps[::-1]))
+    assert desk.yes(ref).json()["state"] == "applied"
+    before = _spent(desk)
+    assert desk.get(f"/api/edition/proposals/{ref}").json()["can_undo"] is False
+    back = desk.post(f"/api/edition/proposals/{ref}/undo")
+    assert back.status_code == 409 and "a void is final. Nothing was changed." in back.json()["detail"]
+    assert _spent(desk) == before == [("Shell", "void"), ("Shell again", before[1][1])] and before[1][1] != "void"
+    assert proposals.get(ref)["state"] == "applied"
+
+
+def test_what_was_taken_back_in_part_is_never_entered_again(desk, seed_accounts):
+    """Three expenses, the last refused; then an undo that the closed books
+    stop half way."""
+    ref = desk.item(_spend(desk, "Alpha", on="2026-12-01"), _spend(desk, "Beta"), _spend(desk, "Gamma", account=seed_accounts["1100"].id))
+    assert desk.yes(ref).json()["state"] == "failed"
+    at = f"/api/edition/proposals/{ref}"
+    close = lambda on: desk.put("/api/settings", json={"closing_date": on, "closing_date_password": "closed-books-1"})  # noqa: E731
+    assert close("2026-12-05").status_code == 200
+    back = desk.post(f"{at}/undo").json()
+    assert back["state"] == "failed" and [s["state"] for s in proposals.get(ref)["steps"]] == ["applied", "undone", "failed"]
+    # the Inbox does not ask for that password: it says where it is asked for
+    assert "closing-date password" in back["reason"] and back["reason"].endswith("To do that, open the entry and void it there.")
+    now = _spent(desk)
+    again = desk.yes(ref)
+    assert again.status_code == 409 and again.json()["detail"] == proposals.TAKEN_BACK
+    assert _spent(desk) == now and ("Beta", "void") in now and len(now) == 2
+    assert next(c for c in desk.get(at).json()["checks"] if c["level"] == "stop")["text"] == proposals.TAKEN_BACK
+    # and when the books are open again, undo goes on where it stopped
+    assert close("").status_code == 200
+    assert desk.get(at).json()["can_undo"] is True
+    assert desk.post(f"{at}/undo").json()["state"] == "undone"
+    assert {status for _, status in _spent(desk)} == {"void"}
+
+
+def test_not_this_says_what_stays_and_whether_it_can_be_undone(desk, seed_accounts):
+    def refused(*steps):
+        ref = desk.item(*steps)
+        assert desk.yes(ref).json()["state"] == "failed"
+        return ref
+
+    def not_this(ref):
+        shown = desk.get(f"/api/edition/proposals/{ref}").json()["content_hash"]
+        assert desk.post(f"/api/edition/proposals/{ref}/reject", json={"content_hash": shown}).status_code == 200
+        return proposals.get(ref)["reason"]
+
+    bad = _spend(desk, "Bad", account=seed_accounts["1100"].id)
+    path, body = _spend(desk, "Shell")
+    old = desk.post(path, json=body).json()["id"]
+    assert not_this(refused((f"{path}/{old}/void", None), bad)) == "Step 1 of 2 is in your books already and stays there."
+    assert not_this(refused(_spend(desk, "One"), bad)) == "Step 1 of 2 is in your books already and stays there, unless you undo it."
+    # a vendor who was given a bill since stays, the expense after it does not
+    ref = refused(VENDOR, _spend(desk, "Two"), ("/api/customers", {"name": "Bee Co"}), bad)
+    vendor = desk.get("/api/vendors").json()[0]["id"]
+    desk.post("/api/bills", json={"vendor_id": vendor, "date": DAY, "bill_number": "Z1", "lines": [{"account_id": desk.spend, "amount": 70}]})
+    customer = desk.get("/api/customers").json()[0]["id"]
+    desk.post("/api/invoices", json={"customer_id": customer, "date": DAY, "lines": [{"description": "Honey", "quantity": 1, "rate": 10}]})
+    desk.post(f"/api/edition/proposals/{ref}/undo")
+    assert not_this(ref) == "Steps 1 and 3 of 4 are in your books already and stay there."
+
+
 def test_two_workers_cannot_both_take_an_item(desk):
     """Each has a queue of its own (Postgres, Docker); the row decides."""
     item = proposals.get(desk.item(VENDOR))

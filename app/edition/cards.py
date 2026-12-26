@@ -111,6 +111,7 @@ MODELS = {
 _MONEY = {"amount", "debit", "credit", "discount", "retainage_held", "credit_limit", "fair_value_amount"}
 _DATES = {"date", "due_date", "occurrence", "dated", "coi_expires", "as_of"}
 _LISTS = ("lines", "allocations")
+_PRINTED = {"terms", "po_number", "notes", "ship_to_country", "fair_value_description"} | {k for k in _LABELS if k.startswith(("bill_", "ship_")) and not k.endswith("_id")}
 _NOUNS = {
     "expense": "Expense", "bill": "Bill", "invoice": "Invoice", "vendor": "Vendor", "customer": "Customer", "item": "Item",
     "journal": "Journal entry", "payment": "Payment", "bill_payment": "Bill payment", "recurring": "Recurring invoice",
@@ -184,6 +185,10 @@ class Books:
         # what is left to do; a step that is in the books already only names things
         self.left = [s for s in self.steps if s.get("state") != "applied"] or self.steps
         self.main = next((s for s in self.left if self.kind(s) not in ("vendor", "customer", "item")), self.left[0])
+        # what it enters, all of it: the title names each. A new vendor for a
+        # bill, or the email of an invoice made here, goes with its entry.
+        own = [s for s in self.steps if self.kind(s) not in ("vendor", "customer", "item") and not self._follows(s)]
+        self.entries = own or self.steps
         self._money: dict = {}
         self._asked: dict = {}
         self.missing: list = []  # accounts the app posts to that the chart does not have
@@ -191,6 +196,9 @@ class Books:
     @staticmethod
     def kind(step) -> str:
         return policy.rule(step["method"], step["template"]).kind
+
+    def _follows(self, step) -> bool:
+        return self.kind(step) in ("invoice_email", "invoice_mark_sent") and step["path"].split("/")[3].startswith("$")
 
     def id(self, value) -> int | None:
         """The id a field holds. "$2.id" is what step 2 made, or minus 2 while
@@ -222,6 +230,7 @@ class Books:
         if model is Bill and kind == "bill" or model is Invoice and kind in ("invoice", "recurring"):
             total, dated = self.priced(step).total, self.dated(step)
             new = {"date": dated, "total": total, "balance_due": total, "amount_paid": ZERO}
+            new |= {k: body.get(k) for k in ("currency", "exchange_rate")}
             if model is Bill:
                 return Bill(vendor_id=self.id(body.get("vendor_id")), bill_number=body.get("bill_number"), **new)
             whose = {"customer_id": getattr(self.target(step), "customer_id", None)} if kind == "recurring" else body
@@ -367,19 +376,31 @@ class Books:
         moved = [m for s in self.left if (m := self.priced(s).amount) is not None]
         return f"{sum(moved):.2f}" if moved else None
 
+    def foreign(self, currency) -> str | None:
+        """A document's currency when it is not the home one."""
+        from app.services.currency import home_currency
+
+        code = (currency or "").upper()
+        return None if code == home_currency(self.db) else code or None
+
     def _rate(self, data) -> tuple[str | None, Decimal]:
         """(currency when it is not the home one, the rate). Upstream looks a
         missing rate up on the internet; that waits for the approval."""
-        from app.services.currency import home_currency
-
-        code = (data.currency or "").upper()
-        if not code or code == home_currency(self.db):
-            return None, Decimal(1)
-        return code, Decimal(str(data.exchange_rate)) if data.exchange_rate else Decimal(1)
+        code = self.foreign(data.currency)
+        return code, Decimal(str(data.exchange_rate)) if code and data.exchange_rate else Decimal(1)
 
     def _document(self, lines, total, data, **more) -> Money:
         code, rate = self._rate(data)
-        out = Money([(a, _q(v * rate)) for a, v in lines], _q(total * rate), currency=code, total=total, **more)
+        booked = [(a, _q(v * rate)) for a, v in lines]
+        if code and (drift := sum((v for _, v in booked), ZERO)):
+            # the odd cent goes on the largest line, as in currency.convert_lines
+            n = max(range(len(booked)), key=lambda i: abs(booked[i][1]))
+            booked[n] = (booked[n][0], booked[n][1] - drift)
+        return self._in_currency(booked, total, data, **more)
+
+    def _in_currency(self, booked, total, data, **more) -> Money:
+        code, rate = self._rate(data)
+        out = Money(booked, _q(total * rate), currency=code, total=total, **more)
         if code:
             known = f"at {rate.normalize():f}" if data.exchange_rate else "at a rate PraxeumBooks looks up when you approve, so the amounts here are not final"
             out.notes.append(f"This is in {code}. It is booked {known}.")
@@ -404,7 +425,7 @@ class Books:
         vendor = self.get(Vendor, data.vendor_id)
         _subtotal, tax, total = compute_line_totals(data.lines, data.tax_rate)
         amounts = [_q(Decimal(str(ln.quantity)) * Decimal(str(ln.rate))) for ln in data.lines]
-        lines, costs, use_tax = [], [], ZERO
+        lines, costs, oversold, use_tax = [], [], [], ZERO
         for n, (ln, amount, share) in enumerate(zip(data.lines, amounts, buying.spread(tax, amounts))):
             item = self.get(Item, ln.item_id)
             cost_type = line_cost_type(self.db, ln.cost_code_id, ln.cost_type)
@@ -412,6 +433,8 @@ class Books:
                 continue
             if item is not None and item.track_inventory:
                 account = inventory_service.get_inventory_asset_account_id(self.db, item)
+                if (item.quantity_on_hand or 0) < 0:
+                    oversold.append(f"You sold more {item.name} than you had, so part of this may go to Cost of Goods Sold.")
             else:
                 account = buying.expense_account_for(
                     self.db, line_no=n + 1, description=ln.description, account_id=ln.account_id, item=item, vendor=vendor,
@@ -429,6 +452,7 @@ class Books:
         if use_tax:
             lines.append((self.control("2220", "Use Tax Payable", AccountType.LIABILITY, made_when_needed=True), -use_tax))
         out = self._document(lines, total, data, costs=costs)
+        out.notes += oversold
         if not (data.bill_number or "").strip():
             out.notes.append("No bill number was given: PraxeumBooks makes one from the date and the vendor's initials.")
         if data.due_date is None:
@@ -520,11 +544,11 @@ class Books:
     def _payment(self, step) -> Money:
         data = self.parsed(step)
         into = self.get(Account, data.deposit_to_account_id) or self.control("1200", "Undeposited Funds")
-        out = self._settled(data, into, self.control("1100", "Accounts Receivable"), 1)
+        out = self._settled(data, into, self.control("1100", "Accounts Receivable"), 1, Invoice, "invoice_id")
         if data.deposit_to_account_id is None:
             out.notes.append(f"No account was named, so the money goes to {self.name(into)}, where it waits until you record the bank deposit.")
         if (left := data.amount - sum(a.amount for a in data.allocations)) > 0:
-            out.notes.append(f"{money_text(left)} is not applied to an invoice. It stays as a credit for the customer.")
+            out.notes.append(f"{money_text(left, out.currency)} is not applied to an invoice. It stays as a credit for the customer.")
         return out
 
     def pays_from(self, data) -> Account | None:
@@ -538,22 +562,36 @@ class Books:
     def _bill_payment(self, step) -> Money:
         data = self.parsed(step)
         source = self.pays_from(data)
-        out = self._settled(data, source, self.control("2000", "Accounts Payable", AccountType.LIABILITY), -1)
+        out = self._settled(data, source, self.control("2000", "Accounts Payable", AccountType.LIABILITY), -1, Bill, "bill_id")
         if data.pay_from_account_id is None:
             out.notes.append(f"No account was named, so it is paid from {self.name(source)}, the usual account for paying bills.")
         if (left := data.amount - sum(a.amount for a in data.allocations)) > 0:
-            out.notes.append(f"{money_text(left)} is not applied to a bill. It stays as a prepayment to the vendor.")
+            out.notes.append(f"{money_text(left, out.currency)} is not applied to a bill. It stays as a prepayment to the vendor.")
         out.notes.append("This records the payment. PraxeumBooks does not send any money.")
         return out
 
-    def _settled(self, data, bank, owed, sign) -> Money:
+    def _settled(self, data, bank, owed, sign, model, key) -> Money:
         """Money in (1) or out (-1), against what was owed. A discount taken
-        with it settles its share without money."""
+        with it settles its share without money; upstream takes none in a
+        foreign currency. What was owed counts at the rate each document was
+        booked at, the money at today's: the rest is an exchange difference."""
+        from app.services.currency import FX_ACCOUNT_NAME, FX_ACCOUNT_NUMBER
+
+        code, rate = self._rate(data)
         discount = sum((a.discount for a in data.allocations), ZERO)
-        lines = [(bank, sign * data.amount), (owed, -sign * (data.amount + discount))]
+        settled = _q((data.amount - sum((a.amount for a in data.allocations), ZERO)) * rate) + discount
+        for a in data.allocations:
+            doc = self.get(model, getattr(a, key))
+            # without a rate for the payment there is no difference to tell yet
+            at = Decimal(str(doc.exchange_rate or 1)) if code and data.exchange_rate and doc is not None else rate
+            settled += _q(a.amount * at)
+        cash = _q(data.amount * rate)
+        lines = [(bank, sign * cash), (owed, -sign * settled)]
         if discount:
             lines.append((self.get(Account, data.discount_account_id), sign * discount))
-        return self._document(lines, data.amount, data)
+        if difference := settled - discount - cash:
+            lines.append((self.control(FX_ACCOUNT_NUMBER, FX_ACCOUNT_NAME, AccountType.EXPENSE, made_when_needed=True), sign * difference))
+        return self._in_currency(lines, data.amount, data)
 
     def _journal(self, step) -> Money:
         data = self.parsed(step)
@@ -636,12 +674,13 @@ class Books:
     def effect(self, step) -> list:
         """What the step does, a line each."""
         kind, body = self.kind(step), step["body"] or {}
+        still = " No money moves." if self.amount() is None else ""  # beside another step's amount it would be untrue
         if kind in ("vendor", "customer", "item"):
-            return [f"Adds {body.get('name')} to your {kind}s. No money moves."]
+            return [f"Adds {body.get('name')} to your {kind}s.{still}"]
         if kind == "invoice_email":
             return [f"Sends {self.called(self.target(step))} by email to {self.email_to(step)[0] or 'nobody: there is no address'}"]
         if kind == "invoice_mark_sent":
-            return [f"Marks {self.called(self.target(step))} as sent. No money moves."]
+            return [f"Marks {self.called(self.target(step))} as sent.{still}"]
         moved: dict = {}
         for account, value in self.priced(step).lines:
             name = self.name(account) if account is not None else "An account that is not in the books"
@@ -650,11 +689,19 @@ class Books:
             key = (getattr(account, "id", None), name)
             moved[key] = moved.get(key, ZERO) + (value if up else -value)
         out = [f"{name} {'up' if v > 0 else 'down'} {money_text(abs(v))}" for (_, name), v in moved.items() if v]
+        if kind == "invoice" and (words := [str(w) for w in self.for_the_customer(body) if w]):
+            out.append(f"Your customer reads: {'; '.join(words)}")
         if kind == "void":
             record = self.target(step)
             what = self.called(record) + (f" of {day(record.date)}" if record is not None else "")
             out.insert(0, f"Cancels {'the ' if not isinstance(record, (Invoice, Bill)) and record is not None else ''}{what}")
         return out
+
+    @staticmethod
+    def for_the_customer(body) -> list:
+        """Every free text of an invoice that is printed on it."""
+        texts = [ln.get("description") for name, _, ln in lines_of(body) if name == "lines"]
+        return texts + [v for k, v in body.items() if k in _PRINTED]
 
     def email_to(self, step) -> tuple[str, list]:
         """(the address, the copies) the email goes to: what was sent with it,
@@ -814,6 +861,8 @@ def describe(steps) -> dict:
 def _card(books: Books) -> dict:
     steps, main = books.left, books.main
     title, dated = books.title(main), books.dated(main)
+    if len(books.entries) > 1:  # none of them behind another's name
+        title = f"{len(books.entries)} entries: " + "; ".join(books.title(s).replace(": ", " ", 1) for s in books.entries)
     several = len(books.steps) > 1
     nouns = Counter(books.kind(s) for s in books.steps)
     lines, rows, fields, notes = [], [], [], []

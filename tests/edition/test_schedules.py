@@ -175,6 +175,24 @@ def test_not_now_is_remembered_until_the_choice_is_saved_again(books, smtp):
     assert smtp.mail[0][0] == ["new@acme.test"]
 
 
+def test_not_this_to_one_says_so_on_the_ones_that_wait_for_it(books, smtp):
+    """The schedule stands at the date that was turned down, so the later ones
+    cannot be made: they must not lie under Ready."""
+    rid = schedule(books, start=THREE_MONTHS_AGO)
+    choose(books, rid, "ask")
+    schedules.run()
+    first, second = inbox(books)[::-1][:2]
+    assert second["state"] == "ready"
+    assert books.post(f"/api/edition/proposals/{first['ref']}/reject", json={"content_hash": first["content_hash"]}).status_code == 200
+    left = inbox(books)
+    assert len(left) == 3 and {c["state"] for c in left} == {"needs_you"}
+    assert all(c["reason"].startswith("You said not this to the one of ") and "Skip this one" in c["reason"] for c in left)
+    refused = approve(books, second)
+    assert refused.status_code == 409 and refused.json()["detail"] == left[0]["reason"]
+    assert books.post(f"/api/edition/schedules/{rid}/skip", json={"occurrence": THREE_MONTHS_AGO}).status_code == 200
+    assert approve(books, second).json()["state"] == "applied" and len(smtp.mail) == 1
+
+
 def test_saving_the_choice_makes_the_waiting_card_anew(books):
     rid = schedule(books)
     choose(books, rid, "ask")

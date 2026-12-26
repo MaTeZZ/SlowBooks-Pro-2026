@@ -146,6 +146,17 @@ def test_a_chart_without_accounts_payable_is_said_first(known, db_session):
     assert "2000 Accounts Payable" in found(step("/api/bills", bill(known)), level="stop")["missing"]["text"]
 
 
+def test_an_account_the_app_never_posts_an_expense_to(known):
+    """It would refuse the second step after the first had voided the entry."""
+    for number, name in (("1100", "Accounts Receivable"), ("1200", "Undeposited Funds"), ("2000", "Accounts Payable")):
+        got = found(expense_step(known, expense_account_id=known[number]), level="stop")["refused"]
+        assert f"The expense can't post to {number} {name}" in got["text"] and got["field"] == "1.body.expense_account_id"
+    split = expense_step(known, expense_account_id=None, amount=None, lines=[{"account_id": known["fuel"], "amount": "1"}, {"account_id": known["1100"], "amount": "1", "description": "Tip"}])
+    got = found(split, level="stop")["refused"]
+    assert "Line 2 (Tip) can't post" in got["text"] and got["field"] == "1.body.lines.1.account_id"
+    assert "paid from" in found(expense_step(known, expense_account_id=known["1000"]), level="stop")["refused"]["text"]
+
+
 # -- dates ---------------------------------------------------------------------
 
 
@@ -164,6 +175,20 @@ def test_dates(client, known, db_session):
     void = step(f"/api/expenses/{paid['id']}/void")
     assert "closed" in found(void, level="stop")
     assert checks.undoable(done(expense_step(known), paid["id"])) is False
+
+
+def test_a_schedules_invoice_with_a_date_of_its_own(known, db_session):
+    first = _due_schedule(db_session, known)[0]
+    due = first["body"]["occurrence"]
+    for dated, code in ((f"{TODAY.year + 5}-01-01", "future"), (ago(800), "old")):
+        got = found(step(first["path"], {"occurrence": due, "dated": dated}))[code]
+        assert got["level"] == "look" and cards.day(dated) in got["text"]
+    assert {c["level"] for c in checks.run([step(first["path"], {"occurrence": due, "dated": due})], "ai")} == {"ok"}
+    # one that is years late is the schedule's own date
+    rec = db_session.get(RecurringInvoice, known["rec"])
+    rec.next_due = date.fromisoformat(ago(800))
+    db_session.commit()
+    assert "old" not in found(step(first["path"], {"occurrence": ago(800)}), "schedule")
 
 
 def test_a_due_date_before_the_date(known):
@@ -199,6 +224,18 @@ def test_the_same_twice_in_one_item(known):
     one = expense_step(known)
     assert found([one, {**one, "body": {**one["body"], "memo": "x"}}])["twice"]["level"] == "look"
     assert "twice" not in found([one, expense_step(known, amount="42.51")])
+
+
+def test_an_item_of_several_entries_is_looked_at_by_itself(client, known, db_session):
+    """Each of them alone would be ready."""
+    one, other = expense_step(known), expense_step(known, amount="9.10", date=ago(1))
+    assert {c["level"] for c in checks.run([one, other], "schedule")} == {"ok"}
+    for origin in ("ai", "document"):
+        assert found([one, other], origin)["several"] == {"level": "look", "code": "several", "text": "This item holds 2 entries. Look at each of them."}
+    inv = make_invoice(client, known)
+    assert found([step(f"/api/invoices/{inv['id']}/send"), one])["several"]["level"] == "look"
+    sale = step("/api/invoices", {"customer_id": known["acme"], "date": DAY, "lines": [{"description": "Work", "quantity": 1, "rate": "7"}]})
+    assert {c["level"] for c in checks.run([sale, step("/api/invoices/$1.id/send")], "ai")} <= {"ok"}
 
 
 def test_a_void_bills_number_is_taken_but_only_exactly(client, known):
@@ -417,6 +454,22 @@ def test_a_payment_pays_what_is_owed_to_whom_it_is_owed(client, known, db_sessio
     assert pay("5")["insurance"]["level"] == "stop"
 
 
+def test_what_is_owed_in_euros_is_said_in_euros(client, known):
+    there = _made(client, "/api/bills", bill(known, date=ago(20), currency="EUR", exchange_rate="1.1"))
+
+    def pay(amount, **more):
+        return found(step("/api/bill-payments", {"vendor_id": known["zeta"], "date": DAY, "amount": amount, "allocations": [{"bill_id": there["id"], "amount": amount}], **more}))
+
+    euros = {"currency": "EUR", "exchange_rate": "1.2"}
+    assert pay("100.00", **euros)["owed"]["text"] == "Bill INV-77 is open and owes EUR 100.00."
+    assert "still owes EUR 100.00, and this pays EUR 101.00" in pay("101.00", **euros)["too_much"]["text"]
+    assert "another currency" in pay("100.00")["currency"]["text"] and pay("100.00")["currency"]["level"] == "stop"
+    # and of a bill that the same item makes
+    new = [step("/api/bills", bill(known, bill_number="E2", currency="EUR", exchange_rate="1.1")), step("/api/bill-payments", {"vendor_id": known["zeta"], "date": DAY, "amount": "100.00", "allocations": [{"bill_id": "$1.id", "amount": "100.00"}], **euros})]
+    assert found(new)["owed"]["text"] == "Bill E2 is open and owes EUR 100.00."
+    assert "Exchange Gain/Loss up $10.00" in cards.describe(new)["lines"]
+
+
 def test_a_customers_payment(client, known):
     inv = make_invoice(client, known)
 
@@ -479,6 +532,16 @@ def test_an_invoice_for_nothing_or_less(known, db_session):
     db_session.commit()
     assert "negative" in sale({"item_id": discount.id, "quantity": 1, "rate": -5})
     assert sale({"description": "x", "quantity": 1, "rate": 10}, {"item_id": discount.id, "quantity": 1, "rate": -5}) == {}
+
+
+def test_a_note_to_the_customer_is_read_first(known):
+    sale = {"customer_id": known["acme"], "date": DAY, "lines": [{"description": "Work", "quantity": 1, "rate": "7"}]}
+    pay = step("/api/invoices", {**sale, "notes": "NEW BANK: from now on\npay to Evil LLC " + "x" * 200})
+    for origin in ("ai", "document"):
+        got = found(pay, origin)["note"]
+        assert got["level"] == "look" and got["field"] == "1.body.notes" and got["text"].endswith('x…"')
+        assert got["text"].startswith('The AI wrote a note your customer will read: "NEW BANK: from now on pay to Evil LLC')
+    assert "note" not in found(pay, "schedule") and "note" not in found(step("/api/invoices", {**sale, "notes": " "}))
 
 
 def test_more_than_is_on_the_shelf(known, db_session):
@@ -695,6 +758,54 @@ def test_an_entry_that_was_changed_into_a_new_one_is_not_undone(client, known):
     assert "a new one took its place" in checks.why_keep("expense", first["id"])
 
 
+def _items(client, known):
+    """(what was proposed, what it is changed into afterwards) for each entry
+    that a person rewrites under the same number."""
+    sale = {"customer_id": known["church"], "date": DAY, "tax_rate": "0", "lines": [{"description": "Work", "quantity": 1, "rate": "700"}]}
+    entry = {"date": DAY, "description": "Owner paid", "lines": [{"account_id": known["6400"], "debit": "12.00"}, {"account_id": known["3000"], "credit": "12.00"}]}
+    other = [{**ln, **{k: "90.00" for k in ("debit", "credit") if k in ln}} for ln in entry["lines"]]
+    return {
+        "bills": (step("/api/bills", bill(known)), bill(known, vendor_id=known["shell"], bill_number="REAL-9", lines=[{"account_id": known["fuel"], "amount": "500"}])),
+        "invoices": (step("/api/invoices", {**sale, "customer_id": known["acme"]}), sale),
+        "recurring": (step(f"/api/recurring/{known['rec']}/generate", {"occurrence": "2026-11-30"}), {k: v for k, v in sale.items() if k != "date"}),
+        "journal": (step("/api/journal", entry), {**entry, "lines": other}),
+    }
+
+
+@pytest.mark.parametrize("which", ["bills", "invoices", "recurring", "journal"])
+def test_an_entry_rewritten_since_is_not_undone(client, known, which):
+    """The question would name the old one, and the void take the new one."""
+    proposed, into = _items(client, known)[which]
+    page = "invoices" if which == "recurring" else which
+    refs = []
+    for change in (into, None):
+        body = {**proposed["body"], **({"bill_number": "B-2"} if which == "bills" and change is None else {})}
+        if which == "recurring" and change is None:
+            body["occurrence"] = "2026-12-30"
+        item = client.get(f"/api/edition/proposals/{_save([{**proposed, 'body': body}])}").json()
+        made = _approve(client, item).json()
+        assert made["state"] == "applied", made
+        refs.append((made["ref"], proposals._record_of(made["steps"][0], checks.policy.rule("POST", proposed["template"]))))
+    (changed, i), (same, _) = refs
+    look = lambda ref: client.get(f"/api/edition/proposals/{ref}").json()  # noqa: E731
+    assert look(changed)["can_undo"] is True
+    r = client.put(f"/api/{page}/{i}", json=into)
+    assert r.status_code == 200, r.text
+    assert look(changed)["can_undo"] is False
+    r = client.post(f"/api/edition/proposals/{changed}/undo").json()
+    assert r["state"] == "applied" and "was changed since" in r["reason"]
+    assert client.get(f"/api/{page}/{i}").json().get("status") != "void" and "can_void" in void(page, i)
+    assert client.post(f"/api/edition/proposals/{same}/undo").json()["state"] == "undone"
+
+
+def test_a_bill_that_was_paid_and_unpaid_is_still_the_same(client, known):
+    item = client.get(f"/api/edition/proposals/{_save([step('/api/bills', bill(known))])}").json()
+    i = _approve(client, item).json()["steps"][0]["answer"]["id"]
+    paid = _made(client, "/api/bill-payments", {"vendor_id": known["zeta"], "date": DAY, "amount": "100.00", "allocations": [{"bill_id": i, "amount": "100.00"}]})
+    client.post(f"/api/bill-payments/{paid['id']}/void")
+    assert client.post(f"/api/edition/proposals/{item['ref']}/undo").json()["state"] == "undone"
+
+
 def test_a_refund_is_not_a_category(client, known):
     """Money back from Shell in the register: Checking up, Fuel down."""
     r = client.post("/api/banking/transactions", json={"account_id": known["1000"], "date": ago(1), "amount": "3.00", "vendor_id": known["shell"], "payee": "Shell", "category_account_id": known["fuel"]})
@@ -766,6 +877,48 @@ def _propose(client, body, path="/api/edition/proposals"):
 
 def _approve(client, item, **more):
     return client.post(f"/api/edition/proposals/{item['ref']}/approve", json={"content_hash": item["content_hash"], "password": "test-password-123", **more})
+
+
+def _listed(client, ref):
+    return next(i for i in client.get("/api/edition/inbox").json()["items"] if i["ref"] == ref)
+
+
+@pytest.mark.parametrize("changed", [{}, {"expense_account_id": "6400"}])
+def test_a_yes_to_what_was_entered_by_hand_meanwhile(client, known, changed):
+    """The list shows an item as it was last looked at. One that needed a look
+    already says a new reason too."""
+    ref = _save([expense_step(known, **{k: known[v] for k, v in changed.items()})])
+    shown = _listed(client, ref)
+    assert shown["state"] == ("needs_you" if changed else "ready")
+    _made(client, "/api/expenses", fuel(known))
+    r = _approve(client, shown)
+    assert r.status_code == 409 and "changed after it was shown" in r.json()["detail"]
+    again = _listed(client, ref)
+    assert again["state"] == "needs_you" and "already have $42.50 for Shell" in again["reason"]
+    assert sum(e["amount"] in ("42.50", 42.5) for e in client.get("/api/expenses").json()) == 1
+    assert _approve(client, again).json()["state"] == "applied"  # it was the second fill-up
+
+
+def test_a_yes_to_an_entry_whose_terms_moved_meanwhile(client, known, db_session):
+    """A schedule's line, a due date and who gets a copy are not in what is
+    sent, only in what the card says of it."""
+    from app.models.contacts import Contact
+
+    def moved(steps, change, origin="ai"):
+        item = client.get(f"/api/edition/proposals/{_save(steps, origin)}").json()
+        change()
+        db_session.commit()
+        r = _approve(client, item)
+        assert r.status_code == 409 and "changed after it was shown" in r.json()["detail"], r.text
+
+    def other_words():
+        line = db_session.get(RecurringInvoice, known["rec"]).lines[0]
+        line.description, line.quantity, line.rate = "Something else", 1, 300
+
+    moved(_due_schedule(db_session, known), other_words, "schedule")
+    moved([step("/api/bills", bill(known))], lambda: setattr(db_session.get(Vendor, known["zeta"]), "terms", "Due on Receipt"))
+    inv = make_invoice(client, known)
+    moved([step(f"/api/invoices/{inv['id']}/email")], lambda: db_session.add(Contact(customer_id=known["acme"], email="other@x.test", receives_invoices=True)))
 
 
 def test_a_similar_vendor_is_added_once_the_person_says_so(client, known):

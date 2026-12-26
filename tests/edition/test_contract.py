@@ -15,7 +15,7 @@ from app import edition
 from app.database import Base
 from app.edition import gatekeeper, policy, proposals, store
 from app.main import app
-from tests.edition.test_bad_ai import PASSWORD, TODAY, WRITES, ai, world  # noqa: F401
+from tests.edition.test_bad_ai import PASSWORD, REAL_CHECKS, TODAY, WRITES, ai, world  # noqa: F401
 
 FILES = sorted(Path(proposals.__file__).parent.glob("*.py"))
 
@@ -154,6 +154,25 @@ def test_the_gates_check_is_the_apps_check(world, ai):  # noqa: F811
         assert [(e["type"], e["loc"]) for e in mine.json()["detail"]] == [(e["type"], e["loc"]) for e in theirs.json()["detail"]], path
 
 
+def _path(world, key):  # noqa: F811
+    """A policy key with the number of a sample record in it."""
+    ids = {"/api/invoices/{}/send": "draft", "/api/recurring/{}/generate": "rec_id", "/api/expenses/{}/void": "expense_id", "/api/journal/{}/void": "entry_id", "/api/payments/{}/void": "payment_id", "/api/bill-payments/{}/void": "bill_payment_id"}
+    return key.replace("{}", str(world.ids[ids[key]] if key in ids else 1))
+
+
+def test_what_was_seen_is_the_same_until_something_changes(world, ai, monkeypatch):  # noqa: F811
+    """What the page sends back covers all it was shown. Were any of that
+    different from one look to the next, no yes would ever be taken."""
+    monkeypatch.setattr("app.edition.checks.run", REAL_CHECKS)
+    send = ai("propose")
+    world.ids["draft"] = world.post("/api/invoices", json=world.good["/api/invoices"]).json()["id"]
+    for method, key in policy.PROPOSABLE:
+        ref = send(method, _path(world, key), json=world.good.get(key)).json()["item"]
+        saved = proposals.seen_hash(proposals.get(ref))
+        looks = [world.get(f"/api/edition/proposals/{ref}").json()["content_hash"] for _ in range(2)]
+        assert looks == [saved, saved], key
+
+
 def test_every_kind_is_approved_and_taken_back(world, ai, db_session, monkeypatch):  # noqa: F811
     """Each request the edition sends, on a sample company: the record the
     policy says it makes is found in the change log under the person's name,
@@ -161,13 +180,12 @@ def test_every_kind_is_approved_and_taken_back(world, ai, db_session, monkeypatc
     monkeypatch.setattr("app.edition.checks.undoable", lambda step: True)
     send = ai("propose")
     world.ids["draft"] = world.post("/api/invoices", json=world.good["/api/invoices"]).json()["id"]
-    ids = {"/api/invoices/{}/send": "draft", "/api/recurring/{}/generate": "rec_id", "/api/expenses/{}/void": "expense_id", "/api/journal/{}/void": "entry_id", "/api/payments/{}/void": "payment_id", "/api/bill-payments/{}/void": "bill_payment_id"}
     # a paid invoice cannot be voided: its payment goes first
     for method, key in sorted(policy.PROPOSABLE, key=lambda k: (k[1].endswith("/void"), "payment" not in k[1])):
         if key.endswith("/email"):
             continue
         rule = policy.PROPOSABLE[method, key]
-        path = key.replace("{}", str(world.ids[ids[key]] if key in ids else 1))
+        path = _path(world, key)
         held = send(method, path, json=world.good.get(key))
         assert held.status_code == 202, (key, held.text)
         ref = held.json()["item"]

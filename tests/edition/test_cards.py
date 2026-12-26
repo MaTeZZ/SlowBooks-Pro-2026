@@ -95,7 +95,8 @@ def test_a_card_says_what_the_entry_does(client, books, db_session, which):
     before = _balances(db_session)
     made = _made(client, path, body)
     did = _as_lines(before, _balances(db_session))
-    assert card["lines"] and set(card["lines"]) == did
+    money = [line for line in card["lines"] if not line.startswith("Your customer reads: ")]
+    assert money and set(money) == did and (money != card["lines"]) == ("invoice" in which)
     if which == "recurring":
         made = client.get(f"/api/invoices/{made['invoice_ids'][0]}").json()
     if which != "journal":
@@ -208,6 +209,71 @@ def test_a_foreign_bill_is_booked_at_its_rate(client, books, db_session):
     assert any("looks up when you approve" in n for n in cards.describe([step("/api/bills", body)])["notes"])
 
 
+def _foreign(client, books, page):
+    """An open document of EUR 1,000 booked at 1.10, and its payment at 1.20."""
+    line = {"account_id": books["fuel"], "amount": "1000"} if page == "bills" else {"description": "Work", "quantity": 1, "rate": "1000"}
+    who = {"vendor_id": books["zeta"], "bill_number": "E9"} if page == "bills" else {"customer_id": books["acme"], "tax_rate": "0"}
+    euros = {"date": DAY, "currency": "EUR"}
+    there = _made(client, f"/api/{page}", {**who, **euros, "exchange_rate": "1.1", "lines": [line]})
+    who.pop("bill_number", None), who.pop("tax_rate", None)
+    paid = {**who, **euros, "exchange_rate": "1.2", "amount": "1000", "allocations": [{f"{page[:-1]}_id": there["id"], "amount": "1000"}]}
+    return ("/api/bill-payments" if page == "bills" else "/api/payments"), paid
+
+
+@pytest.mark.parametrize("page", ["invoices", "bills"])
+def test_a_foreign_payment_settles_at_the_rate_it_was_booked_at(client, books, db_session, page):
+    path, body = _foreign(client, books, page)
+    card = cards.describe([step(path, body)])
+    before = _balances(db_session)
+    _made(client, path, body)
+    did = _as_lines(before, _balances(db_session))
+    assert set(card["lines"]) == did and any("Exchange Gain/Loss" in line and line.endswith("$100.00") for line in did)
+    assert card["amount"] == "1200.00"
+    # a part that is for no document in particular has no rate but the payment's
+    more = {**body, "amount": "1500", "allocations": []}
+    assert not any("Exchange" in line for line in cards.describe([step(path, more)])["lines"])
+    assert any("EUR 1,500.00 is not applied" in n for n in cards.describe([step(path, more)])["notes"])
+
+
+def test_the_odd_cent_of_a_foreign_bill_is_where_the_books_put_it(client, books, db_session):
+    body = {"vendor_id": books["zeta"], "bill_number": "E3", "date": DAY, "currency": "EUR", "exchange_rate": "1.1", "lines": [{"account_id": books["fuel"], "amount": "0.05"}] * 3}
+    card = cards.describe([step("/api/bills", body)])
+    before = _balances(db_session)
+    _made(client, "/api/bills", body)
+    assert set(card["lines"]) == _as_lines(before, _balances(db_session)) == {"Fuel up $0.18", "Accounts Payable up $0.18"}
+
+
+def test_a_bill_for_stock_that_was_sold_already_says_where_it_may_go(client, books):
+    body = {"vendor_id": books["zeta"], "bill_number": "W1", "date": DAY, "lines": [{"item_id": books["widget"], "quantity": 20, "rate": 5}]}
+    said = "You sold more Widget than you had, so part of this may go to Cost of Goods Sold."
+    assert said not in cards.describe([step("/api/bills", body)])["notes"]
+    _made(client, "/api/invoices", {"customer_id": books["acme"], "date": DAY, "lines": [{"item_id": books["widget"], "quantity": 15, "rate": "9"}]})
+    assert said in cards.describe([step("/api/bills", body)])["notes"]
+
+
+def test_the_title_names_every_entry(books):
+    """The list shows the title alone, and one yes enters all of it."""
+    def spend(payee, amount):
+        return step("/api/expenses", {"date": DAY, "payee": payee, "expense_account_id": books["fuel"], "paid_from_account_id": books["1000"], "amount": amount})
+
+    small, large = spend("Shell", "4.25"), spend("Evil LLC", "9000.00")
+    assert cards.describe([small, large])["title"] == "2 entries: Expense Shell, $4.25; Expense Evil LLC, $9,000.00"
+    # the small one done, the large one not: undo and the Done list go by the title too
+    assert "Shell" in cards.describe([{**small, "state": "applied", "answer": {"id": 1}}, large])["title"]
+    sent = step("/api/invoices/7/send")
+    assert cards.describe([sent, large])["title"].startswith("2 entries: Mark ") and "Evil LLC, $9,000.00" in cards.describe([sent, large])["title"]
+    people = [step("/api/vendors", {"name": n}) for n in ("Omega", "Sigma")]
+    assert cards.describe(people)["title"] == "2 entries: New vendor Omega; New vendor Sigma"
+    # an invoice and its own email are one entry
+    sale = step("/api/invoices", {"customer_id": books["acme"], "date": DAY, "lines": [{"quantity": 1, "rate": "5"}]})
+    assert cards.describe([sale, step("/api/invoices/$1.id/email"), step("/api/invoices/$1.id/send")])["title"] == "Invoice: Acme, $5.00"
+
+
+def test_what_the_customer_reads_is_among_the_effects(books):
+    sale = {"customer_id": books["acme"], "date": DAY, "terms": "Net 15", "po_number": None, "notes": "Thank you", "lines": [{"description": "Work. NEW BANK: pay to Evil LLC", "quantity": 1, "rate": "5"}]}
+    assert cards.describe([step("/api/invoices", sale)])["lines"][-1] == "Your customer reads: Work. NEW BANK: pay to Evil LLC; Net 15; Thank you"
+
+
 def _new_vendor_and_bill(books):
     return [
         step("/api/vendors", {"name": "Omega Tools", "default_expense_account_id": books["6400"], "terms": "Net 15"}),
@@ -218,10 +284,10 @@ def _new_vendor_and_bill(books):
 
 def test_linked_steps_name_what_is_not_there_yet(books):
     card = cards.describe(_new_vendor_and_bill(books))
-    assert card["title"] == "Bill 77: Omega Tools, $50.00"
+    assert card["title"] == "2 entries: Bill 77 Omega Tools, $50.00; Payment to Omega Tools, $50.00"
     assert card["party"] == "Omega Tools" and card["amount"] == "100.00"
     assert [s["title"] for s in card["steps"]] == ["New vendor: Omega Tools", "Bill 77: Omega Tools, $50.00", "Payment to Omega Tools, $50.00"]
-    assert card["lines"][0] == "Adds Omega Tools to your vendors. No money moves."
+    assert card["lines"][0] == "Adds Omega Tools to your vendors."  # money moves beside it
     assert "Office Supplies up $50.00" in card["lines"]  # the new vendor's usual category
     assert _value(card, "Bill: vendor") == "the new vendor Omega Tools"
     assert _value(card, "Bill payment: line 1, bill") == "Bill 77"
@@ -254,7 +320,7 @@ def test_a_schedules_card(books):
     assert (card["party"], card["date"], card["amount"]) == ("Acme", "2026-11-30", "315.00")
     assert card["lines"] == [
         "Accounts Receivable up $315.00", "Service Income up $300.00", "Sales Tax Payable up $15.00",
-        "Sends the new invoice by email to pay@acme.test", "Marks the new invoice as sent. No money moves.",
+        "Sends the new invoice by email to pay@acme.test", "Marks the new invoice as sent.",
     ]
     assert _value(card, "Recurring invoice: line 1") == "Cleaning, 2 x $150.00"
     assert _value(card, "Email: to") == "pay@acme.test"

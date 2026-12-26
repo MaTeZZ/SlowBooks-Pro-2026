@@ -15,7 +15,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, gatekeeper, proposals, replay, store
+from app.edition import cards, gatekeeper, proposals, replay, store
 from app.schemas.common import StrictModel
 
 router = APIRouter(prefix="/api/edition", tags=["edition"], include_in_schema=False)
@@ -96,7 +96,7 @@ def one(ref: str):
     out.update(card=item["card"], checks=item["checks"])
     out["steps"] = [{k: s[k] for k in ("position", "method", "path", "query", "body", "state", "records", "error")} for s in item["steps"]]
     out["history"] = _history(ref)
-    out["can_undo"] = item["state"] in ("applied", "failed", "rejected") and any(checks.undoable(s) for s in item["steps"])
+    out["can_undo"] = proposals.can_undo(item)
     return out
 
 
