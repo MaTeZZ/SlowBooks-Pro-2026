@@ -754,7 +754,7 @@ def _catch_up() -> None:
     place, and its paper is then found by what the bill says today."""
     found = []
     with store.read() as c:
-        for kind, model in (("expense", Transaction), ("vendor_credit", VendorCredit)):
+        for kind, model in () if c is None else (("expense", Transaction), ("vendor_credit", VendorCredit)):
             t = model.__table__
             rows = c.execute(sa.select(D.c.ref, t.c.replaced_by_id).join(t, t.c.id == D.c.record_id).where(D.c.record_type == kind, t.c.replaced_by_id.isnot(None))).all()
             found += [(row.ref, kind, row.replaced_by_id) for row in rows]

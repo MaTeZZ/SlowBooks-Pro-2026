@@ -108,6 +108,10 @@ def test_a_bill_changed_in_its_place_and_then_voided(desk, known):  # noqa: F811
     assert desk.post(f"/api/edition/documents/{seen['ref']}/enter", json={"kind": "bill"}).json()["shown"] == "in_inbox"
 
 
+def test_a_company_without_papers_has_nothing_to_catch_up_with(desk, caplog):  # noqa: F811
+    assert desk.get("/api/edition/documents").json()["documents"] == [] and not caplog.records
+
+
 def test_the_year_is_right_before_anyone_looked_at_the_list(desk, known):  # noqa: F811
     seen, i = entered(desk, bill("Z-101"))
     day = f"{int(DAY[:4]) - 1}-06-30"
