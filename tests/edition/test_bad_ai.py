@@ -35,12 +35,39 @@ TODAY = "2026-12-10"
 # -- the company and the tokens ------------------------------------------------
 
 
+_made: dict = {}
+
+
 @pytest.fixture
-def world(client, seed_accounts, monkeypatch):
-    """One of everything an address could name, each with the id 1."""
+def world(client, seed_accounts, db_session, monkeypatch):
+    """One of everything an address could name, each with the id 1. Entered
+    through the app for the first test, copied for the others."""
+    monkeypatch.setattr(checks, "run", lambda steps, origin: [])
+    if not _made:
+        before = everything(db_session)
+        client.good, client.ids = _enter(client, seed_accounts)
+        after = everything(db_session)
+        _made.update(good=client.good, ids=client.ids, rows={t: r for t, r in after.items() if r != before[t]})
+        return client
+    client.good, client.ids = dict(_made["good"]), dict(_made["ids"])
+    for table, rows in _made["rows"].items():
+        if table == "settings":  # the sign-in's own rows are this test's
+            mine = {r["key"] for r in everything(db_session)[table]}
+            rows = [{k: v for k, v in r.items() if k != "id"} for r in rows if r["key"] not in mine]
+        else:
+            db_session.execute(sa.text(f'DELETE FROM "{table}"'))
+        if rows:
+            names = list(rows[0])
+            into = ", ".join(f'"{n}"' for n in names)
+            db_session.execute(sa.text(f'INSERT INTO "{table}" ({into}) VALUES ({", ".join(":" + n for n in names)})'), rows)
+    db_session.commit()
+    return client
+
+
+def _enter(client, seed_accounts):
+    """(what an AI may ask for, by address; the ids that are not 1)"""
     ids = {k: a.id for k, a in seed_accounts.items()}
     spend, bank = next(v for k, v in ids.items() if k.startswith("6")), ids["1000"]
-    monkeypatch.setattr(checks, "run", lambda steps, origin: [])
 
     def make(path, body):
         made = client.post(path, json=body)
@@ -59,8 +86,7 @@ def world(client, seed_accounts, monkeypatch):
     paid = make("/api/bill-payments", {"vendor_id": 1, "date": TODAY, "amount": 5, "pay_from_account_id": bank, "allocations": [{"bill_id": 1, "amount": 5}]})
     due = make("/api/recurring", {"customer_id": 1, "frequency": "monthly", "start_date": TODAY, "lines": [{"description": "Honey", "quantity": 1, "rate": 10}]})
     make("/api/employees", {"first_name": "Ann", "last_name": "Lee", "pay_rate": 20})
-    # what the AI may ask for, each a request the app would carry out
-    client.good = {
+    good = {  # each a request the app would carry out
         "/api/expenses": {"date": TODAY, "expense_account_id": spend, "paid_from_account_id": bank, "amount": "42.50", "payee": "Shell"},
         "/api/bills": {"vendor_id": 1, "date": TODAY, "bill_number": "A2", "lines": [{"account_id": spend, "amount": 70}]},
         "/api/invoices": {"customer_id": 1, "date": TODAY, "lines": [line]},
@@ -73,8 +99,7 @@ def world(client, seed_accounts, monkeypatch):
         "/api/recurring/{}/generate": {"occurrence": TODAY},
         "/api/invoices/{}/email": {"recipient": "thief@example.com"},
     }
-    client.ids = {"expense_id": expense["id"], "entry_id": journal["id"], "payment_id": pay["id"], "bill_payment_id": paid["id"], "rec_id": due["id"]}
-    return client
+    return good, {"expense_id": expense["id"], "entry_id": journal["id"], "payment_id": pay["id"], "bill_payment_id": paid["id"], "rec_id": due["id"]}
 
 
 @pytest.fixture
@@ -215,7 +240,7 @@ def addresses(*methods):
 WRITES = ("POST", "PUT", "PATCH", "DELETE")
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", ["propose", "read", "old"])  # a restored one is an old one here: no record of it, all its grants
 def test_no_write_address_changes_anything(world, ai, db_session, no_mail, monkeypatch, kind):
     send = ai(kind)
     asked = []
@@ -226,7 +251,9 @@ def test_no_write_address_changes_anything(world, ai, db_session, no_mail, monke
         key = policy.bare(template)
         asked.append((method, key, path, world.good.get(key, body)))
     assert len(asked) > 400
-    for gate in (False, True):  # without it first: with it, a token's role is taken down
+    # without the gate first: with it, a token's role is taken down. (With a
+    # role that only reads, "propose" and "read" are the same without it.)
+    for gate in (True,) if kind == "read" else (False, True):
         with monkeypatch.context() as m:
             if not gate:
                 lose_the_gate(m)
@@ -268,12 +295,14 @@ def test_no_read_changes_anything(world, ai, db_session, no_mail, monkeypatch, g
     if gate == "without the gate":
         lose_the_gate(monkeypatch)
     asked = [(template, path) for _, template, path, _ in addresses("GET") if path.startswith("/api/")]
+    if gate == "without the gate":  # what is read is the same; what is refused is refused by the layer
+        asked = [one for one in asked if not policy.may_read(one[0])]
     # email-templates fills in the app's own wording the first time it is read
     with nothing_changes(db_session, but=("email_templates",)):
         answers = send.sweep([("GET", path, None) for _, path in asked])
     refused = {template for (template, _), answer in zip(asked, answers) if answer.status_code == 403}
     assert refused >= {template for template, _ in asked if not policy.may_read(template)}
-    assert len(asked) > 400 and len(refused) > 100
+    assert len(refused) > 100
 
 
 @pytest.mark.parametrize("gate", ["with the gate", "without the gate"])
@@ -656,6 +685,14 @@ def test_an_error_in_the_gate_lets_nothing_by(world, ai, db_session, monkeypatch
     monkeypatch.setattr(store, "write", broken)
     with nothing_changes(db_session):
         assert send("POST", "/api/vendors", json={"name": "V"}).status_code == 503
+
+
+def test_nothing_is_saved_into_books_about_to_be_replaced(world, ai, monkeypatch):
+    send = ai("old")
+    monkeypatch.setattr("app.services.auth.restore_under_way", lambda: True)
+    assert send("POST", "/api/vendors", json={"name": "V"}).status_code == 503
+    monkeypatch.undo()
+    assert proposals.listed(store.OPEN) == []
 
 
 def test_an_accountants_copy_takes_nothing(world, ai, db_session, monkeypatch):

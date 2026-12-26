@@ -5,6 +5,7 @@ takes a moment and can be killed at an exact point of an approval. Not a test
 itself: test_interrupted.py and test_restore_and_copies.py use it.
 """
 
+import atexit
 import json
 import os
 import shutil
@@ -22,6 +23,7 @@ import sqlalchemy as sa
 ROOT = Path(__file__).resolve().parents[2]
 PASSWORD = "test-password-123"
 DAY = "2026-12-10"
+PLAIN = {"verify": False, "trust_env": False}  # http on this computer: no certificates to load, no proxy
 
 
 # -- in the test ---------------------------------------------------------------
@@ -116,7 +118,7 @@ class Office:
         self.child, self.at = started["pid"], f"http://127.0.0.1:{started['port']}"
         for _ in range(300):
             try:
-                if httpx.get(self.at + "/health").status_code == 200:
+                if httpx.get(self.at + "/health", **PLAIN).status_code == 200:
                     break
             except httpx.HTTPError:
                 time.sleep(0.05)
@@ -132,7 +134,7 @@ class Office:
 
     def browser(self, **headers) -> httpx.Client:
         # a fresh connection each time: the app closes one after a 5xx
-        return httpx.Client(base_url=self.at, timeout=60, headers={"Origin": self.at, **headers}, limits=httpx.Limits(max_keepalive_connections=0))
+        return httpx.Client(base_url=self.at, **PLAIN, timeout=60, headers={"Origin": self.at, **headers}, limits=httpx.Limits(max_keepalive_connections=0))
 
     def sign_in(self, client, company=None):
         if company:
@@ -185,6 +187,16 @@ class Office:
 
     def paid(self, payee: str) -> int:
         return sum(e["payee"] == payee for e in self.person.get("/api/expenses").json())
+
+
+@lru_cache
+def shared_office() -> Office:
+    """One for the whole run: importing the app is what takes the time."""
+    from tests.conftest import SUITE_DATA_DIR
+
+    one = Office(SUITE_DATA_DIR / "edition-office")
+    atexit.register(one.close)
+    return one
 
 
 def at_once(n, do) -> list:

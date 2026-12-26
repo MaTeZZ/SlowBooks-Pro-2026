@@ -16,25 +16,18 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.edition import store
-from tests.edition.real_app import PASSWORD, Office, at_once, kept_through_an_upgrade, rows_of
+from tests.edition.real_app import PASSWORD, Office, at_once, kept_through_an_upgrade, rows_of, shared_office
 
 forks = pytest.mark.skipif(not hasattr(os, "fork"), reason="the app is started by forking it")
 GRANTS = {"allow_backups": True, "allow_payroll": True, "allow_imports": True, "allow_tax_forms": True}
 
 
-@pytest.fixture(scope="module")
-def _office(tmp_path_factory):
-    one = Office(tmp_path_factory.mktemp("edition") / "office")
-    try:
-        yield one
-    finally:
-        one.close()
-
-
 @pytest.fixture
-def office(_office):
-    _office.new_company()
-    return _office
+def office():
+    one = shared_office()
+    one.new_company()
+    yield one
+    one.stop()
 
 
 def _tables(path) -> set:

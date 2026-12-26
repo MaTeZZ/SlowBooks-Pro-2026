@@ -7,19 +7,21 @@ import time
 
 import httpx
 import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
 
-from tests.edition.real_app import DAY, PASSWORD, Office, at_once
-
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="the app is killed by forking it")
+from app.edition import proposals, store
+from tests.edition.real_app import DAY, PASSWORD, at_once, shared_office
 
 
 @pytest.fixture(scope="module")
-def office(tmp_path_factory):
-    one = Office(tmp_path_factory.mktemp("edition") / "office")
-    try:
-        yield one
-    finally:
-        one.close()
+def office():
+    if not hasattr(os, "fork"):
+        pytest.skip("the app is killed by forking it")
+    one = shared_office()
+    one.new_company()
+    yield one
+    one.stop()
 
 
 def test_killed_at_every_point_of_an_approval(office):
@@ -169,3 +171,112 @@ def test_another_programs_cookie_does_not_sign_the_step_out(office):
     done = odd.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": office.item(ref)["content_hash"], "password": PASSWORD})
     assert done.status_code == 200 and done.json()["state"] == "applied", done.text
     office.stop()
+
+
+# -- the same without a server: errors inside the Inbox's own work -------------
+
+
+@pytest.fixture
+def desk(client, unauthed_client, seed_accounts):
+    """desk.item(*steps) -> ref, desk.yes(ref) -> the answer. An error in the
+    app is an answer 500 here, as in a browser."""
+    token = client.post("/api/tokens", json={"label": "AI assistant", "role": "bookkeeper"}).json()["token"]
+    ai = {"Authorization": f"Bearer {token}"}
+    person = TestClient(client.app, cookies=client.cookies, raise_server_exceptions=False)
+    number = {k: a.id for k, a in seed_accounts.items()}
+    person.spend, person.bank = next(v for k, v in number.items() if k.startswith("6")), number["1000"]
+
+    def item(*steps):
+        made = unauthed_client.post("/api/edition/proposals", headers=ai, json={"steps": [{"path": p, "body": b} for p, b in steps]})
+        assert made.status_code == 202, made.text
+        return made.json()["item"]
+
+    def yes(ref):
+        content = proposals.get(ref)["content_hash"]
+        return person.post(f"/api/edition/proposals/{ref}/approve", json={"content_hash": content, "password": PASSWORD})
+
+    person.item, person.yes = item, yes
+    return person
+
+
+def _broken(*_a, **_k):
+    raise sa.exc.OperationalError("COMMIT", {}, Exception("disk I/O error"))
+
+
+VENDOR = ("/api/vendors", {"name": "Zeta"})
+
+
+def test_an_error_before_anything_was_sent(desk, monkeypatch):
+    ref = desk.item(VENDOR)
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "_start", _broken)
+        assert desk.yes(ref).status_code == 500
+    assert proposals.get(ref)["state"] == "failed" and desk.get("/api/vendors").json() == []
+    assert desk.yes(ref).json()["state"] == "applied" and len(desk.get("/api/vendors").json()) == 1
+
+
+def test_an_error_while_the_result_was_written_down(desk, monkeypatch):
+    """The entry is there and the Inbox could not note it: a person is asked,
+    and the next step still finds what the first one made."""
+    line = {"account_id": desk.spend, "amount": 70}
+    ref = desk.item(VENDOR, ("/api/bills", {"vendor_id": "$1.id", "date": DAY, "bill_number": "Z1", "lines": [line]}))
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "_record", _broken)
+        assert desk.yes(ref).status_code == 500
+    assert proposals.get(ref)["state"] == "unclear"
+    at = f"/api/edition/proposals/{ref}/resolve"
+    assert desk.post(at, json={"went_through": False}).status_code == 409
+    assert desk.post(at, json={"went_through": True}).json()["state"] == "failed"
+    assert "step 1 of 2" in proposals.get(ref)["reason"]
+    assert desk.yes(ref).json()["state"] == "applied"
+    assert [b["vendor_id"] for b in desk.get("/api/bills").json()] == [v["id"] for v in desk.get("/api/vendors").json()]
+
+
+def test_a_step_whose_earlier_result_is_not_there(desk):
+    line = {"account_id": desk.spend, "amount": 70}
+    ref = desk.item(VENDOR, ("/api/bills", {"vendor_id": "$1.nothing", "date": DAY, "lines": [line]}))
+    done = desk.yes(ref)
+    assert done.status_code == 200 and done.json()["state"] == "failed" and "$1.nothing" in done.json()["reason"]
+
+
+def test_a_late_answer_after_the_item_was_called_failed(desk):
+    """Every step is in the books by the time someone presses again."""
+    ref = desk.item(VENDOR)
+    assert desk.yes(ref).json()["state"] == "applied"
+    with store.write() as c:
+        c.execute(sa.update(store.proposals).values(state="failed"))
+    assert desk.yes(ref).json()["state"] == "applied" and len(desk.get("/api/vendors").json()) == 1
+
+
+def test_something_written_is_not_the_payment(desk, db_session):
+    """Paying a bill can put bills on hold and refuse: rows under the step's
+    own id, and no payment among them."""
+    from app.models.audit import AuditLog
+
+    desk.post("/api/vendors", json=VENDOR[1])
+    line = {"account_id": desk.spend, "amount": 70}
+    desk.post("/api/bills", json={"vendor_id": 1, "date": DAY, "bill_number": "Z1", "lines": [line]})
+    pay = {"vendor_id": 1, "date": DAY, "amount": 70, "pay_from_account_id": desk.bank, "allocations": [{"bill_id": 1, "amount": 70}]}
+    ref = desk.item(("/api/bill-payments", pay))
+    db_session.add(AuditLog(table_name="bills", record_id=1, action="UPDATE", save_id="s1"))
+    db_session.commit()
+    with store.write() as c:
+        c.execute(sa.update(store.proposals).values(state="applying", decided_at=store.now()))
+        c.execute(sa.update(store.steps).values(state="applying", save_id="s1", boot_id="before", started_at=store.now()))
+    assert desk.get("/api/edition/count").status_code == 200
+    assert proposals.get(ref)["state"] == "unclear" and "not the entry itself" in proposals.get(ref)["reason"]
+    assert desk.post(f"/api/edition/proposals/{ref}/resolve", json={"went_through": False}).json()["state"] == "failed"
+    assert desk.yes(ref).json()["state"] == "applied"
+
+
+def test_a_refusal_to_undo_is_not_an_undo(desk):
+    """"Already" can be in a customer's name."""
+    desk.post("/api/customers", json={"name": "Already Paid Co"})
+    line = {"description": "Honey", "quantity": "1", "rate": "10", "amount": "10"}
+    desk.post("/api/invoices", json={"customer_id": 1, "date": DAY, "lines": [line]})
+    ref = desk.item(("/api/payments", {"customer_id": 1, "date": DAY, "amount": "10", "allocations": [{"invoice_id": 1, "amount": "10"}]}))
+    assert desk.yes(ref).json()["state"] == "applied"
+    assert desk.put("/api/settings", json={"closing_date": DAY, "closing_date_password": "closed-books-1"}).status_code == 200
+    back = desk.post(f"/api/edition/proposals/{ref}/undo").json()
+    assert back["state"] == "applied" and "Already Paid Co" in back["reason"]
+    assert desk.get("/api/payments").json()[0]["is_voided"] is False
