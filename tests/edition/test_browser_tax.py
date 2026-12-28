@@ -213,6 +213,20 @@ def test_the_tax_pack(show):
     assert tax.marks["pack"]["state"] == "handed"
 
 
+def test_a_pack_that_was_not_made_says_why(show):
+    page = show(Tax())
+    _press(page, "Make the tax pack")
+    for answer, said in (
+        (lambda r: r.fulfill(status=502, body="<html>Bad gateway</html>"), "The tax pack could not be made (HTTP 502)"),
+        (lambda r: r.fulfill(status=422, json={"detail": [{"message": "Not a year."}]}), "Not a year."),
+        (lambda r: r.abort(), "PraxeumBooks stopped answering. Start it again, then make the pack again."),
+    ):
+        page.route("**/tax/2026/pack", answer)
+        _press(page, "Make it", "#modal")
+        page.wait_for_function("said => document.querySelector('#tx-error').textContent === said", arg=said)
+        assert page.is_enabled("#modal [type=submit]")
+
+
 # -- I file myself ---------------------------------------------------------------
 
 

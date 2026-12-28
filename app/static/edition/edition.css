@@ -73,6 +73,7 @@
 .ed-note[hidden] { display: none; }
 .ed-group { margin-bottom: 20px; }
 .ed-group h3 { font-size: 13px; color: var(--qb-navy); }
+.ed-group h3 + .ed-cards { margin-top: 6px; }
 .ed-lead { margin: 2px 0 8px; font-size: 12px; color: var(--text-secondary); }
 .ed-batch {
     display: flex;
