@@ -175,7 +175,7 @@ def _payments_csv(rows: list) -> str:
         if p["vendor_id"] in seen:  # rent and work: two rows, the same payments
             continue
         seen.add(p["vendor_id"])
-        paid = [(r, "yes") for r in p["payments"]] + [(r, "no, the card or payment company reports it") for r in p["left_out"]] + [(r, "no, it is no pay for work") for r in p["no_pay"]]
+        paid = [(r, "yes") for r in p["payments"]] + [(r, "no, the card or payment company reports it") for r in p["left_out"]] + [(r, "no, it is no pay for work") for r in p["no_pay"]] + [(r, r["why"]) for r in p["came_in"]]
         out += [[p["name"], r["date"].isoformat(), r["what"], _cell(r["number"]), r["account"], r["amount"], counted] for r, counted in sorted(paid, key=lambda x: x[0]["date"])]
     return _csv(out)
 
@@ -333,7 +333,8 @@ def _questions_csv(db, asked: list, rows: list) -> str:
     for q in sorted(asked, key=lambda q: (not _is_open(q), not q.owner or q.accountant)):
         about = _about(db, q, rows)
         out.append([about, _asked(q, about), _Identifier(_said(q)), "open" if _is_open(q) else "answered", "the client" if q.owner and not q.accountant else "the client or the accountant", ", ".join(_form_name(f) for f in q.needed_for), _Identifier(_said(Question(q.key, q.about, "", "", q.kind, q.choices, value=q.suggested))) if _is_open(q) else ""])
-    return _csv(out)
+    forms = ", ".join(map(_form_name, ("nec", "misc")))
+    return _csv([out[0], *([name, text, "", "open", "the client or the accountant", forms, ""] for name, text in contractors.points(rows)), *out[1:]])
 
 
 def _form_name(form: str) -> str:
@@ -423,6 +424,7 @@ def _pdf(case, payroll, asked, tins, full_tins, inside, actor, admin, early) -> 
     s = get_all_settings(db)
     ein = contractors.digits(s.get("company_tax_id"))
     open_ = [{"about": (about := _about(db, q, rows)), "text": _asked(q, about), "unknown": q.value == UNKNOWN and not q.left, "left": q.left, "owner": not q.accountant and q.owner} for q in asked if _is_open(q)]
+    open_ += [{"about": name, "text": text, "unknown": False, "left": False, "owner": False} for name, text in contractors.points(rows)]
     gets = [p for p in rows if p["needed"] or p["asks_sort"] or not p["sure"]]
     street = [s.get("company_address1"), s.get("company_address2"), city_line(s.get("company_city"), s.get("company_state"), s.get("company_zip"))]
     names = [p["name"] for p in rows] + ([p["name"] for p in case.staff] if payroll else [])

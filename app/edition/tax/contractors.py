@@ -23,6 +23,7 @@ from app.models.bills import Bill, BillLine, BillPayment, BillPaymentAllocation
 from app.models.contacts import Vendor
 from app.models.deposit_lines import DepositOtherLine
 from app.models.transactions import Transaction, TransactionLine
+from app.models.vendor_credits import VendorCredit, VendorCreditLine, VendorCreditStatus
 from app.services import form_1099
 from app.services.addresses import city_line
 from app.services.currency import home_currency
@@ -182,15 +183,16 @@ def _paid_from(lines):
 
 def payments(db, year: int, answers: dict) -> dict[int, list[dict]]:
     """{vendor: his payments of the year, oldest first}, each with what it was
-    booked to; money that he paid back is below zero. `summary` is what the
+    booked to; money that came in from him is below zero. `summary` is what the
     app's own 1099 pages count of it. A payment `by_text` has the vendor's name
     in its text alone, and one that is `told` the person gave a vendor on the
-    page. `back`: whether it was money back has to be said."""
+    page. `bank`: it went through an ordinary bank account. `bills`: money that
+    came in on the bills, with the `credits` of that vendor."""
     start, end = date(year, 1, 1), date(year, 12, 31)
     accounts = {a.id: a for a in db.query(Account)}
     says = {i: _nature(a) for i, a in accounts.items()}
     home = home_currency(db)
-    out = defaultdict(list)
+    out, credits = defaultdict(list), _credits(db, start, end, says)
 
     def add(vendor_id, id_, day, what, number, booked, source, amount=None, summary=None, text="", **more):
         counts = [(a, m) for a, m in booked if says[a.id] != "never"]
@@ -202,7 +204,8 @@ def payments(db, year: int, answers: dict) -> dict[int, list[dict]]:
         out[vendor_id].append({
             "id": id_, "date": day, "what": what, "number": number or "", "amount": amount, "account": ", ".join(dict.fromkeys(a.name for a, _ in (counts or booked))), "text": text.split(" \n ")[0],
             "names": _named_sums(counts), "never": [(a.name, m) for a, m in booked if says[a.id] == "never" and m > 0], "ask": [(a.id, a.name, m) for a, m in counts if says[a.id] == "ask" and m], "from": source.name if source is not None else "", "card": card, "service": service,
-            "summary": Decimal(0) if card else amount if summary is None else money(summary), "maybe_card": not card and amount > 0 and bool(_CARD_LINE.search(text)), "by_text": False, "told": False, "back": False, "foreign": home != "USD",
+            "summary": Decimal(0) if card else amount if summary is None else money(summary), "maybe_card": not card and amount > 0 and bool(_CARD_LINE.search(text)), "by_text": False, "told": False, "foreign": home != "USD",
+            "bank": source is None and amount >= 0 or source is not None and source.bank_kind == "bank", "bills": any(says[a.id] == "bill" for a, _ in counts), "credits": credits[vendor_id] if amount < 0 else [],
         } | more)  # fmt: skip
 
     paid = form_1099.paid_bill_payments(db, start, end).options(
@@ -224,28 +227,33 @@ def payments(db, year: int, answers: dict) -> dict[int, list[dict]]:
     entries += [(t.source_id, t, "Expense", voided) for t, voided in form_1099.direct_expenses(db, start, end)]
     for vendor_id, t, what, voided in entries:
         if not voided:
-            source, came_in = _paid_from(t.lines), _went_out(t.lines) < 0
-            booked = _entry_lines(t.lines, source, came_in)
-            add(vendor_id, f"t{t.id}", t.date, what, t.reference, booked, source, summary=form_1099._purchases(t), text=_text_of(t), back=came_in and _odd_refund(booked))
+            source = _paid_from(t.lines)
+            add(vendor_id, f"t{t.id}", t.date, what, t.reference, _entry_lines(t.lines, source, _went_out(t.lines) < 0), source, summary=form_1099._purchases(t), text=_text_of(t))
     for ln, t in _deposited(db, start, end):
         if ln.vendor_id:
-            booked = [(accounts[ln.account_id], -Decimal(ln.amount))]
-            add(ln.vendor_id, f"d{ln.id}", t.date, "Money back", ln.check_number, booked, accounts.get(t.lines[0].account_id) if t.lines else None, summary=0, text=ln.memo or "", back=_odd_refund(booked), service=None)
-    for t in _others(db, year):
+            add(ln.vendor_id, f"d{ln.id}", t.date, "Money back", ln.check_number, [(accounts[ln.account_id], -Decimal(ln.amount))], _paid_from(t.lines), summary=0, text=ln.memo or "")
+    for t in _others(db, year, answers):
         its = t["id"], t["date"], t["what"], t["number"], t["booked"], t["source"], t["amount"], 0, t["text"]
         if t["who"] and (t["who"], t["date"], t["amount"]) not in carried:
-            add(t["who"], *its, by_text=t["by_text"], back=t["amount"] < 0)
-        if told := _told(t, answers):
-            add(told, *its, told=True)
+            add(t["who"], *its, by_text=t["by_text"], told=t["told"], named=t["named"])
+        if t["denied"]:  # he did not get it: that can be changed on his page
+            add(t["denied"], *its, by_text=True, named=t["name_of"] == t["denied"])
     for rows in out.values():
         rows.sort(key=lambda r: r["date"])
     return out
 
 
-def _odd_refund(booked) -> bool:
-    """Money from a vendor on an account that is no cost: paid back, or for
-    something else, such as a sale."""
-    return any(_nature(a) == "ask" and not _BACK.search(a.name) for a, _ in booked)
+def _credits(db, start: date, end: date, says: dict) -> dict[int, list[tuple]]:
+    """{vendor: [(day, what is left of it, {names of its accounts})]} of the
+    credits he gave in the year, where they are for costs alone: they show what
+    money was for that comes in on the bills."""
+    out = defaultdict(list)
+    kept = db.query(VendorCredit).filter(VendorCredit.date >= start, VendorCredit.date <= end, VendorCredit.status.notin_((VendorCreditStatus.DRAFT, VendorCreditStatus.VOID)))
+    for c in kept.options(selectinload(VendorCredit.lines).joinedload(VendorCreditLine.account)):
+        left = Decimal(c.total or 0) - Decimal(c.amount_applied or 0)
+        if left > 0 and c.lines and all(ln.account is not None and says[ln.account_id] == "pay" for ln in c.lines):
+            out[c.vendor_id].append((c.date, left, {ln.account.name for ln in c.lines}))
+    return out
 
 
 def _deposited(db, start: date, end: date) -> list[tuple]:
@@ -259,14 +267,21 @@ def _deposited(db, start: date, end: date) -> list[tuple]:
     return [(ln, t) for ln, t in found if t.id not in voided]
 
 
-def _others(db, year: int) -> list[dict]:
+def _others(db, year: int, answers: dict) -> list[dict]:
     """The money that moved in the year without one of the papers that name a
     vendor: imports, journal entries, and bank entries and expenses where
     nobody chose a vendor. Only what went onto costs and bills, or what a text
-    that names a vendor says was bought. `who` is the vendor, when the import
-    kept him or the text names him; `by_text` in the second case. Money that
-    left no bank account, such as petty cash or the owner's own, and money that
-    came in, is here only with a name."""
+    that names a vendor says was bought.
+
+    `who` is the vendor: the one the import kept, or whom a person said
+    (`told`: beside a payment that named nobody), and only then one whose name
+    is in the text. `by_text`: nobody but the text or an answer about it names
+    him; `named`: the text still does. `denied` is the vendor whom the text
+    names, or named, and who did not get it. A payment that an answer was
+    about is `lost` when that no longer holds: he is no vendor now, or the sum
+    is another one. Money that left no bank account, such as petty cash or the
+    owner's own, and money that came in, is here only with one of these. `mark`
+    is how an answer knows the payment."""
     start, end = date(year, 1, 1), date(year, 12, 31)
     pockets = {a.id for a in db.query(Account) if a.bank_kind == "bank" or not a.bank_kind and (AccountType(a.account_type) == AccountType.EQUITY or AccountType(a.account_type) == AccountType.ASSET and _POCKET.search(a.name))}
     moved = db.query(TransactionLine.transaction_id).join(Transaction, Transaction.id == TransactionLine.transaction_id).filter(TransactionLine.account_id.in_(pockets), Transaction.date >= start, Transaction.date <= end)
@@ -277,30 +292,47 @@ def _others(db, year: int) -> list[dict]:
         .options(selectinload(Transaction.lines).joinedload(TransactionLine.account)).order_by(Transaction.date, Transaction.id).all()
     )  # fmt: skip
     slips = [(ln, t) for ln, t in _deposited(db, start, end) if not ln.vendor_id]
-    named = _by_name(db) if entries or slips else None
+    if not entries and not slips:
+        return []
+    named, (given, refused) = _by_name(db), _given(answers, {i for (i,) in db.query(Vendor.id)})
     voided = voided_transaction_ids(db, [t.id for t in entries])
     out = []
+
+    def add(id_, vendor_id, text, his, anybodys, **more):
+        """`his`: (accounts, sum) when it is somebody's; `anybodys`: when it
+        names nobody."""
+        found, words = (None, {}) if vendor_id else (named(text), given.get(id_, {}))
+        mark = next((m for m in (_mark(id_, amount) for _, amount in (his, anybodys)) if words.get(m)), None)
+        nots = () if vendor_id else refused.get(_mark(id_, his[1]), ())
+        denied = found if found in nots else nots[0] if nots and not found else None
+        who, told = words[mark] if mark else (vendor_id or (None if denied else found), False)
+        lost = not who and not denied and bool(words)
+        booked, amount = his if who or denied or lost else anybodys
+        if amount:
+            out.append({"id": id_, "number": "", "booked": booked, "amount": money(amount), "text": text, "who": who, "by_text": not vendor_id and not told, "told": told, "named": found == who, "name_of": found, "denied": denied, "lost": lost, "mark": mark if told else _mark(id_, amount)} | more)
+
     for t in entries:
         if t.id in voided:
             continue
-        gone, text = _went_out(t.lines), _text_of(t)
-        who = t.vendor_id or named(text)
-        source = _paid_from([ln for ln in t.lines if Decimal(ln.credit or 0) > 0]) if gone >= 0 else None
-        if not gone and who:  # not from a bank: what the pocket gave
-            gone = sum((Decimal(ln.credit or 0) for ln in t.lines if ln.account_id in pockets), Decimal(0)) if not any(ln.account and ln.account.bank_kind for ln in t.lines) else gone
-        booked = [(a, m) for a, m in _entry_lines(t.lines, source, gone < 0) if _nature(a) in ("pay", "bill") or _nature(a) == "ask" and (who and gone > 0 or _BACK.search(a.name))]
-        amount = sum((m for _, m in booked), Decimal(0))
-        amount = min(gone, amount) if gone > 0 else max(gone, amount) if gone < 0 and who else Decimal(0)
-        if not amount or (amount > 0) != (gone > 0):
-            continue
+        went, inside = _went_out(t.lines), any(ln.account and ln.account.bank_kind for ln in t.lines)
+        # not from a bank: what the pocket gave
+        gave = went or (Decimal(0) if inside else sum((Decimal(ln.credit or 0) - Decimal(ln.debit or 0) for ln in t.lines if ln.account_id in pockets), Decimal(0)))
+        source = _paid_from([ln for ln in t.lines if Decimal((ln.credit if gave >= 0 else ln.debit) or 0) > 0])
+        lines = [(a, m) for a, m in _entry_lines(t.lines, source, gave < 0) if inside or a.id not in pockets]
+
+        def part(gone, his, lines=lines):
+            booked = [(a, m) for a, m in lines if _nature(a) in ("pay", "bill") or _nature(a) == "ask" and (_BACK.search(a.name) or his and (gone > 0 or AccountType(a.account_type) != AccountType.INCOME))]
+            amount = sum((m for _, m in booked), Decimal(0))
+            amount = min(gone, amount) if gone > 0 else max(gone, amount) if gone < 0 and his else Decimal(0)
+            return booked, amount if (amount > 0) == (gone > 0) else Decimal(0)
+
         what = {"manual": "Journal entry", "bank_entry": "Bank entry", "expense": "Expense"}.get(t.source_type, "Brought in from another program")
-        out.append({"id": f"t{t.id}", "date": t.date, "what": what, "number": t.reference or "", "amount": money(amount), "booked": booked, "source": source, "text": text, "who": who, "by_text": t.vendor_id is None})
+        add(f"t{t.id}", t.vendor_id, _text_of(t), part(gave, True), part(went, False), date=t.date, what=what, number=t.reference or "", source=source)
     accounts = {a.id: a for a in db.query(Account).filter(Account.id.in_([ln.account_id for ln, _ in slips]))} if slips else {}
     for ln, t in slips:
-        text = " \n ".join(w for w in (ln.received_from, ln.memo) if w)
-        who, account = named(text), accounts[ln.account_id]
-        if who and (_nature(account) == "pay" or _BACK.search(account.name)):
-            out.append({"id": f"d{ln.id}", "date": t.date, "what": "Money back", "number": ln.check_number or "", "amount": -money(ln.amount), "booked": [(account, -Decimal(ln.amount))], "source": None, "text": text, "who": who, "by_text": True})
+        account = accounts[ln.account_id]
+        if _nature(account) == "pay" or _nature(account) == "ask" and AccountType(account.account_type) != AccountType.INCOME:
+            add(f"d{ln.id}", None, " \n ".join(w for w in (ln.received_from, ln.memo) if w), ([(account, -Decimal(ln.amount))], -money(ln.amount)), ([], Decimal(0)), date=t.date, what="Money back", number=ln.check_number or "", source=_paid_from(t.lines))
     return out
 
 
@@ -321,17 +353,24 @@ def words_of(answers: dict, about: str, key: str) -> dict:
     return kept if isinstance(kept, dict) else {}
 
 
-def _told(t: dict, answers: dict) -> int | None:
-    """The vendor whom the person gave a payment that names nobody, or whose
-    text names somebody who did not get it."""
-    if t["who"] and not (t["by_text"] and _not_his(t, answers)):
-        return None
-    word = words_of(answers, "company", "unnamed_1099").get(_mark(t["id"], t["amount"])) or ""
-    return int(word.split(":")[1]) if word.startswith("vendor:") else None
-
-
-def _not_his(t: dict, answers: dict) -> bool:
-    return words_of(answers, f"vendor:{t['who']}", "also_paid").get(_mark(t["id"], t["amount"])) == "no"
+def _given(answers: dict, vendors: set) -> tuple[dict, dict]:
+    """Whose each payment is by what a person said: {payment: {mark: (its
+    vendor, whether that was said beside a payment that named nobody)}}, with
+    None in the place of somebody who is no vendor any more; and {mark: [those
+    who did not get it]}."""
+    told = {mark: (int(word.split(":")[1]), True) for mark, word in words_of(answers, "company", "unnamed_1099").items() if word.startswith("vendor:")}
+    refused, out = defaultdict(list), defaultdict(dict)
+    for about, key in answers:
+        if key in ("also_paid@", "came_back@") and about.startswith("vendor:"):
+            who = int(about.split(":")[1])
+            for mark, word in words_of(answers, about, key[:-1]).items():
+                if word == "yes":
+                    told[mark] = who, False
+                elif word == "no" and who in vendors:
+                    refused[mark].append(who)
+    for mark, (who, beside) in told.items():
+        out[mark.rpartition(":")[0]][mark] = (who, beside) if who in vendors else None
+    return out, refused
 
 
 class _Topic:
@@ -412,16 +451,21 @@ def unnamed(db, year: int, answers: dict) -> dict:
     sum}} of those that nobody has settled, `topic` with all of them, `cards`
     those that were paid by card going by their text, and `open` until somebody
     says that nobody who gets a 1099 is among them."""
-    rows, cards = [], []
-    for t in _others(db, year):
-        if t["amount"] <= 0 or t["who"] and not (t["by_text"] and _not_his(t, answers)) or t["source"] is None or t["source"].bank_kind != "bank":
+    rows, cards, gone = [], [], set()
+    for t in _others(db, year, answers):
+        if t["amount"] <= 0 or t["who"] and not t["told"]:
             continue
-        accounts = [a.name for a, _ in t["booked"] if not _ELSEWHERE.search(a.name) and (_nature(a) != "ask" or _BACK.search(a.name))]
+        # whatever was somebody's by an answer is in the list, wherever it was paid from
+        if not t["told"] and not t["lost"] and not t["denied"] and (t["source"] is None or t["source"].bank_kind != "bank"):
+            continue
+        accounts = [a.name for a, _ in t["booked"] if t["told"] or t["lost"] or not _ELSEWHERE.search(a.name) and (_nature(a) != "ask" or _BACK.search(a.name))]
         if accounts:
-            row = {"id": _mark(t["id"], t["amount"]), "date": t["date"], "what": t["what"], "number": t["number"], "amount": t["amount"], "account": ", ".join(accounts), "text": t["text"].split(" \n ")[0]}
-            (cards if _CARD_LINE.search(t["text"]) else rows).append(row)
+            gone |= {t["mark"]} if t["lost"] else set()  # who got it may be no vendor any more
+            row = {"id": t["mark"], "date": t["date"], "what": t["what"], "number": t["number"], "amount": money(Decimal(t["mark"].split(":")[1]) / 100), "account": ", ".join(accounts), "text": t["text"].split(" \n ")[0]}
+            (cards if _CARD_LINE.search(t["text"]) and not t["told"] and not t["lost"] else rows).append(row)
     rows.sort(key=lambda r: (not _LIKELY.search(r["account"]), -r["amount"], r["date"]))
     topic = _Topic(answers, "company", "unnamed_1099", [(r["id"], r["amount"], r) for r in rows])
+    topic.parts = [(i, amount, r, None if i in gone and (word or "").startswith("vendor:") else word) for i, amount, r, word in topic.parts]
     left = [r for _, _, r, word in topic.parts if word in (None, UNKNOWN)]
     by = defaultdict(Decimal)
     for r in left:
@@ -536,17 +580,16 @@ class _Paid:
             # a shop that a bank line names is not asked about for its goods, or for a machine
             chosen = any(not r["by_text"] for r in rows)
             rows = [r for r in rows if not (r["by_text"] and all(_ELSEWHERE.search(name) or not chosen and name in {n for _, n, _ in r["ask"]} for name in r["names"]))]
+        rows, came_in = [r for r in rows if r["amount"] >= 0], sorted((r for r in rows if r["amount"] < 0), key=lambda r: r["date"])
         topic = lambda key, its: _Topic(answers, self.about, key, [(_mark(r["id"], r["amount"]), r["amount"], r) for r in its])  # noqa: E731
-        self.texts = topic("also_paid", [r for r in rows if r["by_text"] and not r["back"]])
+        self.texts = topic("also_paid", [r for r in rows if r["by_text"]])
         his = {id(r): word for *_, r, word in self.texts.parts}
         # whether it was by card is asked of what is his
         self.cards = topic("card_paid", [r for r in rows if r["maybe_card"] and not r["card"] and his.get(id(r), "yes") == "yes"])
         carded = {id(r): word for *_, r, word in self.cards.parts}
-        self.backs = topic("came_back", [r for r in rows if r["back"] and not r["card"]])
-        came_back = {id(r): word for *_, r, word in self.backs.parts}
         self.counted, self.left_out, self.no_pay, self.asked = [], [], [], {}
         for r in rows:
-            if his.get(id(r)) == "no" or r["back"] and came_back.get(id(r)) != "yes":
+            if his.get(id(r)) == "no":
                 continue
             if r["card"] or apps.get(str(r["service"])) == "yes":
                 self.left_out.append(r)
@@ -565,13 +608,78 @@ class _Paid:
             here, rent = sum((r["amount"] for r in self.counted), Decimal(0)), _part(self.counted, _RENT)
             self.before_kind = rent in (0, here)  # all of one kind here, so before too
             names = {"Rent": money(self.before)} if rent == here > 0 else {"Work": money(self.before)}
-            self.counted.insert(0, {"id": "before", "date": before, "what": "Before these books start, as you said", "number": "", "amount": money(self.before), "account": "", "names": names, "ask": [], "service": None, "foreign": False, "by_text": False, "told": False, "summary": Decimal(0)})
+            self.counted.insert(0, {"id": "before", "date": before, "what": "Before these books start, as you said", "number": "", "amount": money(self.before), "account": "", "names": names, "ask": [], "service": None, "foreign": False, "by_text": False, "told": False, "bank": True, "summary": Decimal(0)})
         self.paid = money(sum((r["amount"] for r in self.counted), Decimal(0)))
         self._share(sort)
         self.by_app = sum((r["amount"] for r in self.counted if r["service"] and apps.get(str(r["service"])) != "no"), Decimal(0))
         self.foreign = any(r["foreign"] for r in self.counted)
+        self._money_back(came_in, apps, topic)
         # upstream's own sum, to see that nothing went by unseen
-        self.summary = money(sum((r["summary"] for r in rows), Decimal(0)))
+        self.summary = money(sum((r["summary"] for r in (*rows, *came_in)), Decimal(0)))
+
+    def _money_back(self, came_in: list, apps: dict, topic) -> None:
+        """What came in from him. It lowers the sum only where the books show
+        the ordinary case: he got one kind of money, all of it from ordinary
+        bank accounts, and it came back on the account it was paid on (or on
+        the bills, with a credit of his that shows it), not more than was paid
+        before. With what is left out anyway it is left out too. All the rest
+        is in `doubt`: it is not taken off, and the accountant looks at it."""
+        self.doubt, self.apart = [], []
+        kept, asks, used = words_of(self.answers, self.about, "came_back"), [], defaultdict(Decimal)
+        paid = [r for r in self.counted if r["id"] != "before"]
+        ordinary = self.one_kind and not (self.left_out or self.no_pay or self.asked or self.by_app or self.foreign or self.texts.open or self.cards.open) and all(r["bank"] for r in paid)
+
+        def fits(key, day, amount, its) -> bool:
+            """Whether so much was paid there by that day and did not come back yet."""
+            if sum((part for on, part in its if on <= day), Decimal(0)) - used[key] < amount:
+                return False
+            used[key] += amount
+            return True
+
+        def of_none(r) -> bool:
+            """Whether it belongs to what is no pay, or is not counted here."""
+            if r["card"] or apps.get(str(r["service"])) == "yes":
+                return fits(r["service"] or "card", r["date"], -r["amount"], [(x["date"], x["amount"]) for x in self.left_out if (x["card"] if r["card"] else x["service"] == r["service"])])
+            if not r["ask"] or sum((part for *_, part in r["ask"]), Decimal(0)) != r["amount"]:
+                return False
+            topics = [(account, -part, self.asked[account][1].parts) for account, _, part in r["ask"] if account in self.asked]
+            return len(topics) == len(r["ask"]) and all(all(word == "no" for *_, word in parts) and fits(account, r["date"], part, [(x["date"], m) for _, m, x, _ in parts]) for account, part, parts in topics)
+
+        def shown(r) -> bool:
+            if not ordinary or not r["bank"] or r["foreign"] or r["ask"] or r["service"] and apps.get(str(r["service"])) != "no":
+                return False
+            names = {name for x in paid if x["date"] <= r["date"] for name in x["names"]}
+            if r["bills"]:
+                its = [(day, left) for day, left, booked in r["credits"] if booked <= names]
+                if len(r["names"]) > 1 or not fits("bills", r["date"], -r["amount"], its):
+                    return False
+            elif not all(fits(("on", name), r["date"], -part, [(x["date"], x["names"].get(name, 0)) for x in paid]) for name, part in r["names"].items()):
+                return False
+            return fits("all", r["date"], -r["amount"], [(x["date"], x["amount"]) for x in paid])
+
+        for r in came_in:
+            word = kept.get(_mark(r["id"], r["amount"]))
+            if word is None and r["by_text"] and r["ask"] and not any(a in self.asked or _BACK.search(name) for a, name, _ in r["ask"]):
+                continue  # his name in the text alone, on an account he was never paid on
+            if word == "no":
+                self.apart.append((r, "no, the client says that it was something else"))
+            elif of_none(r):
+                self.apart.append((r, "no, it belongs to what is left out"))
+                continue
+            elif shown(r) and (word == "yes" or not r["by_text"]):
+                self.counted.append(r)
+                if word is None:
+                    continue
+            else:
+                self.doubt.append(r)
+                # first whether what was paid there was pay, or by a payment app
+                if word is None and (any(self.asked[a][1].open for a, *_ in r["ask"] if a in self.asked) or r["service"] and str(r["service"]) not in apps and any(x["service"] == r["service"] for x in self.counted)):
+                    continue
+            asks.append(r)
+        self.backs = topic("came_back", asks)
+        self.counted.sort(key=lambda r: r["date"])
+        self.paid = money(sum((r["amount"] for r in self.counted), Decimal(0)))
+        self.rent = self.paid if self.one_kind and self.rent else self.rent
 
     def _take(self, r: dict, his: bool) -> None:
         """Counts a payment, without what was said to be no pay. `his`: whether
@@ -580,7 +688,7 @@ class _Paid:
         self.no_pay += [{**r, "amount": money(part), "account": name} for name, part in r["never"]]
         for account, name, part in r["ask"]:
             word = words_of(self.answers, self.about, f"was_pay:{account}").get(_mark(r["id"], part))
-            if his and not r["back"]:
+            if his:
                 self.asked.setdefault(account, (name, []))[1].append((_mark(r["id"], part), part, r))
             if word == "no":
                 part = min(part, amount)
@@ -603,7 +711,10 @@ class _Paid:
         named = sum((a for r in self.counted for a in r["names"].values()), Decimal(0))
         all_rent = named > 0 and named == sum((a for r in self.counted for name, a in r["names"].items() if _RENT.search(name)), Decimal(0))
         rents = [(r, _rent_in(r, all_rent)) for r in self.counted]
-        self.rent = money(sum((rent for _, rent in rents), Decimal(0)))
+        rent = money(sum((rent for _, rent in rents), Decimal(0)))
+        self.rent = min(max(rent, Decimal(0)), self.paid)
+        self.odd = rent != self.rent  # something was taken off another account
+        self.one_kind = rent in (0, self.paid) and sort != "both" and self.before_kind
         work, self.with_it, self.rest = self.paid - self.rent, Decimal(0), None
         if not self.paid > self.rent > 0:
             return
@@ -625,6 +736,11 @@ class _Paid:
         if answer and (answer not in ("both", "nec", "misc:1") or answer != "both" and self.rent in (0, self.paid)):
             return {"nec:1a" if answer == "nec" else answer: self.paid}
         return {box: amount for box, amount in (("misc:1", self.rent), ("nec:1a", self.paid - self.rent)) if amount}
+
+    @property
+    def in_doubt(self) -> Decimal:
+        """What came in from him and may lower the sum."""
+        return -sum((r["amount"] for r in self.doubt), Decimal(0))
 
     @property
     def answered(self) -> bool:
@@ -699,8 +815,10 @@ class _Paid:
         # rent and work, each against its own limit
         mixed = two and not answer and box in ("nec:1a", "misc:1")
         if mixed:
-            asks = any(reached.values())
+            # the account alone says what was rent: together it may be one form
+            asks = any(reached.values()) or total >= work_limit
             suggested = "both" if asks else suggested
+            split = not asks  # nothing to decide: each has a row with its own sum
         else:
             asks = doubt is not None and total > 0 and (by[box] if box in ("nec:1a", "misc:1") and doubt == facts.limit(box) else joint) >= doubt
         none = self.out
@@ -725,16 +843,20 @@ class _Paid:
         if needed and elsewhere:
             missing.insert(0, f"Marked 1099-{kind}. PraxeumBooks does not fill in that form: ask your accountant.")
         if mixed:
-            missing.append(_two_forms(parts, reached))
+            missing.append(_two_forms(parts, reached) + (" Together it is enough for one: say what the money was for." if asks and not any(reached.values()) else ""))
         elif asks and marked:
             missing.insert(0, "Say what the money was for: it decides which form it is.")
         if abroad:
             missing.append("The address is outside the United States. Somebody who is no U.S. taxpayer gets another form: ask your accountant.")
         missing += open_
+        # what is asked only of somebody who gets a form
+        less = not needed and not none and bool(self.doubt or self.texts.open or self.cards.open or self.by_app or any(t.open for _, t in self.asked.values()))
+        if less:
+            missing.append("Not all of this sum is looked into. It can only get smaller, and it is too little for a form as it is.")
 
         base = {
             "vendor_id": v.id, "name": v.name, "company": v.company, "limit": limit, "marked": marked or bool(answer),
-            "sure": not (asks or abroad or open_), "suggested": suggested, "answer": answer, "asks_sort": asks, "kind": kind,
+            "sure": not (asks or abroad or open_), "exact": not (asks or abroad or open_ or less), "suggested": suggested, "answer": answer, "asks_sort": asks, "kind": kind,
             "withheld": held, "tin": (digits(v.tax_id) or "")[-4:] or None, "tin_kind": said(self.answers, self.about, "tin_kind") or _kind_hint(v.tax_id),
             "address": ", ".join(t.strip() for t in (v.address1, v.address2, city_line(v.city, v.state, v.zip)) if (t or "").strip()),
             "w9": bool(v.w9_on_file), "address_ok": not any("address" in m.lower() for m in _missing(v)), "missing": missing,
@@ -743,6 +865,7 @@ class _Paid:
             "payments": [{k: r[k] for k in ("date", "what", "number", "amount", "account")} for r in self.counted],
             "left_out": [{"date": r["date"], "what": r["from"], "number": r["number"], "amount": r["amount"], "account": r["account"]} for r in self.left_out],
             "no_pay": [{k: r[k] for k in ("date", "what", "number", "amount", "account")} for r in self.no_pay],
+            "came_in": [{k: r[k] for k in ("date", "what", "number", "amount", "account")} | {"why": why} for r, why in (*((r, "not taken off: please check") for r in self.doubt), *self.apart)],
             "apps": sorted({r["service"] for r in self.counted if r["service"]}), "paid": total, "summary": self.summary, "of": self,
         }  # fmt: skip
         whole = held if self.basis != "gross" else Decimal(0)  # what he earned and did not get
@@ -751,7 +874,7 @@ class _Paid:
             for at, part in parts.items():
                 more = whole if at == "nec:1a" else Decimal(0)
                 due = reached[at] or at == "nec:1a" and held > 0
-                out.append(base | {"box": at, "total": part + more, "limit": facts.limit(at), "needed": due, "boxes": {at: part + more}, "added": more, "withheld": held if at == "nec:1a" else Decimal(0), "missing": missing if due else open_})
+                out.append(base | {"box": at, "total": part + more, "limit": facts.limit(at), "needed": due, "boxes": {at: part + more}, "added": more, "withheld": held if at == "nec:1a" else Decimal(0), "missing": missing if due or not needed else open_})
             return out
         boxes = {"misc:1": parts["misc:1"], "nec:1a": parts["nec:1a"] + whole} if mixed else {box: total + whole} if box else {}
         return [base | {"box": None if mixed and asks else box, "total": total + whole, "needed": bool(needed), "boxes": boxes, "added": whole}]
@@ -759,6 +882,8 @@ class _Paid:
     def _open(self, needed: bool, held: Decimal, joint: Decimal, same: list, by: dict) -> list[str]:
         """What may still change the sum, each in a sentence."""
         out = []
+        if self.odd:
+            out.append("Something was taken off on another account than the rest is booked to. The rent and the work cannot be told apart for certain: please check.")
         if self.before_open:
             out.append("Say what you paid before these books start: see the questions.")
         if not self.before_kind:
@@ -768,19 +893,20 @@ class _Paid:
             two = by["misc:1"] and by["nec:1a"]
             sums = _two_forms(by, {"misc:1": by["misc:1"] >= facts.limit("misc:1"), "nec:1a": by["nec:1a"] >= facts.limit("nec:1a")}) if two else ""
             out.append(f"{names} {'has' if len(same) == 1 else 'have'} the same tax number. If that is right it is one person{f', who got {_dollars(joint)}. {sums}' if two else f', and one form with all of the money: {_dollars(joint)}.'}")
-        if not needed:
-            return out
         if self.foreign:
             out.append("Some of it was paid in another currency. The sum has to be in U.S. dollars: work it out by hand.")
+        if not needed:
+            return out
         if self.by_app:
             out.append(f"{_dollars(self.by_app)} was paid from a payment app. That may not belong on a 1099: see the questions.")
         if not self.settled:  # the rest is asked once he gets one
             return out
         name = self.vendor.name
+        if self.doubt:
+            more = " See the questions." if self.backs.open else ""
+            out.append(f"{_dollars(self.in_doubt)} came back from {name} and is not taken off this sum. It may belong to the rent, the work, a deposit, a card payment or last year: please check.{more}")
         if amount := self.texts.open:
             out.append(f"{_dollars(amount)} of it names {name} in its text alone. Say whether that is right: see the questions.")
-        if amount := self.backs.open:
-            out.append(f"{_dollars(-amount)} came in from {name}. Say whether it was money back: see the questions.")
         for booked, topic in self.asked.values():
             if amount := topic.open:
                 out.append(f"{_dollars(amount)} of it is booked as {booked}. Say whether that was pay: see the questions.")
@@ -802,6 +928,19 @@ class _Paid:
             for name, amount in r["names"].items():
                 sums[name] += amount
         return max(sums, key=sums.get, default="")
+
+
+def points(rows: list[dict]) -> list[tuple[str, str]]:
+    """[(name, what the accountant has to look at)]: money that came back
+    where the owner has said what he can, or is not asked."""
+    out = {}
+    for p in rows:
+        x = p["of"]
+        open_ = {mark for mark, *_, word in x.backs.parts if word in (None, UNKNOWN)}
+        amount = -sum((r["amount"] for r in x.doubt if _mark(r["id"], r["amount"]) not in open_), Decimal(0))
+        if amount and p["needed"] and x.settled:
+            out[p["vendor_id"]] = p["name"], f"{_dollars(amount)} came back from {p['name']} and is not taken off the 1099. Does it belong to the rent, the work, a deposit, a card payment or last year?"
+    return list(out.values())
 
 
 def _two_forms(parts: dict, reached: dict) -> str:
@@ -996,15 +1135,19 @@ def _about_sums(db, year: int, answers: dict, rows: list[dict]) -> list[Question
 
     def ask_each(topic: _Topic, text, help_) -> None:
         """One question for what is new, and one for each answer that was
-        given. `text`: of (how many, the sum, what makes them new)."""
+        given. `text`: of (its payments, the sum, what makes them new)."""
         for key, word, its, since in topic.groups():
             total, new = sum((amount for _, amount, *_ in its), Decimal(0)), f" since {facts.long_date(date.fromisoformat(since))}" if since else ""
-            ask(key, topic.about, text(len(its), total, new), help_(its), value=word, covers=(topic.key, [i for i, *_ in its]))
+            each = {}  # of several, one may be another thing than the next: Yes or No beside each
+            if len(its) > 1:
+                items = [{"id": i, "amount": abs(amount), "who": said_ if said_ in ("yes", "no") else None} | {k: row.get(k) or "" for k in ("date", "text", "account")} for i, amount, row, said_ in its]
+                each = {"kind": PAYMENTS, "choices": [("yes", "Yes"), ("no", "No")], "items": items}
+            ask(key, topic.about, text(its, total, new), help_(its), value=word, covers=(topic.key, [i for i, *_ in its]), **each)
 
     def texts(its) -> str:
-        """The first of what the bank wrote, to tell it by."""
-        found = list(dict.fromkeys(row["text"] for *_, row, _ in its if row.get("text")))
-        return f" On {'it' if len(its) == 1 else 'them'}: {'; '.join(found[:3])}{'; and more' if len(found) > 3 else ''}." if found else ""
+        """What the bank wrote, to tell it by. A list has it beside each."""
+        found = its[0][2].get("text") if len(its) == 1 else None
+        return f" On it: {found}." if found else ""
 
     loose = unnamed(db, year, answers)
     if loose["topic"].parts and (rows or loose["topic"].sum(*{word for *_, word in loose["topic"].parts}) >= facts.limit("nec:1a")):
@@ -1030,31 +1173,38 @@ def _about_sums(db, year: int, answers: dict, rows: list[dict]) -> list[Question
         if x.rest:
             rent = answers.get((x.about, "sort_1099")) == "misc:1"
             ask_each(
-                x.rest, lambda n, total, new, name=name, rent=rent: f"{_dollars(total)} that you paid {name}{new} is {'not booked as rent. Was it rent' if rent else 'booked as rent. Was it pay for work'} all the same?",
+                x.rest, lambda its, total, new, name=name, rent=rent: f"{_dollars(total)} that you paid {name}{new} is {'not booked as rent. Was it rent' if rent else 'booked as rent. Was it pay for work'} all the same?",
                 lambda its, name=name, rent=rent: f"You said that {name} got {'rent' if rent else 'pay for work'}. If this was something else, the answer is no: rent and work go on two forms.",
             )  # fmt: skip
         if not x.settled or not (x.answered or any(p["needed"] for p in rows if p["of"] is x)):
             continue
         ask_each(
-            x.texts, lambda n, total, new, name=name: f"{n} payment{' has' if n == 1 else 's have'} the name {name} in the text{new}, {_dollars(total)} in all. Did {name} get that money?",
+            x.texts, lambda its, total, new, name=name: f"{_with_his_name(its, name)}{new}, {_dollars(total)} in all. Did {name} get that money?",
             lambda its: f"No vendor is chosen on {'it' if len(its) == 1 else 'them'}, and the app's own 1099 pages do not count {'it' if len(its) == 1 else 'them'}.{texts(its)}",
         )  # fmt: skip
         ask_each(
-            x.backs, lambda n, total, new, name=name: f"{_dollars(-total)} came in from {name}{new}. Was that money back of what you had paid?",
-            lambda its: f"If so, it comes off the 1099. No if it was for something else, such as a sale or a loan.{texts(its)}",
+            x.backs, lambda its, total, new, name=name: f"{_dollars(-total)} came in from {name}{new}. Was that money back of what you paid {name} in {year} for work or rent?",
+            lambda its: f"No if it was something else, such as a deposit or a loan that came back, a sale, or money back of last year. If yes, and your books do not show what it belongs to, your accountant looks at it.{texts(its)}",
         )  # fmt: skip
         ask_each(
-            x.cards, lambda n, total, new, name=name: f"{_dollars(total)} that you paid {name}{new} looks as if it was paid by card. Was it?",
+            x.cards, lambda its, total, new, name=name: f"{_dollars(total)} that you paid {name}{new} looks as if it was paid by card. Was it?",
             lambda its: f"Credit cards and debit cards alike: the card company reports such a payment, and it stays off the 1099. No if it was a check, cash or a bank transfer.{texts(its)}",
         )  # fmt: skip
         for booked, topic in x.asked.values():
             back = _BACK.search(booked)
             ask_each(
-                topic, lambda n, total, new, name=name, booked=booked: f"{_dollars(total)} that you paid {name}{new} is booked as {booked}. Was that pay, for work or for rent?",
+                topic, lambda its, total, new, name=name, booked=booked: f"{_dollars(total)} that you paid {name}{new} is booked as {booked}. Was that pay, for work or for rent?",
                 lambda its, name=name, back=back: f"No if you only paid back costs that {name} showed you receipts for. Without receipts it counts as pay." if back
                 else "Yes also for materials that came with the work, and for pay in advance. No if you only bought goods, lent money, or gave a deposit that you get back.",
             )  # fmt: skip
     return out
+
+
+def _with_his_name(its: list, name: str) -> str:
+    n = len(its)
+    if all(row.get("named") for _, _, row, _ in its):
+        return f"{n} payment{' has' if n == 1 else 's have'} the name {name} in the text"
+    return f"{n} payment{' that names' if n == 1 else 's that name'} no vendor"
 
 
 def _who_got_it(db, topic: _Topic, forms: list) -> list[Question]:
@@ -1073,7 +1223,7 @@ def _who_got_it(db, topic: _Topic, forms: list) -> list[Question]:
             text = f"You said who got {'this payment' if n == 1 else f'these {n} payments'}, {_dollars(total)} in all."
         out.append(Question(
             key, topic.about, text, "Choose who got it beside each such payment. Is somebody not in the list? Enter them under Vendors first. Money for goods does not matter here.", PAYMENTS,
-            choices=vendors + [(i, f"Vendor {i}") for i in dict.fromkeys(who.values()) if i not in names], value=list(dict.fromkeys(who.values())) if word == "named" else word, needed_for=forms, owner=True,
+            choices=vendors + [(str(i), name) for i, name in db.query(Vendor.id, Vendor.name).filter(Vendor.id.in_([int(i) for i in {*who.values()} - {*names}]))], value=list(dict.fromkeys(who.values())) if word == "named" else word, needed_for=forms, owner=True,
             covers=(topic.key, [i for i, *_ in its]), items=[{**{k: row[k] for k in ("id", "date", "text", "account", "amount")}, "who": who.get(i)} for i, _, row, _ in its],
         ))  # fmt: skip
     return out
@@ -1189,10 +1339,12 @@ def _sum_line(p, box, words, amount) -> Line:
         notes.append(f"{_dollars(sum(r['amount'] for r in p['no_pay']))} booked as {', '.join(dict.fromkeys(r['account'] for r in p['no_pay']))} is not in it.")
     if p["of"].with_it and p["box"] == f"misc:{box}" or p["of"].with_it and p["box"] == f"nec:{box}":
         notes.append(f"With {_dollars(p['of'].with_it)} that is {'not booked as rent' if box == '1' else 'booked as rent'}.")
+    if p["sure"] and not p["exact"]:
+        notes.append(p["missing"][-1])
     if not p["sure"]:
         notes.append("Not settled yet: see what is missing for this vendor.")
     asks = p["asks_sort"]
-    return _row(box, words, amount, "Amounts", " ".join(notes) or None, "exact" if p["sure"] else "proposal", "sort_1099" if asks else None, f"vendor:{p['vendor_id']}" if asks else None)
+    return _row(box, words, amount, "Amounts", " ".join(notes) or None, "exact" if p["exact"] else "proposal", "sort_1099" if asks else None, f"vendor:{p['vendor_id']}" if asks else None)
 
 
 def _checks(db, year, p, made: Form) -> None:
@@ -1228,6 +1380,8 @@ def _why_other(p: dict) -> str:
         why.append(f"also counts bills booked as {', '.join(bills)}")
     if any(r["amount"] < 0 and not r["summary"] for r in x.counted):
         why.append("does not take off the money that came back")
+    if any(r["summary"] for r in (*x.doubt, *(r for r, _ in x.apart))):
+        why.append("takes off money that came in and is not taken off here")
     plain = [r for r in x.counted if not r["by_text"] and not r["told"] and r["amount"] > 0]
     less = [f"what is booked as {name}" for name in dict.fromkeys(name for r in plain if r["summary"] != r["amount"] for _, name, _ in r["ask"])]
     if any(r["account"] and not r["ask"] and not r["summary"] for r in plain):

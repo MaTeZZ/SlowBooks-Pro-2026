@@ -87,7 +87,7 @@
             {% for p in contractors %}
                 <tr><td>{{ p.name }}{% if p.company %}<br><span class="small">{{ p.company }}</span>{% endif %}{% if p.address %}<br><span class="small">{{ p.address }}</span>{% endif %}</td>
                     <td>{% if p.box %}{{ box_name(p)[0] }}<br>box {{ box_name(p)[1] }}{% endif %}</td>
-                    <td class="n">{{ shown(p.total) }}{% if early or not p.sure %} *{% endif %}</td>
+                    <td class="n">{{ shown(p.total) }}{% if early or not p.exact %} *{% endif %}</td>
                     <td>{{ tins[p.vendor_id] or 'none' }}{% if p.tin and p.tin_kind %}<br><span class="small">{{ kinds[p.tin_kind] }}</span>{% endif %}</td>
                     <td><span{% if standing(p) != 'ready' %} class="open"{% endif %}>{{ standing(p) }}</span>{% for m in p.missing %}<br>{{ m }}{% endfor %}{% if p.why_not %}<br>{{ p.why_not }}{% endif %}{% if p.withheld %}<br>Tax held back: {{ shown(p.withheld) }}{% endif %}{% if p.left_out %}<br><span class="small">{{ shown(p.left_out | sum(attribute='amount')) }} by card or payment app left out</span>{% endif %}</td></tr>
             {% endfor %}
@@ -96,7 +96,7 @@
         {% elif not loose.open %}<p>Nobody was paid enough for a 1099, as far as the books say.</p>{% endif %}
         {% if loose.open %}<p class="open">{{ loose.payments | length }} payment{{ ' names' if loose.payments | length == 1 else 's name' }} no vendor, {{ shown(loose.total) }} in all. A 1099 may be missing or too low. They are in payments-without-a-vendor.csv.</p>
         {% elif loose.topic.parts %}<p>{{ loose.topic.parts | length }} payment{{ ' names' if loose.topic.parts | length == 1 else 's name' }} no vendor. The client has said who got {{ 'it' if loose.topic.parts | length == 1 else 'them' }}, or that no 1099 is needed for {{ 'it' if loose.topic.parts | length == 1 else 'them' }}: payments-without-a-vendor.csv has the answers.</p>{% endif %}
-        {% if below %}<h3>Marked or looked at, and no form needed{{ ' so far' if early }}</h3><p>{% for p in below %}{{ p.name }} {{ shown(p.total) }}{% if standing(p) == 'no form' %} (the client says: no form){% endif %}{{ '; ' if not loop.last else '.' }}{% endfor %}</p>{% endif %}
+        {% if below %}<h3>Marked or looked at, and no form needed{{ ' so far' if early }}</h3><p>{% for p in below %}{{ p.name }} {{ shown(p.total) }}{% if not p.exact %} *{% endif %}{% if standing(p) == 'no form' %} (the client says: no form){% endif %}{{ '; ' if not loop.last else '.' }}{% endfor %}</p>{% endif %}
     </div>
 
     {% for sheet in sheets %}

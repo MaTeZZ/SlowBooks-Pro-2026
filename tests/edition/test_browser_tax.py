@@ -320,6 +320,39 @@ def test_go_leads_to_the_payments_that_name_nobody(show, width):
     assert _put(tax)[-1] == ("company", "unnamed_1099=no", "no")
 
 
+@pytest.mark.parametrize("width", [1280, 390])
+def test_yes_or_no_beside_each_of_several_payments(show, width):
+    tax = Tax()
+    several = _loose(3) | {"key": "also_paid:123100", "about": "vendor:13", "text": "3 payments have the name Tomas Reed in the text, $1,231.00 in all. Did Tomas Reed get that money?", "choices": [["yes", "Yes"], ["no", "No"]]}
+    tax.questions = [several]
+    page = show(tax, width=width)
+    _press(page, "Save")
+    page.wait_for_selector("text=Choose Yes or No beside a payment first")
+    pick = page.get_by_label("Yes or no for CHECK 1344, $850.00")
+    assert pick.locator("option").all_inner_texts() == ["Choose...", "Yes", "No"]
+    pick.select_option("yes")
+    page.get_by_label("Yes or no for CHECK 1377, $380.00").select_option("no")
+    assert page.evaluate("() => [...document.querySelectorAll('#tx-questions *')].filter(e => e.offsetParent && e.getBoundingClientRect().right > innerWidth).length") == 0
+    _press(page, "Save")
+    assert _put(tax) == [("vendor:13", "also_paid:123100", ["t1:85000=yes", "t2:38000=no"])]
+    tax.questions = [several | {"value": None}]
+    page.evaluate("App.navigate(location.hash)")
+    _press(page, "Yes, all of them")
+    assert _put(tax)[-1] == ("vendor:13", "also_paid:123100", "yes")
+    page.wait_for_selector("#tx-answered")
+    assert page.locator("#tx-answered strong").first.text_content() == "Yes"
+
+
+def test_a_question_that_another_window_answered_gives_way_to_the_next(show):
+    tax = Tax()
+    tax.old = {"legal_name_ok"}
+    page = show(tax)
+    assert page.inner_text("#tx-questions legend") == "What is the legal name of the business?"
+    _press(page, "Save")
+    page.wait_for_selector("text=Here are the questions as they are now")
+    assert page.inner_text("#tx-questions legend") == "How often do you pay payroll tax to the IRS?"
+
+
 def test_what_goes_to_the_accountant_is_said_when_all_is_answered(show):
     tax = Tax()
     tax.for_accountant = ["What is the legal name of the business?", "Which form do you send the IRS for payroll tax?"]

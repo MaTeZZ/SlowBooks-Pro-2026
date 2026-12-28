@@ -244,7 +244,7 @@ const EditionTax = {
         const name = v => (q.choices.find(([c]) => String(c) === String(v)) || [])[1];
         if (Array.isArray(q.value)) return q.value.map(v => name(v) || (v === EditionTax.NONE ? 'None' : v)).join(', ');
         if (q.kind === 'yesno') return { yes: 'Yes', no: 'No' }[q.value] || q.value;
-        if (q.kind === 'payments') return 'No, none of it';
+        if (q.kind === 'payments') return EditionTax._yesNo(q) ? { yes: 'Yes', no: 'No' }[q.value] : 'No, none of it';
         return q.kind === 'money' ? formatCurrency(q.value) : name(q.value) || q.value;
     },
 
@@ -264,7 +264,7 @@ const EditionTax = {
             many: () => [options('checkbox', q.choices), save],
             money: () => [box('type="number" class="money" step="any"'), save],
             text: () => [box('type="text" autocomplete="off"'), save],
-            payments: () => [EditionTax._paysHtml(q), `${save}<button type="button" class="btn btn-secondary" data-write onclick="EditionTax.answer(this, 'no')">No, none of ${q.items.length === 1 ? 'it' : 'them'}</button>`],
+            payments: () => [EditionTax._paysHtml(q), `${save}${EditionTax._yesNo(q) ? '<button type="button" class="btn btn-secondary" data-write onclick="EditionTax.answer(this, \'yes\')">Yes, all of them</button>' : ''}<button type="button" class="btn btn-secondary" data-write onclick="EditionTax.answer(this, 'no')">No, none of ${q.items.length === 1 ? 'it' : 'them'}</button>`],
         }[q.kind]();
         return `<form class="tx-q" data-enter-submits data-about="${escapeHtml(q.about)}" data-key="${escapeHtml(q.key)}" data-kind="${escapeHtml(q.kind)}"${q.kind === 'money' ? ' data-amount-form' : ''} onsubmit="EditionTax.save(event)">
             <fieldset><legend>${escapeHtml(q.text)}</legend>
@@ -273,20 +273,23 @@ const EditionTax = {
             ${field}<div class="tx-q__do">${buttons}${unknown}${more}</div></fieldset></form>`;
     },
 
+    // Payments with "Yes" or "No" beside each, not with who got it.
+    _yesNo(q) { return q.choices.some(([v]) => v === 'yes'); },
+
     // Payments that name nobody, each with a place to say who got it. The
     // list of names is made where it is asked for: there can be hundreds of
     // both.
     _paysHtml(q) {
         const row = r => `<li data-pay="${escapeHtml(r.id)}"><div class="ed-card__what">${escapeHtml(r.text || 'No text')}<div class="ed-meta">${formatDate(r.date)}, ${escapeHtml(r.account)}</div></div>
-            <strong>${formatCurrency(r.amount)}</strong><div class="tx-pay__who">${r.who ? EditionTax._whoSelect(q, r) : `<button type="button" class="btn btn-sm btn-secondary" data-write aria-label="Choose who got ${escapeHtml(r.text)}, ${formatCurrency(r.amount)}" onclick="EditionTax.whoGot(this)">Choose who got it</button>`}</div></li>`;
+            <strong>${formatCurrency(r.amount)}</strong><div class="tx-pay__who">${r.who || EditionTax._yesNo(q) ? EditionTax._whoSelect(q, r) : `<button type="button" class="btn btn-sm btn-secondary" data-write aria-label="Choose who got ${escapeHtml(r.text)}, ${formatCurrency(r.amount)}" onclick="EditionTax.whoGot(this)">Choose who got it</button>`}</div></li>`;
         const few = q.items.slice(0, 8);
         const more = q.items.slice(8);
         return `<ul class="tx-pays">${few.map(row).join('')}</ul>${more.length ? `<details class="tx-fold"><summary>Show ${more.length} more</summary><ul class="tx-pays">${more.map(row).join('')}</ul></details>` : ''}`;
     },
 
     _whoSelect(q, r) {
-        const names = [...q.choices, ['no', 'Nobody who needs a 1099']];
-        return `<select data-no-search data-write aria-label="Who got ${escapeHtml(r.text)}, ${formatCurrency(r.amount)}"><option value="">Choose...</option>${names.map(([v, name]) => `<option value="${escapeHtml(v)}"${v === r.who ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`;
+        const names = EditionTax._yesNo(q) ? q.choices : [...q.choices, ['no', 'Nobody who needs a 1099']];
+        return `<select data-no-search data-write aria-label="${EditionTax._yesNo(q) ? 'Yes or no for' : 'Who got'} ${escapeHtml(r.text)}, ${formatCurrency(r.amount)}"><option value="">Choose...</option>${names.map(([v, name]) => `<option value="${escapeHtml(v)}"${v === r.who ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`;
     },
 
     whoGot(button) {
@@ -315,7 +318,7 @@ const EditionTax = {
         // nothing ticked says "none", unless that is a box of its own
         const own = form.querySelector(`[name="tx-a"][value="${EditionTax.NONE}"]`);
         const got = [...form.querySelectorAll('[data-pay] select')].filter(s => s.value).map(s => `${s.closest('[data-pay]').dataset.pay}=${s.value}`);
-        if (kind === 'payments' && !got.length) { toast('Choose who got a payment first, or press “No, none of them”.', 'error'); return null; }
+        if (kind === 'payments' && !got.length) { toast(form.querySelector('[data-pay] option[value="yes"]') ? 'Choose Yes or No beside a payment first, or press “Yes, all of them” or “No, none of them”.' : 'Choose who got a payment first, or press “No, none of them”.', 'error'); return null; }
         const value = kind === 'payments' ? got : kind === 'many' ? (picks.length ? picks : own ? '' : [EditionTax.NONE]) : kind === 'choice' ? picks[0] : typed.value.trim();
         if (value === undefined || value === '') { toast('Choose or type an answer, or press “I don’t know”.', 'error'); return null; }
         return EditionTax.answer(form.querySelector('[type="submit"]'), value);
@@ -325,15 +328,25 @@ const EditionTax = {
         const { about, key } = button.closest('[data-key]').dataset;
         EditionTax._first = null;
         await EditionTax._doing(button, async () => {
-            await EditionTax._put([{ about, key, value }]);
-            if (EditionTax._form) { await EditionTax._formAgain(); return; }
-            await EditionTax._again('#tx-questions legend, #tx-questions h3');
+            const old = await EditionTax._putOrOld([{ about, key, value }]);
+            await (EditionTax._form ? EditionTax._formAgain() : EditionTax._again('#tx-questions legend, #tx-questions h3'));
+            if (old) toast('The books or the answers changed since this page was loaded. Here are the questions as they are now.', 'error');
         });
     },
 
     async _put(answers) {
         await API.put(`/edition/tax/${EditionTax._year}/answers`, { answers }, { readOnly: true });
         EditionInbox.count();  // who files, and how often, decides what is due
+    },
+
+    // Another window may have answered it, or changed the books: true when the
+    // question is not asked any more, and the page has to be read again.
+    async _putOrOld(answers) {
+        try { await EditionTax._put(answers); } catch (err) {
+            if (err.status !== 404) throw err;
+            return true;
+        }
+        return false;
     },
 
     // The only way in for a business whose contractors all got too little.
@@ -828,10 +841,12 @@ const EditionTax = {
     _paidHtml(p) {
         const rows = list => list.map(x => `<li>${x.date ? `${formatDate(x.date)}, ` : ''}${escapeHtml(x.what)}${x.number ? ` ${escapeHtml(x.number)}` : ''}: ${formatCurrency(x.amount)}${x.account ? ` <span class="ed-meta">${escapeHtml(x.account)}</span>` : ''}</li>`).join('');
         const rest = p.no_pay || [];
+        const back = p.came_in || [];
         const n = p.payments.length;
-        return `<details class="tx-fold"><summary>${n} ${n === 1 ? 'payment' : 'payments'}${p.left_out.length || rest.length ? ', some left out' : ''}</summary>${n ? `<ul class="tx-list">${rows(p.payments)}</ul>` : ''}
+        return `<details class="tx-fold"><summary>${n} ${n === 1 ? 'payment' : 'payments'}${p.left_out.length || rest.length || back.length ? ', some left out' : ''}</summary>${n ? `<ul class="tx-list">${rows(p.payments)}</ul>` : ''}
             ${p.left_out.length ? `<p class="ed-meta">Left out: the card company or payment service reports these.</p><ul class="tx-list">${rows(p.left_out)}</ul>` : ''}
-            ${rest.length ? `<p class="ed-meta">Left out: this is no pay for work.</p><ul class="tx-list">${rows(rest)}</ul>` : ''}</details>`;
+            ${rest.length ? `<p class="ed-meta">Left out: this is no pay for work.</p><ul class="tx-list">${rows(rest)}</ul>` : ''}
+            ${back.length ? `<p class="ed-meta">Money that came in and is not taken off this sum.</p><ul class="tx-list">${rows(back)}</ul>` : ''}</details>`;
     },
 
     _personHtml(p) {
@@ -841,7 +856,7 @@ const EditionTax = {
         const self = (EditionTax._data.copy || EditionTax._files('me').includes('contractors')) && p.needed && ['nec', 'misc'].includes(form);
         const q = p.answer && EditionTax._sortQuestion(p);
         return `<li class="ed-card${missing.length ? ' ed-card--look' : ''}" data-vendor="${Number(p.vendor_id)}"><div class="ed-card__what"><span class="ed-title">${name}</span>${p.company ? ` <span class="ed-meta">${escapeHtml(p.company)}</span>` : ''}
-                <div><strong>${formatCurrency(p.total)}</strong>${p.needed && EditionTax._boxName(p.box) ? ` on ${EditionTax._boxName(p.box)}` : ''}${p.tin ? `, tax ID ends in ${escapeHtml(p.tin)}` : ''}</div>
+                <div><strong>${p.sure && !p.exact ? 'At most ' : ''}${formatCurrency(p.total)}</strong>${p.needed && EditionTax._boxName(p.box) ? ` on ${EditionTax._boxName(p.box)}` : ''}${p.tin ? `, tax ID ends in ${escapeHtml(p.tin)}` : ''}</div>
                 ${q ? `<div class="ed-meta">You said: ${escapeHtml(EditionTax._said(q))} <button type="button" class="tx-plain" data-write aria-label="Change what you said about ${name}" onclick="EditionTax.resort(${Number(p.vendor_id)})">Change</button></div>` : ''}
                 ${missing.map(m => `<div class="ed-why">${escapeHtml(m)}</div>`).join('')}${EditionTax._paidHtml(p)}</div>
             <div class="ed-card__do">${self ? `<a class="btn btn-secondary" href="${EditionTax._hash(`${form}-${Number(p.vendor_id)}`)}" aria-label="Open the form of ${name}">Form</a>` : ''}
@@ -882,7 +897,7 @@ const EditionTax = {
         const button = e.target.querySelector('button');
         EditionTax._picked.set(vendor, value);
         const save = () => Edition.working(button, async () => {
-            await EditionTax._put([{ about, key, value }]);
+            if (await EditionTax._putOrOld([{ about, key, value }])) toast('The books or the answers changed since this page was loaded. Here are the contractors as they are now.', 'error');
             if (EditionTax._picked.get(vendor) === value) EditionTax._picked.delete(vendor);
             const [data, found] = await Promise.all([API.get(`/edition/tax/${EditionTax._year}`), API.get(`/edition/tax/${EditionTax._year}/contractors`)]);
             Object.assign(EditionTax, { _data: data, _people: found.people, _sorting: EditionTax._sorting === vendor ? null : EditionTax._sorting });

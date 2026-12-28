@@ -457,17 +457,18 @@ def test_rent_and_work_each_have_their_own_limit(shop):
         shop.expense(name, rent, account=shop.rent)
         shop.expense(name, work)
     now = shop.people_now()
-    assert (now["Even Split"]["needed"], now["Even Split"]["sure"]) == (False, True) and "each is too little for a form" in now["Even Split"]["missing"][0]
-    assert box(shop, "Even Split") == ("1500.00", "exact")
+    # by their accounts each is too little; if it was one kind of money, a form is due
+    assert (now["Even Split"]["needed"], now["Even Split"]["asks_sort"], now["Even Split"]["sure"]) == (False, True, False) and "Together it is enough for one" in now["Even Split"]["missing"][0]
+    assert box(shop, "Even Split") == ("1500.00", "proposal")
     assert "$1,500.00 for the rent is too little for a form" in now["Mostly Work"]["missing"][0]
     assert "two forms" in now["Rent Mostly"]["missing"][0] and now["Rent Mostly"]["suggested"] == "both"
     assert box(shop, "Rent Mostly") == ("3000.00", "proposal") and box(shop, "Rent Mostly", "1", "misc") == ("9000.00", "proposal")
     rows = contractors.people(shop.db, 2026, {})
     assert contractors.count(rows) == 3  # one for Mostly Work, two for Rent Mostly
-    shop.say(*((f"vendor:{shop.vendors[n]}", "sort_1099", "both") for n in ("Mostly Work", "Rent Mostly")))
+    shop.say(*((f"vendor:{shop.vendors[n]}", "sort_1099", "both") for n in ("Even Split", "Mostly Work", "Rent Mostly")))
     rows = [(p["name"], p["box"], p["total"], p["needed"], p["sure"]) for p in shop.get("2026/contractors")["people"]]
     assert rows == [
-        ("Even Split", "nec:1a", "3000.00", False, True), ("Mostly Work", "misc:1", "1500.00", False, True), ("Mostly Work", "nec:1a", "4500.00", True, True),
+        ("Even Split", "misc:1", "1500.00", False, True), ("Even Split", "nec:1a", "1500.00", False, True), ("Mostly Work", "misc:1", "1500.00", False, True), ("Mostly Work", "nec:1a", "4500.00", True, True),
         ("Rent Mostly", "misc:1", "9000.00", True, True), ("Rent Mostly", "nec:1a", "3000.00", True, True),
     ]  # fmt: skip
     assert box(shop, "Rent Mostly") == ("3000.00", "exact") and box(shop, "Rent Mostly", "1", "misc") == ("9000.00", "exact")
@@ -673,7 +674,7 @@ def test_what_a_contractor_paid_back_comes_off(shop):
         shop.bill(name, "5000.00")
     made = slip(shop, "Slip Sue", "3500.00", shop.work, memo="overpaid")
     shop.post("/api/vendor-credits", vendor_id=shop.vendors["Credit Cy"], date="2026-06-01", lines=[{"account_id": shop.work, "description": "x", "quantity": 1, "rate": "3500"}])
-    bank(shop, "Credit Cy", 3500, shop.ids["2000"])
+    bank(shop, "Credit Cy", 3500, shop.ids["2000"], on="2026-06-02")
     for name in ("Slip Sue", "Credit Cy"):
         p = shop.people_now()[name]
         assert (p["total"], p["needed"], p["sure"], p["payments"][-1]["amount"]) == ("1500.00", False, True, "-3500.00"), name
@@ -690,12 +691,12 @@ def test_money_in_that_only_its_text_names_is_asked_about(shop):
     slip(shop, "Nora Finch", "900.00", shop.ids["4900"], memo="old saw, sold to her")  # on an income account it may be a sale
     shop.files("accountant")
     nora = f"vendor:{shop.vendors['Nora Finch']}"
-    assert any("$4,600.00 came in from Nora Finch" in text for text in shop.people_now()["Nora Finch"]["missing"])
+    assert any("$4,600.00 came back from Nora Finch" in text for text in shop.people_now()["Nora Finch"]["missing"])
     q = asked(shop)[nora, "came_back:-460000"]
-    assert "NORA FINCH REFUND" in q["help"] and "Was that money back" in q["text"]
+    assert "NORA FINCH REFUND" in [r["text"] for r in q["items"]] and "Was that money back" in q["text"]
     shop.say((nora, shop.key("also_paid", nora), "yes"), (nora, "came_back:-460000", "yes"))
     p = shop.people_now()["Nora Finch"]
-    assert (p["total"], p["sure"]) == ("400.00", True)
+    assert (p["total"], p["exact"]) == ("1300.00", False)  # a sale is no refund of what was paid for work, whatever is said
     shop.say((nora, "came_back=yes", "no"))
     assert box(shop, "Nora Finch") == ("5000.00", "exact")
 

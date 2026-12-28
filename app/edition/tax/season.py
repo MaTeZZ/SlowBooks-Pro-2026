@@ -241,11 +241,11 @@ def _value(q: Question, value):
         raise Refused("Type a number, 0 if there are none.")
     choices = [str(c) for c, _ in q.choices]
     if q.kind == PAYMENTS:
-        if value == "no":
+        if value == "no" or value == "yes" and "yes" in choices:  # all of them alike
             return value
         pairs = [str(v).rpartition("=")[::2] for v in value] if isinstance(value, list) else []
         if not pairs or any(i not in q.covers[1] or who not in (*choices, "no") for i, who in pairs):
-            raise Refused("Choose who got a payment, or say that none of them matters.")
+            raise Refused("Choose an answer beside a payment, or one for all of them.")
         return dict(pairs)
     if q.kind == "yesno":
         value = ("no", "yes")[value] if isinstance(value, bool) else value
@@ -284,7 +284,7 @@ def _by_payment(case: Case, q: Question, value) -> dict:
         if value is None:
             return {(about, f"{key}@"): {i: v for i, v in kept.items() if i not in all_} or None}
         if isinstance(value, dict):  # who got what
-            new = {i: who if who == "no" else f"vendor:{who}" for i, who in value.items()}
+            new = {i: who if who in ("yes", "no") else f"vendor:{who}" for i, who in value.items()}
         elif isinstance(value, list):  # those that were ticked
             new = {i: "yes" if i in value else "no" for i in all_}
         else:
@@ -324,7 +324,7 @@ def answer(db, year: int, given: list[dict], actor: str, admin: bool) -> None:
         elif value is not None:
             asked = question(case, admin, about, key)
             if asked is None:
-                raise Refused("This is not asked for this year, or an administrator answers it.", 404)
+                raise Refused("The books or the answers have changed, and this is not asked any more. Or an administrator answers it.", 404)
             value = _value(asked, value)
         else:  # taken back
             asked = question(case, admin, about, key)
@@ -758,17 +758,17 @@ def overview(db, year: int, admin: bool) -> dict:
     mine = [q for q in asked if _for_owner(q, case.who)]
     return {
         **out, "online_only": case.online_only, "dates": _dates(case, kept | ({"pack": pack} if pack else {})), "checklist": checklist(case, admin), "questions": [q.plain() for q in mine],
-        "for_accountant": [q.text for q in asked if _goes_along(q, case.who)], "warnings": _warnings(case, visible, admin), "below": _below(case), "marks": visible,
+        "for_accountant": [q.text for q in asked if _goes_along(q, case.who)] + [text for _, text in contractors.points(case.rows) if case.who["contractors"] == "accountant"], "warnings": _warnings(case, visible, admin), "below": _below(case), "marks": visible,
     }  # fmt: skip
 
 
 def _below(case: Case) -> str | None:
     """That somebody who is marked for a 1099 needs none this year, for a page
     that would otherwise say to mark him."""
-    few = [p for p in case.rows if p["marked"] and p["sure"] and not p["needed"] and not p["asks_sort"] and not p["answer"]]
-    if not few:
+    rows = [p for p in case.rows if p["marked"] and p["sure"] and not p["needed"] and not p["asks_sort"] and not p["answer"]]
+    if not rows:
         return None
-    limits = {p["limit"] for p in few}
+    limits, few = {p["limit"] for p in rows}, {p["vendor_id"] for p in rows}
     under = f"less than {contractors._dollars(limits.pop()).removesuffix('.00')}" if len(limits) == 1 and None not in limits else "too little for a 1099"
     return f"{_s(len(few), '1 contractor was', '{n} contractors were')} paid {under}, so no 1099 is needed{' so far' if not_over(case.year) else ''}."
 

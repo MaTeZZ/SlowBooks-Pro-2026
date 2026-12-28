@@ -88,8 +88,8 @@ def sort_question(p):
 
 def usual_people():
     pay = [{"date": "2026-03-04", "what": "Bill payment", "number": "1044", "amount": "2100.00", "account": "Subcontractor Costs"}, {"date": "2026-07-19", "what": "Bill payment", "number": "1131", "amount": "2100.00", "account": "Subcontractor Costs"}]
-    who = {"company": None, "tin_kind": "ssn", "w9": True, "address_ok": True, "missing": [], "payments": pay, "left_out": [], "no_pay": [], "same": [], "limit": "2000.00",
-           "sure": True, "why_not": None, "suggested": None, "answer": None, "asks_sort": False}  # fmt: skip
+    who = {"company": None, "tin_kind": "ssn", "w9": True, "address_ok": True, "missing": [], "payments": pay, "left_out": [], "no_pay": [], "came_in": [], "same": [], "limit": "2000.00",
+           "sure": True, "exact": True, "why_not": None, "suggested": None, "answer": None, "asks_sort": False}  # fmt: skip
     return [
         who | {"vendor_id": 12, "name": "Mara Quill", "box": "nec:1a", "total": "4200.00", "needed": True, "marked": True, "tin": "4321"},
         who | {"vendor_id": 13, "name": "Tomas Reed", "company": "Reed Finishing", "box": "nec:1a", "total": "2950.00", "needed": True, "marked": True, "tin": None, "w9": False,
@@ -133,6 +133,7 @@ class Tax:
         self.password = "right-pass"
         self.admin = True
         self.calls = []
+        self.old = set()  # keys of questions that another window has answered
 
     def overview(self, year):
         if year != 2026:
@@ -198,6 +199,9 @@ class Tax:
         if not what:
             return 200, self.overview(year)
         if what == "answers":
+            if any(a["key"] in self.old for a in body["answers"]):  # another window was first
+                self.questions = [q for q in self.questions if q["key"] not in self.old]
+                return 404, {"detail": "The books or the answers have changed, and this is not asked any more. Or an administrator answers it."}
             for a in body["answers"]:
                 if a["key"].startswith("who_files_"):
                     self.who[a["key"].removeprefix("who_files_")] = a["value"]

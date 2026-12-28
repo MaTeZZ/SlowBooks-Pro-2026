@@ -92,6 +92,7 @@ def test_the_accountants_way_from_the_first_press_to_the_pack(full, show, tmp_pa
     _answer_everything(page)
     assert "Your accountant may know the answers to the last" in page.inner_text("#tx-rest")
     _press(page, rest)
+    page.wait_for_function("() => !document.querySelector('#tx-rest')")
     _answer_everything(page)
     assert said in page.inner_text("#tx-questions")
     along = page.locator("#tx-along li").count()
