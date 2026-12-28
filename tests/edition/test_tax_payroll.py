@@ -302,6 +302,10 @@ def test_w2s_of_the_five(five):
     assert (hal.value("12a.code"), row.value, row.state, row.key, row.about) == ("TT", 12 * D("66.59"), "proposal", "overtime_ok", f"employee:{five.hal}")
     sure = payroll.w2(five.db, YEAR, five.hal, {**CALM, (f"employee:{five.hal}", "overtime_ok"): "801.10"})
     exact(sure, "12a.amount", D("801.10"))
+    # corrected on purpose, or a pay run came after the answer: the page cannot tell, so it says both
+    assert "You said $801.10 for the overtime half (code TT). The paychecks come to $799.08." in levels(sure, "warn")
+    same = payroll.w2(five.db, YEAR, five.hal, {**CALM, (f"employee:{five.hal}", "overtime_ok"): "799.08"})
+    assert not [words for words in levels(same, "warn") if "overtime" in words]
     none = payroll.w2(five.db, YEAR, five.hal, {**CALM, (f"employee:{five.hal}", "overtime_ok"): "0"})
     assert none.get("12a").state == "blank" and none.get("12a.code") is None
 

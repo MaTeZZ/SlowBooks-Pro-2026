@@ -1071,8 +1071,11 @@ def _checks_w2(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
     if b.tips_missing:
         f.check("stop", "Your tips are not in payroll. If this person had any, this W-2 is wrong. Enter them on a pay run first.")
     row = b.overtime.get(employee_id)
-    if row and b.answers.money("overtime_ok", f"employee:{employee_id}") is None:
+    settled = b.answers.money("overtime_ok", f"employee:{employee_id}")
+    if row and settled is None:
         f.check("warn", " ".join(["The overtime half (code TT) is not confirmed yet.", *row["unsure"]]))
+    elif row and row["amount"] not in (None, settled):  # corrected, or a pay run came after the answer
+        f.check("warn", f"You said {said(settled)} for the overtime half (code TT). The paychecks come to {said(row['amount'])}.")
     if person.scorp_shareholder and not any(i.subject["federal"] and not i.subject["ss"] for s in b.stubs_of(employee_id) for i in earnings_types.non_cash_of(s)):
         f.check("warn", "This person owns more than 2% of an S corporation. If the company pays the health insurance, its cost belongs in box 1, and it is not there.")
     if person.local_tax_rate and not w.get("localities"):
