@@ -72,10 +72,11 @@ const EditionInbox = {
         const ready = items.filter(i => i.state === 'ready');
         const look = items.filter(i => i.state !== 'ready');
         EditionInbox._keep(data);
-        const page = html => `<div id="ed-open" data-waiting="${items.filter(i => i.state !== 'applying').length + papers.length}">
-            <p id="ed-news" class="ed-note note--plain" role="status" hidden></p>${html}</div>`;
+        const due = data.reminders || [];
+        const page = html => `<div id="ed-open" data-waiting="${items.filter(i => i.state !== 'applying').length + papers.length + due.length}">
+            <p id="ed-news" class="ed-note note--plain" role="status" hidden></p>${html}${EditionTax.remindersHtml(due)}</div>`;
         if (!items.length && !papers.length) {
-            return page(`<div class="empty-state"><p>Nothing is waiting for you.</p>
+            return page(due.length ? '' : `<div class="empty-state"><p>Nothing is waiting for you.</p>
                 <p>What you drop here, what <a href="#/settings" onclick="EditionInbox.toAssistant()">Claude Code</a> prepares, and the <a href="#/memorized">recurring ${T('invoices')}</a> you want to be asked about, wait here until you say yes.</p></div>`);
         }
         const picked = EditionInbox._firstPick(ready);
