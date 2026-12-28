@@ -879,11 +879,16 @@ Edition.install('Tax season', () => {
         <a href="#/tax-season" class="nav-link" data-page="tax-season"><span class="nav-icon" aria-hidden="true">&#9745;</span>
         Tax season</a></li>`);
     // what hides an entry goes by the heading it stands under: once it has
-    // moved, that is asked again
-    const sync = App.syncSidebarHidden;
+    // moved, that is asked again, of the list that was applied last
+    const [sync, apply] = [App.syncSidebarHidden, App.applyHiddenMenu];
+    let applied = null;
+    App.applyHiddenMenu = function (s) {
+        applied = s;
+        return apply.apply(this, arguments);
+    };
     App.syncSidebarHidden = function () {
         sync.apply(this, arguments);
-        if (EditionTax.placeEntry()) App.applyHiddenMenu(App.settings);
+        if (EditionTax.placeEntry()) App.applyHiddenMenu(applied || App.settings);
     };
 });
 Edition.install('the line on Tax Forms', () => Edition.afterRender(TaxFormsPage, root => {
