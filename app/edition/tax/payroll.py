@@ -47,6 +47,7 @@ SMALL = Decimal("2500")  # Form 941, line 16
 NEXT_DAY = Decimal("100000")
 FUTA_RATE = Decimal("0.006")
 STATE_CREDIT = Decimal("0.054")
+SMALL_EMPLOYER = Decimal("1500")  # who must file Form 940
 FUTA_BY_QUARTER = Decimal("500")  # Form 940, Part 5
 SCHEDULE_B = "Schedule B (Form 941)"
 SCHEDULE_A = "Schedule A (Form 940)"
@@ -314,11 +315,11 @@ def _form_941(b: Books, quarter: int) -> Form:
 def _part_1(f: Sheet, b: Books, quarter: int, q: Quarter, app: dict) -> None:
     pays = q.pays
     tips, gap, family, sick = _tip_doubt(b, pays), _tip_gap(b, pays), _family_doubt(b, pays), _sick_doubt(b, pays)
-    day = f"{month_name[3 * quarter]} 12"
+    day = ("Mar. 12", "June 12", "Sept. 12", "Dec. 12")[quarter - 1]
     old = app["line_1_opening_employees"]
     f.put(
         "1",
-        f"Number of employees who received wages, tips, or other compensation for the pay period including {day}",
+        f"Number of employees who received wages, tips, or other compensation for the pay period including: {day} (Quarter {quarter})",
         str(app["line_1_employees"]),
         old and Doubt(f"{old} more had pay before you started here. Add those who were on the payroll on {day}."),
     )
@@ -702,7 +703,7 @@ def _parts_2_and_3(f: Sheet, b: Books, u: Unemployment, family) -> None:
     futa = b.futa
     gap, sick = _tip_gap(b, b.pays), _sick_doubt(b, b.pays)
     old = Doubt(" ".join(dict.fromkeys(futa.guessed)) + " The tax is the same either way.") if futa.guessed else None
-    f.put("3", "Total payments to all employees", futa.total, gap, sick, note="With what you paid into benefits. Those payments come off again on line 4." if futa.kinds else None)
+    f.put("3", "Total payments to all employees", futa.total, gap, sick, note="With what you paid into benefits. Those payments come off again on line 4." if futa.gifts else None)
     f.put("4", "Payments exempt from FUTA tax", futa.exempt, old, family, sick)
     for box, label in KINDS_940.items():
         guess = Doubt("Going by the name of the benefit.") if futa.kinds.get(box) else None
@@ -821,6 +822,8 @@ def _checks_940(f: Sheet, b: Books, u: Unemployment, app: dict) -> None:
     futa = b.futa
     if b.owner_kind == "" and b.settings.get("company_type") == "nonprofit":
         f.check("stop", "A charity under section 501(c)(3) does not pay this tax and does not send Form 940. Ask your accountant if you are one.")
+    if ZERO < futa.total and max(futa.paid.values()) < SMALL_EMPLOYER:
+        f.check("warn", "You paid less than $1,500 in every quarter. You may not need this form. It is needed if you had an employee in 20 or more weeks of this year or last year, or paid $1,500 or more in a quarter of last year.")
     for text in w2_w3.missing_work_state(b.db, b.year):
         f.check("stop", text)
     if u.late:
@@ -983,7 +986,8 @@ def _more_boxes(f: Sheet, b: Books, employee_id: int, w: dict, pays, items) -> N
     for label, amount in other:
         f.put("14a", f"Other: {label}", amount)
     if not other:
-        f.blank("14a", "Other", "Nothing to put here.")
+        premiums = any(d(p.stub.state_other_employee) for p in pays if p.stub)
+        f.blank("14a", "Other", "Some states want their insurance and leave premiums here, by name. The pay stubs list them." if premiums else "Nothing to put here.")
     _occupations(f, b, employee_id, pays)
 
 
@@ -1080,6 +1084,9 @@ def _checks_w2(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
     ]:
         f.check("warn", text)
     _wrongly_taken(f, b, pays)
+    states = _names([ln["state"] for ln in b.state_lines(employee_id)] or ["no state"])
+    worked = [ln["state"] for ln in w2_w3._state_lines(b.stubs_of(employee_id), b.openings.get(employee_id), person, False) if ln["state"] not in NO_INCOME_TAX or ln["box17_state_income_tax"]]
+    f.differs("15.state", _names(worked or ["no state"]), states, "The app's own print names the state worked in. The tax was taken for the state this person lives in.")
     if boxes["3"] != w["box3_ss_wages"]:
         why = "The app's own print counts tips as wages. The form wants them in box 7." if boxes["7"] else "The app's own print counts pay that is free of this tax."
         f.differs("3", w["box3_ss_wages"], boxes["3"], why)
@@ -1448,7 +1455,7 @@ def _about_quarters(b: Books) -> list[Question]:
         q = _quarter(b, n)
         if not q.total or not q.ours:
             continue
-        out.append(Question("deposits", f"quarter:{n}", f"How much payroll tax did you send the IRS for {month_name[3 * n - 2]} to {month_name[3 * n]}?", "Your payments for Form 941, for example from EFTPS. Count what belongs to these months, also when you paid it later.", "money", needed_for=["941"]))
+        out.append(Question("deposits", f"quarter:{n}", f"How much payroll tax did you send the IRS for {month_name[3 * n - 2]} to {month_name[3 * n]}?", "Your payments for Form 941, for example from EFTPS. Count what belongs to these months, also when you paid it later. Enter 0 if you sent nothing.", "money", needed_for=["941"]))
         schedule, _why = _schedule(b, n, q)
         unsettled |= schedule is None or (schedule != "small" and _why is None)
         if schedule != "small":

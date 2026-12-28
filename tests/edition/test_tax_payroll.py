@@ -4,6 +4,7 @@ from the paychecks in the database."""
 
 import calendar
 import json
+import random
 from datetime import date
 from decimal import Decimal as D
 
@@ -13,6 +14,7 @@ from sqlalchemy import text
 from app.edition.tax import payroll
 from app.edition.tax.payroll_books import Answers, YearNotChecked, state_code
 from app.edition.tax.shapes import Line, money
+from app.models.payroll import PayStub
 
 YEAR = 2026
 CALM = {
@@ -557,6 +559,17 @@ def test_overtime_that_must_be_asked(client, db_session):
     assert {q.about for q in payroll.questions(db_session, YEAR, CALM) if q.key == "overtime_ok"} == {f"employee:{sal}", f"employee:{typed}"}
 
 
+def test_overtime_on_a_public_job_is_asked(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Pru", hourly=20)
+    c.run(1, {"employee_id": who, "regular_hours": 160, "overtime_hours": 10})
+    stub = db_session.query(PayStub).one()
+    stub.detail_json = json.dumps({**json.loads(stub.detail_json), "note:prevailing:1": "Job 7"})
+    db_session.flush()
+    row = payroll.overtime(db_session, YEAR)[0]
+    assert row["amount"] is None and "prevailing wage" in row["unsure"][0]
+
+
 def test_overtime_as_a_pay_item(client, db_session):
     c = Company(client, db_session)
     who = c.hire("Ida", hourly=30)
@@ -729,6 +742,8 @@ def test_family_is_asked_once_and_only_where_it_matters(shop):
     shop.set(entity_type="general_partnership")
     asked = next(q for q in payroll.questions(shop.db, YEAR, picked) if q.about == f"employee:{shop.kid}")
     assert "spouse" not in dict(asked.choices)
+    f = payroll.form_940(shop.db, YEAR, family(shop, "spouse"))
+    assert (f.value("7"), f.get("7").state) == (D(10000), "proposal")
 
 
 # -- Form 940, lines 9 and 10 ---------------------------------------------------------------
@@ -781,6 +796,20 @@ def test_late_state_tax_leaves_line_10_open(officers):
     assert {f.get(n).state for n in ("10", "12", "14", "17")} == {"ask"}
     assert any("paid late" in words for words in levels(f, "stop"))
     exact(f, "8", D("126.00"))
+
+
+def test_who_may_not_need_form_940(client, db_session):
+    c = Company(client, db_session, company_type="nonprofit")
+    who = c.hire("Lee", 6000)
+    c.run(1, who)
+    c.run(2, who)
+    f = payroll.form_940(db_session, YEAR, CALM)
+    assert any("501(c)(3)" in words for words in levels(f, "stop"))
+    assert any("less than $1,500" in words for words in levels(f, "warn"))
+    c.set(company_type="business")
+    c.run(3, who)
+    f = payroll.form_940(db_session, YEAR, CALM)  # 1,500.00 in the quarter
+    assert not levels(f, "stop") and not levels(f, "warn")
 
 
 def test_no_work_state_is_said(client, db_session):
@@ -863,6 +892,22 @@ def test_more_than_one_form_for_one_person(client, db_session):
     assert f.get("15.id").state == "blank"
     exact(f, "12a", D(4 * 4 * 100))
     exact(f, "16", D(3 * (10000 - 400)))
+
+
+def test_state_tax_of_the_state_somebody_lives_in(client, db_session):
+    """Pennsylvania and New Jersey agree that the tax goes where one lives."""
+    c = Company(client, db_session, "PA")
+    joe, pam = c.hire("Joe", 60000, works="PA", residence_state="NJ"), c.hire("Pam", 60000, works="PA")
+    c.run(1, joe, pam)
+    w = payroll.w2(db_session, YEAR, joe, CALM)
+    exact(w, "15.state", "NJ")
+    exact(w, "16", D(5000))
+    assert w.get("15.id").about == "state:NJ"
+    assert ("15.state", "PA") in [(line, app) for line, app, _why in w.differs]
+    assert "15.state" not in [line for line, *_ in payroll.w2(db_session, YEAR, pam, CALM).differs]
+    exact(payroll.w3(db_session, YEAR, CALM), "15.state", "X")
+    assert {q.about for q in payroll.questions(db_session, YEAR, CALM) if q.key == "state_id"} == {"state:NJ", "state:PA"}
+    exact(payroll.form_940(db_session, YEAR, CALM), "1a", "PA")  # unemployment tax stays where the work is
 
 
 def test_what_is_missing_for_a_w2(client, db_session):
@@ -957,3 +1002,83 @@ def test_nothing_is_written(five):
     payroll.questions(five.db, YEAR, CALM)
     assert not five.db.dirty and not five.db.new
     assert five.db.execute(text("SELECT count(*) FROM audit_log")).scalar() == before
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_made_up_year_worked_out_a_second_way(client, db_session, seed):
+    """Pay, tips and deductions by chance. The limits are taken here from the
+    year's running totals at the end of each quarter, not paycheck by paycheck."""
+    dice = random.Random(seed)
+    c = Company(client, db_session, "NV")
+    tips, bonus, cover = c.item("Tips", non_cash=True), c.item("Bonus"), c.item("Cover", non_cash=True, subject_ss=False, subject_medicare=False, subject_futa=False, subject_suta=False)
+    people = [c.hire(f"P{n}", 12000, works=dice.choice(["CA", "NV", "OR"])) for n in range(4)]
+    health = {who: D(dice.randrange(0, 9000)) / 100 for who in people}
+    for n, (who, amount) in enumerate(health.items()):
+        if amount:
+            c.benefit(f"H{n}", who, float(amount), reduces_fica=True)
+    top = {who: dice.choice([900, 5000, 30000]) for who in people}
+    rows = []  # (month, who, cash, tips, cover, state)
+    for month in range(1, 13):
+        stubs = []
+        for who in people:
+            if dice.random() < 0.15:
+                continue
+            cash, tip, extra = (D(dice.randrange(low, high)) / 100 for low, high in ((top[who] * 60, top[who] * 100), (1, 90000), (1, 40000)))
+            state = dice.choice(["CA", "NV", "OR"])
+            stubs.append({"employee_id": who, "gross_override": float(cash), "work_state": state, "earnings": [{"earnings_type_id": tips, "amount": float(tip)}, {"earnings_type_id": bonus, "amount": 10}, {"earnings_type_id": cover, "amount": float(extra)}]})
+            rows.append((month, who, cash + 10, tip, extra, state))
+        if stubs:
+            c.run(month, *stubs)
+    answers = {**CALM, ("company", "tip_items"): [str(tips)], ("company", "deposit_schedule"): "monthly"}
+
+    def total(until, who, what):
+        return sum((what(r) for r in rows if r[1] == who and r[0] <= until), D(0))
+
+    def grown(quarter, what, low=D(0), high=None):
+        """What each person's running total grew by, between two limits."""
+        out = D(0)
+        for who in people:
+            ends = [total(until, who, what) for until in (3 * quarter - 3, 3 * quarter)]
+            kept = [max(low, x if high is None else min(x, D(high))) for x in ends]
+            out += kept[1] - kept[0]
+        return out
+
+    def fica(r):
+        return r[2] + r[3] - health[r[1]]
+
+    line_2 = line_5ab = D(0)
+    for quarter in (1, 2, 3, 4):
+        f = payroll.form_941(db_session, YEAR, quarter, answers)
+        months = range(3 * quarter - 2, 3 * quarter + 1)
+        assert f.value("2") == sum((fica(r) + r[4] for r in rows if r[0] in months), D(0))
+        assert (f.value("5a.1") or 0) + (f.value("5b.1") or 0) == grown(quarter, fica, high=184500)
+        assert (f.value("5c.1") or 0) == grown(quarter, fica)
+        assert (f.value("5d.1") or 0) == grown(quarter, fica, low=D(200000))
+        assert abs(f.value("12") - c.paid(TAXES, months)) <= D("0.10")
+        assert not levels(f, "stop"), f.checks
+        line_2, line_5ab = line_2 + f.value("2"), line_5ab + (f.value("5a.1") or 0) + (f.value("5b.1") or 0)
+        if f.get("16.2").value:
+            assert sum(f.value(f"16.month{n}") or 0 for n in (1, 2, 3)) == f.value("12")
+
+    n = payroll.form_940(db_session, YEAR, answers)
+    everything = sum((r[2] + r[3] + r[4] for r in rows), D(0))
+    exempt = sum((health[r[1]] + r[4] for r in rows), D(0))
+    taxed = sum((min(total(12, who, fica), D(7000)) for who in people), D(0))
+    california = D(0)
+    for who in people:
+        before = D(0)
+        for r in (r for r in rows if r[1] == who):
+            if r[5] == "CA":
+                california += min(before + fica(r), D(7000)) - min(before, D(7000))
+            before += fica(r)
+    assert (n.value("3"), n.value("4"), n.value("7")) == (everything, exempt, taxed)
+    assert n.value("8") == money(taxed * D("0.006"))
+    assert (n.value("CA.wages") or 0, n.value("11") or 0) == (california, money(california * D("0.015")))
+    assert n.value("12") == n.value("8") + (n.value("11") or 0)
+    if n.value("17"):
+        assert sum(n.value(x) or 0 for x in ("16a", "16b", "16c", "16d")) == n.value("12")
+
+    w3 = payroll.w3(db_session, YEAR, answers)
+    assert len(levels(w3, "ok")) == 4 and not levels(w3, "stop")
+    assert w3.value("1") == line_2 and w3.value("3") + (w3.value("7") or 0) == line_5ab
+    assert w3.value("16") == sum((fica(r) + r[4] for r in rows if r[5] != "NV"), D(0))

@@ -5,6 +5,7 @@ a quarter and no pay days. Upstream's own reading of a paycheck
 (stub_taxable_wages) is used throughout; its forms are only compared with.
 """
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -14,7 +15,7 @@ from functools import cached_property
 from app.edition.tax.shapes import money
 from app.models.payroll import PayRunType
 from app.models.time_entries import TimeEntry
-from app.services import earnings_types, settings_service
+from app.services import earnings_types, prevailing, settings_service
 from app.services.payroll_opening import openings_for_year
 from app.services.payroll_service import (
     FUTA_WAGE_BASE,
@@ -58,6 +59,21 @@ def d(value) -> Decimal:
 
 def spoken(day: date) -> str:
     return f"{day:%B} {day.day}, {day.year}"
+
+
+def _details(stub) -> dict:
+    """The lines printed on the pay stub, by name."""
+    try:
+        lines = json.loads(stub.detail_json or "{}")
+    except ValueError:
+        return {}
+    return lines if isinstance(lines, dict) else {}
+
+
+def _taxed_by(stub) -> str:
+    """The state whose income tax is on the paycheck: its lines name it."""
+    named = [k[:2] for k in _details(stub) if re.fullmatch(r"[A-Z]{2} income tax", k)]
+    return named[0] if len(named) == 1 else ""
 
 
 def quarter_of(day: date) -> int:
@@ -138,12 +154,14 @@ class Futa:
 
     total: Decimal = ZERO  # line 3
     exempt: Decimal = ZERO  # line 4
+    gifts: Decimal = ZERO  # the part of both that the company paid into benefits
     kinds: dict = field(default_factory=dict)  # "4a" -> True when only a guess
     taxable: Decimal = ZERO  # line 7
     by_state: dict = field(default_factory=dict)  # taxable wages
     by_employee: dict = field(default_factory=dict)
     by_quarter: dict = field(default_factory=dict)
     states: set = field(default_factory=set)  # every state with pay
+    paid: dict = field(default_factory=dict)  # everything paid, by quarter
     guessed: list = field(default_factory=list)  # sentences: why not exact
     credit_state_guessed: list = field(default_factory=list)
     no_state: Decimal = ZERO
@@ -231,6 +249,8 @@ class Books:
         if employee_id not in (self.relatives or []):
             return "no"
         kind = self.answers.get("family", f"employee:{employee_id}")
+        if self.owner_kind == "partners" and kind in ("spouse", "parent"):
+            return None  # a partnership has neither
         return kind if kind in FAMILY else None
 
     @property
@@ -323,7 +343,8 @@ class Books:
 
     @cached_property
     def futa(self) -> Futa:
-        out = Futa(by_quarter={q: ZERO for q in (1, 2, 3, 4)})
+        quarters = (1, 2, 3, 4)
+        out = Futa(by_quarter=dict.fromkeys(quarters, ZERO), paid=dict.fromkeys(quarters, ZERO))
         filled: dict = {}
 
         def take(employee_id, wages, quarter, states: list) -> None:
@@ -350,6 +371,8 @@ class Books:
                 if everything:
                     out.kinds["4e"] = False
             gifts = self._not_wages(out, stub, everything - wages)
+            out.gifts += gifts
+            out.paid[quarter_of(stub.pay_run.pay_date)] += everything
             out.total += everything + gifts
             out.exempt += everything - wages + gifts
             state = w2_w3._stub_state(stub, None).strip()
@@ -373,6 +396,7 @@ class Books:
                 out.kinds.setdefault("4a" if before_tax >= gross - counted and not left_out else "4e", not left_out)
         for b in opening.benefits:
             if d(b.employer_amount) and not b.benefit_code.employer_taxable:
+                out.gifts += d(b.employer_amount)
                 out.total += d(b.employer_amount)
                 out.exempt += d(b.employer_amount)
                 out.tick(b.benefit_code, b.benefit_code)
@@ -380,6 +404,7 @@ class Books:
             out.guessed.append(f"{name}'s opening balance does not say which part of the deductions was free of unemployment tax.")
         home = ((opening.employee.work_state if opening.employee else None) or "").strip().upper()
         for row in opening.quarters:
+            out.paid[row.quarter] += d(row.gross)
             places = {s.state: d(s.wages) for s in opening.states if s.quarter == row.quarter and d(s.wages)}
             out.states |= set(places) or ({home} if home and d(row.gross) else set())
             whole = sum(places.values(), ZERO)
@@ -476,8 +501,8 @@ class Books:
             return (total, how, unsure) if how or unsure else None
         if not hourly:
             return None, [], ["This person has a salary and overtime hours."]
-        if stub.union_wages:
-            return None, [], ["This person is paid by union rates."]
+        if stub.union_wages or any(k.startswith(prevailing.NOTE_PREFIX) for k in _details(stub)):
+            return None, [], ["This person is paid by union rates or by the prevailing wage of a public job."]
         weighted = d(stub.regular_hours) + d(stub.overtime_hours) * Decimal("1.5") + d(stub.doubletime_hours) * 2
         counted = self._over_forty(stub)
         if counted is not None and counted < over:
@@ -524,9 +549,23 @@ class Books:
         return {w["employee_id"]: w for w in w2_w3.compute_all_w2(self.db, self.year)}
 
     def state_lines(self, employee_id: int) -> list[dict]:
+        """Boxes 15 to 17 by the state whose income tax was taken. Upstream
+        goes by the state worked in, also where two states agree that the tax
+        belongs to the one the person lives in."""
         opening = self.openings.get(employee_id)
-        lines = w2_w3._state_lines(self.stubs_of(employee_id), opening, self.people.get(employee_id), False)
-        return [ln for ln in lines if ln["state"] not in NO_INCOME_TAX or ln["box17_state_income_tax"]]
+        lines = w2_w3._state_lines([], opening, self.people.get(employee_id), False)
+        found = {ln["state"]: [ln["box16_state_wages"], ln["box17_state_income_tax"]] for ln in lines}
+        for stub in self.stubs_of(employee_id):
+            state = _taxed_by(stub) or w2_w3._stub_state(stub, None).strip()
+            if state:
+                row = found.setdefault(state, [ZERO, ZERO])
+                row[0] += stub_taxable_wages(stub)["state"]
+                row[1] += d(stub.state_tax)
+        return [
+            {"state": st, "box16_state_wages": money(wages), "box17_state_income_tax": money(tax)}
+            for st, (wages, tax) in sorted(found.items())
+            if tax or (wages and st not in NO_INCOME_TAX)
+        ]
 
 
 # Box 12 letters of retirement plans.
