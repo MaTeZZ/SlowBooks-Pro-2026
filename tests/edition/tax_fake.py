@@ -19,7 +19,7 @@ def line(number, label, value=None, state="exact", **more):
 
 def usual_questions():
     return [
-        question("legal_name_ok", "Is “Harbor Light Woodworks” the legal name of the business?", help="The name on your EIN letter from the IRS.", needed_for=["941", "940", "w2"]),
+        question("legal_name_ok", "What is the legal name of the business?", "text", suggested="Harbor Light Woodworks", help="The name on the IRS letter that gave you your EIN.", needed_for=["941", "940", "w2"]),
         question("deposit_schedule", "How often do you pay payroll tax to the IRS?", "choice", help="Your payments to the IRS show it.",
                  choices=[["small", "With the form: less than $2,500 a quarter"], ["monthly", "Once a month"], ["semiweekly", "Within days of each payday"]], needed_for=["941"]),
         question("deposits", "How much payroll tax did you pay to the IRS for October to December?", "money", about="quarter:4", help="Your payments to the IRS for these months, also those made in January.", needed_for=["941"]),
@@ -34,6 +34,7 @@ def form_941(quarter):
     return {
         "form": "941", "year": 2026, "period": f"Q{quarter}", "title": "Form 941: payroll tax of the quarter", "edition": "Rev. March 2026",
         "lines": [
+            line("Name", "Name (not your trade name)", "Harbor Light Woodworks", "proposal", key="legal_name_ok", about="company", note="Use the legal name, as on the IRS letter that gave you the EIN."),
             line("1", "Number of employees who received wages, tips, or other compensation for the pay period including Dec. 12", "3"),
             line("2", "Wages, tips, and other compensation", "28450.00"),
             line("3", "Federal income tax withheld from wages, tips, and other compensation", "2210.40"),
@@ -50,9 +51,9 @@ def form_941(quarter):
             line("12", "Total taxes after adjustments and nonrefundable credits", "6746.83"),
             line("13", "Total deposits for this quarter", state="ask", key="deposits", about="quarter:4", note="Your books do not say which quarter a payment was for."),
             line("16", "Monthly schedule depositor", "X", part="Part 2"),
-            line("16.1", "Month 1", "2248.94", part="Part 2"),
-            line("16.2", "Month 2", "2248.94", part="Part 2"),
-            line("16.3", "Month 3", "2248.95", "proposal", part="Part 2", note="The last two cents of the rounding are here."),
+            line("16.month1", "Month 1", "2248.94", part="Part 2"),
+            line("16.month2", "Month 2", "2248.94", part="Part 2"),
+            line("16.month3", "Month 3", "2248.95", "proposal", part="Part 2", note="The last two cents of the rounding are here."),
         ],
         "checks": [["ok", "The three months add up to line 12."], ["ok", "Lines 5a to 5d add up."], ["warn", "A pay run of December 30 is still a draft. It is not in these figures."]],
         "differs": [["2", "29650.00", "The Tax Forms page shows gross pay. The IRS wants pay after the 401(k)."]],
@@ -81,26 +82,26 @@ SORTS = [["nec", "Work for the business: 1099-NEC"], ["misc:1", "Rent: 1099-MISC
 
 def sort_question(p):
     return question("sort_1099", f"Should {p['name']} get a 1099? You paid ${float(p['total']):,.2f}.", "choice", about=f"vendor:{p['vendor_id']}", choices=SORTS,
-                    suggested=p["suggested"], value=p["answer"], help="No 1099 is needed for a corporation, or when you bought goods and no work.", needed_for=["nec", "misc"], owner=True)  # fmt: skip
+                    suggested=p["suggested"], value=p.get("said"), help="No 1099 is needed for a corporation, or when you bought goods and no work.", needed_for=["nec", "misc"], owner=True)  # fmt: skip
 
 
 def usual_people():
     pay = [{"date": "2026-03-04", "what": "Bill payment", "number": "1044", "amount": "2100.00"}, {"date": "2026-07-19", "what": "Bill payment", "number": "1131", "amount": "2100.00"}]
     who = {"company": None, "tin_kind": "ssn", "w9": True, "address_ok": True, "missing": [], "payments": pay, "left_out": [], "limit": "2000.00",
-           "decided": True, "sure": True, "suggested": None, "answer": None, "asks_sort": False}  # fmt: skip
+           "sure": True, "why_not": None, "suggested": None, "answer": None, "asks": False}  # fmt: skip
     return [
         who | {"vendor_id": 12, "name": "Mara Quill", "box": "nec:1a", "total": "4200.00", "needed": True, "marked": True, "tin": "4321"},
         who | {"vendor_id": 13, "name": "Tomas Reed", "company": "Reed Finishing", "box": "nec:1a", "total": "2950.00", "needed": True, "marked": True, "tin": None, "w9": False,
                "missing": ["No tax number.", "The address has no ZIP code."], "left_out": [{"date": None, "what": "Visa", "number": "", "amount": "300.00"}]},
         who | {"vendor_id": 14, "name": "Pier 9 Storage", "box": "misc:1", "total": "9600.00", "needed": True, "marked": False, "tin": None, "tin_kind": None,
-               "decided": False, "sure": False, "suggested": "misc:1", "asks_sort": True},
+               "sure": False, "suggested": "misc:1", "asks": True},
         who | {"vendor_id": 15, "name": "Ada Finch", "box": "nec:1a", "total": "640.00", "needed": False, "marked": True, "tin": "1188"},
     ]  # fmt: skip
 
 
 def usual_dates():
     def date(item, day, title, safer=None, **more):
-        return {"item": item, "date": day, "safer": safer, "title": title, "for_whom": "", "state": None, "late": False, "more": ""} | more
+        return {"item": item, "date": day, "safer": safer, "title": title, "for_whom": "", "state": None, "until": None, "mark": None, "late": False, "more": "", "link": None, "mine": True} | more
 
     return [
         date("pack", "2027-01-15", "Give your accountant the tax pack"),
@@ -132,8 +133,18 @@ class Tax:
     def overview(self, year):
         if year != 2026:
             return {"year": year, "supported": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "warnings": []}
-        dates = [d | ({"state": self.marks[d["item"]]["state"]} if d["item"] in self.marks else {}) for d in self.dates]
-        return {"year": year, "supported": True, "who_files": self.who, "has": self.has, "dates": dates, "checklist": self.checklist, "questions": self.questions + [sort_question(p) for p in self.people if p["asks_sort"] or p["answer"]],
+        # as the server has it: only the days of this choice, and whose each is
+        part = {"nec": "contractors", "pack": "", "company": ""}
+        dates = []
+        for d in self.dates:
+            its = part.get(d["item"], "payroll")
+            if d["item"] == "pack" and "accountant" not in self.who.values() or d["item"] == "bso" and self.who["payroll"] != "me" or its and not self.has[its]:
+                continue
+            mark = self.marks.get(d["item"])
+            dates.append(d | {"mine": not its or self.who[its] == "me", "state": mark and mark["state"], "mark": mark})
+        if self.who["payroll"] == "payroll_company":
+            dates.append(dates[0] | {"item": "company", "title": "Ask your payroll company whether your forms are on their way", "more": "Ask for a copy of each form.", "mine": True, "mark": None, "state": None})
+        return {"year": year, "supported": True, "who_files": self.who, "has": self.has, "dates": dates, "checklist": self.checklist, "questions": self.questions + [sort_question(p) for p in self.people if p["asks"] or p["answer"]],
                 "warnings": self.warnings, "marks": self.marks}
 
     def form(self, form, query):
@@ -151,6 +162,9 @@ class Tax:
                 value = said[row["about"], row["key"]]
                 row.update(state="exact" if isinstance(value, str) and value != "unknown" else "blank", value=value if isinstance(value, str) and value != "unknown" else None, note=None)
         made["mark"] = self.marks.get(made["item"])
+        made["item"] = made["item"] if form == "941" else None
+        keys = {(row["about"], row["key"]) for row in made["lines"]}
+        made["questions"] = [q for q in self.questions if (q["about"], q["key"]) in keys]
         return 200, made
 
     def handle(self, route):
@@ -178,16 +192,19 @@ class Tax:
                 for p in self.people:
                     if (a["about"], a["key"]) == (f"vendor:{p['vendor_id']}", "sort_1099"):
                         sure = a["value"] != "unknown"
-                        p.update(answer=a["value"], asks_sort=not sure, needed=not a["value"].startswith("none"), box=a["value"] if sure else p["box"], decided=sure)
+                        p.update(answer=a["value"] if sure else None, needed=not a["value"].startswith("none"), box=a["value"] if sure else p["box"], said=a["value"])
                 for q in self.questions:
                     if (q["about"], q["key"]) == (a["about"], a["key"]):
                         q["value"] = a["value"]
             return 200, {}
         if what == "marks":
+            if body["state"] == "open":
+                self.marks.pop(body["item"], None)
+                return 200, {}
             self.marks[body["item"]] = {"state": body["state"], "until": body.get("until"), "note": body.get("note"), "by": "ana", "at": "2027-01-20T18:00:00+00:00", "changed": []}
             return 200, {}
         if what == "contractors":
-            return 200, {"people": self.people}
+            return 200, {"people": [{k: v for k, v in p.items() if k not in ("asks", "said")} for p in self.people]}
         if what.startswith("forms/"):
             return self.form(what.removeprefix("forms/"), query)
         return 404, {"detail": "Not Found"}

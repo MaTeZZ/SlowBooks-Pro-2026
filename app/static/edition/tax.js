@@ -74,7 +74,8 @@ const EditionTax = {
             return `<div class="empty-state"><p>Your books show nothing to file for ${EditionTax._year}: no payroll, and no contractor who needs a 1099.</p>
                 <p>Did you pay someone for work? Open them under <a href="#/vendors">Vendors</a> and mark them as a 1099 vendor.</p></div>`;
         }
-        const chosen = parts.every(([part]) => d.who_files[part]);
+        // who files the payroll forms is an administrator's to say
+        const chosen = parts.every(([part]) => d.who_files[part] || (part === 'payroll' && !App.isAdmin()));
         return `<p class="ed-lead">PraxeumBooks files nothing. You or your accountant do.</p>
             ${chosen && !EditionTax._who ? EditionTax._whoLine(parts) : EditionTax._whoHtml(parts)}
             ${chosen ? EditionTax._stepsHtml() : ''}`;
@@ -83,18 +84,20 @@ const EditionTax = {
     _whoHtml(parts) {
         return `<section class="tx-who" aria-labelledby="tx-h-who"><h3 id="tx-h-who">Who files?</h3>${parts.map(([part, name]) => {
             const now = EditionTax._data.who_files[part];
-            return `<fieldset data-write><legend>${name}</legend>${EditionTax.WHO.map(([value, label]) =>
+            const off = part === 'payroll' && !App.isAdmin() ? ' disabled' : '';
+            return `<fieldset data-write${off}><legend>${name}</legend>${EditionTax.WHO.map(([value, label]) =>
                 `<label><input type="radio" name="tx-who-${part}" value="${value}" data-write${value === now ? ' checked' : ''} onchange="EditionTax.setWho('${part}', this.value)"> ${label}</label>`).join('')}</fieldset>`;
         }).join('')}
-            <p class="ed-meta">${App.isLocked() ? 'An administrator or a bookkeeper chooses this.' : 'The page then shows only what is left for you to do. You can change it later.'}</p></section>`;
+            <p class="ed-meta">${App.isLocked() || !App.isAdmin() ? 'An administrator chooses this.' : 'The page then shows only what is left for you to do. You can change it later.'}</p></section>`;
     },
 
     _whoLine(parts) {
+        const open = parts.some(([part]) => !EditionTax._data.who_files[part]) ? 'An administrator says who files the payroll forms.' : '';
         const says = EditionTax.WHO.map(([who, , files]) => {
             const names = parts.filter(([part]) => EditionTax._data.who_files[part] === who).map(([, , name]) => name);
             return names.length ? `<strong>${files}</strong> ${names.join(' and ')}.` : '';
         }).filter(Boolean);
-        return `<p id="tx-who-line" class="tx-who-line">${says.join(' ')} <button type="button" class="btn btn-sm btn-secondary" data-write aria-label="Change who files" onclick="EditionTax.changeWho()">Change</button></p>`;
+        return `<p id="tx-who-line" class="tx-who-line">${says.join(' ')} ${open} <button type="button" class="btn btn-sm btn-secondary" data-write aria-label="Change who files" onclick="EditionTax.changeWho()">Change</button></p>`;
     },
 
     // What to do, in order. Only what this company and this choice need.
@@ -103,18 +106,17 @@ const EditionTax = {
         const accountant = EditionTax._files('accountant');
         const self = EditionTax._files('me');
         const steps = [];
-        const first = self.length ? d.dates.filter(x => !EditionTax._screen(x.item) && x.item !== 'pack') : [];
+        const first = d.dates.filter(x => x.mine && x.item !== 'pack' && !EditionTax._isForm(x.item));
         if (first.length) steps.push(['tx-dates', 'Do these first', EditionTax._datesHtml(first)]);
         if (d.checklist.length || accountant.length) steps.push(['tx-list', accountant.length ? 'Fill in what your accountant needs' : 'Fill in what is missing', EditionTax._listHtml()]);
         if (EditionTax._questions().length) steps.push(['tx-questions', EditionTax._openQuestions().length ? 'Answer a few questions' : 'Your answers', EditionTax._questionsHtml()]);
         if (self.length) steps.push(['tx-forms', 'Copy the figures onto the forms', EditionTax._formsHtml(self)]);
         if (accountant.length) steps.push(['tx-pack', 'Give your accountant the tax pack', EditionTax._packHtml(accountant)]);
-        const warnings = d.warnings.length ? d.warnings.map(w => `<p class="note--caution ed-note">${escapeHtml(w)}</p>`).join('') : '';
-        const company = EditionTax._files('payroll_company').length ? '<p class="ed-lead">Ask your payroll company for a copy of each form it files, and keep them.</p>' : '';
-        const official = d.dates.filter(x => x.item !== 'pack');
-        return `${warnings}${company}<ol class="tx-steps">${steps.map(([id, title, html]) => `<li id="${id}"><h3>${title}</h3>${html}</li>`).join('')}</ol>
-            ${!self.length && official.length ? `<details class="tx-fold"><summary>Official dates</summary>${EditionTax._datesHtml(official)}</details>` : ''}
-            ${self.length && official.length ? EditionTax._calendarHtml() : ''}`;
+        const others = d.dates.filter(x => !x.mine);
+        return `${d.warnings.map(w => `<p class="note--caution ed-note">${escapeHtml(w)}</p>`).join('')}
+            <ol class="tx-steps">${steps.map(([id, title, html]) => `<li id="${id}"><h3>${title}</h3>${html}</li>`).join('')}</ol>
+            ${others.length ? `<details class="tx-fold"><summary>Official dates</summary>${EditionTax._datesHtml(others)}</details>` : ''}
+            ${self.length ? EditionTax._calendarHtml() : ''}`;
     },
 
     _listHtml() {
@@ -139,14 +141,19 @@ const EditionTax = {
     _questionsHtml() {
         const open = EditionTax._openQuestions();
         const done = EditionTax._questions().filter(q => !open.includes(q));
-        const id = q => `${q.about} ${q.key}`;
-        let next = open.find(q => !EditionTax._skipped.has(id(q)));
-        if (!next && open.length) { EditionTax._skipped.clear(); next = open[0]; }
-        if (next && App.isLocked()) return `<p class="ed-lead">${open.length} open. An administrator or a bookkeeper answers them.</p>`;
-        return `${next ? `<div class="tx-ask"><p class="ed-meta">${open.length === 1 ? 'The last one' : `${open.length} left`}</p>${EditionTax._askHtml(next, open.length > 1 ? '<button type="button" class="tx-plain" data-write onclick="EditionTax.skip(this)">Skip</button>' : '')}</div>` : '<p class="tx-ok">All answered.</p>'}
+        if (open.length && App.isLocked()) return `<p class="ed-lead">${open.length} open. An administrator or a bookkeeper answers them.</p>`;
+        return `${open.length ? EditionTax._nextHtml(open) : '<p class="tx-ok">All answered.</p>'}
             ${done.length ? `<details class="tx-fold"><summary>Answered (${done.length})</summary><ul class="ed-cards">${done.map(q => `<li class="ed-card" data-about="${escapeHtml(q.about)}" data-key="${escapeHtml(q.key)}">
                 <div class="ed-card__what">${escapeHtml(q.text)}<div><strong>${escapeHtml(EditionTax._said(q))}</strong></div></div>
                 <div class="ed-card__do"><button type="button" class="btn btn-secondary" data-write aria-label="Change: ${escapeHtml(q.text)}" onclick="EditionTax.reopen(this)">Change</button></div></li>`).join('')}</ul></details>` : ''}`;
+    },
+
+    // The first that was not skipped; when all were, from the start again.
+    _nextHtml(open) {
+        const skipped = q => EditionTax._skipped.has(`${q.about} ${q.key}`);
+        if (open.every(skipped)) EditionTax._skipped.clear();
+        const skip = open.length > 1 ? '<button type="button" class="tx-plain" data-write onclick="EditionTax.skip(this)">Skip</button>' : '';
+        return `<div class="tx-ask"><p class="ed-meta">${open.length === 1 ? 'The last one' : `${open.length} left`}</p>${EditionTax._askHtml(open.find(q => !skipped(q)), skip)}</div>`;
     },
 
     // the answer in words
@@ -160,14 +167,14 @@ const EditionTax = {
 
     // One question. Yes and no are one press; the rest is a small form.
     // "I don't know" is an answer: it goes to the accountant as a question.
-    _askHtml(q, more = '') {
+    _askHtml(q, more = '', id = 'tx-a') {
         const idea = q.value !== null && q.value !== undefined && q.value !== '' && q.value !== EditionTax.UNKNOWN ? q.value : q.suggested;
         const has = idea !== null && idea !== undefined && idea !== '';
         const picked = v => (Array.isArray(idea) ? idea.map(String).includes(String(v)) : has && String(idea) === String(v));
         const unknown = '<button type="button" class="btn btn-secondary" data-write onclick="EditionTax.answer(this, EditionTax.UNKNOWN)">I don’t know</button>';
         const save = '<button type="submit" class="btn btn-primary" data-write>Save</button>';
-        const box = (type, extra = '') => `<div class="form-group"><label for="tx-a">Your answer</label><input ${type} id="tx-a" value="${has ? escapeHtml(idea) : ''}"${q.help ? ' aria-describedby="tx-q-help"' : ''}${extra} data-write></div>`;
-        const options = (type, list) => list.map(([v, words]) => `<label class="ed-mode"><input type="${type}" name="tx-a" value="${escapeHtml(v)}"${picked(v) ? ' checked' : ''} data-write> ${escapeHtml(words)}</label>`).join('');
+        const box = type => `<div class="form-group"><label for="${id}">Your answer</label><input ${type} id="${id}" value="${has ? escapeHtml(idea) : ''}"${q.help ? ` aria-describedby="${id}-help"` : ''} data-write></div>`;
+        const options = (type, list) => `<div class="tx-options${list.length > 12 ? ' tx-options--long' : ''}">${list.map(([v, words]) => `<label class="ed-mode"><input type="${type}" name="tx-a" value="${escapeHtml(v)}"${picked(v) ? ' checked' : ''} data-write onchange="EditionTax.ticked(this)"> ${escapeHtml(words)}</label>`).join('')}</div>`;
         const [field, buttons] = {
             yesno: () => ['', ['yes', 'no'].map(v => `<button type="button" class="btn ${picked(v) ? 'btn-primary' : 'btn-secondary'}" data-write onclick="EditionTax.answer(this, '${v}')">${v === 'yes' ? 'Yes' : 'No'}</button>`).join('')],
             choice: () => [options('radio', q.choices), save],
@@ -177,9 +184,17 @@ const EditionTax = {
         }[q.kind]();
         return `<form class="tx-q" data-enter-submits data-about="${escapeHtml(q.about)}" data-key="${escapeHtml(q.key)}" data-kind="${escapeHtml(q.kind)}"${q.kind === 'money' ? ' data-amount-form' : ''} onsubmit="EditionTax.save(event)">
             <fieldset><legend>${escapeHtml(q.text)}</legend>
-            ${q.help ? `<p id="tx-q-help" class="ed-meta">${escapeHtml(q.help)}</p>` : ''}
+            ${q.help ? `<p id="${id}-help" class="ed-meta">${escapeHtml(q.help)}</p>` : ''}
             ${has && q.kind !== 'text' && (q.value === null || q.value === undefined) ? '<p class="ed-meta">Our proposal is filled in. Change it if it is wrong.</p>' : ''}
             ${field}<div class="tx-q__do">${buttons}${unknown}${more}</div></fieldset></form>`;
+    },
+
+    // "None" and a tick beside it cannot both be meant
+    ticked(box) {
+        if (box.type !== 'checkbox' || !box.checked) return;
+        for (const other of box.closest('form').querySelectorAll('[name="tx-a"]')) {
+            if (other !== box && (other.value === EditionTax.NONE) !== (box.value === EditionTax.NONE)) other.checked = false;
+        }
     },
 
     save(e) {
@@ -187,8 +202,10 @@ const EditionTax = {
         const form = e.target;
         const { kind } = form.dataset;
         const picks = [...form.querySelectorAll('[name="tx-a"]:checked')].map(b => b.value);
-        const typed = form.querySelector('#tx-a');
-        const value = kind === 'many' ? (picks.length ? picks : [EditionTax.NONE]) : kind === 'choice' ? picks[0] : typed.value.trim();
+        const typed = form.querySelector('.form-group input');
+        // nothing ticked says "none", unless that is a box of its own
+        const own = form.querySelector(`[name="tx-a"][value="${EditionTax.NONE}"]`);
+        const value = kind === 'many' ? (picks.length ? picks : own ? '' : [EditionTax.NONE]) : kind === 'choice' ? picks[0] : typed.value.trim();
         if (value === undefined || value === '') { toast('Choose or type an answer, or press “I don’t know”.', 'error'); return null; }
         return EditionTax.answer(form.querySelector('[type="submit"]'), value);
     },
@@ -207,7 +224,9 @@ const EditionTax = {
     skip(button) {
         const { about, key } = button.closest('form').dataset;
         EditionTax._skipped.add(`${about} ${key}`);
-        EditionTax._draw('#tx-questions legend');
+        if (!EditionTax._form) { EditionTax._draw('#tx-questions legend'); return; }
+        EditionTax._drawForm();
+        EditionTax._focus($('#tx .tx-ask legend'));
     },
 
     // an answer to change stands where the open question stood
@@ -231,6 +250,9 @@ const EditionTax = {
 
     // ------------------------------------------------------------ dates
 
+    // a form, not a sign-up, an order or a payment
+    _isForm(item) { return ['941', '940', '944', '945', 'w2', 'nec', 'misc'].includes(String(item).split(':')[0]); },
+
     // the address of the screen that belongs to a date, if there is one
     _screen(item) {
         const [form, period] = String(item).split(':');
@@ -249,11 +271,10 @@ const EditionTax = {
         const done = ['filed', 'handed', 'not_needed'].includes(d.state);
         const title = escapeHtml(d.title);
         const screen = EditionTax._screen(d.item);
-        const when = done ? `<span class="badge badge-paid">${screen ? 'Filed' : 'Done'}</span>`
+        const when = done ? `<span class="badge badge-paid">${EditionTax._isForm(d.item) ? 'Filed' : 'Done'}</span>`
             : d.safer ? `<strong>${EditionTax._day(d.safer)}</strong><span class="ed-meta">at the latest ${EditionTax._day(d.date)}</span>` : `<strong>${EditionTax._day(d.date)}</strong>`;
-        const mine = EditionTax._files('me').length;
         const button = screen ? (screen === 'contractors' || App.isAdmin() ? `<a class="btn btn-secondary" href="${EditionTax._hash(screen)}" aria-label="Open ${title}">Open</a>` : '')
-            : !mine ? '' : done ? `<button type="button" class="btn btn-secondary" data-write aria-label="Not done yet: ${title}" onclick="EditionTax.unmark(this)">Undo</button>`
+            : !d.mine ? '' : done ? `<button type="button" class="btn btn-secondary" data-write aria-label="Not done yet: ${title}" onclick="EditionTax.unmark(this)">Undo</button>`
             : `<button type="button" class="btn btn-secondary" data-write aria-label="Done: ${title}" onclick="EditionTax.done(this)">Done</button>`;
         return `<li class="ed-card tx-date${d.late && !done ? ' ed-card--look' : ''}" data-item="${escapeHtml(d.item)}">
             <div class="tx-date__day">${when}</div>
@@ -288,11 +309,12 @@ const EditionTax = {
     // ------------------------------------------------------------ the forms
 
     _formsHtml(parts) {
-        const dates = EditionTax._data.dates.filter(d => EditionTax._screen(d.item));
+        const dates = EditionTax._data.dates.filter(d => d.mine && EditionTax._isForm(d.item));
+        const quarters = [1, 2, 3, 4].filter(n => !dates.some(d => d.item === `941:Q${n}`));
         const card = (id, title, words) => `<li class="ed-card"><div class="ed-card__what"><span class="ed-title">${title}</span><div class="ed-meta">${words}</div></div>
             <div class="ed-card__do"><a class="btn btn-secondary" href="${EditionTax._hash(id)}" aria-label="Open ${title}">Open</a></div></li>`;
         if (!parts.includes('payroll') || !App.isAdmin()) return `${EditionTax._datesHtml(dates)}${parts.includes('payroll') ? '<p class="tx-more">Only an administrator sees the payroll figures.</p>' : ''}`;
-        return `${EditionTax._datesHtml(dates)}<details class="tx-fold"><summary>Other payroll forms</summary><ul class="ed-cards">${EditionTax.QUARTERS.slice(0, 3).map((q, i) => card(`941-${i + 1}`, `Form 941, ${q}`, 'It was due after the quarter')).join('')}
+        return `${EditionTax._datesHtml(dates)}<details class="tx-fold"><summary>Other payroll forms</summary><ul class="ed-cards">${quarters.map(n => card(`941-${n}`, `Form 941, ${EditionTax.QUARTERS[n - 1]}`, 'It was due after the quarter')).join('')}
             ${card('w3', 'W-3', 'Only when you mail the W-2s on paper')}</ul></details>`;
     },
 
@@ -304,7 +326,7 @@ const EditionTax = {
         const look = [parts.includes('contractors') ? `<a href="${EditionTax._hash('contractors')}">Contractors</a>` : '',
             ...(parts.includes('payroll') && App.isAdmin() ? [['w2', 'W-2'], ['941-4', '941'], ['940', '940']].map(([id, name]) => `<a href="${EditionTax._hash(id)}">${name}</a>`) : [])].filter(Boolean);
         const by = EditionTax._data.dates.find(d => d.item === 'pack');
-        return `<p class="ed-lead">One file with the figures, the payments behind them and what is still open. You need not finish everything above first.</p>
+        return `<p class="ed-lead">It is one file with the figures, the payments behind them and what is still open. You need not finish everything above first.</p>
             ${by && !handed ? `<p>Best by <strong>${EditionTax._day(by.date)}</strong>. That is our advice, not a law.</p>` : ''}
             <div class="tx-q__do"><button type="button" id="tx-make" class="btn btn-primary" data-write onclick="EditionTax.packDialog()">Make the tax pack</button>
             ${handed ? `<span class="tx-ok">Given to your accountant on ${EditionTax._day(mark.at)}.</span>` : '<button type="button" class="btn btn-secondary" data-write onclick="EditionTax.handed(this)">I have given it to my accountant</button>'}</div>
@@ -384,7 +406,7 @@ const EditionTax = {
         if (form === 'contractors') {
             EditionTax._people = (await API.get(EditionTax._path('/contractors'))).people;
             EditionTax._sorting = null;
-            return page(`Contractors ${EditionTax._year}`, `<div id="tx-people">${EditionTax._peopleHtml()}</div>${EditionTax._allFiledHtml('contractors')}`);
+            return page(`Contractors ${EditionTax._year}`, `<div id="tx-people">${EditionTax._peopleHtml()}</div>${EditionTax._coverHtml()}${EditionTax._allFiledHtml('contractors')}`);
         }
         const asks = { 941: `?period=Q${Number(which) || 4}`, 1096: `?period=${encodeURIComponent(which || 'nec')}` }[form] || (which ? `?who=${Number(which)}` : '');
         const data = await API.get(EditionTax._path(`/forms/${encodeURIComponent(form)}${asks}`));
@@ -404,10 +426,23 @@ const EditionTax = {
             <div class="ed-card__do"><a class="btn btn-secondary" href="${EditionTax._hash(`w2-${Number(p.employee_id)}`)}" aria-label="Open the W-2 of ${escapeHtml(p.name)}">Open</a></div></li>`).join('')}</ul>`;
     },
 
+    // whether this form is the person's own to file
+    _mine() { return EditionTax._files('me').includes(['nec', 'misc', '1096'].includes(EditionTax._form.data.form) ? 'contractors' : 'payroll'); },
+
+    // What this form asks. When somebody else files it, only what the page
+    // asks too: the rest is not the owner's to know.
+    _formQuestions() {
+        const its = EditionTax._form.data.questions || [];
+        const page = EditionTax._data.questions.map(q => `${q.about} ${q.key}`);
+        return EditionTax._mine() ? its : its.filter(q => page.includes(`${q.about} ${q.key}`));
+    },
+
     _formHtml() {
         const f = EditionTax._form.data;
+        const mine = EditionTax._mine();
         const shown = f.lines.filter(l => l.state !== 'blank');
         const empty = f.lines.filter(l => l.state === 'blank');
+        const open = App.isLocked() ? [] : EditionTax._formQuestions().filter(EditionTax._isOpen);
         const links = (f.links || []).map(EditionTax._linkHtml).filter(Boolean);
         const loud = f.checks.filter(([level]) => level !== 'ok');
         const quiet = f.checks.filter(([level]) => level === 'ok');
@@ -417,18 +452,25 @@ const EditionTax = {
             part = l.part || part;
             return head + EditionTax._rowHtml(l);
         }).join('');
-        return `<p class="ed-lead">Hold this page beside the form and copy each value onto the line with the same number.</p>
+        const fold = (title, list) => (list.length ? `<details class="tx-fold"><summary>${title}</summary><ul class="tx-list">${list.map(html => `<li>${html}</li>`).join('')}</ul></details>` : '');
+        const quarter = /^Q[1-4]$/.test(f.period || '') ? `For ${EditionTax.QUARTERS[f.period[1] - 1]} ${f.year}. ` : '';
+        return `<p class="ed-lead">${mine ? 'Hold this page beside the form and copy each value onto the line with the same number.' : 'You need not copy this. It goes into the tax pack, with what is still open.'}</p>
+            <p>${quarter}Edition of the form: ${escapeHtml(f.edition)}.</p>
             ${links.length ? `<p class="tx-links">${links.join('')}</p>` : ''}
             ${loud.map(([level, text]) => `<p class="${level === 'stop' ? 'note--alert' : 'note--caution'} ed-note">${escapeHtml(text)}</p>`).join('')}
             ${EditionTax._changedHtml(f.mark)}
+            ${open.length ? `<section class="tx-first"><h3>${open.length === 1 ? 'One question first' : 'A few questions first'}</h3><p class="ed-lead">Then the figures marked “not final” are settled.</p>${EditionTax._nextHtml(open)}</section>` : ''}
             <div class="tx-sheet"><table><caption class="visually-hidden">${escapeHtml(f.title)}, line by line</caption>
                 <thead><tr><th scope="col">${f.form.startsWith('94') ? 'Line' : 'Box'}</th><th scope="col">What the form says</th><th scope="col" class="tx-value">Value</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>
-            ${empty.length ? `<details class="tx-fold"><summary>${empty.length} ${empty.length === 1 ? 'line stays' : 'lines stay'} empty</summary><ul class="tx-list">${empty.map(l => `<li><strong>${escapeHtml(l.line)}</strong> ${escapeHtml(l.label)}${l.note ? `. <span class="ed-meta">${escapeHtml(l.note)}</span>` : ''}</li>`).join('')}</ul></details>` : ''}
-            ${EditionTax._daysHtml(f.days || [])}
-            ${f.differs.length ? `<details class="tx-fold"><summary>Why the Tax Forms page shows other figures</summary><ul class="tx-list">${f.differs.map(([n, v, why]) => `<li><strong>${escapeHtml(n)}</strong>${v ? ` There: ${escapeHtml(EditionTax._shown(v))}.` : ''} ${escapeHtml(why)}</li>`).join('')}</ul></details>` : ''}
-            ${quiet.length ? `<details class="tx-fold"><summary>What was checked (${quiet.length})</summary><ul class="tx-list">${quiet.map(([, text]) => `<li>${escapeHtml(text)}</li>`).join('')}</ul></details>` : ''}
-            ${EditionTax._form.list ? '' : EditionTax._filedHtml(f)}`;
+            ${fold(`${empty.length} ${empty.length === 1 ? 'line stays' : 'lines stay'} empty`, empty.map(l => `<strong>${escapeHtml(EditionTax._number(l))}</strong> ${escapeHtml(l.label)}${l.note ? `. <span class="ed-meta">${escapeHtml(l.note)}</span>` : ''}`))}
+            ${EditionTax._daysHtml(f)}
+            ${fold('Why the Tax Forms page shows other figures', f.differs.map(([n, v, why]) => `<strong>${escapeHtml(n)}</strong>${v ? ` There: ${escapeHtml(EditionTax._shown(v))}.` : ''} ${escapeHtml(why)}`))}
+            ${fold(`What was checked (${quiet.length})`, quiet.map(([, text]) => escapeHtml(text)))}
+            ${mine && !EditionTax._form.list ? EditionTax._filedHtml(f) : ''}`;
     },
+
+    // the number printed on the form: "5a" of "5a.1", none for "Address.city"
+    _number(l) { return (/^(\d+[a-z]?|[a-z])(?=\.|$)/.exec(l.line) || [''])[0]; },
 
     // 28450.00 is read as 28,450.00 and copied as it is
     _shown(value) { return /^-?\d+\.\d\d$/.test(value) ? value.replace(/\B(?=(\d{3})+\.)/g, ',') : value; },
@@ -441,34 +483,45 @@ const EditionTax = {
         const id = EditionTax._rowId(l);
         const open = EditionTax._asked === id;
         const q = l.key && EditionTax._question(l);
-        const name = escapeHtml(l.line ? `line ${l.line}` : l.label);
+        const number = EditionTax._number(l);
+        const name = escapeHtml(number ? `line ${number}, ${l.label}` : l.label);
         const missing = l.state === 'ask';
-        const ask = q ? `<button type="button" class="btn btn-sm ${missing ? 'btn-primary' : 'btn-secondary'}" data-write data-ask aria-expanded="${open}" aria-label="${missing ? 'Answer for' : 'Check'} ${name}" onclick="EditionTax.ask(this)">${missing ? 'Answer' : 'Check'}</button>` : '';
+        // A figure that hangs on an answer is not one to copy yet. Why, the
+        // question above says once for all of them.
+        const waits = l.state === 'proposal' && q && EditionTax._isOpen(q);
         const tick = l.value === 'X';
-        const value = missing ? `<span class="tx-open">${q ? 'Not answered' : 'Missing'}</span>` : tick ? 'Tick this box' : escapeHtml(EditionTax._shown(l.value));
-        const copy = missing || tick ? '' : `<button type="button" class="btn btn-sm btn-secondary" data-readonly-ok data-copy="${escapeHtml(l.value)}" aria-label="Copy ${name}" onclick="EditionTax.copy(this)">Copy</button>`;
+        const value = missing ? `<span class="tx-open">${q ? 'Not answered' : 'Still open'}</span>` : tick ? 'Tick this box' : escapeHtml(EditionTax._shown(l.value));
+        const copy = missing || tick || waits ? '' : `<button type="button" class="btn btn-sm btn-secondary" data-readonly-ok data-copy="${escapeHtml(l.value)}" aria-label="Copy ${name}" onclick="EditionTax.copy(this)">Copy</button>`;
+        const ask = !q || waits ? '' : `<button type="button" class="btn btn-sm ${missing ? 'btn-primary' : 'btn-secondary'}" data-write data-ask aria-expanded="${open}" aria-label="${missing ? 'Answer for' : 'Change'} ${name}" onclick="EditionTax.ask(this)">${missing ? 'Answer' : 'Change'}</button>`;
         return `<tr data-row="${escapeHtml(id)}" data-state="${escapeHtml(l.state)}">
-            <th scope="row">${escapeHtml(l.line)}</th>
-            <td>${escapeHtml(l.label)}${l.state === 'proposal' ? '<div class="ed-why">Our proposal. Please check it.</div>' : ''}${l.note ? `<div class="ed-meta">${escapeHtml(l.note)}</div>` : ''}</td>
-            <td class="tx-value"><span>${value}</span></td><td class="tx-do">${copy}${ask}</td></tr>
-            ${open ? `<tr class="tx-answer"><td colspan="4">${EditionTax._askHtml(q, '<button type="button" class="tx-plain" onclick="EditionTax.ask(null)">Not now</button>')}</td></tr>` : ''}`;
+            <th scope="row">${escapeHtml(number)}</th>
+            <td>${escapeHtml(l.label)}${l.state === 'proposal' && !waits ? '<div class="ed-why">Our proposal. Please check it.</div>' : ''}${l.note && !(waits && !App.isLocked()) ? `<div class="ed-meta">${escapeHtml(l.note)}</div>` : ''}</td>
+            <td class="tx-value"><span>${value}</span>${waits ? '<div class="ed-why">Not final</div>' : ''}</td><td class="tx-do">${copy}${ask}</td></tr>
+            ${open ? `<tr class="tx-answer"><td colspan="4">${EditionTax._askHtml(q, '<button type="button" class="tx-plain" onclick="EditionTax.ask(null)">Not now</button>', 'tx-b')}</td></tr>` : ''}`;
     },
 
     _question(l) {
-        const same = q => q.key === l.key && q.about === (l.about || q.about);
-        return (EditionTax._form.data.questions || []).find(same) || EditionTax._data.questions.find(same);
+        const same = q => q.key === l.key && q.about === l.about;
+        return EditionTax._formQuestions().find(same);
     },
 
-    _daysHtml(days) {
-        if (!days.length) return '';
+    _daysHtml({ days = [], lines }) {
+        if (!days.length || lines.some(l => /^Schedule B/.test(l.part))) return '';
         return `<details class="tx-fold"><summary>Schedule B: the tax by payday</summary><p class="ed-meta">Only if you must pay the IRS within days of each payday.</p>
             <table class="tx-days"><thead><tr><th scope="col">Payday</th><th scope="col" class="tx-value">Tax</th></tr></thead><tbody>${days.map(([day, sum]) => `<tr><td>${EditionTax._day(day)}</td><td class="tx-value">${escapeHtml(EditionTax._shown(sum))}</td></tr>`).join('')}</tbody></table></details>`;
+    },
+
+    // On paper, one cover sheet goes with each kind of 1099.
+    _coverHtml() {
+        if (!EditionTax._files('me').includes('contractors')) return '';
+        const kinds = ['nec', 'misc'].filter(k => EditionTax._people.some(p => p.needed && String(p.box).startsWith(`${k}:`)));
+        return kinds.length ? `<p class="tx-more">Sending them on paper? Then Form 1096 goes on top: ${kinds.map(k => `<a href="${EditionTax._hash(`1096-${k}`)}">for the 1099-${k.toUpperCase()}</a>`).join(', ')}.</p>` : '';
     },
 
     // under a list of people: all of their forms are filed at once
     _allFiledHtml(screen) {
         if (!EditionTax._files('me').includes(screen === 'w2' ? 'payroll' : 'contractors')) return '';
-        return EditionTax._data.dates.filter(d => EditionTax._screen(d.item) === screen).map(d => EditionTax._filedHtml({ item: d.item, mark: d.mark || (d.state && { state: d.state }) }, d.title)).join('');
+        return EditionTax._data.dates.filter(d => EditionTax._screen(d.item) === screen).map(d => EditionTax._filedHtml(d, d.title)).join('');
     },
 
     // what is different from the day it was filed or handed over
@@ -488,14 +541,15 @@ const EditionTax = {
         }
         const id = `tx-number-${escapeHtml(item).replace(/\W/g, '-')}`;
         return `<form class="tx-filed" data-enter-submits data-write data-item="${escapeHtml(item)}" onsubmit="EditionTax.filed(event)">
-            <div class="form-group"><label for="${id}">Confirmation number, if you got one</label><input type="text" id="${id}" autocomplete="off" maxlength="100" data-write></div>
-            <button type="submit" class="btn btn-primary" data-write>I have filed ${name}</button></form>`;
+            ${item.endsWith(':copies') ? '' : `<div class="form-group"><label for="${id}">Confirmation number, if you got one</label><input type="text" id="${id}" autocomplete="off" maxlength="200" data-write></div>`}
+            <button type="submit" class="btn btn-primary" data-write>I have ${item.endsWith(':copies') ? 'sent' : 'filed'} ${name}</button></form>`;
     },
 
     filed(e) {
         e.preventDefault();
         const { item } = e.target.dataset;
-        const note = e.target.querySelector('input').value.trim() || null;
+        const typed = e.target.querySelector('input');
+        const note = (typed && typed.value.trim()) || null;
         return EditionTax._doing(e.target.querySelector('[type="submit"]'), async () => {
             await EditionTax._mark(item, 'filed', { note });
             await EditionTax._marked(item);
@@ -511,7 +565,8 @@ const EditionTax = {
     async copy(button) {
         const row = button.closest('tr');
         const [, line, label] = row.dataset.row.split('|');
-        if (!await copyToClipboard(button.dataset.copy, line ? `Line ${line}` : label, row.querySelector('.tx-value span'))) return;
+        const number = EditionTax._number({ line });
+        if (!await copyToClipboard(button.dataset.copy, number ? `Line ${number}` : label, row.querySelector('.tx-value span'))) return;
         EditionTax._showCopied(button);
     },
 
@@ -546,8 +601,8 @@ const EditionTax = {
         if (!EditionTax._form || EditionTax._form.path !== path || !$('.tx-sheet')) return;
         Object.assign(EditionTax, { _form: { path, data: form, list }, _data: data, _asked: null });
         EditionTax._drawForm();
-        const now = row && EditionTax._row(row);
-        EditionTax._focus((now && now.querySelector('button')) || $('.tx-sheet button'));
+        // the line that was asked about, else the next question
+        EditionTax._focus((row && EditionTax._row(row) && EditionTax._row(row).querySelector('button')) || $('#tx .tx-ask legend') || $('.tx-sheet button'));
     },
 
     // ------------------------------------------------------------ contractors
@@ -555,7 +610,7 @@ const EditionTax = {
     _peopleHtml() {
         const all = EditionTax._people;
         if (!all.length) return `<div class="empty-state"><p>Your books show no contractor for ${EditionTax._year}.</p></div>`;
-        const ask = all.filter(p => p.asks_sort || p.vendor_id === EditionTax._sorting);
+        const ask = all.filter(p => EditionTax._sortQuestion(p) && (!p.answer || p.vendor_id === EditionTax._sorting));
         const gets = all.filter(p => !ask.includes(p) && p.needed);
         const rest = all.filter(p => !ask.includes(p) && !p.needed);
         const part = (id, title, list, one) => (list.length ? `<section class="ed-group" aria-labelledby="${id}"><h3 id="${id}">${title} (${list.length})</h3><ul class="ed-cards">${list.map(one).join('')}</ul></section>` : '');
@@ -596,7 +651,6 @@ const EditionTax = {
     _sortHtml(p) {
         const q = EditionTax._sortQuestion(p);
         const id = `tx-sort-${Number(p.vendor_id)}`;
-        if (!q) return EditionTax._personHtml(p);
         const now = EditionTax._isOpen(q) ? q.suggested : q.value;
         return `<li class="ed-card ed-card--look" data-vendor="${Number(p.vendor_id)}"><div class="ed-card__what">
             <form class="tx-sort" data-enter-submits data-about="${escapeHtml(q.about)}" data-key="${escapeHtml(q.key)}" onsubmit="EditionTax.sort(event)"><label for="${id}" class="ed-title">${escapeHtml(q.text)}</label>
@@ -660,7 +714,7 @@ const EditionTax = {
     remindersHtml(list) {
         if (!list || !list.length) return '';
         return `<section class="ed-group" aria-labelledby="ed-h-tax"><h3 id="ed-h-tax">Tax season</h3><ul class="ed-cards">${list.map(r => `<li class="ed-card${r.late ? ' ed-card--look' : ''}" data-tax="${escapeHtml(r.item)}">
-            <div class="ed-card__what"><a class="ed-title" href="#/tax-season">${escapeHtml(r.title)}</a><div class="${r.late ? 'ed-why' : 'ed-meta'}">${r.late ? 'This was due on' : 'Due'} ${EditionTax._day(r.date)}</div></div>
+            <div class="ed-card__what"><a class="ed-title" href="#/tax-season">${escapeHtml(r.title)}</a><div class="${r.late ? 'ed-why' : 'ed-meta'}">${r.late ? 'This was due on' : 'By'} ${EditionTax._day(r.date)}</div></div>
             <div class="ed-card__do"><button type="button" class="btn btn-secondary" data-write aria-label="Remind me in a week: ${escapeHtml(r.title)}" onclick="EditionTax.later(this)">In a week</button>
                 <a class="btn btn-primary" href="#/tax-season" aria-label="Open Tax season for ${escapeHtml(r.title)}">Open</a></div></li>`).join('')}</ul></section>`;
     },

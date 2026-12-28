@@ -1,5 +1,6 @@
 """Tax season in a real browser, over the contract's answers (tax_fake)."""
 
+import re
 from datetime import datetime
 
 import pytest
@@ -43,7 +44,8 @@ def show_fixture(browser):
 
 
 def _press(page, name, within="#tx"):
-    page.locator(within).get_by_role("button", name=name, exact=True).click()
+    """The button of that name, or whose name begins with "name,"."""
+    page.locator(within).get_by_role("button", name=re.compile(f"^{re.escape(name)}(,|$)")).click()
     page.evaluate(SETTLE)
 
 
@@ -143,8 +145,8 @@ def test_questions_come_one_at_a_time(show):
     tax = Tax()
     page = show(tax)
     legend = page.locator("#tx-questions legend")
-    assert legend.all_inner_texts() == ["Is “Harbor Light Woodworks” the legal name of the business?"]
-    _press(page, "Yes")
+    assert legend.all_inner_texts() == ["What is the legal name of the business?"]
+    _press(page, "Save")
     assert legend.inner_text() == "How often do you pay payroll tax to the IRS?"
     _press(page, "Skip")
     assert legend.inner_text().startswith("How much payroll tax did you pay")
@@ -152,11 +154,11 @@ def test_questions_come_one_at_a_time(show):
     # nothing ticked is an answer too, once it is saved
     assert legend.inner_text() == "Which of these pay items are tips?"
     _press(page, "Save")
-    page.fill("#tx-questions #tx-a", "600 123 456")
+    page.fill("#tx-a", "600 123 456")
     page.keyboard.press("Enter")
     page.wait_for_function("() => document.querySelector('#tx-questions legend').textContent.includes('overtime')")
     # what the server proposes is filled in, and said to be a proposal
-    assert page.input_value("#tx-questions #tx-a") == "66.59"
+    assert page.input_value("#tx-a") == "66.59"
     assert "Our proposal" in page.inner_text("#tx-questions")
     _press(page, "Save")
     assert legend.inner_text() == "How often do you pay payroll tax to the IRS?", "the skipped one comes back"
@@ -166,7 +168,7 @@ def test_questions_come_one_at_a_time(show):
     _press(page, "Save")
     assert "All answered." in page.inner_text("#tx-questions")
     assert _put(tax) == [
-        ("company", "legal_name_ok", "yes"), ("quarter:4", "deposits", "unknown"), ("company", "tip_items", ["none"]), ("state:WA", "state_id", "600 123 456"),
+        ("company", "legal_name_ok", "Harbor Light Woodworks"), ("quarter:4", "deposits", "unknown"), ("company", "tip_items", ["none"]), ("state:WA", "state_id", "600 123 456"),
         ("employee:1", "overtime_ok", "66.59"), ("company", "deposit_schedule", "monthly"),
     ]  # fmt: skip
 
@@ -243,7 +245,7 @@ def test_a_day_that_has_passed_is_said(show):
 
 def test_a_payroll_company_and_an_accountant(show):
     page = show(Tax("accountant", "payroll_company"))
-    assert "Ask your payroll company for a copy" in page.inner_text("#tx")
+    assert "Ask your payroll company whether" in page.inner_text("#tx-dates")
     assert page.locator("#tx-pack a").all_inner_texts() == ["Contractors"]
 
 
@@ -263,7 +265,10 @@ def test_a_form_line_by_line(show):
     assert _row(page, "7").locator(".tx-value").inner_text() == "-0.02"
     assert _row(page, "1").locator(".tx-value").inner_text() == "3"
     assert _row(page, "16").locator(".tx-value").inner_text() == "Tick this box"
-    assert "Our proposal. Please check it." in _row(page, "16.3").inner_text()
+    assert "Our proposal. Please check it." in _row(page, "16.month3").inner_text()
+    assert _row(page, "16.month3").locator("th").inner_text() == "16", "the number the form has"
+    assert _row(page, "Name").locator("th").inner_text() == ""
+    assert "For October to December 2026. Edition of the form: Rev. March 2026." in page.inner_text("#tx")
     assert page.locator("#tx > .note--caution").all_inner_texts() == ["A pay run of December 30 is still a draft. It is not in these figures."]
     # a line that stays empty is not among the lines to copy
     assert _row(page, "4").count() == 0
@@ -287,7 +292,7 @@ def test_copy_gives_what_a_form_takes_and_remembers_it(show):
     page.wait_for_function("() => !document.querySelector('.tx-answer')")
     assert _row(page, "13").locator(".tx-value").inner_text() == "6,746.83"
     assert page.locator("#tx .tx-copied").count() == 2
-    assert page.evaluate(FOCUS) == "Copy line 13"
+    assert page.evaluate(FOCUS).startswith("Copy line 13")
 
 
 def test_a_line_without_a_number_is_copied_by_its_words(show):
@@ -295,20 +300,49 @@ def test_a_line_without_a_number_is_copied_by_its_words(show):
     _clipboard(page)
     _press(page, "Copy Employee’s first name and initial")
     assert page.evaluate("copied") == ["Lena"]
-    assert page.locator("#tx form").count() == 0, "a person's form is not filed by itself"
+    assert page.locator("#tx .tx-filed").count() == 0, "a person's form is not filed by itself"
     assert page.locator(".tx-back a").get_attribute("href") == "#/tax-season/w2"
 
 
 def test_the_question_of_a_line_opens_under_it(show):
     tax = Tax("me", "me")
     page = show(tax, "/941-4")
-    _press(page, "Answer for line 5b.1")
+    _press(page, "Answer for line 5b")
     assert page.locator(".tx-answer legend").inner_text() == "Which of these pay items are tips?"
     assert page.evaluate("document.activeElement.value") == "4"
     page.click("text=Not now")
     assert page.locator(".tx-answer").count() == 0
-    assert page.evaluate(FOCUS) == "Answer for line 5b.1"
+    assert page.evaluate(FOCUS).startswith("Answer for line 5b")
     assert tax.calls == []
+
+
+def test_a_figure_that_hangs_on_an_answer_is_not_copied_before_it(show):
+    page = show(Tax("me", "me"), "/941-4")
+    name = _row(page, "Name")
+    assert name.locator(".tx-value").inner_text().split("\n") == ["Harbor Light Woodworks", "Not final"]
+    assert name.get_by_role("button").count() == 0
+    # the form's own questions stand above it, one at a time
+    assert page.inner_text(".tx-first h3") == "A few questions first"
+    assert page.inner_text(".tx-first legend") == "What is the legal name of the business?"
+    _press(page, "Save")
+    page.wait_for_function("() => document.querySelector('.tx-first legend').textContent.startsWith('How much payroll tax')")
+    assert name.get_by_role("button").all_inner_texts() == ["Copy", "Change"]
+    _press(page, "Skip")
+    assert page.inner_text(".tx-first legend") == "Which of these pay items are tips?"
+
+
+def test_a_form_the_accountant_files_asks_only_what_the_page_asks(show):
+    tax = Tax()
+    page = show(tax, "/941-4")
+    assert "goes into the tax pack" in page.inner_text("#tx")
+    assert page.locator(".tx-filed").count() == 0
+    asked = tax.questions
+    tax.overview = lambda year, was=tax.overview: was(year) | {"questions": [q for q in asked if q["key"] == "tip_items"]}
+    page.evaluate("App.navigate(location.hash)")
+    page.wait_for_selector("text=One question first")
+    assert page.inner_text(".tx-first legend") == "Which of these pay items are tips?"
+    assert _row(page, "13").locator(".tx-value").inner_text() == "Still open"
+    assert "Our proposal. Please check it." in _row(page, "Name").inner_text()
 
 
 def test_i_have_filed_this(show):
@@ -404,7 +438,7 @@ def test_the_inbox_says_what_is_due(show):
     assert "Nothing is waiting" not in page.inner_text("#ed-open")
     assert page.is_hidden("#ed-news")
     cards = page.locator("[data-tax]").all_inner_texts()
-    assert "Due Mon, Feb 1, 2027" in cards[0] and "This was due on Fri, Jan 1, 2027" in cards[1]
+    assert "By Mon, Feb 1, 2027" in cards[0] and "This was due on Fri, Jan 1, 2027" in cards[1]
     _press(page, "Remind me in a week: W-2s", "#ed-open")
     assert tax.calls == [("POST", "marks", {"item": "w2", "state": "later", "until": "2027-01-11"})]
 

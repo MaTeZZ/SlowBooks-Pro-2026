@@ -297,7 +297,7 @@
 .tx-who-line { margin: 0 0 16px; }
 .tx-who-line .btn { margin-left: 4px; }
 /* the steps, one under the other, each with its number */
-.tx-steps { list-style: none; margin: 0; padding: 0; counter-reset: tx; }
+.tx-steps { list-style: none; margin: 16px 0 0; padding: 0; counter-reset: tx; }
 .tx-steps > li { position: relative; margin: 0 0 22px; padding-left: 36px; counter-increment: tx; }
 .tx-steps > li::before {
     content: counter(tx);
@@ -315,12 +315,14 @@
 .tx-ok { margin: 0; color: var(--text-success); font-weight: 700; }
 .tx-more, .tx-back { margin: 8px 0 12px; }
 .tx-ask { padding: 12px 14px; border: 1px solid var(--panel-border); background: var(--panel-bg); }
+.tx-first { margin: 0 0 16px; }
 .tx-q fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .tx-q legend { padding: 0; font-size: 13px; font-weight: 700; }
 .tx-q p { margin: 2px 0 6px; }
 .tx-q .form-group { max-width: 300px; margin: 8px 0; }
 .tx-q__do { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .tx-plain { padding: 2px 4px; border: 0; background: none; color: var(--text-link); font: inherit; text-decoration: underline; cursor: pointer; }
+.tx-options--long { max-height: 220px; overflow-y: auto; padding: 0 10px; border: 1px solid var(--panel-border); }
 .tx-fold { margin: 10px 0; }
 .ed-card .tx-fold { margin: 2px 0 0; }
 .tx-fold > summary { cursor: pointer; color: var(--text-link); }
@@ -328,7 +330,7 @@
 .tx-list { margin: 4px 0 4px 18px; padding: 0; }
 .tx-date__day { flex: 0 0 170px; }
 .tx-date__day .ed-meta { display: block; }
-.tx-links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 12px; }
+.tx-links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 6px 0 12px; }
 /* a form, line by line */
 .tx-sheet { border: 1px solid var(--panel-border); background: var(--panel-bg); }
 .tx-sheet table, .tx-days { width: 100%; border-collapse: collapse; }
@@ -342,6 +344,7 @@
 .tx-do { width: 1%; white-space: nowrap; }
 .tx-do .btn + .btn { margin-left: 6px; }
 .tx-open { color: var(--text-warning); }
+.tx-value .ed-why { font-size: 11px; font-weight: 400; }
 .tx-copied > * { background: var(--gray-50); }
 .tx-sheet .tx-answer > td { padding: 12px 14px; background: var(--gray-50); }
 .tx-filed { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 18px 0 0; }
