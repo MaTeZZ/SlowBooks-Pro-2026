@@ -898,12 +898,13 @@ def _upstreams_own_prints_for_its_own_tests(request, monkeypatch):
     env.cache.clear()
 
 
-# A paper is sent, and its page asked for, with fetch() itself. That a refusal
-# is said in words there is tested in tests/edition/test_browser_papers.py.
+# A paper is sent, its page asked for, and the tax pack made with fetch() itself.
+# That a refusal is said in words there is tested in
+# tests/edition/test_browser_papers.py and test_browser_tax.py.
 @pytest.fixture(autouse=True)
 def _papers_have_their_own_tests_of_a_refusal(request, monkeypatch):
     if request.module.__name__ == "tests.test_direct_fetch_errors":
-        monkeypatch.setattr(request.module, "_NOT_IN_PROBE", {*request.module._NOT_IN_PROBE, "documents.js"})
+        monkeypatch.setattr(request.module, "_NOT_IN_PROBE", {*request.module._NOT_IN_PROBE, "documents.js", "tax.js"})
 
 
 # The edition's own scripts and styles are held to every rule upstream's
