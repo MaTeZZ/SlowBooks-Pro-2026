@@ -1,0 +1,959 @@
+"""The figures of Forms 941, 940, W-2 and W-3, against made-up companies whose
+right answers are worked out by hand here, or added up a second way straight
+from the paychecks in the database."""
+
+import calendar
+import json
+from datetime import date
+from decimal import Decimal as D
+
+import pytest
+from sqlalchemy import text
+
+from app.edition.tax import payroll
+from app.edition.tax.payroll_books import Answers, YearNotChecked, state_code
+from app.edition.tax.shapes import Line, money
+
+YEAR = 2026
+CALM = {
+    ("company", "legal_name_ok"): "yes",
+    ("company", "form_941_or_944"): "941",
+    ("company", "tip_items"): ["none"],
+    ("company", "family"): ["none"],
+    ("company", "sick_pay"): "no",
+    ("company", "retirement_plan"): ["none"],
+    ("company", "exempt_wages"): ["none"],
+    ("company", "sut_paid_on_time"): "yes",
+}
+
+
+@pytest.fixture(autouse=True)
+def after_new_year(monkeypatch, seed_accounts):
+    monkeypatch.setattr(payroll, "_today", lambda: date(2027, 1, 11))
+
+
+class Company:
+    def __init__(self, client, db, state="TX", **settings):
+        self.client, self.db, self.n = client, db, 0
+        self.set(
+            company_name="Example Co",
+            company_address1="1 Test St",
+            company_address2="Suite 9",
+            company_city="Anytown",
+            company_state=state,
+            company_zip="12345",
+            company_tax_id="123456789",
+            **settings,
+        )
+
+    def _ok(self, answer):
+        assert answer.status_code in (200, 201), answer.text
+        self.db.expire_all()
+        return answer.json()
+
+    def set(self, **settings):
+        self._ok(self.client.put("/api/settings", json=settings))
+
+    def hire(self, first, yearly=None, hourly=None, works="TX", **more) -> int:
+        body = {
+            "first_name": first,
+            "last_name": "Example",
+            "pay_type": "hourly" if hourly else "salary",
+            "pay_rate": hourly or yearly,
+            "pay_frequency": "monthly",
+            "filing_status": "single",
+            "work_state": works,
+            **more,
+        }
+        return self._ok(self.client.post("/api/employees", json=body))["id"]
+
+    def benefit(self, code, who, own=0, company=0, **more):
+        body = {
+            "code": code,
+            "name": more.pop("name", code),
+            "kind": "both",
+            "category": "pretax",
+            "calc_method": "fixed_amount",
+            "rate": {"employee_rate": own, "employer_rate": company},
+            "reduces_federal": True,
+            "reduces_state": True,
+            **more,
+        }
+        made = self._ok(self.client.post("/api/benefits/codes", json=body))["id"]
+        self._ok(self.client.post("/api/benefits/enrollments", json={"employee_id": who, "benefit_code_id": made}))
+        return made
+
+    def item(self, name, **more) -> int:
+        return self._ok(self.client.post("/api/payroll/earnings-types", json={"name": name, "calc_method": "typed", **more}))["id"]
+
+    def run(self, month, *stubs, day=None, process=True, year=YEAR) -> int:
+        last = calendar.monthrange(year, month)[1]
+        body = {
+            "period_start": f"{year}-{month:02d}-01",
+            "period_end": f"{year}-{month:02d}-{last}",
+            "pay_date": f"{year}-{month:02d}-{day or last:02d}",
+            "stubs": [s if isinstance(s, dict) else {"employee_id": s} for s in stubs],
+        }
+        made = self._ok(self.client.post("/api/payroll", json=body))["id"]
+        if process:
+            self._ok(self.client.post(f"/api/payroll/{made}/process"))
+        return made
+
+    def opening(self, who, as_of, *quarters):
+        self._ok(self.client.put(f"/api/employees/{who}/opening-ytd", json={"year": YEAR, "as_of": as_of, "quarters": list(quarters)}))
+
+    def paid(self, columns, months=range(1, 13)) -> D:
+        """The sum of these columns over the processed paychecks paid in
+        these months, by the database alone."""
+        rows = self.db.execute(text(f"SELECT r.pay_date, {columns} FROM pay_stubs s JOIN pay_runs r ON r.id = s.pay_run_id WHERE lower(r.status) = 'processed'")).all()
+        return sum((D(str(v)) for day, v in rows if int(str(day)[5:7]) in months and str(day)[:4] == str(YEAR)), D(0)).quantize(D("0.01"))
+
+
+TAXES = "s.federal_tax + s.ss_tax + s.employer_ss_tax + s.medicare_tax + s.employer_medicare_tax"
+
+
+def full_quarter(quarter, gross, federal_tax=0, pretax=0, futa=0, fica=None, **more):
+    """A quarter of an old payroll that took the right taxes."""
+    fica = gross if fica is None else fica
+    ss, medicare = money(D(fica) * D("0.062")), money(D(fica) * D("0.0145"))
+    row = dict(gross=gross, federal_tax=federal_tax, pretax_deductions=pretax, ss_wages=fica, ss_tax=str(ss), employer_ss_tax=str(ss), medicare_wages=fica)
+    row.update(medicare_tax=str(medicare), employer_medicare_tax=str(medicare), futa_wages=futa, futa_tax=0, net=0)
+    return {"quarter": quarter, **row, **more}
+
+
+def levels(form, level) -> list[str]:
+    return [words for lv, words in form.checks if lv == level]
+
+
+def exact(form, line, value, part=None):
+    row = form.get(line, part)
+    assert row is not None, line
+    assert (row.value, row.state) == (value if isinstance(value, str) else D(value), "exact"), (line, row)
+
+
+# -- the five people of app-map.md -----------------------------------------------
+
+
+@pytest.fixture
+def five(client, db_session):
+    """Ann with a 401(k) and a health plan before tax, Bob over both limits,
+    Hal with overtime, Nev in Nevada, Mary who moved from Nevada to
+    California after January."""
+    c = Company(client, db_session, "CA")
+    c.ann, c.bob = c.hire("Ann", 60000, works="CA"), c.hire("Bob", 264000, works="CA")
+    c.hal = c.hire("Hal", hourly=18.37, works="CA")
+    c.nev, c.mary = c.hire("Nev", 36000, works="NV"), c.hire("Mary", 48000, works="NV")
+    c.benefit("K401", c.ann, 250, w2_box12_employee="D")
+    c.benefit("S125", c.ann, 120, reduces_fica=True)
+    for month in range(1, 13):
+        c.run(month, c.ann, c.bob, {"employee_id": c.hal, "hours": 173.5, "overtime_hours": 7.25}, c.nev, {"employee_id": c.mary, "work_state": "NV" if month == 1 else "CA"})
+    return c
+
+
+def test_941_of_the_five(five):
+    # by the month: Ann 5,000 less 120 less 250; Bob 22,000; Nev 3,000; Mary
+    # 4,000; Hal 166.25 x 18.37 + 7.25 x 27.555 = 3,253.79
+    hal = D("3253.79")
+    by_quarter = {1: (66000, 0), 2: (66000, 0), 3: (22000 * 2 + 8500, 0), 4: (0, 64000)}  # Bob: 184,500 is full in September, 200,000 in October
+    answers = {**CALM, ("company", "deposit_schedule"): "monthly"}
+    for quarter, (bob, high) in by_quarter.items():
+        months = range(3 * quarter - 2, 3 * quarter + 1)
+        f = payroll.form_941(five.db, YEAR, quarter, answers)
+        assert (f.form, f.year, f.period, f.edition) == ("941", 2026, f"Q{quarter}", "Rev. March 2026")
+        exact(f, "EIN", "12-3456789")
+        exact(f, "Address.suite", "Suite 9")
+        exact(f, "1", "5")
+        wages = 3 * (D(4630) + 22000 + 3000 + 4000 + hal)
+        ss = 3 * (D(4880) + 3000 + 4000 + hal) + bob
+        medicare = 3 * (D(4880) + 22000 + 3000 + 4000 + hal)
+        exact(f, "2", wages)
+        exact(f, "3", five.paid("s.federal_tax", months))
+        exact(f, "5a.1", ss)
+        exact(f, "5a.2", money(ss * D("0.124")))
+        assert f.get("5b.1").state == "blank"
+        exact(f, "5c.1", medicare)
+        exact(f, "5c.2", money(medicare * D("0.029")))
+        fica = money(ss * D("0.124")) + money(medicare * D("0.029"))
+        if high:
+            exact(f, "5d.1", D(high))
+            exact(f, "5d.2", D("576.00"))
+            fica += D("576.00")
+        else:
+            assert f.get("5d.1").state == "blank"
+        exact(f, "5e", fica)
+        six = fica + five.paid("s.federal_tax", months)
+        exact(f, "6", six)
+        # the employees' share as it was taken, less the share of the wages
+        taken = five.paid("s.ss_tax + s.medicare_tax", months)
+        cents = money(taken - ss * D("0.062") - medicare * D("0.0145") - high * D("0.009"))
+        assert abs(cents) <= D("0.08")
+        assert (f.value("7") or 0) == cents
+        exact(f, "12", six + cents)
+        assert f.value("10") == f.value("12")
+
+        # Part 2: each month as it was paid, the cents on the last pay day
+        paid = [five.paid(TAXES, [m]) for m in months]
+        shown = [f.value(f"16.month{n}") for n in (1, 2, 3)]
+        assert shown[:2] == paid[:2] and abs(shown[2] - paid[2]) <= D("0.08")
+        assert sum(shown) == f.value("12") == f.value("16.total") == sum(tax for _day, tax in f.days)
+        assert [day for day, _tax in f.days] == [date(YEAR, m, calendar.monthrange(YEAR, m)[1]) for m in months]
+        exact(f, "16.2", "X")
+        assert f.get("16.1").state == f.get("16.3").state == "blank"
+        assert not levels(f, "stop") and not levels(f, "warn")
+        app_line_2 = next(row for row in f.differs if row[0] == "2")
+        assert app_line_2[1] == wages + 3 * 370  # the app's print: before Ann's deductions
+
+
+def test_schedule_b_of_the_five(five):
+    f = payroll.form_941(five.db, YEAR, 1, {**CALM, ("company", "deposit_schedule"): "semiweekly"})
+    exact(f, "16.3", "X")
+    assert f.get("16.month1").state == "blank"
+    part = "Schedule B (Form 941)"
+    exact(f, "B.1.31", five.paid(TAXES, [1]), part)
+    exact(f, "B.2.28", five.paid(TAXES, [2]), part)
+    exact(f, "B.1", five.paid(TAXES, [1]), part)
+    assert f.value("B.1") + f.value("B.2") + f.value("B.3") == f.value("B.total") == f.value("12")
+
+
+def test_deposits_and_what_is_left(five):
+    twelve = payroll.form_941(five.db, YEAR, 2, CALM).value("12")
+    open_ = payroll.form_941(five.db, YEAR, 2, CALM)
+    assert [open_.get(n).state for n in ("13", "14", "15a", "16.2", "16.3")] == ["ask"] * 5
+    assert (open_.get("13").key, open_.get("13").about) == ("deposits", "quarter:2")
+
+    def paid(amount):
+        return payroll.form_941(five.db, YEAR, 2, {**CALM, ("quarter:2", "deposits"): str(amount)})
+
+    exact(paid(twelve - 100), "14", D(100))
+    assert paid(twelve - 100).get("15a").state == "blank"
+    exact(paid(twelve + 7), "15a", D(7))
+    assert paid(twelve).get("14").state == paid(twelve).get("15a").state == "blank"
+    assert payroll.form_941(five.db, YEAR, 2, {**CALM, ("quarter:2", "deposits"): "lots"}).get("13").state == "ask"
+
+
+def test_940_of_the_five(five):
+    f = payroll.form_940(five.db, YEAR, CALM)
+    # app-map.md section 2, checked by hand
+    exact(f, "3", "447045.48" and D("447045.48"))
+    exact(f, "4", D("1440.00"))
+    # over 7,000: Ann 51,560, Bob 257,000, Hal 32,045.48, Nev 29,000, Mary 41,000
+    exact(f, "5", D(51560) + 257000 + 12 * D("3253.79") - 7000 + 29000 + 41000)
+    exact(f, "6", D("412045.48"))
+    exact(f, "7", D("35000.00"))
+    exact(f, "8", D("210.00"))
+    # California: 7,000 each for Ann, Bob and Hal, and 3,000 of Mary's
+    exact(f, "CA.wages", D("24000.00"), "Schedule A (Form 940)")
+    exact(f, "CA.rate", ".015")
+    exact(f, "CA.reduction", D("360.00"))
+    exact(f, "NV", "X")
+    assert f.get("NV.wages") is None  # no reduction rate there
+    exact(f, "11", D("360.00"))
+    exact(f, "12", D("570.00"))
+    exact(f, "16a", D("210.00"))
+    assert f.get("16b").state == f.get("16c").state == "blank"
+    exact(f, "16d", D("360.00"))
+    exact(f, "17", D("570.00"))
+    exact(f, "1b", "X")
+    exact(f, "2", "X")
+    assert f.get("1a").state == f.get("9").state == f.get("10").state == "blank"
+    assert not levels(f, "stop") and not levels(f, "warn")
+    said = {line: app for line, app, _why in f.differs}
+    assert said["11"] == D("525.00") and said["4"] == D("412045.48")
+
+
+def test_940_with_open_questions_is_no_exact_form(five):
+    f = payroll.form_940(five.db, YEAR, {})
+    assert (f.get("9").state, f.get("9").key) == ("ask", "exempt_wages")
+    assert (f.get("10").state, f.get("10").key) == ("ask", "sut_paid_on_time")
+    assert f.value("12") == D("570.00") and f.get("12").state == "proposal"
+    assert f.get("11").state == "proposal"
+    exact(f, "3", D("447045.48"))
+
+
+def test_w2s_of_the_five(five):
+    ann = payroll.w2(five.db, YEAR, five.ann, CALM)
+    exact(ann, "1", D(60000 - 12 * 370))
+    exact(ann, "3", D(60000 - 12 * 120))
+    exact(ann, "5", D(60000 - 12 * 120))
+    assert ann.value("4") == 12 * money(D(4880) * D("0.062"))
+    assert ann.value("6") == 12 * money(D(4880) * D("0.0145"))
+    assert (ann.value("12a.code"), ann.value("12a.amount")) == ("D", D(3000))
+    exact(ann, "13.2", "X")
+    exact(ann, "16", D(60000 - 12 * 370))
+    assert ann.get("15.id").key == "state_id" and ann.get("15.id").about == "state:CA"
+
+    bob = payroll.w2(five.db, YEAR, five.bob, CALM)
+    exact(bob, "3", D(184500))
+    exact(bob, "4", D("11439.00"))
+    exact(bob, "5", D(264000))
+    exact(bob, "6", D(264000) * D("0.0145") + D("576.00"))
+    assert bob.get("13.2").state == "blank"
+
+    nev = payroll.w2(five.db, YEAR, five.nev, CALM)
+    assert nev.get("15").state == "blank" and nev.get("16") is None  # Nevada has no income tax
+    mary = payroll.w2(five.db, YEAR, five.mary, CALM)
+    exact(mary, "16", D(44000), "CA")
+    assert [row.value for row in mary.lines if row.line == "15.state"] == ["CA"]
+
+    hal = payroll.w2(five.db, YEAR, five.hal, CALM)
+    row = hal.get("12a.amount")
+    assert (hal.value("12a.code"), row.value, row.state, row.key, row.about) == ("TT", 12 * D("66.59"), "proposal", "overtime_ok", f"employee:{five.hal}")
+    sure = payroll.w2(five.db, YEAR, five.hal, {**CALM, (f"employee:{five.hal}", "overtime_ok"): "801.10"})
+    exact(sure, "12a.amount", D("801.10"))
+    none = payroll.w2(five.db, YEAR, five.hal, {**CALM, (f"employee:{five.hal}", "overtime_ok"): "0"})
+    assert none.get("12a").state == "blank" and none.get("12a.code") is None
+
+
+def test_w3_of_the_five_agrees_with_the_four_941s(five):
+    answers = {**CALM, ("state:CA", "state_id"): "123-4567-8"}
+    f = payroll.w3(five.db, YEAR, answers)
+    exact(f, "c", "5")
+    exact(f, "1", D("442605.48"))
+    exact(f, "2", five.paid("s.federal_tax"))
+    exact(f, "3", D(58560) + 184500 + 12 * D("3253.79") + 36000 + 48000)
+    exact(f, "4", five.paid("s.ss_tax"))
+    exact(f, "5", D(58560) + 264000 + 12 * D("3253.79") + 36000 + 48000)
+    exact(f, "6", five.paid("s.medicare_tax"))
+    exact(f, "12a", D(3000))
+    exact(f, "15.state", "CA")
+    exact(f, "15.id", "123-4567-8")
+    # Ann 55,560, Bob, Hal and eleven months of Mary; not Nevada
+    exact(f, "16", D(55560) + 264000 + 12 * D("3253.79") + 44000)
+    exact(f, "17", five.paid("s.state_tax"))
+    assert len(levels(f, "ok")) == 4 and not levels(f, "stop")
+    quarters = [payroll.form_941(five.db, YEAR, n, CALM) for n in (1, 2, 3, 4)]
+    assert sum(q.value("2") for q in quarters) == f.value("1")
+    assert sum(q.value("3") for q in quarters) == f.value("2")
+    assert sum(q.value("5a.1") for q in quarters) == f.value("3")
+    assert sum(q.value("5c.1") for q in quarters) == f.value("5")
+
+
+def test_a_941_that_does_not_match_the_w3_is_a_stop(five, monkeypatch):
+    real = payroll._quarter
+
+    def off(b, n):
+        q = real(b, n)
+        q.wages += 10 if n == 3 else 0
+        return q
+
+    monkeypatch.setattr(payroll, "_quarter", off)
+    assert any("Line 2 of the four" in words for words in levels(payroll.w3(five.db, YEAR, CALM), "stop"))
+
+
+# -- the small ones ---------------------------------------------------------------
+
+
+def test_health_deduction_before_tax(client, db_session):
+    """Two paychecks of 500.00 with 40.00 for a Section 125 plan: 920.00 on
+    line 2, where the app's own print says 1,000.00."""
+    c = Company(client, db_session)
+    who = c.hire("Lee", 6000)
+    c.benefit("S125", who, 40, reduces_fica=True)
+    c.run(1, who)
+    c.run(2, who)
+    f = payroll.form_941(db_session, YEAR, 1, CALM)
+    exact(f, "2", D(920))
+    exact(f, "5a.1", D(920))
+    assert f.differs[0][:2] == ("2", D("1000.00"))
+    exact(f, "16.1", "X")  # little tax: no days, no months
+    assert f.get("16.month1").state == "blank"
+    n = payroll.form_940(db_session, YEAR, CALM)
+    exact(n, "3", D(1000))
+    exact(n, "4", D(80))
+    exact(n, "7", D(920))
+    exact(n, "8", D("5.52"))
+    assert n.get("5").state == n.get("16a").state == n.get("11").state == "blank"
+    assert n.get("4a").value == "X" and n.get("4e").state == "blank"
+    exact(n, "1a", "TX")
+    assert n.get("total") is None  # one state without a reduction: no Schedule A
+
+
+def test_what_the_company_pays_into_benefits_is_on_lines_3_and_4(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Lee", 120000)
+    c.benefit("K401", who, 250, 100, w2_box12_employee="D")
+    c.benefit("HEALTH", who, 0, 300, w2_box12_employer="DD")
+    c.benefit("KIDS", who, 50, reduces_fica=True, name="Child care account")
+    c.run(1, who)
+    n = payroll.form_940(db_session, YEAR, CALM)
+    exact(n, "3", D(10400))
+    exact(n, "4", D(450))  # 100 and 300 from the company, 50 of Lee's own
+    exact(n, "5", D(2950))  # 10,000 less 50 less 7,000; the 401(k) is taxed
+    exact(n, "7", D(7000))
+    assert (n.get("4a").state, n.get("4c").state, n.get("4d").state) == ("exact", "exact", "proposal")
+    care = payroll.w2(db_session, YEAR, who, CALM).get("10")
+    assert (care.value, care.state) == (D(50), "proposal")
+
+
+@pytest.mark.parametrize("typed", ["NV", "California", "CA"])
+def test_credit_reduction_goes_by_the_state_worked_in(client, db_session, typed):
+    c = Company(client, db_session, typed)
+    cal, nev = c.hire("Cal", 120000, works="CA"), c.hire("Nev", 120000, works="NV")
+    c.run(1, cal, nev)
+    f = payroll.form_940(db_session, YEAR, CALM)
+    exact(f, "Address.state", "CA" if typed != "NV" else "NV")
+    exact(f, "CA.wages", D(7000))
+    exact(f, "11", D("105.00"))
+    exact(f, "12", D("189.00"))
+
+
+def test_line_8_is_the_wages_times_the_rate(client, db_session):
+    """Rounded paychecks add up to something else: app-map.md B9."""
+    c = Company(client, db_session)
+    people = [c.hire(f"R{n}", 12 * pay) for n, pay in enumerate((1234.56, 987.65, 777.77))]
+    for month in range(1, 13):
+        c.run(month, *people)
+    f = payroll.form_940(db_session, YEAR, CALM)
+    exact(f, "7", D(21000))
+    exact(f, "8", D("126.00"))
+    assert next(row for row in f.differs if row[0] == "8")[1] == c.paid("s.futa_tax") != D("126.00")
+
+
+def test_a_void_run_and_a_draft_are_on_no_form(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Val", 24000)
+    c.run(1, who)
+    wrong = c.run(2, {"employee_id": who, "gross_override": 9999})
+    assert payroll.form_941(db_session, YEAR, 1, CALM).value("2") == D(11999)
+    c._ok(client.post(f"/api/payroll/{wrong}/void", json={"confirm": True}))
+    c.run(3, who, process=False)
+    f = payroll.form_941(db_session, YEAR, 1, CALM)
+    exact(f, "2", D(2000))
+    assert [day for day, _tax in f.days] == [date(2026, 1, 31)]
+    exact(payroll.form_940(db_session, YEAR, CALM), "3", D(2000))
+    exact(payroll.w2(db_session, YEAR, who, CALM), "1", D(2000))
+    assert payroll.notes(db_session, YEAR) == ["The pay run for March 31, 2026 is still a draft. It is on no form until you process it, or discard it."]
+
+
+def test_pay_day_decides_the_year(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Val", 24000)
+    c.run(1, who, year=2025)
+    c.run(2, who)
+    exact(payroll.form_940(db_session, YEAR, CALM), "3", D(2000))
+    with pytest.raises(YearNotChecked):
+        payroll.form_941(db_session, 2025, 1, CALM)
+
+
+def test_no_payroll_at_all(client, db_session):
+    c = Company(client, db_session)
+    assert payroll.has_payroll(db_session, YEAR) is False
+    assert payroll.questions(db_session, YEAR) == payroll.w2_people(db_session, YEAR) == payroll.overtime(db_session, YEAR) == payroll.notes(db_session, YEAR) == []
+    f = payroll.form_941(db_session, YEAR, 4, CALM)
+    exact(f, "1", "0")
+    exact(f, "2", D("0.00"))
+    exact(f, "12", D("0.00"))
+    exact(f, "16.1", "X")
+    assert all(f.get(n).state == "blank" for n in ("3", "5a.1", "5b.1", "5c.1", "5e", "6", "7", "8", "13", "14"))
+    assert "No pay in this quarter" in levels(f, "warn")[0]
+    n = payroll.form_940(db_session, YEAR, CALM)
+    exact(n, "c", "X")
+    assert all(n.get(x).state == "blank" for x in ("1a", "3", "7", "8", "9", "10", "11", "13", "17"))
+    who = c.hire("Val", 24000)
+    with pytest.raises(LookupError):
+        payroll.w2(db_session, YEAR, who, CALM)
+
+
+# -- tips ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cafe(client, db_session):
+    c = Company(client, db_session)
+    c.tia = c.hire("Tia", hourly=12)
+    c.cook = c.hire("Coo", hourly=20)
+    c.tips, c.bonus = c.item("Tips taken home", non_cash=True), c.item("Bonus")
+    for month in (1, 2, 3):
+        c.run(month, {"employee_id": c.tia, "hours": 160, "earnings": [{"earnings_type_id": c.tips, "amount": 500}, {"earnings_type_id": c.bonus, "amount": 80}]}, {"employee_id": c.cook, "hours": 160})
+    return c
+
+
+def test_tips_have_their_own_lines(cafe):
+    answers = {**CALM, ("company", "tip_items"): [str(cafe.tips)]}
+    f = payroll.form_941(cafe.db, YEAR, 1, answers)
+    # 160 x 12 + 80, and 160 x 20, three times; the tips apart
+    exact(f, "2", D(3 * (2500 + 3200)))
+    exact(f, "5a.1", D(3 * (2000 + 3200)))
+    exact(f, "5b.1", D(1500))
+    exact(f, "5b.2", D("186.00"))
+    exact(f, "5c.1", D(3 * 5700))
+    assert next(row for row in f.differs if row[0] == "5a.1")[1] == D(3 * 5700)
+
+    w = payroll.w2(cafe.db, YEAR, cafe.tia, answers)
+    exact(w, "1", D(7500))
+    exact(w, "3", D(6000))
+    exact(w, "5", D(7500))
+    exact(w, "7", D(1500))
+    assert (w.value("12a.code"), w.value("12a.amount")) == ("TP", D(1500))
+    assert (w.get("14b").state, w.get("14b").key) == ("ask", "tip_occupation")
+    known = payroll.w2(cafe.db, YEAR, cafe.tia, {**answers, (f"employee:{cafe.tia}", "tip_occupation"): ["102", "999", "000"]})
+    assert (known.value("14b"), known.value("14b.2")) == ("102", "000")
+    total = payroll.w3(cafe.db, YEAR, answers)
+    exact(total, "3", D(6000 + 9600))
+    exact(total, "7", D(1500))
+    assert len(levels(total, "ok")) == 4
+
+
+def test_wages_are_no_exact_figure_until_tips_are_settled(cafe):
+    open_ = {k: v for k, v in CALM.items() if k[1] != "tip_items"}
+    f = payroll.form_941(cafe.db, YEAR, 1, open_)
+    assert (f.get("5a.1").state, f.get("5a.1").key) == ("proposal", "tip_items")
+    assert (f.get("5b.1").state, f.get("5b.1").key) == ("ask", "tip_items")
+    exact(f, "2", D(3 * 5700))
+    w = payroll.w2(cafe.db, YEAR, cafe.tia, open_)
+    assert (w.get("3").state, w.get("7").state) == ("proposal", "ask")
+    asked = next(q for q in payroll.questions(cafe.db, YEAR, open_) if q.key == "tip_items")
+    assert asked.suggested == [str(cafe.tips)] and [v for v, _ in asked.choices] == ["none", str(cafe.bonus), str(cafe.tips), "missing"]
+
+
+def test_tips_outside_payroll_stop_the_forms(cafe):
+    f = payroll.form_941(cafe.db, YEAR, 1, {**CALM, ("company", "tip_items"): ["missing"]})
+    assert any("tips are not in payroll" in words for words in levels(f, "stop"))
+    assert {f.get(n).state for n in ("2", "5a.1", "5c.1", "5e", "12")} == {"proposal"}
+    assert f.get("5b.1").state == "ask"
+
+
+def test_wages_fill_the_wage_base_before_tips(client, db_session):
+    """Wages of 15,000 and tips of 600 a month: 15,600 x 11 = 171,600, so
+    12,900 are left of 184,500 in December. All of it is wages."""
+    c = Company(client, db_session)
+    who, tips = c.hire("Max", 180000), c.item("Tips")
+    for month in range(1, 13):
+        c.run(month, {"employee_id": who, "earnings": [{"earnings_type_id": tips, "amount": 600}]})
+    answers = {**CALM, ("company", "tip_items"): [str(tips)]}
+    f = payroll.form_941(db_session, YEAR, 4, answers)
+    exact(f, "5a.1", D(30000 + 12900))
+    exact(f, "5b.1", D(1200))
+    w = payroll.w2(db_session, YEAR, who, answers)
+    exact(w, "3", D(184500 - 6600))
+    exact(w, "7", D(6600))
+    assert w.value("12a.amount") == D(7200)  # code TP: all tips, also over the base
+    assert not levels(w, "stop")
+
+
+# -- overtime -------------------------------------------------------------------------
+
+
+def test_double_time_counts_with_half(client, db_session):
+    """FS-2026-13, question 16: 10 hours at two times 20.00 are 100.00."""
+    c = Company(client, db_session)
+    dot, both = c.hire("Dot", hourly=20), c.hire("Bo", hourly=20)
+    c.run(1, {"employee_id": dot, "regular_hours": 160, "doubletime_hours": 10}, {"employee_id": both, "regular_hours": 160, "overtime_hours": 10, "doubletime_hours": 4})
+    found = {row["employee_id"]: row for row in payroll.overtime(db_session, YEAR)}
+    assert found[dot]["amount"] == D("100.00")
+    assert found[both]["amount"] == D("140.00")
+
+
+def test_overtime_that_must_be_asked(client, db_session):
+    c = Company(client, db_session)
+    sal, typed, plain, boss = c.hire("Sal", 48000), c.hire("Ty", hourly=20), c.hire("Pat", hourly=20), c.hire("Bea", 90000)
+    c.run(1, {"employee_id": sal, "hours": 180, "overtime_hours": 8}, {"employee_id": typed, "gross_override": 900}, {"employee_id": plain, "hours": 160}, boss)
+    found = {row["employee_id"]: row for row in payroll.overtime(db_session, YEAR)}
+    assert set(found) == {sal, typed}
+    assert found[sal]["amount"] is None and "salary" in found[sal]["unsure"][0]
+    assert found[typed]["amount"] is None and "without hours" in found[typed]["unsure"][0]
+    w = payroll.w2(db_session, YEAR, sal, CALM)
+    assert (w.value("12a.code"), w.get("12a.amount").state, w.get("12a.amount").key) == ("TT", "ask", "overtime_ok")
+    assert {q.about for q in payroll.questions(db_session, YEAR, CALM) if q.key == "overtime_ok"} == {f"employee:{sal}", f"employee:{typed}"}
+
+
+def test_overtime_as_a_pay_item(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Ida", hourly=30)
+    ot = c.item("Overtime", calc_method="hours_multiplier", multiplier=1.5)
+    half = c.item("Overtime premium", calc_method="hours_multiplier", multiplier=0.5)
+    holiday = c.item("Holiday", calc_method="hours_multiplier", multiplier=2)
+    c.run(1, {"employee_id": who, "hours": 160, "earnings": [{"earnings_type_id": ot, "hours": 6}, {"earnings_type_id": half, "hours": 2}, {"earnings_type_id": holiday, "hours": 8}]})
+    row = payroll.overtime(db_session, YEAR)[0]
+    assert row["amount"] == D(90 + 30)  # 6 and 2 hours at half of 30.00
+    assert "Holiday" in " ".join(row["unsure"])
+
+
+def test_only_hours_over_forty_count(client, db_session):
+    """California pays the ninth hour of a day extra. Five days of nine hours
+    are 45 hours: 5 over 40. Three days of ten are 30: none."""
+    c = Company(client, db_session, "CA")
+    who = c.hire("Cal", hourly=20, works="CA")
+
+    def day(on, regular, extra):
+        made = c._ok(client.post("/api/time-entries", json={"employee_id": who, "date": on, "hours_regular": regular, "hours_overtime": extra}))["id"]
+        c._ok(client.post(f"/api/time-entries/{made}/approve", json={}))
+
+    for n in range(5, 10):
+        day(f"2026-01-{n:02d}", 8, 1)
+    for n in range(19, 22):
+        day(f"2026-01-{n:02d}", 8, 2)
+    c.run(1, {"employee_id": who, "use_time_entries": True})
+    row = payroll.overtime(db_session, YEAR)[0]
+    assert row["amount"] == D("50.00")  # not 11 hours: 110.00
+    assert "5.00 hours over 40" in " ".join(row["unsure"])
+
+
+# -- a mid-year switch ------------------------------------------------------------------
+
+
+def test_switch_in_june(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Opal", 48000)
+    c.opening(who, "2026-05-31", full_quarter(1, 12000, 900, 600, 7000), full_quarter(2, 8000, 600, 400))
+    c.run(6, who)
+    answers = {**CALM, ("company", "deposit_schedule"): "monthly"}
+    old = 600 + 2 * D(496) + 2 * D(116)
+    f = payroll.form_941(db_session, YEAR, 2, answers)
+    exact(f, "2", D(8000 - 400 + 4000))
+    exact(f, "5a.1", D(12000))
+    exact(f, "5c.1", D(12000))
+    exact(f, "12", old + c.paid(TAXES))
+    # April and May are the old payroll's: their split is not in the books
+    assert [(f.get(f"16.month{n}").state, f.get(f"16.month{n}").about) for n in (1, 2)] == [("ask", "month:4"), ("ask", "month:5")]
+    exact(f, "16.month3", c.paid(TAXES))
+    asked = {q.about for q in payroll.questions(db_session, YEAR, answers) if q.key == "old_payroll_tax"}
+    assert asked == {"month:4", "month:5"}
+    told = {**answers, ("month:4", "old_payroll_tax"): "1000", ("month:5", "old_payroll_tax"): str(old - 1000)}
+    f = payroll.form_941(db_session, YEAR, 2, told)
+    exact(f, "16.month1", D(1000))
+    exact(f, "16.month2", old - 1000)
+    assert "adds up to line 12" in levels(f, "ok")[0]
+    wrong = payroll.form_941(db_session, YEAR, 2, {**told, ("month:5", "old_payroll_tax"): "5"})
+    assert wrong.get("16.month1").state == "ask" and "old payroll come to $1,005.00" in levels(wrong, "stop")[0]
+
+    n = payroll.form_940(db_session, YEAR, CALM)
+    assert n.value("3") == D(24000) and n.value("7") == D(7000) and n.value("8") == D(42)
+    assert n.value("5") == D(17000) and n.get("5").state == "proposal"  # what was over 7,000 and what was exempt is not known
+    w3 = payroll.w3(db_session, YEAR, CALM)
+    exact(w3, "1", D(20000 - 1000 + 4000))
+    exact(w3, "3", D(24000))
+    assert len(levels(w3, "ok")) == 4
+    assert "old payroll" in payroll.notes(db_session, YEAR)[0]
+    # the first quarter is the old payroll's: its figures, but no questions
+    first = payroll.form_941(db_session, YEAR, 1, CALM)
+    exact(first, "2", D(11400))
+    assert (first.get("13").state, first.get("13").key, first.get("16.2").key) == ("ask", None, None)
+    assert "old payroll" in levels(first, "warn")[0]
+    assert {q.about for q in payroll.questions(db_session, YEAR, CALM) if q.key == "deposits"} == {"quarter:2"}
+
+
+def test_switch_after_the_first_month_needs_no_question(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Opal", 96000)
+    c.opening(who, "2026-04-30", full_quarter(1, 24000, 3000, futa=7000), full_quarter(2, 8000, 1000))
+    c.run(5, who)
+    c.run(6, who)
+    answers = {**CALM, ("company", "deposit_schedule"): "monthly"}
+    f = payroll.form_941(db_session, YEAR, 2, answers)
+    exact(f, "16.month1", 1000 + 2 * D(496) + 2 * D(116))
+    assert f.value("16.month1") + f.value("16.month2") + f.value("16.month3") == f.value("12")
+    assert not any(q.key == "old_payroll_tax" for q in payroll.questions(db_session, YEAR, answers))
+    days = payroll.form_941(db_session, YEAR, 2, {**CALM, ("company", "deposit_schedule"): "semiweekly"})
+    assert days.get("B.old").state == "ask"
+
+
+def test_an_hourly_person_from_an_old_payroll_is_asked_about_overtime(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Hol", hourly=20)
+    c.opening(who, "2026-03-31", full_quarter(1, 9000, 500, futa=7000))
+    c.run(4, {"employee_id": who, "regular_hours": 160, "overtime_hours": 10})
+    row = payroll.overtime(db_session, YEAR)[0]
+    assert row["amount"] is None and "100.00" in row["how"]
+
+
+def test_old_payroll_in_several_states_with_california(client, db_session):
+    c = Company(client, db_session, "NV")
+    who = c.hire("Mo", 48000, works="NV")
+    rows = [{"state": "CA", "wages": 3000}, {"state": "NV", "wages": 9000}]
+    c.opening(who, "2026-03-31", full_quarter(1, 12000, 900, futa=7000, states=rows))
+    f = payroll.form_940(db_session, YEAR, CALM)
+    row = f.get("CA.wages")
+    assert (row.value, row.state) == (D(1750), "proposal")
+    assert f.get("11").state == f.get("12").state == "proposal"
+
+
+# -- family -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def shop(client, db_session):
+    """A sole proprietor whose child works beside another employee."""
+    c = Company(client, db_session, entity_type="sole_proprietor")
+    c.kid, c.eve = c.hire("Kim", 12000), c.hire("Eve", 36000)
+    for month in (1, 2, 3):
+        c.run(month, c.kid, c.eve)
+    return c
+
+
+def family(shop, kind):
+    return {**CALM, ("company", "family"): [f"employee:{shop.kid}"], (f"employee:{shop.kid}", "family"): kind}
+
+
+def test_child_under_18(shop):
+    f = payroll.form_941(shop.db, YEAR, 1, family(shop, "child_under_18"))
+    exact(f, "2", D(12000))  # income tax wages stay
+    assert (f.value("5a.1"), f.get("5a.1").state) == (D(9000), "proposal")
+    assert f.value("5c.1") == D(9000)
+    # what was taken from the child: 3 x (62.00 + 14.50)
+    assert "$229.50" in levels(f, "stop")[0] and "941-X" in levels(f, "stop")[0]
+    eve = 3 * 2 * (D("186.00") + D("43.50"))
+    assert f.value("12") == eve + shop.paid("s.federal_tax")
+    assert sum(tax for _day, tax in f.days) == f.value("12")
+    w = payroll.w2(shop.db, YEAR, shop.kid, family(shop, "child_under_18"))
+    exact(w, "1", D(3000))
+    assert all(w.get(n).state == "blank" for n in ("3", "4", "5", "6", "7"))
+    n = payroll.form_940(shop.db, YEAR, family(shop, "child_under_18"))
+    assert (n.value("3"), n.value("4"), n.value("5"), n.value("7")) == (D(12000), D(3000), D(2000), D(7000))
+    exact(n, "4e", "X")
+    exact(n, "8", D(42))
+    assert len(levels(payroll.w3(shop.db, YEAR, family(shop, "child_under_18")), "ok")) == 4
+
+
+@pytest.mark.parametrize("kind", ["child_18_20", "spouse", "parent"])
+def test_family_free_of_unemployment_tax_only(shop, kind):
+    exact(payroll.form_941(shop.db, YEAR, 1, family(shop, kind)), "5a.1", D(12000))
+    exact(payroll.form_940(shop.db, YEAR, family(shop, kind)), "7", D(7000))
+    exact(payroll.form_940(shop.db, YEAR, family(shop, "no")), "7", D(10000))
+
+
+def test_family_is_asked_once_and_only_where_it_matters(shop):
+    open_ = {k: v for k, v in CALM.items() if k[1] != "family"}
+    assert payroll.form_941(shop.db, YEAR, 1, open_).get("5a.1").state == "proposal"
+    assert payroll.form_940(shop.db, YEAR, open_).get("7").key == "family"
+    assert [q.about for q in payroll.questions(shop.db, YEAR, open_) if q.key == "family"] == ["company"]
+    picked = {**open_, ("company", "family"): [f"employee:{shop.kid}"]}
+    assert [q.about for q in payroll.questions(shop.db, YEAR, picked) if q.key == "family"] == ["company", f"employee:{shop.kid}"]
+    f = payroll.form_941(shop.db, YEAR, 1, picked)
+    assert (f.get("5a.1").state, f.get("5a.1").about) == ("proposal", f"employee:{shop.kid}")
+    turned = payroll.form_941(shop.db, YEAR, 1, family(shop, "child_birthday"))
+    assert (turned.value("5a.1"), turned.get("5a.1").state) == (D(12000), "proposal")
+    shop.set(entity_type="s_corp")
+    assert not [q for q in payroll.questions(shop.db, YEAR, open_) if q.key == "family"]
+    exact(payroll.form_941(shop.db, YEAR, 1, family(shop, "child_under_18")), "5a.1", D(12000))
+    shop.set(entity_type="general_partnership")
+    asked = next(q for q in payroll.questions(shop.db, YEAR, picked) if q.about == f"employee:{shop.kid}")
+    assert "spouse" not in dict(asked.choices)
+
+
+# -- Form 940, lines 9 and 10 ---------------------------------------------------------------
+
+
+@pytest.fixture
+def officers(client, db_session):
+    """Jill 44,000 and Tom 22,000, officers their state leaves out, and Jack
+    16,000. Texas taxes the first 9,000."""
+    c = Company(client, db_session, entity_type="c_corp")
+    c.jill, c.tom, c.jack = (c.hire(n, 12 * pay) for n, pay in (("Jill", 11000), ("Tom", 5500), ("Jack", 4000)))
+    for month in (1, 4, 7, 10):
+        c.run(month, c.jill, c.tom, c.jack)
+    return c
+
+
+def test_everybody_free_of_state_tax(officers):
+    f = payroll.form_940(officers.db, YEAR, {**CALM, ("company", "exempt_wages"): ["all"]})
+    exact(f, "8", D("126.00"))
+    exact(f, "9", D("1134.00"))  # 21,000 x 0.054
+    exact(f, "12", D("1260.00"))
+    assert f.get("10").state == f.get("11").state == f.get("1a").state == "blank"
+    # January: 7,000 + 5,500 + 4,000 at 6%
+    exact(f, "16a", D("990.00"))
+    exact(f, "16b", D("270.00"))  # 1,500 of Tom's and 3,000 of Jack's
+    assert f.get("16d").state == "blank"
+
+
+def test_two_officers_free_of_state_tax(officers):
+    picked = [f"employee:{officers.jill}", f"employee:{officers.tom}"]
+    f = payroll.form_940(officers.db, YEAR, {**CALM, ("company", "exempt_wages"): picked})
+    # the credit is 5.4% of the 9,000 the state taxes: 1,134.00 - 486.00
+    assert (f.value("10"), f.get("10").state) == (D("648.00"), "proposal")
+    assert (f.value("12"), f.get("12").state) == (D("774.00"), "proposal")
+    assert f.get("9").state == "blank" and f.value("1a") == "TX"
+
+
+def test_an_exempt_officer_lowers_schedule_a(client, db_session):
+    c = Company(client, db_session, "CA")
+    boss, hand = c.hire("Boss", 120000, works="CA"), c.hire("Hand", 120000, works="CA")
+    c.run(1, boss, hand)
+    f = payroll.form_940(db_session, YEAR, {**CALM, ("company", "exempt_wages"): [f"employee:{boss}"]})
+    exact(f, "CA.wages", D(7000))
+    exact(f, "11", D("105.00"))
+    assert f.value("10") == D("378.00")  # 14,000 less California's 7,000, x 0.054
+
+
+def test_late_state_tax_leaves_line_10_open(officers):
+    f = payroll.form_940(officers.db, YEAR, {**CALM, ("company", "sut_paid_on_time"): "no"})
+    assert {f.get(n).state for n in ("10", "12", "14", "17")} == {"ask"}
+    assert any("paid late" in words for words in levels(f, "stop"))
+    exact(f, "8", D("126.00"))
+
+
+def test_no_work_state_is_said(client, db_session):
+    c = Company(client, db_session, "CA")
+    c.run(1, c.hire("Noa", 120000, works=""))
+    f = payroll.form_940(db_session, YEAR, CALM)
+    assert f.get("1a").state == "ask" and f.get("12").state == "proposal"
+    assert any("work state missing" in words for words in levels(f, "stop"))
+
+
+# -- line 16 and Form 944 -----------------------------------------------------------------------
+
+
+def test_a_day_of_100000_makes_a_semiweekly_depositor(client, db_session):
+    c = Company(client, db_session)
+    big = c.hire("Big", 4200000)
+    c.run(1, big)
+    f = payroll.form_941(db_session, YEAR, 1, {**CALM, ("company", "deposit_schedule"): "monthly"})
+    assert f.days[0][1] > 100000
+    exact(f, "16.3", "X")
+    assert any("next business day" in words for words in levels(f, "warn"))
+
+
+def test_a_small_quarter_before_counts(client, db_session):
+    c = Company(client, db_session)
+    low, high = c.hire("Low", 12000), c.hire("Hi", 120000)
+    c.run(3, low)
+    c.run(4, high)
+    c.run(7, high)
+    exact(payroll.form_941(db_session, YEAR, 1, CALM), "16.1", "X")
+    second = payroll.form_941(db_session, YEAR, 2, CALM)
+    assert second.value("12") > 2500
+    exact(second, "16.1", "X")
+    assert payroll.form_941(db_session, YEAR, 3, CALM).get("16.2").key == "deposit_schedule"
+
+
+def test_944_filers_are_told(cafe):
+    answers = {**CALM, ("company", "form_941_or_944"): "944"}
+    assert any("Form 944" in words for words in levels(payroll.form_941(cafe.db, YEAR, 1, answers), "stop"))
+    exact(payroll.w3(cafe.db, YEAR, answers), "b.payer", "944")
+
+
+def test_taxes_that_are_not_the_rates_are_a_stop(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Val", 24000)
+    c.run(1, who)
+    db_session.execute(text("UPDATE pay_stubs SET ss_tax = 90"))
+    db_session.expire_all()
+    assert any("not 6.2%" in words for words in levels(payroll.form_941(db_session, YEAR, 1, CALM), "stop"))
+    assert any("Box 4 is not 6.2%" in words for words in levels(payroll.w2(db_session, YEAR, who, CALM), "stop"))
+
+
+def test_sick_pay_from_an_insurer(cafe):
+    answers = {**CALM, ("company", "sick_pay"): "yes"}
+    f = payroll.form_941(cafe.db, YEAR, 1, answers)
+    assert f.get("8").state == "ask" and {f.get(n).state for n in ("2", "5a.1", "5c.1", "12")} == {"proposal"}
+    assert any("sick pay" in words for words in levels(f, "stop"))
+    assert payroll.w3(cafe.db, YEAR, answers).get("14").state == "ask"
+
+
+# -- W-2 details ------------------------------------------------------------------------------------
+
+
+def test_more_than_one_form_for_one_person(client, db_session):
+    c = Company(client, db_session, "CA")
+    who = c.hire("Zoe", 120000, works="CA")
+    for code in ("D", "E", "G", "S"):
+        c.benefit(f"B{code}", who, 100, w2_box12_employee=code)
+    c.benefit("BDD", who, 0, 300, w2_box12_employer="DD")
+    for month, state in ((1, "CA"), (2, "OR"), (3, "ID"), (4, "NV")):
+        c.run(month, {"employee_id": who, "work_state": state})
+    w = payroll.w2(db_session, YEAR, who, CALM)
+    codes = {(row.part, row.line): row.value for row in w.lines if row.line.endswith(".code")}
+    assert codes == {("", "12a.code"): "D", ("", "12b.code"): "E", ("", "12c.code"): "G", ("", "12d.code"): "S", ("Form 2 of 2", "12a.code"): "DD"}
+    assert [(row.part, row.value) for row in w.lines if row.line == "15.state"] == [("CA", "CA"), ("ID", "ID"), ("Form 2 of 2, OR", "OR")]
+    f = payroll.w3(db_session, YEAR, CALM)
+    exact(f, "c", "2")
+    assert ("c", "1") in [(line, app) for line, app, _why in f.differs]
+    exact(f, "15.state", "X")
+    assert f.get("15.id").state == "blank"
+    exact(f, "12a", D(4 * 4 * 100))
+    exact(f, "16", D(3 * (10000 - 400)))
+
+
+def test_what_is_missing_for_a_w2(client, db_session):
+    c = Company(client, db_session)
+    bare = c.hire("Bea", 24000)
+    full = c.hire("Ann", 24000, ssn="219-09-9999", address1="7 Fake Ave", city="Waco", state="TX", zip="76701")
+    c.run(1, bare, full)
+    people = {p["employee_id"]: p for p in payroll.w2_people(db_session, YEAR)}
+    assert people[full]["missing"] == [] and people[full]["has_full_ssn"] and people[full]["last4"] == "9999"
+    assert len(people[bare]["missing"]) == 2
+    everything = json.dumps([payroll.w2(db_session, YEAR, full, CALM).plain(), payroll.w3(db_session, YEAR, CALM).plain(), list(people.values())])
+    assert "219-09" not in everything and "219099" not in everything
+
+
+def test_health_cover_of_an_s_corporation_owner(client, db_session):
+    c = Company(client, db_session, entity_type="s_corp")
+    who = c.hire("Own", 60000, scorp_shareholder=True)
+    c.run(1, who)
+    assert any("S corporation" in words for words in levels(payroll.w2(db_session, YEAR, who, CALM), "warn"))
+    cover = c.item("Health cover", non_cash=True, subject_ss=False, subject_medicare=False, subject_futa=False, subject_suta=False)
+    c.run(2, {"employee_id": who, "earnings": [{"earnings_type_id": cover, "amount": 700}]})
+    w = payroll.w2(db_session, YEAR, who, CALM)
+    exact(w, "1", D(10700))
+    exact(w, "3", D(10000))
+    assert not any("S corporation" in words for words in levels(w, "warn"))
+    n = payroll.form_940(db_session, YEAR, CALM)
+    assert (n.value("3"), n.value("4"), n.value("5"), n.value("7")) == (D(10700), D(700), D(3000), D(7000))
+
+
+def test_retirement_plan_without_an_own_deduction(five):
+    answers = {k: v for k, v in CALM.items() if k[1] != "retirement_plan"}
+    asked = next(q for q in payroll.questions(five.db, YEAR, answers) if q.key == "retirement_plan")
+    assert f"employee:{five.ann}" not in dict(asked.choices) and "Ann" in asked.help
+    assert payroll.w2(five.db, YEAR, five.nev, answers).get("13.2").state == "ask"
+    exact(payroll.w2(five.db, YEAR, five.nev, {**answers, ("company", "retirement_plan"): [f"employee:{five.nev}"]}), "13.2", "X")
+
+
+# -- the questions and the shapes -----------------------------------------------------------------------
+
+
+def every_form(db, answers):
+    out = [payroll.form_941(db, YEAR, n, answers) for n in (1, 2, 3, 4)]
+    out += [payroll.form_940(db, YEAR, answers), payroll.w3(db, YEAR, answers)]
+    return out + [payroll.w2(db, YEAR, p["employee_id"], answers) for p in payroll.w2_people(db, YEAR)]
+
+
+@pytest.mark.parametrize("company", ["five", "cafe", "shop", "officers"])
+def test_every_open_line_has_its_question(company, request):
+    """And once all are answered, only what no question can settle is open."""
+    c = request.getfixturevalue(company)
+    answers = {}
+    for _round in range(4):
+        asked = {(q.about, q.key): q for q in payroll.questions(c.db, YEAR, answers)}
+        for form in every_form(c.db, answers):
+            for row in form.lines:
+                assert row.key is None or (row.about, row.key) in asked, row
+                assert row.state != "proposal" or row.note, row
+        for where, q in asked.items():
+            assert q.kind in ("yesno", "choice", "money", "text", "many") and q.needed_for, q
+            answers.setdefault(where, q.suggested or {"yesno": "no" if q.key == "sick_pay" else "yes", "choice": q.choices and q.choices[0][0], "money": "0", "text": "77", "many": q.choices and [q.choices[0][0]]}[q.kind])
+    left = {row.line for form in every_form(c.db, answers) for row in form.lines if row.state in ("ask", "proposal")}
+    assert left <= {"a", "contact", "phone", "email", "f.address1", "f.city", "f.state", "f.zip"}, left
+
+
+def test_unanswered_is_not_answered(five):
+    """"I don't know" leaves a line open like no answer at all."""
+    f = payroll.form_940(five.db, YEAR, {**CALM, ("company", "exempt_wages"): "unknown", ("company", "sut_paid_on_time"): ""})
+    assert f.get("9").state == f.get("10").state == "ask"
+
+
+def test_answers_as_people_type_them():
+    a = Answers({("company", "x"): "$1,234.5", ("company", "y"): "abc", ("company", "z"): "-4", ("company", "n"): "NaN"})
+    assert a.money("x") == D("1234.50")
+    assert a.money("y") is a.money("z") is a.money("n") is a.money("missing") is None
+    assert [state_code(x) for x in ("California", "ca", " Nevada ", "", None, "Bavaria")] == ["CA", "CA", "NV", "", "", "BAVARIA"]
+
+
+def test_shapes(five):
+    f = payroll.form_941(five.db, YEAR, 1, CALM).plain()
+    assert json.loads(json.dumps(f)) == f
+    two = next(row for row in f["lines"] if row["line"] == "2")
+    assert two["value"] == "110651.37" and two["state"] == "exact"
+    assert f["days"][0][0] == "2026-01-31" and "." in f["days"][0][1]
+    for state, value in (("ask", D(1)), ("blank", "x"), ("exact", None), ("proposal", None), ("sure", D(1))):
+        with pytest.raises(ValueError):
+            Line("1", "x", value, state)
+
+
+def test_nothing_is_written(five):
+    before = five.db.execute(text("SELECT count(*) FROM audit_log")).scalar()
+    every_form(five.db, CALM)
+    payroll.questions(five.db, YEAR, CALM)
+    assert not five.db.dirty and not five.db.new
+    assert five.db.execute(text("SELECT count(*) FROM audit_log")).scalar() == before
