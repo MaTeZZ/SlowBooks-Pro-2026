@@ -6,6 +6,7 @@ API token, whatever its role. (An AI's own proposals are answered by the gate
 and never get here.)
 """
 
+import logging
 import time
 from decimal import Decimal
 
@@ -19,6 +20,8 @@ from app.edition import cards, daily, documents, gatekeeper, paper, proposals, r
 from app.schemas.common import StrictModel
 
 router = APIRouter(prefix="/api/edition", tags=["edition"], include_in_schema=False)
+
+logger = logging.getLogger(__name__)
 
 PASSWORD_SECONDS = 15 * 60
 _ASKED_AT = "edition_password_at"
@@ -65,11 +68,32 @@ def count(request: Request):
     if request.session.get("role") not in ("admin", "bookkeeper"):
         raise HTTPException(403, "Your role does not approve entries.")
     proposals.settle()  # after a crash this is the first to ask
+    due = _due_forms(request)
     items, papers = proposals.waiting(), documents.counts()  # a paper nobody could read has no item to be counted by
     if papers["to_read"]:  # also after a crash, on a server where nothing runs by itself
         daily.wake_reader()
-    needs = items["needs_you"] + papers["needs_you"]
-    return {"ready": items["ready"], "needs_you": needs, "waiting": items["ready"] + needs, "to_read": papers["to_read"]}
+    needs = items["needs_you"] + papers["needs_you"] + len(due)
+    return {"ready": items["ready"], "needs_you": needs, "waiting": items["ready"] + needs, "to_read": papers["to_read"], "reminders": len(due)}
+
+
+def _due_forms(request: Request) -> list:
+    """What Tax season has due soon: names and days, for a person signed in.
+    The Inbox opens whatever happens there."""
+    from app.edition.tax import season
+    from app.services import accountants_copy
+
+    if _is_a_token(request) or not request.session.get("role") or accountants_copy.mode():
+        return []
+    db = database.SessionLocal()
+    try:
+        return season.reminders(db)
+    except store.NewerThanThisApp:
+        raise
+    except Exception:
+        logger.exception("Tax season's dates could not be worked out")
+        return []
+    finally:
+        db.close()
 
 
 @router.get("/inbox")
@@ -95,6 +119,7 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
     return {
         "items": [_short(r) for r in rows],
         "documents": documents.without_an_item() if group in ("open", "needs_you") and decides else [],
+        "reminders": _due_forms(request) if group in ("open", "needs_you") else [],
         "paused": store.setting("paused") == "1",
         "batch_most": proposals.MAX_BATCH,
         "batch_total": str(_batch_total()),

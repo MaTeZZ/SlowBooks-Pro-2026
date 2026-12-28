@@ -62,6 +62,7 @@ datas = [
 ]
 datas += _tree("app/static", "app/static")
 datas += _tree("app/templates", "app/templates")
+datas += _tree("app/edition/templates", "app/edition/templates")
 # Alembic loads migration scripts as FILES at runtime (script_location) —
 # they must exist on disk in the bundle, not just inside the PYZ.
 datas += _tree("migrations", "migrations")

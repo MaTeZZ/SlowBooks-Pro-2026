@@ -89,6 +89,7 @@ NOT_READ_UNDER = (
     "/api/tokens",
     "/api/edition/documents",
     "/api/edition/folder",
+    "/api/edition/tax",  # payroll figures and tax numbers
 )
 # but for these two: the list is cut down for it, and a page comes with its
 # bank and tax numbers covered (document_routes.py)

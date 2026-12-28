@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Tax pack {{ year }}: {{ company }}</title>
+<style>
+{% include '_print_text.html' %}
+    @page { size: letter; margin: 0.7in 0.75in 0.75in;
+        @bottom-left { content: {{ (company ~ ", tax pack " ~ year) | css_line }}; font: 8pt Helvetica, Arial, sans-serif; color: #444; }
+        @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt Helvetica, Arial, sans-serif; color: #444; } }
+    body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; line-height: 1.4; color: #111; }
+    h1 { font-size: 20pt; margin: 0; }
+    h2 { font-size: 14pt; margin: 0 0 4pt; padding-bottom: 3pt; border-bottom: 1.5pt solid #111; }
+    h3 { font-size: 10.5pt; margin: 14pt 0 3pt; break-after: avoid; }
+    p { margin: 0 0 6pt; }
+    .sub { color: #444; }
+    .who { border: 1pt solid #888; padding: 6pt 10pt; margin: 10pt 0; }
+    .part { margin-top: 16pt; }
+    .sheet { break-before: page; }
+    table { width: 100%; border-collapse: collapse; margin: 0 0 6pt; font-size: 9pt; }
+    th { text-align: left; font-size: 8pt; color: #333; border-bottom: 1pt solid #111; padding: 3pt 5pt; vertical-align: bottom; }
+    td { border-bottom: 0.5pt solid #bbb; padding: 3pt 5pt; vertical-align: top; }
+    tr { break-inside: avoid; }
+    .n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .line { width: 54pt; white-space: nowrap; }
+    .is { width: 62pt; }
+    .open { font-weight: 700; }
+    .to { color: inherit; text-decoration: none; }
+    .to::after { content: target-counter(attr(href), page); }
+    .small { font-size: 8pt; color: #444; }
+    li { margin-bottom: 3pt; }
+    ul { margin: 0 0 6pt; padding-left: 16pt; }
+</style>
+</head>
+<body>
+    <h1>Tax pack {{ year }}</h1>
+    <p style="font-size: 13pt; margin-bottom: 2pt;">{{ company }}</p>
+    <p class="sub">{% if address %}{{ address }}<br>{% endif %}{% if ein %}EIN {{ ein }}{% else %}EIN not in the books yet{% endif %}{% if entity %} &middot; {{ entity }}{% endif %}<br>
+        Made {{ made.strftime('%B') }} {{ made.day }}, {{ made.year }}, {{ made.strftime('%H:%M') }} by {{ actor }} with PraxeumBooks {{ version }}</p>
+
+    <div class="who">Nothing in this pack has been sent to the IRS, to Social Security or to a state.
+        {% if (payroll or hidden_payroll) and who.payroll == who.contractors %}The 1099 and the payroll forms are to be filed by {{ who.contractors }}.
+        {%- else %}The 1099 forms are to be filed by {{ who.contractors }}{% if payroll or hidden_payroll %}, the payroll forms by {{ who.payroll }}{% endif %}.{% endif %}</div>
+
+    <h2 class="part">What is still open</h2>
+    {% if not client and not accountant and not todo %}<p>Nothing. Every question has an answer.</p>{% endif %}
+    {% if todo or client or accountant %}<ul>{% for t in todo %}<li>{{ t.text }}</li>{% endfor %}
+        {% if client or accountant %}<li>{{ (client + accountant) | length }} question{{ '' if (client + accountant) | length == 1 else 's' }} without an answer: see page <a class="to" href="#questions"></a>.</li>{% endif %}</ul>{% endif %}
+    {% if hidden_payroll %}<p>There is payroll in the books. It is not in this pack, because an administrator has to make it.</p>{% endif %}
+
+    <h2 class="part">How to read the figures</h2>
+    <table>
+        <tr><td class="is n">1,234.50</td><td>The books say so, or it follows from them by the form's own arithmetic.</td></tr>
+        <tr><td class="is n">1,234.50 *</td><td>Please check. It is our best figure, and something about it is not certain: the reason stands under the table.</td></tr>
+        <tr><td class="is n open">open</td><td>The books do not say.</td></tr>
+    </table>
+    <p class="small">The tax rules used are those for {{ year }}, read on {{ checked }}. State forms are not in here.</p>
+
+    <h2 class="part">What is in the pack</h2>
+    <table>
+        {% for name, about in inside %}<tr><td style="width: 150pt;">{{ name }}</td><td>{{ about }}</td></tr>{% endfor %}
+    </table>
+    <p class="small">The .csv files open in Excel. {% if full_tins %}The whole tax numbers of the contractors are in this pack: keep it safe.{% else %}Tax numbers show their last four digits.{% endif %}{% if payroll %} Social Security numbers of employees are never in it, only their last four digits.{% endif %}</p>
+
+    {% if client or accountant %}
+    <div class="sheet" id="questions">
+        <h2>Open questions</h2>
+        {% for title, list in (('Only the client can say', client), ('Questions for the accountant', accountant)) if list %}
+        <h3>{{ title }}</h3>
+        <table>
+            {% for q in list %}<tr><td style="width: 105pt;">{{ q.about }}</td><td>{{ q.text }}{% if q.unknown %} <span class="small">(The client does not know.)</span>{% endif %}</td></tr>{% endfor %}
+        </table>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="sheet">
+        <h2>Contractors</h2>
+        {% if contractors %}
+        <p>A 1099 is due from {{ limit | currency }} a year for work and for rent, and from other sums for a few other boxes. What was paid by card is left out: the card company reports it. Every payment is in contractor-payments.csv.</p>
+        <table style="table-layout: fixed;">
+            <thead><tr><th style="width: 122pt;">Name</th><th style="width: 54pt;">Form</th><th class="n" style="width: 58pt;">Amount</th><th style="width: 68pt;">Tax number</th><th>State</th></tr></thead>
+            <tbody>
+            {% for p in contractors %}
+                <tr><td>{{ p.name }}{% if p.company %}<br><span class="small">{{ p.company }}</span>{% endif %}{% if p.address %}<br><span class="small">{{ p.address }}</span>{% endif %}</td>
+                    <td>{% if p.box %}{{ box_name(p)[0] }}<br>box {{ box_name(p)[1] }}{% endif %}</td>
+                    <td class="n">{{ shown(p.total) }}</td>
+                    <td>{{ tins[p.vendor_id] or 'none' }}{% if p.tin and p.tin_kind %}<br><span class="small">{{ kinds[p.tin_kind] }}</span>{% endif %}</td>
+                    <td><span{% if standing(p) != 'ready' %} class="open"{% endif %}>{{ standing(p) }}</span>{% for m in p.missing %}<br>{{ m }}{% endfor %}{% if p.why_not %}<br>{{ p.why_not }}{% endif %}{% if p.withheld %}<br>Tax held back: {{ shown(p.withheld) }}{% endif %}{% if p.left_out %}<br><span class="small">{{ shown(p.left_out | sum(attribute='amount')) }} by card or payment app left out</span>{% endif %}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% else %}<p>Nobody was paid enough for a 1099, as far as the books say.</p>{% endif %}
+        {% if below %}<h3>Marked or looked at, and no form needed</h3><p>{% for p in below %}{{ p.name }} {{ shown(p.total) }}{% if standing(p) == 'no form' %} (the client says: no form){% endif %}{{ '; ' if not loop.last else '.' }}{% endfor %}</p>{% endif %}
+    </div>
+
+    {% for sheet in sheets %}
+    <div class="sheet">
+        <h2>{{ sheet.title }}</h2>
+        {% if loop.first and notes %}<ul>{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+        {% for w in sheet.words %}<p>{{ w }}</p>{% endfor %}
+        {% for level, text in sheet.checks %}<p{% if level == 'stop' %} class="open"{% endif %}>{{ text }}</p>{% endfor %}
+        <table style="table-layout: fixed;">
+            <thead><tr><th class="line">Line</th><th>What the form says</th>{% for name in sheet.names %}<th class="n" style="white-space: normal; width: {{ 66 if sheet.names | length > 1 else 120 }}pt;">{{ name[0] }}{% if name[1] %}<br>{{ name[1] }}{% endif %}</th>{% endfor %}</tr></thead>
+            <tbody>
+            {% set at = namespace(part='') %}
+            {% for row in sheet.rows %}
+                {% if row.part and row.part != at.part %}{% set at.part = row.part %}<tr><td colspan="{{ sheet.names | length + 2 }}"><strong>{{ row.part }}</strong></td></tr>{% endif %}
+                <tr><td class="line">{{ row.line }}</td><td>{{ row.label }}</td>
+                    {%- for c in row.cells %}<td class="n{% if c and c.state == 'ask' %} open{% endif %}">{% if c %}{{ 'open' if c.state == 'ask' else c.value }}{% if c.state == 'proposal' %} *{% endif %}{% endif %}</td>{% endfor %}</tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% if sheet.why %}<h3>Why some are marked or open</h3>
+        <table>{% for lines, note in sheet.why %}<tr><td style="width: 150pt;">{{ lines }}</td><td>{{ note }}</td></tr>{% endfor %}</table>{% endif %}
+        <p class="small">Lines that stay empty are not listed.</p>
+    </div>
+    {% endfor %}
+</body>
+</html>
