@@ -139,8 +139,12 @@ def test_the_earlier_day_counts_until_everybody_is_settled(shop):
     assert ("nec", "2027-02-01") in items(shop)
     shop.say((f"vendor:{shop.vendors['Handy Hal']}", "sort_1099", "none:corporation"))
     assert "nec" not in dict(items(shop))
+    shop.say((f"vendor:{shop.vendors['Landlord Lou']}", "sort_1099", "none:corporation"))
+    assert not {"nec", "misc"} & set(dict(items(shop)))
     # rent and work: two forms, so both days
-    shop.bill("Landlord Lou", "3000.00")
+    shop.vendor("Mara Quill", vendor_1099_type="NEC")
+    shop.bill("Mara Quill", "3000.00", account=shop.rent)
+    shop.bill("Mara Quill", "4000.00")
     assert {"nec", "misc", "misc:copies"} <= set(dict(items(shop)))
 
 
