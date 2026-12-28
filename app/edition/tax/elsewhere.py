@@ -207,8 +207,11 @@ class Elsewhere:
             his = [p for p in [*self._paydays[i], *([_until(opening)] if opening else [])] if p.day <= last.day]
             if his and _follows(max(his, key=lambda p: p.day), last):
                 out.append(span)
-        out += [s for s in self._skips.get(i, []) if not any(s.since <= x.until and x.since <= s.until for x in out)]
-        return sorted(out, key=lambda s: s.since)
+        whole: list = []
+        for s in sorted([*out, *self._skips.get(i, [])], key=lambda s: s.since):  # the company's break and his own may lie over each other
+            last = whole.pop() if whole and s.since <= whole[-1].until else s
+            whole.append(Span(last.since, max(last.until, s.until)))
+        return whole
 
     @cached_property
     def unexplained(self) -> dict[int, list[Span]]:

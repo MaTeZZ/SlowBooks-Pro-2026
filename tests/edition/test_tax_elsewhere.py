@@ -133,7 +133,8 @@ class Known:
                         into[name] += amount
 
 
-@pytest.mark.parametrize("seed", range(*map(int, os.environ.get("PAY_SEEDS", "0-14").split("-"))))
+# 2044 and 2065: somebody's own gap lies over a break of the company
+@pytest.mark.parametrize("seed", [*range(*map(int, os.environ.get("PAY_SEEDS", "0-14").split("-"))), 2044, 2065])
 def test_nothing_is_certain_that_the_whole_year_contradicts(client, db_session, seed):
     k = Known(client, db_session, seed)
     if not k.runs:

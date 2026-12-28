@@ -1264,7 +1264,7 @@ def _who_got_it(db, topic: _Topic, forms: list) -> list[Question]:
         who = {i: said_.split(":")[1] for i, _, _, said_ in its if (said_ or "").startswith("vendor:")}
         text = f"{nobodys([row for _, _, row, _ in its], when)}. Did any of it go to somebody who worked for you, or to a landlord{', or come back from one' if back else ''}?"
         if word == "named":
-            text = f"You said who got {'this payment' if n == 1 else f'these {n} payments'}, {_dollars(total)} in all."
+            text = f"You said who got{' or paid back' if back else ''} {'this payment' if n == 1 else f'these {n} payments'}, {_dollars(total)} in all."
         out.append(Question(
             key, topic.about, text, f"Choose who got it beside each such payment{', and who paid it back beside what came in' if back else ''}. Is somebody not in the list? Enter them under Vendors first. Money for goods does not matter here.", PAYMENTS,
             choices=vendors + [(str(i), name) for i, name in db.query(Vendor.id, Vendor.name).filter(Vendor.id.in_([int(i) for i in {*who.values()} - {*names}]))], value=list(dict.fromkeys(who.values())) if word == "named" else word, needed_for=forms, owner=True,
