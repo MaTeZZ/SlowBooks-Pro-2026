@@ -155,6 +155,25 @@ def test_only_what_the_company_has_is_shown(show):
     said = page.inner_text("#tx")
     assert tax.below in said and "mark them" not in said
     assert page.get_by_role("link", name="Look at the payments").get_attribute("href") == "#/tax-season/contractors"
+    # tax held back makes a 1099 due for any amount: that can still be said
+    page.get_by_role("button", name="I held back tax from somebody").click()
+    page.wait_for_function(SETTLE)
+    assert ("PUT", "answers", {"answers": [{"about": "company", "key": "withheld_24", "value": "yes"}]}) in tax.calls
+
+
+def test_the_contractors_page_says_what_is_not_settled(show):
+    tax = Tax("me", "accountant")
+    ada = next(p for p in tax.people if p["name"] == "Ada Finch")
+    ada.update(sure=False, missing=["The books start after June 30, 2026. What you paid before is not in this sum: see the questions."],
+               no_pay=[{"date": "2026-05-05", "what": "Expense", "number": "", "amount": "90.00", "account": "Travel"}])  # fmt: skip
+    page = show(tax, "/contractors")
+    page.evaluate("document.querySelectorAll('#tx details').forEach(d => { d.open = true; })")
+    hers = page.locator('[data-vendor="15"]').inner_text()
+    assert "The books start after June 30" in hers and "this is no pay for work" in hers and "Travel" in hers
+    assert "Not decided (1)" in page.inner_text("#tx-people") and "Subcontractor Costs" in page.locator('[data-vendor="12"]').inner_text()
+    assert "Sending them on paper?" in page.inner_text("#tx")
+    tax.online_only = True
+    assert "Sending them on paper?" not in show(tax, "/contractors").inner_text("#tx")
 
 
 # -- my accountant files ---------------------------------------------------------

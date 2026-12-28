@@ -99,7 +99,7 @@ def people(year: int, request: Request, db: Session = Depends(get_db)):
     _person(request)
     _checked(year)
     rows = season.Case(db, year).rows
-    keep = ("vendor_id", "name", "company", "box", "total", "limit", "needed", "marked", "sure", "asks_sort", "tin", "tin_kind", "w9", "address_ok", "missing", "why_not", "suggested", "answer", "payments", "left_out")
+    keep = ("vendor_id", "name", "company", "box", "total", "limit", "needed", "marked", "sure", "asks_sort", "tin", "tin_kind", "w9", "address_ok", "missing", "why_not", "suggested", "answer", "payments", "left_out", "no_pay", "same")
     return {"people": plain([{k: p[k] for k in keep} for p in rows]), "w9": {"text": season.W9, "link": season.w9_link()}}
 
 

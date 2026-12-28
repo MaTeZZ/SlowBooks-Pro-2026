@@ -175,6 +175,7 @@ def test_what_is_wrong_is_on_the_first_page_and_in_the_tables(full):
 def test_a_pack_of_a_year_that_still_runs_says_so_everywhere(full, monkeypatch):
     for module in (season, season._payroll()):
         monkeypatch.setattr(module, "today" if module is season else "_today", lambda: date(2026, 12, 28))
+    full.say(("company", "tip_items", ["none"]), ("company", "sick_pay", "no"))
     _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
     first = words[: words.index("What is still open")]
     assert "Made before the year was over. Everything here can still change: ask for a new pack after December 31, 2026." in first
@@ -313,3 +314,48 @@ def test_many_people_fit_on_the_page(full):
     row = next(r for r in sheets[0]["rows"] if r["line"] == "1")
     assert [c["value"] for c in row["cells"]] == ["10,000.00", "6,000.00", "10,000.00", "6,000.00"]
     assert not [r for s in sheets for r in s["rows"] if r["line"].split(".")[0] in ("EIN", "Address")]
+
+
+# -- what the books do not say goes along --------------------------------------
+
+
+def test_payments_that_name_nobody_go_along(client, seed_accounts, db_session):
+    shop = Workshop(client, db_session)
+    shop.post("/api/journal", date="2026-05-05", description="Framing, check 88", lines=[{"account_id": shop.work, "debit": "6000", "credit": "0"}, {"account_id": shop.ids["1000"], "debit": "0", "credit": "6000"}])
+    page = shop.get("2026")
+    assert page["has"]["contractors"]  # not "nothing to file"
+    shop.files("accountant")
+    listed = next(c for c in shop.get("2026")["checklist"] if c["key"] == "unnamed")
+    assert "$6,000.00" in listed["text"]
+    _, sheets, words = opened(shop.pack())
+    assert [(r["Date"], r["Booked as"], r["Amount"]) for r in sheets["payments-without-a-vendor.csv"]] == [("2026-05-05", "Subcontractor Costs", "6000.00")]
+    assert "Nobody was paid enough" not in words and "1 payment names no vendor, 6,000.00 in all" in words
+    asked = next(q for q in shop.get("2026")["questions"] if q["key"].startswith("unnamed_1099"))
+    shop.say(("company", asked["key"], "no"))
+    _, sheets, words = opened(shop.pack())
+    assert "payments-without-a-vendor.csv" not in sheets and "Nobody was paid enough" in words
+
+
+def test_an_old_payroll_with_gaps_is_on_the_first_page(client, seed_accounts, db_session):
+    shop = Workshop(client, db_session).payroll(months=())
+    lena = shop.people[0]
+    quarter = {"quarter": 1, "gross": 15000, "federal_tax": 1000, "ss_wages": 15000, "ss_tax": 930, "employer_ss_tax": 930, "medicare_wages": 15000, "medicare_tax": 217.5, "employer_medicare_tax": 217.5, "futa_wages": 7000, "net": 0}
+    shop.put(f"/api/employees/{lena}/opening-ytd", year=2026, as_of="2026-03-31", quarters=[quarter])
+    for m in (4, 5, 6):
+        shop.pay(m)
+    shop.files(payroll="accountant")
+    gap = "Lena Ortiz's opening balance has no state wages and state tax for January to March."
+    listed = next(c for c in shop.get("2026")["checklist"] if c["key"] == "opening")
+    assert (listed["text"], listed["go"]) == (gap, f"employee:{lena}")
+    _, sheets, words = opened(shop.pack())
+    first = words[: words.index("How to read the figures")]
+    assert f"{gap} Box 17 is open without them." in first
+    row = next(r for r in sheets["w2.csv"] if r["Name"] == "Lena Ortiz")
+    assert row["17: State income tax"] == "" and "17: State income tax: open" in row["Not settled"] and gap in row["Checks"]
+
+
+def test_the_tax_of_a_payday_is_no_surer_than_line_12(full):
+    full.say(("company", "tip_items", ["missing"]))
+    _, sheets, _ = opened(full.pack())
+    days = [r for r in sheets["941.csv"] if r["Part"] == "Tax by payday"]
+    assert days and {r["State"] for r in days} == {"please check"}

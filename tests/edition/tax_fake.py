@@ -87,13 +87,13 @@ def sort_question(p):
 
 
 def usual_people():
-    pay = [{"date": "2026-03-04", "what": "Bill payment", "number": "1044", "amount": "2100.00"}, {"date": "2026-07-19", "what": "Bill payment", "number": "1131", "amount": "2100.00"}]
-    who = {"company": None, "tin_kind": "ssn", "w9": True, "address_ok": True, "missing": [], "payments": pay, "left_out": [], "limit": "2000.00",
+    pay = [{"date": "2026-03-04", "what": "Bill payment", "number": "1044", "amount": "2100.00", "account": "Subcontractor Costs"}, {"date": "2026-07-19", "what": "Bill payment", "number": "1131", "amount": "2100.00", "account": "Subcontractor Costs"}]
+    who = {"company": None, "tin_kind": "ssn", "w9": True, "address_ok": True, "missing": [], "payments": pay, "left_out": [], "no_pay": [], "same": [], "limit": "2000.00",
            "sure": True, "why_not": None, "suggested": None, "answer": None, "asks_sort": False}  # fmt: skip
     return [
         who | {"vendor_id": 12, "name": "Mara Quill", "box": "nec:1a", "total": "4200.00", "needed": True, "marked": True, "tin": "4321"},
         who | {"vendor_id": 13, "name": "Tomas Reed", "company": "Reed Finishing", "box": "nec:1a", "total": "2950.00", "needed": True, "marked": True, "tin": None, "w9": False,
-               "missing": ["No tax number.", "The address has no ZIP code."], "left_out": [{"date": None, "what": "Visa", "number": "", "amount": "300.00"}]},
+               "missing": ["No tax number.", "The address has no ZIP code."], "left_out": [{"date": None, "what": "Visa", "number": "", "amount": "300.00", "account": "Subcontractor Costs"}]},
         who | {"vendor_id": 14, "name": "Pier 9 Storage", "box": "misc:1", "total": "9600.00", "needed": True, "marked": False, "tin": None, "tin_kind": None,
                "sure": False, "suggested": "misc:1", "asks_sort": True},
         who | {"vendor_id": 15, "name": "Ada Finch", "box": "nec:1a", "total": "640.00", "needed": False, "marked": True, "tin": "1188"},
@@ -127,7 +127,7 @@ class Tax:
         ]
         self.for_accountant = []
         self.below = None
-        self.copy = self.not_over = False
+        self.copy = self.not_over = self.online_only = False
         self.warnings = []
         self.marks = {}
         self.password = "right-pass"
@@ -136,7 +136,7 @@ class Tax:
 
     def overview(self, year):
         if year != 2026:
-            return {"year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [],
+            return {"year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [], "online_only": False,
                     "warnings": [], "below": None, "marks": {}}  # fmt: skip
         if self.copy:
             return self.overview(0) | {"year": year, "supported": True, "copy": True, "who_files": {"contractors": None, "payroll": None}, "has": self.has}
@@ -152,7 +152,7 @@ class Tax:
         if self.who["payroll"] == "payroll_company":
             dates.append(dates[0] | {"item": "company", "title": "Ask your payroll company whether your forms are on their way", "more": "Ask for a copy of each form.", "mine": True, "mark": None, "state": None})
         return {"year": year, "supported": True, "who_files": self.who, "has": self.has, "dates": dates, "checklist": self.checklist, "questions": self.questions + [sort_question(p) for p in self.people if p["asks_sort"] or p["answer"]],
-                "for_accountant": self.for_accountant, "below": self.below, "copy": False, "not_over": self.not_over, "warnings": self.warnings, "marks": self.marks}
+                "for_accountant": self.for_accountant, "online_only": self.online_only, "below": self.below, "copy": False, "not_over": self.not_over, "warnings": self.warnings, "marks": self.marks}
 
     def form(self, form, query):
         if form != "nec" and not self.admin:

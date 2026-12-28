@@ -48,6 +48,10 @@ def build(case: season.Case, options: dict, actor: str, admin: bool = True) -> t
 
     files = [("contractors.csv", _contractors_csv(rows, tins, early), "Every contractor: the sum, the form and box, address, tax number, what is missing")]
     files.append(("contractor-payments.csv", _payments_csv(rows), "Every payment behind those sums, and the card payments that were left out"))
+    loose = contractors.unnamed(db, year, case.given)
+    if loose["open"]:
+        table = [["Date", "What", "Number", "Text", "Booked as", "Amount"], *([r["date"].isoformat(), r["what"], _cell(r["number"]), r["text"], r["account"], r["amount"]] for r in loose["payments"])]
+        files.append(("payments-without-a-vendor.csv", _csv(table), "Payments that name nobody. Some may belong on a 1099"))
     if payroll:
         files.append(("w2.csv", _w2_csv(payroll["w2"], early), "The W-2 boxes, one row for each person"))
         files.append(("941.csv", _forms_csv(payroll["941"]), "Form 941 for each quarter, line by line, with the tax of each payday"))
@@ -151,7 +155,7 @@ def _standing(p: dict, early: bool = False) -> str:
     if p["asks_sort"]:
         return "to decide"
     if not p["needed"]:
-        return "below the limit so far" if early else "below the limit"
+        return "below the limit so far" if early or not p["sure"] else "below the limit"
     if p["missing"] or not p["sure"]:
         return "not complete"
     return "not final yet" if early else "ready"
@@ -166,10 +170,14 @@ def _contractors_csv(rows: list, tins: dict, early: bool) -> str:
 
 
 def _payments_csv(rows: list) -> str:
-    out = [["Name", "Date", "What", "Number", "Amount", "Counted"]]
+    out = [["Name", "Date", "What", "Number", "Booked as", "Amount", "Counted"]]
+    seen = set()
     for p in rows:
-        paid = [(r, "yes") for r in p["payments"]] + [(r, "no, the card or payment company reports it") for r in p["left_out"]]
-        out += [[p["name"], r["date"].isoformat(), r["what"], _cell(r["number"]), r["amount"], counted] for r, counted in sorted(paid, key=lambda x: x[0]["date"])]
+        if p["vendor_id"] in seen:  # rent and work: two rows, the same payments
+            continue
+        seen.add(p["vendor_id"])
+        paid = [(r, "yes") for r in p["payments"]] + [(r, "no, the card or payment company reports it") for r in p["left_out"]] + [(r, "no, it is no pay for work") for r in p["no_pay"]]
+        out += [[p["name"], r["date"].isoformat(), r["what"], _cell(r["number"]), r["account"], r["amount"], counted] for r, counted in sorted(paid, key=lambda x: x[0]["date"])]
     return _csv(out)
 
 
@@ -205,7 +213,9 @@ def _forms_csv(forms: list[Form]) -> str:
         for ln in f.lines:
             if ln.state != "blank":
                 out.append([_Identifier(f.form), f.period, ln.part, _Identifier(_number(ln.line)), ln.label, _cell(ln.value), STATES[ln.state], ln.note])
-        out += [[_Identifier(f.form), f.period, "Tax by payday", day.isoformat(), "", amount, "", ""] for day, amount in f.days]
+        # the tax of the days is line 12 again: no surer than that line
+        whole = f.get("12") if f.days else None
+        out += [[_Identifier(f.form), f.period, "Tax by payday", day.isoformat(), "", amount, STATES[whole.state], whole.note] for day, amount in f.days]
     return _csv(out)
 
 
@@ -403,7 +413,7 @@ def _pdf(case, payroll, asked, tins, full_tins, inside, actor, admin, early) -> 
     s = get_all_settings(db)
     ein = contractors.digits(s.get("company_tax_id"))
     open_ = [{"about": (about := _about(db, q, rows)), "text": _asked(q, about), "unknown": q.value == UNKNOWN, "owner": q.owner} for q in asked if _is_open(q)]
-    gets = [p for p in rows if p["needed"] or p["asks_sort"]]
+    gets = [p for p in rows if p["needed"] or p["asks_sort"] or not p["sure"]]
     street = [s.get("company_address1"), s.get("company_address2"), city_line(s.get("company_city"), s.get("company_state"), s.get("company_zip"))]
     names = [p["name"] for p in rows] + ([p["name"] for p in case.staff] if payroll else [])
     page = _jinja_env.get_template("tax_pack.html").render(
@@ -413,7 +423,7 @@ def _pdf(case, payroll, asked, tins, full_tins, inside, actor, admin, early) -> 
         who={p: {"accountant": "the accountant", "payroll_company": "a payroll company", "me": "the business itself"}.get(who[p], "somebody not decided yet") for p in who},
         inside=inside, client=[q for q in open_ if q["owner"]], accountant=[q for q in open_ if not q["owner"]],
         todo=[_to_the_accountant(t["text"], names) for t in season.checklist(case, admin)], stops=_stops(payroll) if payroll else [],
-        contractors=gets, below=[p for p in rows if p not in gets], box_name=_box_name, standing=lambda p: _standing(p, early), tins=tins, full_tins=full_tins, kinds=KINDS,
+        contractors=gets, loose=contractors.unnamed(db, year, case.given), below=[p for p in rows if p not in gets], box_name=_box_name, standing=lambda p: _standing(p, early), tins=tins, full_tins=full_tins, kinds=KINDS,
         sheets=_sheets(payroll, early) if payroll else [], notes=payroll["notes"] if payroll else [], payroll=bool(payroll),
         hidden_payroll=not admin and case.payroll, shown=_shown, limit=facts.limit("nec:1a"),
     )  # fmt: skip

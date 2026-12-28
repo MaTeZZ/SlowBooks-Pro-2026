@@ -75,7 +75,8 @@ const EditionTax = {
         const below = d.below ? `${escapeHtml(d.below)} <a href="${EditionTax._hash('contractors')}">Look at the payments</a>` : '';
         if (!parts.length) {
             return `<div class="empty-state"><p>Your books show nothing to file for ${EditionTax._year}: no payroll, and no contractor who needs a 1099.</p>
-                <p>${below || 'Did you pay someone for work? Open them under <a href="#/vendors">Vendors</a> and mark them as a 1099 vendor.'}</p></div>`;
+                <p>${below || 'Did you pay someone for work? Open them under <a href="#/vendors">Vendors</a> and mark them as a 1099 vendor.'}</p>
+                ${below && !d.copy && !App.isLocked() ? '<p class="ed-meta">With tax held back from the pay, a 1099 is due for any amount. <button type="button" class="tx-plain" data-write onclick="EditionTax.heldBack(this)">I held back tax from somebody</button></p>' : ''}</div>`;
         }
         if (d.copy) return EditionTax._copyHtml(parts);
         const chosen = EditionTax._chosen(parts);
@@ -259,6 +260,14 @@ const EditionTax = {
     async _put(answers) {
         await API.put(`/edition/tax/${EditionTax._year}/answers`, { answers }, { readOnly: true });
         EditionInbox.count();  // who files, and how often, decides what is due
+    },
+
+    // The only way in for a business whose contractors all got too little.
+    heldBack(button) {
+        return EditionTax._doing(button, async () => {
+            await EditionTax._put([{ about: 'company', key: 'withheld_24', value: 'yes' }]);
+            await EditionTax._again('#tx input, #tx h3');
+        });
     },
 
     skip(button) {
@@ -618,6 +627,7 @@ const EditionTax = {
     // On paper, one cover sheet goes with each kind of 1099.
     _coverHtml() {
         if (!EditionTax._files('me').includes('contractors')) return '';
+        if (EditionTax._data.online_only) return '<p class="tx-more">You have too many forms for paper: they are all sent online, and no Form 1096 goes with them.</p>';
         const kinds = ['nec', 'misc'].filter(k => EditionTax._people.some(p => p.needed && String(p.box).startsWith(`${k}:`)));
         return kinds.length ? `<p class="tx-more">Sending them on paper? Then Form 1096 goes on top: ${kinds.map(k => `<a href="${EditionTax._hash(`1096-${k}`)}">for the 1099-${k.toUpperCase()}</a>`).join(', ')}.</p>` : '';
     },
@@ -720,7 +730,8 @@ const EditionTax = {
         const all = EditionTax._people;
         if (!all.length) return `<div class="empty-state"><p>Your books show no contractor for ${EditionTax._year}.</p></div>`;
         const ask = all.filter(p => EditionTax._sortQuestion(p) && (!p.answer || p.vendor_id === EditionTax._sorting));
-        const open = all.filter(p => !ask.includes(p) && p.asks_sort);  // an accountant's copy asks nobody
+        // an accountant's copy asks nobody; and a sum below the limit that may still grow is not settled
+        const open = all.filter(p => !ask.includes(p) && (p.asks_sort || (!p.needed && !p.sure && p.missing.length)));
         const gets = all.filter(p => !ask.includes(p) && !open.includes(p) && p.needed);
         const rest = all.filter(p => !ask.includes(p) && !open.includes(p) && !p.needed);
         const part = (id, title, list, one) => (list.length ? `<section class="ed-group" aria-labelledby="${id}"><h3 id="${id}">${title} (${list.length})</h3><ul class="ed-cards">${list.map(one).join('')}</ul></section>` : '');
@@ -739,15 +750,17 @@ const EditionTax = {
     },
 
     _paidHtml(p) {
-        const rows = list => list.map(x => `<li>${x.date ? `${formatDate(x.date)}, ` : ''}${escapeHtml(x.what)}${x.number ? ` ${escapeHtml(x.number)}` : ''}: ${formatCurrency(x.amount)}</li>`).join('');
+        const rows = list => list.map(x => `<li>${x.date ? `${formatDate(x.date)}, ` : ''}${escapeHtml(x.what)}${x.number ? ` ${escapeHtml(x.number)}` : ''}: ${formatCurrency(x.amount)}${x.account ? ` <span class="ed-meta">${escapeHtml(x.account)}</span>` : ''}</li>`).join('');
+        const rest = p.no_pay || [];
         const n = p.payments.length;
-        return `<details class="tx-fold"><summary>${n} ${n === 1 ? 'payment' : 'payments'}${p.left_out.length ? ', some left out' : ''}</summary>${n ? `<ul class="tx-list">${rows(p.payments)}</ul>` : ''}
-            ${p.left_out.length ? `<p class="ed-meta">Left out: the card company or payment service reports these.</p><ul class="tx-list">${rows(p.left_out)}</ul>` : ''}</details>`;
+        return `<details class="tx-fold"><summary>${n} ${n === 1 ? 'payment' : 'payments'}${p.left_out.length || rest.length ? ', some left out' : ''}</summary>${n ? `<ul class="tx-list">${rows(p.payments)}</ul>` : ''}
+            ${p.left_out.length ? `<p class="ed-meta">Left out: the card company or payment service reports these.</p><ul class="tx-list">${rows(p.left_out)}</ul>` : ''}
+            ${rest.length ? `<p class="ed-meta">Left out: this is no pay for work.</p><ul class="tx-list">${rows(rest)}</ul>` : ''}</details>`;
     },
 
     _personHtml(p) {
         const name = escapeHtml(p.name);
-        const missing = p.needed ? p.missing : [];
+        const missing = p.needed || !p.sure ? p.missing : [];
         const form = String(p.box || '').split(':')[0];
         const self = (EditionTax._data.copy || EditionTax._files('me').includes('contractors')) && p.needed && ['nec', 'misc'].includes(form);
         const q = p.answer && EditionTax._sortQuestion(p);

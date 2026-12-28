@@ -95,7 +95,7 @@ class Case:
 
     @cached_property
     def staff(self) -> list[dict]:
-        return _payroll().w2_people(self.db, self.year)
+        return _payroll()._w2_people(self.books)
 
     @cached_property
     def w2s(self) -> list[tuple[dict, Form]]:
@@ -109,22 +109,22 @@ class Case:
 
     @cached_property
     def form_940(self) -> Form:
-        return _payroll().form_940(self.db, self.year, self.given)
+        return _payroll()._form_940(self.books)
 
     @cached_property
     def w3(self) -> Form:
-        return _payroll().w3(self.db, self.year, self.given)
+        return _payroll()._w3(self.books)
 
     @cached_property
     def payroll_questions(self) -> list[Question]:
-        out = _payroll().questions(self.db, self.year, self.given)
+        out = _payroll()._questions(self.books)
         for q in out:
             q.owner = q.owner or q.key in OWNERS_TOO
         return out
 
     @cached_property
     def payroll_notes(self) -> list[str]:
-        return _payroll().notes(self.db, self.year)
+        return _payroll()._notes(self.books)
 
     @cached_property
     def made(self) -> int:
@@ -550,7 +550,8 @@ def _dates(case: Case, kept: dict) -> list[dict]:
     relief = facts.link("disaster", "Disaster areas with later dates")
     if has["payroll"]:
         mine = self_pay
-        schedule, paydays = said(given, "company", "deposit_schedule"), _december_paydays(case.db, year) if mine else []
+        paydays = _december_paydays(case.db, year) if mine else []
+        schedule = _payroll().december_schedule(case.books) if paydays else None
         if paydays and schedule == "monthly":
             add("deposit", facts.of("deposit.monthly"), "Pay the payroll tax for December", "to the IRS")
         for due, days in _deposits(paydays).items() if schedule == "semiweekly" else ():
@@ -576,7 +577,7 @@ def _dates(case: Case, kept: dict) -> list[dict]:
             add("misc", paper if on_paper else online, "1099-MISC", "to the IRS", more=more, mine=mine)
     if any(p["withheld"] for p in rows):
         percent = facts.of("withheld.percent")
-        add("945", facts.of("due.945"), f"Form 945, for the {percent}% you held back", "to the IRS", True, f"{grace} PraxeumBooks does not fill it in. Line 2 is the sum you held back.",
+        add("945", facts.of("due.945"), f"Form 945, for the {percent}% you held back", "to the IRS", True, f"{grace} PraxeumBooks does not fill it in. Line 2 is the sum you held back. From {contractors._dollars(facts.of('deposit.945'))[:-3]} in the year on, this tax had to be sent in during the year.",
             facts.link("i945", "Form 945 at the IRS"), mine=who["contractors"] == "me")  # fmt: skip
     return sorted(out, key=lambda d: (not d["mine"], d["date"]))
 
@@ -606,6 +607,12 @@ def checklist(case: Case, admin: bool) -> list[dict]:
 
     asks = [p for p in rows if p["asks_sort"] and not said(given, f"vendor:{p['vendor_id']}", "sort_1099")]
     add("sort", len(asks), _s(len(asks), f"Decide whether {asks[0]['name']} gets a 1099, and which one." if asks else "", "Decide whether {n} vendors get a 1099, and which one."), "#/tax-season/contractors")
+    loose = contractors.unnamed(db, case.year, given)
+    n = len(loose["payments"])
+    if loose["open"] and (needs or loose["total"] >= facts.limit("nec:1a")):
+        add("unnamed", n, f"{_s(n, 'One payment names', '{n} payments name')} no vendor, {contractors._dollars(loose['total'])} in all. A 1099 may be missing or too low.", "#/banking")
+    twins = {p["one"]: [p["name"], *p["same"]] for p in rows if p["needed"] and p["same"]}
+    add("same_tin", len(twins), "; ".join(f"{' and '.join(names)} have the same tax number" for names in twins.values()) + ". One person gets one form with both sums, or a number is wrong.", "#/tax-season/contractors")
     people = list({p["vendor_id"]: p for p in rows if p["needed"] and p["marked"]}.values())  # one with two forms is asked once
     for key, one, many, wanted in (
         ("w9", "Ask {name} for a Form W-9.", "Ask {n} contractors for a Form W-9.", lambda p: not p["w9"]),
@@ -621,6 +628,10 @@ def checklist(case: Case, admin: bool) -> list[dict]:
         # not the page of all employees: it is closed while payroll is switched off
         add("employees", len(lacking), f"{lacking[0]['name']}: {' '.join(lacking[0]['missing'])}" if len(lacking) == 1 else f"{len(lacking)} employees have something missing for their W-2.",
             f"employee:{lacking[0]['employee_id']}" if len(lacking) == 1 else "#/tax-season/w2")  # fmt: skip
+        lacks = _payroll().holes(case.books) if openings_for_year(db, case.year) else []
+        who = {i for i, _text in lacks}
+        add("opening", len(lacks), lacks[0][1] if len(lacks) == 1 else f"The opening balances of your old payroll have gaps for {len(who)} employee{'s' if len(who) > 1 else ''}.",
+            f"employee:{lacks[0][0]}" if len(who) == 1 else "#/tax-season/w2", (" ".join(text for _i, text in lacks) if len(lacks) > 1 else "") + " The old payroll's last report has it.") if lacks else None  # fmt: skip
         if "missing" in (said(given, "company", "tip_items") or ()):
             add("tips", 1, "Enter the tips on a pay run. Without them the payroll figures are too low.", *_payroll_page(s))
     _books(case, add, admin, s)
@@ -679,13 +690,13 @@ def _books(case: Case, add, admin: bool, settings: dict) -> None:
 
 def overview(db, year: int, admin: bool) -> dict:
     out = {
-        "year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [],
+        "year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [], "online_only": False,
         "warnings": [], "below": None, "marks": {}, "checked": facts.CHECKED,
     }  # fmt: skip
     if year != facts.YEAR:
         return out
     case, kept = Case(db, year), marks(year)
-    out |= {"supported": True, "not_over": not_over(year), "who_files": case.who, "has": {**case.has, "contractors": any(p["needed"] or p["asks_sort"] or p["answer"] for p in case.rows)}}
+    out |= {"supported": True, "not_over": not_over(year), "who_files": case.who, "has": {**case.has, "contractors": any(p["needed"] or p["asks_sort"] or p["answer"] for p in case.rows) or contractors.asks_anyway(db, year, case.given, case.rows)}}
     if accountants_copy.mode():  # the answers and the marks stay with the client
         return {**out, "copy": True}
     pack = pack_mark(case, kept, admin)
@@ -693,7 +704,7 @@ def overview(db, year: int, admin: bool) -> dict:
     asked = questions(case, admin)
     mine = [q for q in asked if _for_owner(q, case.who)]
     return {
-        **out, "dates": _dates(case, kept | ({"pack": pack} if pack else {})), "checklist": checklist(case, admin), "questions": [q.plain() for q in mine],
+        **out, "online_only": case.online_only, "dates": _dates(case, kept | ({"pack": pack} if pack else {})), "checklist": checklist(case, admin), "questions": [q.plain() for q in mine],
         "for_accountant": [q.text for q in asked if _goes_along(q, case.who)], "warnings": _warnings(case, visible, admin), "below": _below(case), "marks": visible,
     }  # fmt: skip
 
@@ -701,7 +712,7 @@ def overview(db, year: int, admin: bool) -> dict:
 def _below(case: Case) -> str | None:
     """That somebody who is marked for a 1099 needs none this year, for a page
     that would otherwise say to mark him."""
-    few = [p for p in case.rows if p["marked"] and not p["needed"] and not p["asks_sort"] and not p["answer"]]
+    few = [p for p in case.rows if p["marked"] and p["sure"] and not p["needed"] and not p["asks_sort"] and not p["answer"]]
     if not few:
         return None
     limits = {p["limit"] for p in few}

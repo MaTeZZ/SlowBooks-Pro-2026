@@ -7,6 +7,7 @@ a quarter and no pay days. Upstream's own reading of a paycheck
 
 import json
 import re
+from calendar import month_name
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -14,25 +15,30 @@ from functools import cached_property
 
 from app.edition.tax import facts
 from app.edition.tax.shapes import money
-from app.models.payroll import PayRunType
+from app.models.payroll import PayRun, PayRunStatus, PayRunType, PayStub
 from app.models.time_entries import TimeEntry
 from app.services import earnings_types, prevailing, settings_service
 from app.services.local_tax import stub_total
 from app.services.payroll_opening import openings_for_year
 from app.services.payroll_service import (
     FUTA_WAGE_BASE,
+    MEDICARE_ADDITIONAL_RATE,
     MEDICARE_ADDITIONAL_THRESHOLD,
+    MEDICARE_RATE,
+    SS_RATE,
     ss_wage_base,
     stub_taxable_wages,
 )
 from app.services.state_tax import list_states
+from app.services.tax_forms import form_941 as upstream_941
 from app.services.tax_forms import w2_w3
+from app.services.w2_box12 import box12_opening_notes
 
 ZERO = Decimal("0")
 CHECKED_YEAR = facts.YEAR
 
 HALF = Decimal("0.5")
-_OVERTIME = re.compile(r"\bover[ -]?time\b|\bot\b", re.I)
+_OVERTIME = re.compile(r"\bover[ -]?time\b|\bot\b|\bo/t\b|\bdouble[ -]?time\b|\btime[ -]and[ -]a[ -]half\b", re.I)
 
 NO_ANSWER = (None, "", "unknown", [])
 
@@ -76,6 +82,11 @@ def _taxed_by(stub) -> str:
     """The state whose income tax is on the paycheck: its lines name it."""
     named = [k[:2] for k in _details(stub) if re.fullmatch(r"[A-Z]{2} income tax", k)]
     return named[0] if len(named) == 1 else ""
+
+
+def _tax(stub) -> Decimal:
+    """What a paycheck owes the IRS on Form 941."""
+    return d(stub.federal_tax) + d(stub.ss_tax) + d(stub.medicare_tax) + d(stub.employer_ss_tax) + d(stub.employer_medicare_tax)
 
 
 def quarter_of(day: date) -> int:
@@ -143,6 +154,15 @@ class Pay:
     employer_fica: Decimal = ZERO
     # taken although the law leaves this person out
     wrongly_taken: Decimal = ZERO
+    # an opening balance with pay, and no social security or Medicare wages
+    unsaid: bool = False
+
+    @property
+    def off(self) -> Decimal:
+        """Social security and Medicare tax taken from the pay beyond the
+        rates (below zero: too little)."""
+        due = (self.ss_wages + self.ss_tips) * SS_RATE + self.medicare_wages * MEDICARE_RATE + self.high_wages * MEDICARE_ADDITIONAL_RATE
+        return self.employee_ss + self.employee_medicare - due
 
     @property
     def tax(self) -> Decimal:
@@ -165,6 +185,9 @@ class Futa:
     states: set = field(default_factory=set)  # every state with pay
     paid: dict = field(default_factory=dict)  # everything paid, by quarter
     guessed: list = field(default_factory=list)  # sentences: why not exact
+    unsaid: list = field(default_factory=list)  # and why the tax may be another one
+    free: Decimal = ZERO  # the part of line 7 that the books have as free of state tax
+    free_items: list = field(default_factory=list)  # the pay items it is of
     credit_state_guessed: list = field(default_factory=list)
     no_state: Decimal = ZERO
 
@@ -189,6 +212,12 @@ class Books:
     def stubs(self) -> list:
         found = w2_w3._year_stubs(self.db, self.year)
         return sorted(found, key=lambda s: (s.pay_run.pay_date, s.id))
+
+    @cached_property
+    def drafts(self) -> list:
+        """The year's pay runs that nobody has processed yet."""
+        found = self.db.query(PayRun).filter(PayRun.status == PayRunStatus.DRAFT, PayRun.pay_date >= date(self.year, 1, 1), PayRun.pay_date <= date(self.year, 12, 31))
+        return found.order_by(PayRun.pay_date, PayRun.id).all()
 
     @cached_property
     def openings(self) -> dict:
@@ -276,6 +305,7 @@ class Books:
             if opening is not None:
                 pay = self._old_quarter(employee_id, opening, row)
                 ss, medicare, room = pay.ss_wages, pay.medicare_wages, None
+                pay.unsaid = pay.income_wages > 0 and (not medicare or not ss and ss_before.get(employee_id, ZERO) < base)
             else:
                 pay, ss = self._paycheck(row)
                 medicare = pay.medicare_wages
@@ -334,12 +364,66 @@ class Books:
         pay.wrongly_taken = pay.employee_ss + pay.employee_medicare
         pay.ss_wages = pay.ss_tips = pay.medicare_wages = pay.high_wages = ZERO
         pay.employee_ss = pay.employee_medicare = pay.employer_fica = ZERO
+        pay.unsaid = False
 
     def in_quarter(self, quarter: int) -> list[Pay]:
         return [p for p in self.pays if p.quarter == quarter]
 
     def of(self, employee_id: int) -> list[Pay]:
         return [p for p in self.pays if p.employee_id == employee_id]
+
+    # -- when the tax was due --------------------------------------------------
+
+    def next_day(self, quarter: int) -> date | None:
+        """The first day by which the tax of one calendar month had come to
+        $100,000, in the year before or up to the end of this quarter. From
+        then on, and all through the next year, the business is a semiweekly
+        depositor (Pub. 15 (2026), section 11)."""
+        days = [(s.pay_run.pay_date, _tax(s)) for s in self.year_before]
+        days += [(p.day, p.tax) for p in self.pays if p.day and p.quarter <= quarter]
+        month: dict = {}
+        for day, tax in sorted(days, key=lambda x: x[0]):
+            key = (day.year, day.month)
+            month[key] = month.get(key, ZERO) + tax
+            if month[key] >= facts.of("deposit.next_day"):
+                return day
+        return None
+
+    @cached_property
+    def year_before(self) -> list:
+        return w2_w3._year_stubs(self.db, self.year - 1)
+
+    def small_before(self, quarter: int) -> bool | None:
+        """Whether line 12 of the Form 941 before this quarter's was under
+        $2,500, for a quarter before it without pay in the books; None when
+        they do not reach back that far."""
+        if any(p.quarter < quarter for p in self.pays):
+            return True  # a quarter without pay, after one with pay
+        last = [s for s in self.year_before if s.pay_run.pay_date.month > 9] if quarter == 1 else []
+        if sum((_tax(s) for s in last), ZERO) >= facts.of("deposit.small"):
+            return False
+        if len({s.pay_run.pay_date.month for s in last}) == 3:
+            return True
+        return self.answers.yes("small_before", f"quarter:{quarter}")
+
+    def on_the_payroll(self, day: date) -> tuple[set[int], set[int]]:
+        """(whom line 1 of Form 941 counts: paid for a pay period with this
+        day in it; who had only a bonus for such a time). The period of a
+        bonus says what it is for, not who was at work."""
+        stubs = (
+            self.db.query(PayStub)
+            .join(PayRun, PayStub.pay_run_id == PayRun.id)
+            .filter(PayRun.status == PayRunStatus.PROCESSED, PayRun.period_start <= day, PayRun.period_end >= day, PayStub.employee_id.isnot(None))
+        )
+        paid, bonus = set(), set()
+        for s in stubs:
+            if upstream_941._wages_paid(s) > 0:
+                run = s.pay_run
+                if run.run_type != PayRunType.BONUS:
+                    paid.add(s.employee_id)
+                elif (run.period_end - run.period_start).days <= 31:
+                    bonus.add(s.employee_id)
+        return paid, bonus - paid
 
     # -- unemployment --------------------------------------------------------
 
@@ -349,13 +433,15 @@ class Books:
         out = Futa(by_quarter=dict.fromkeys(quarters, ZERO), paid=dict.fromkeys(quarters, ZERO))
         filled: dict = {}
 
-        def take(employee_id, wages, quarter, states: list) -> None:
+        def take(employee_id, wages, quarter, states: list, free=ZERO) -> None:
             before = filled.get(employee_id, ZERO)
             amount = min(wages, max(ZERO, FUTA_WAGE_BASE - before))
             filled[employee_id] = before + wages
             out.taxable += amount
             out.by_quarter[quarter] += amount
             out.by_employee[employee_id] = out.by_employee.get(employee_id, ZERO) + amount
+            out.free += amount * free  # the share the state does not tax
+            amount -= amount * free
             if not states:
                 out.no_state += amount
                 return
@@ -367,7 +453,8 @@ class Books:
             self._old_futa(out, employee_id, opening, take)
         for stub in self.stubs:
             everything = d(stub.gross_pay) + earnings_types.non_cash_total(stub)
-            wages = stub_taxable_wages(stub)["futa"]
+            subject = stub_taxable_wages(stub)
+            wages = subject["futa"]
             if FAMILY[self.family(stub.employee_id) or "no"][1]:
                 wages = ZERO
                 if everything:
@@ -380,7 +467,9 @@ class Books:
             state = w2_w3._stub_state(stub, None).strip()
             if state and everything:
                 out.states.add(state)
-            take(stub.employee_id, wages, quarter_of(stub.pay_run.pay_date), [(state, Decimal(1))] if state else [])
+            free = max(ZERO, wages - subject["suta"]) / wages if wages else ZERO
+            out.free_items += [ln.name for ln in stub.earnings if free and not ln.subject_suta and ln.subject_futa and ln.name not in out.free_items]
+            take(stub.employee_id, wages, quarter_of(stub.pay_run.pay_date), [(state, Decimal(1))] if state else [], free)
         return out
 
     def _old_futa(self, out: Futa, employee_id, opening, take) -> None:
@@ -402,7 +491,10 @@ class Books:
                 out.total += d(b.employer_amount)
                 out.exempt += d(b.employer_amount)
                 out.tick(b.benefit_code, b.benefit_code)
-        if sum((d(q.pretax_deductions) for q in opening.quarters), ZERO):
+        before_tax = sum((d(q.pretax_deductions) for q in opening.quarters), ZERO)
+        if not left_out and counted < min(gross - before_tax, FUTA_WAGE_BASE):
+            out.unsaid.append(f"{name}'s opening balance has {'no' if not counted else 'less'} pay that counts for this tax{'' if not counted else ' than it seems'}. The old payroll's report says how much counted.")
+        elif before_tax:
             out.guessed.append(f"{name}'s opening balance does not say which part of the deductions was free of unemployment tax.")
         home = ((opening.employee.work_state if opening.employee else None) or "").strip().upper()
         for row in opening.quarters:
@@ -432,6 +524,13 @@ class Books:
             if company and b.employer_taxable and not b.employer_subject_futa:
                 out.tick(b, b.benefit_code)
                 exempt -= company
+        for ln in stub.earnings:
+            if not ln.subject_futa and d(ln.amount) and exempt > 0:
+                # why a pay item is free of this tax is not in the books. The
+                # health cover of an owner is told by whom it is for
+                box = "4a" if ln.non_cash and _HEALTH.search(ln.name) else "4e"
+                out.kinds.setdefault(box, True)
+                exempt -= d(ln.amount)
         if exempt > 0:
             out.kinds["4e"] = False
         return gifts
@@ -488,6 +587,11 @@ class Books:
         typed = hourly and cash > 0 and not d(stub.hours) and stub.pay_run.run_type != PayRunType.BONUS
         if typed:
             return None, [], ["A paycheck was typed in as an amount, without hours."]
+        # overtime paid as an amount, or at a rate of its own: how much of it
+        # is the extra half is nowhere
+        named = [ln for ln in stub.earnings if ln not in items and _OVERTIME.search(ln.name) and d(ln.amount) and not ln.non_cash]
+        if named:
+            return None, [], [f"{ln.name} was paid as an amount of its own. The app does not know which part of it is the extra half." for ln in named]
         if not over and not items:
             return None
         total, how, unsure = ZERO, [], []
@@ -554,9 +658,15 @@ class Books:
         """Boxes 15 to 17 by the state whose income tax was taken. Upstream
         goes by the state worked in, also where two states agree that the tax
         belongs to the one the person lives in."""
-        opening = self.openings.get(employee_id)
-        lines = w2_w3._state_lines([], opening, self.people.get(employee_id), False)
-        found = {ln["state"]: [ln["box16_state_wages"], ln["box17_state_income_tax"]] for ln in lines}
+        found: dict = {}
+        opening, person = self.openings.get(employee_id), self.people.get(employee_id)
+        for row in opening.states if opening else ():
+            of = found.setdefault(row.state, [ZERO, ZERO])
+            of[0] += d(row.wages)
+            of[1] += d(row.withholding)
+        home = (person.work_state or "").strip().upper() if person else ""
+        for q in self._without_state(opening) if home else ():  # most likely earned where the person works
+            found.setdefault(home, [ZERO, ZERO])[0] += max(ZERO, d(q.gross) - d(q.pretax_deductions))
         for stub in self.stubs_of(employee_id):
             state = _taxed_by(stub) or w2_w3._stub_state(stub, None).strip()
             if state:
@@ -568,6 +678,75 @@ class Books:
             for st, (wages, tax) in sorted(found.items())
             if tax or (wages and st not in NO_INCOME_TAX)
         ]
+
+    @staticmethod
+    def _without_state(opening) -> list:
+        """The quarters of an opening balance with pay and no line of a state."""
+        told = {row.quarter for row in opening.states} if opening else set()
+        return [q for q in opening.quarters if d(q.gross) and q.quarter not in told] if opening else []
+
+    def state_gap(self, employee_id: int) -> str | None:
+        """Why the state boxes of the W-2 lack what the old payroll took."""
+        opening = self.openings.get(employee_id)
+        missing = self._without_state(opening)
+        if not missing or not self.state_lines(employee_id):
+            return None
+        return f"{self.people[employee_id].full_name}'s opening balance has no state wages and state tax for {_quarters(missing)}."
+
+    def state_doubt(self, employee_id: int) -> str | None:
+        """An opening balance with wages in a state that taxes them, and no
+        tax: left out, or really none."""
+        opening = self.openings.get(employee_id)
+        none = sorted({r.state for r in opening.states if d(r.wages) and not d(r.withholding) and r.state not in NO_INCOME_TAX}) if opening else []
+        return f"{self.people[employee_id].full_name}'s opening balance has wages in {', '.join(none)} and no state tax taken from them. Please check it." if none else None
+
+    def fica_gap(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
+        """Whose old payroll's social security and Medicare wages are missing."""
+        rows: dict = {}
+        for p in self.pays:
+            if p.unsaid and employee_id in (None, p.employee_id) and quarter in (None, p.quarter):
+                rows.setdefault(p.employee_id, []).append(p)
+        said = [f"{self.people[i].full_name}'s opening balance has no social security or Medicare wages for {_quarters(pays)}." for i, pays in rows.items()]
+        return " ".join(said) or None
+
+    # -- box 12 ----------------------------------------------------------------
+
+    def by_name(self, employee_id: int) -> dict[str, tuple[Decimal, list[str]]]:
+        """{letter: (amount, names)} of benefits that belong in box 12 going
+        by their name or by what they lower, and that have no letter."""
+        out: dict = {}
+        lines = [ln for s in self.stubs_of(employee_id) for ln in s.benefits]
+        lines += list(self.openings[employee_id].benefits) if employee_id in self.openings else []
+        for ln in lines:
+            code = ln.benefit_code
+            named = ln if hasattr(ln, "code") else code
+            for own, amount in ((True, d(ln.employee_amount)), (False, d(ln.employer_amount))):
+                if not amount or code and (code.w2_box12_employee if own else code.w2_box12_employer):
+                    continue
+                letter = _letter(named, own)
+                if letter:
+                    total, names = out.get(letter, (ZERO, []))
+                    out[letter] = total + amount, names + ([named.name] if named.name not in names else [])
+        return out
+
+    def old_deferral(self, employee_id: int) -> Decimal:
+        """What the old payroll took before income tax and not before social
+        security tax, as a retirement plan does, and its opening balance does
+        not name a benefit for."""
+        opening = self.openings.get(employee_id)
+        if opening is None:
+            return ZERO
+        taken = ZERO
+        for q in opening.quarters:
+            if d(q.medicare_wages):
+                taken += min(d(q.pretax_deductions), max(ZERO, d(q.medicare_wages) - max(ZERO, d(q.gross) - d(q.pretax_deductions))))
+        named = sum((d(b.employee_amount) for b in opening.benefits if b.benefit_code and b.benefit_code.category == "pretax" and not b.benefit_code.reduces_fica), ZERO)
+        return money(max(ZERO, taken - named))
+
+    def old_benefits_missing(self, employee_id: int) -> bool:
+        """A benefit of box 12 applies to this person, and the opening
+        balance has no amount for it."""
+        return bool(box12_opening_notes(self.db, self.year, employee_id)) if employee_id in self.openings else False
 
     def premiums(self, employee_id: int) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
         """What the states took from the pay besides income tax: {"CA SDI":
@@ -594,6 +773,50 @@ class Books:
                 name = f"{row.state} insurance and leave, old payroll"
                 found[name] = found.get(name, ZERO) + d(row.other_employee)
         return found, local
+
+
+def _quarters(rows) -> str:
+    """ "January to June", "July to September" of rows with a quarter."""
+    parts: list = []
+    for n in sorted({r.quarter for r in rows}):
+        if parts and parts[-1][1] == n - 1:
+            parts[-1][1] = n
+        else:
+            parts.append([n, n])
+    return " and ".join(f"{month_name[3 * a - 2]} to {month_name[3 * b]}" for a, b in parts)
+
+
+_HEALTH = re.compile(r"health|medical|dental|vision|insurance", re.I)
+_PLAN = re.compile(r"\b(40[13]|457)\b|\b40[13]\(?k|\b40[13]k|retire|pension|\b(simple|sep|sarsep|ira)\b|deferral", re.I)
+
+
+def _letter(benefit, own: bool) -> str | None:
+    """The box 12 letter of a benefit without one, for the employee's own
+    amounts or the company's (General Instructions for Forms W-2 and W-3
+    (2026), box 12)."""
+    name = f"{benefit.code} {benefit.name}"
+    if re.search(r"\bh\.?s\.?a\b|health savings", name, re.I):
+        return "W"
+    if not own:
+        return "C" if benefit.employer_taxable and re.search(r"\blife\b|\bgtl\b", name, re.I) else None
+    if re.search(r"\bloan\b", name, re.I):
+        return None
+    roth, plan = bool(re.search(r"\broth\b", name, re.I)), bool(_PLAN.search(name))
+    lowers = benefit.category == "pretax" and benefit.reduces_federal and not benefit.reduces_fica
+    if not lowers and not (roth and benefit.category != "pretax"):
+        return None
+    if "403" in name:
+        return "BB" if roth else "E"
+    if "457" in name:
+        return "EE" if roth else "G"
+    if roth:
+        return "AA"
+    if re.search(r"\bsimple\b", name, re.I):
+        return "S"
+    if re.search(r"\b(sar)?sep\b", name, re.I):
+        return "F"
+    # nothing else lowers income tax wages alone, whatever it is called
+    return "D" if plan or not re.search(r"\b(health|dental|vision|medical|cafeteria|care|fsa)\b", name, re.I) else None
 
 
 # Box 12 letters of retirement plans.

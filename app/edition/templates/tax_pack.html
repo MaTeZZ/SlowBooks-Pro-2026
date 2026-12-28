@@ -93,7 +93,8 @@
             {% endfor %}
             </tbody>
         </table>
-        {% else %}<p>Nobody was paid enough for a 1099, as far as the books say.</p>{% endif %}
+        {% elif not loose.open %}<p>Nobody was paid enough for a 1099, as far as the books say.</p>{% endif %}
+        {% if loose.open %}<p class="open">{{ loose.payments | length }} payment{{ ' names' if loose.payments | length == 1 else 's name' }} no vendor, {{ shown(loose.total) }} in all. A 1099 may be missing or too low. They are in payments-without-a-vendor.csv.</p>{% endif %}
         {% if below %}<h3>Marked or looked at, and no form needed{{ ' so far' if early }}</h3><p>{% for p in below %}{{ p.name }} {{ shown(p.total) }}{% if standing(p) == 'no form' %} (the client says: no form){% endif %}{{ '; ' if not loop.last else '.' }}{% endfor %}</p>{% endif %}
     </div>
 

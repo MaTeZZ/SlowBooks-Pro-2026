@@ -30,7 +30,7 @@ def shop(client, seed_accounts, db_session):
 
 @pytest.fixture
 def full(shop):
-    return shop.everybody().payroll(months=(1, 10, 11, 12))
+    return shop.everybody().payroll(months=range(7, 13))
 
 
 def as_role(client, role) -> TestClient:
@@ -350,7 +350,7 @@ def test_a_pay_run_taken_back_after_the_941_was_filed(full, db_session):
     wages = next(c for c in after["mark"]["changed"] if c["line"] == "2")
     assert (wages["before"], wages["now"]) == ("24000.00", "16000.00")
     lena = full.get(f"2026/forms/w2?who={full.people[0]}")["mark"]["changed"]
-    assert {"line": "1", "before": "20000.00", "now": "15000.00"} in lena
+    assert {"line": "1", "before": "30000.00", "now": "25000.00"} in lena
 
 
 def test_the_pack_was_handed_over(full):

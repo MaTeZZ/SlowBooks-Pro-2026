@@ -29,18 +29,19 @@ from app.edition.tax.payroll_books import (
     state_code,
 )
 from app.edition.tax.shapes import TICK, Form, Line, Question, money
-from app.models.payroll import PayRun, PayRunStatus
+from app.models.payroll import Employee
 from app.services import earnings_types
 from app.services.payroll_service import (
     MEDICARE_ADDITIONAL_RATE,
     MEDICARE_RATE,
     SS_RATE,
     ss_wage_base,
+    stub_taxable_wages,
 )
 from app.services.tax_forms import form_940 as upstream_940
 from app.services.tax_forms import form_941 as upstream_941
 from app.services.tax_forms import state_sui, w2_w3
-from app.services.w2_box12 import DEFERRED_COMPENSATION, box12_opening_notes
+from app.services.w2_box12 import DEFERRED_COMPENSATION, RETIREMENT_PLAN, box12_opening_notes
 
 __all__ = ["YearNotChecked", "form_940", "form_941", "has_payroll", "notes", "overtime", "questions", "w2", "w2_people", "w3"]
 
@@ -64,6 +65,8 @@ class Doubt:
     text: str
     key: str | None = None
     about: str = "company"
+    # a part of the figure is known to be missing: it is no figure at all
+    missing: bool = False
 
 
 class Sheet:
@@ -74,6 +77,10 @@ class Sheet:
 
     def put(self, line, label, value, *doubts, note=None, part="", zero=False):
         """`value`, certain unless there is a doubt. A zero is left empty."""
+        lack = next((x for x in doubts if x and x.missing), None)
+        if lack:
+            known = f" Without it the figure comes to {said(value)}." if isinstance(value, Decimal) and value else ""
+            return self.ask(line, label, lack.text + known, lack.key, lack.key and lack.about, part)
         if isinstance(value, Decimal):
             value = money(value)
             if not value and not zero:
@@ -179,15 +186,16 @@ def _tip_doubt(b: Books, pays) -> Doubt | None:
     if b.tips_missing:
         return Doubt("Tips are still missing in your payroll.", "tip_items")
     if b.tips_open:
-        return Doubt("Say first which of your pay items are tips.", "tip_items") if b.pay_items else None
+        return Doubt("Say first which of your pay items are tips." if b.pay_items else "Say first if anybody got tips.", "tip_items")
     if b.tip_items and any(p.day is None for p in pays):
         return Doubt("The pay from before you started here may hold tips.")
     return None
 
 
 def _tip_gap(b: Books, pays) -> Doubt | None:
-    """Tips that are nowhere in the books, as opposed to counted as wages."""
-    return _tip_doubt(b, pays) if b.tips_missing else None
+    """Tips that are nowhere in the books, or may be, as opposed to counted
+    as wages."""
+    return _tip_doubt(b, pays) if b.tips_missing or b.tips_open else None
 
 
 def _family_doubt(b: Books, pays, taken=True) -> Doubt | None:
@@ -211,9 +219,40 @@ def _family_doubt(b: Books, pays, taken=True) -> Doubt | None:
 
 
 def _sick_doubt(b: Books, pays) -> Doubt | None:
-    if pays and b.answers.yes("sick_pay"):
+    answer = b.answers.yes("sick_pay")
+    if pays and answer is None:
+        return Doubt("Say first if an insurance company paid sick pay.", "sick_pay")
+    if pays and answer:
         return Doubt("Sick pay from an insurance company is not in this figure.", "sick_pay")
     return None
+
+
+def _gap(text: str | None) -> tuple[Doubt | None, Doubt | None]:
+    """What an opening balance does not say: (for the line itself, for the
+    sums it goes into)"""
+    if not text:
+        return None, None
+    return Doubt(f"{text} The old payroll's report has them. Add them under Employees: open the person, Opening YTD.", missing=True), Doubt(f"Too low: {text}")
+
+
+def _off(b: Books, pays) -> list[str]:
+    """Whose paychecks have more or less social security and Medicare tax than
+    the rates, and not only by rounding."""
+    out, off, few = [], {}, {}
+    for p in pays:
+        if p.unsaid:
+            continue  # said as missing
+        off[p.employee_id] = off.get(p.employee_id, ZERO) + p.off
+        few.setdefault(p.employee_id, []).append(p)
+    for i, amount in off.items():
+        if abs(amount) > _rounding(few[i]):
+            out.append(f"{b.people[i].full_name}: {said(abs(amount))} {'more' if amount > 0 else 'less'} was taken than 6.2% and 1.45% of the wages.")
+    return out
+
+
+def _off_doubt(b: Books, pays) -> Doubt | None:
+    found = _off(b, pays)
+    return Doubt(f"{' '.join(found)} That is no rounding. It has to be put right first.") if found else None
 
 
 def _wrongly_taken(f: Sheet, b: Books, pays) -> None:
@@ -319,25 +358,28 @@ def _part_1(f: Sheet, b: Books, quarter: int, q: Quarter, app: dict) -> None:
     tips, gap, family, sick = _tip_doubt(b, pays), _tip_gap(b, pays), _family_doubt(b, pays), _sick_doubt(b, pays)
     day = ("Mar. 12", "June 12", "Sept. 12", "Dec. 12")[quarter - 1]
     old = app["line_1_opening_employees"]
+    working, only_bonus = b.on_the_payroll(upstream_941.line_1_date(b.year, quarter))
+    bonus = only_bonus and Doubt(f"{_names(b.db.get(Employee, i).full_name for i in sorted(only_bonus))} had only a bonus for that time and is not counted. Add who was at work then.")
     f.put(
         "1",
         f"Number of employees who received wages, tips, or other compensation for the pay period including: {day} (Quarter {quarter})",
-        str(app["line_1_employees"]),
+        str(len(working)),
         old and Doubt(f"{old} more had pay before you started here. Add those who were on the payroll on {day}."),
+        bonus,
     )
     f.put("2", "Wages, tips, and other compensation", q.wages, gap, sick, zero=True)
     f.put("3", "Federal income tax withheld from wages, tips, and other compensation", q.income_tax)
     none = not (q.ss_wages or q.ss_tips or q.medicare_wages) and bool(q.wages)
-    f.tick(
-        "4",
-        "If no wages, tips, and other compensation are subject to social security or Medicare tax",
-        none,
-        family,
-        note="Then go to line 6." if none else "Your pay is subject to these taxes, so leave the box empty.",
-    )
+    lack, low = _gap(b.fica_gap(quarter=quarter))
+    off = _off_doubt(b, pays)
+    label = "If no wages, tips, and other compensation are subject to social security or Medicare tax"
+    if none and lack:
+        f.ask("4", label, lack.text)
+    else:
+        f.tick("4", label, none, family, note="Then go to line 6." if none else "Your pay is subject to these taxes, so leave the box empty.")
     first, second, third, fourth = q.fica
-    f.put("5a.1", "Taxable social security wages, column 1", q.ss_wages, tips, family, sick)
-    f.put("5a.2", "Taxable social security wages, column 2 (× 0.124)", first, tips, family, sick)
+    f.put("5a.1", "Taxable social security wages, column 1", q.ss_wages, lack, tips, family, sick)
+    f.put("5a.2", "Taxable social security wages, column 2 (× 0.124)", first, lack, tips, family, sick)
     if tips and b.tips_open:
         f.ask("5b.1", "Taxable social security tips, column 1", tips.text, tips.key)
         f.ask("5b.2", "Taxable social security tips, column 2 (× 0.124)", tips.text, tips.key)
@@ -350,25 +392,28 @@ def _part_1(f: Sheet, b: Books, quarter: int, q: Quarter, app: dict) -> None:
     else:
         f.put("5b.1", "Taxable social security tips, column 1", q.ss_tips, tips, family)
         f.put("5b.2", "Taxable social security tips, column 2 (× 0.124)", second, tips, family)
-    f.put("5c.1", "Taxable Medicare wages & tips, column 1", q.medicare_wages, gap, family, sick)
-    f.put("5c.2", "Taxable Medicare wages & tips, column 2 (× 0.029)", third, gap, family, sick)
+    f.put("5c.1", "Taxable Medicare wages & tips, column 1", q.medicare_wages, lack, gap, family, sick)
+    f.put("5c.2", "Taxable Medicare wages & tips, column 2 (× 0.029)", third, lack, gap, family, sick)
     f.put("5d.1", "Taxable wages & tips subject to Additional Medicare Tax withholding, column 1", q.high_wages, gap, family, sick)
     f.put("5d.2", "Taxable wages & tips subject to Additional Medicare Tax withholding, column 2 (× 0.009)", fourth, gap, family, sick)
-    f.put("5e", "Total social security and Medicare taxes. Add Column 2 from lines 5a, 5b, 5c, and 5d", sum(q.fica, ZERO), tips, family, sick)
+    f.put("5e", "Total social security and Medicare taxes. Add Column 2 from lines 5a, 5b, 5c, and 5d", sum(q.fica, ZERO), low, tips, family, sick)
     f.blank("5f", "Section 3121(q) Notice and Demand—Tax due on unreported tips", "Only if the IRS sent you this notice.")
-    f.put("6", "Total taxes before adjustments. Add lines 3, 5e, and 5f", q.before, tips, family, sick)
-    f.put("7", "Current quarter's adjustment for fractions of cents", q.cents, tips, family, note="Rounding on the paychecks, the employees' share only." if q.cents else None)
+    f.put("6", "Total taxes before adjustments. Add lines 3, 5e, and 5f", q.before, low, tips, family, sick)
+    cents = "Current quarter's adjustment for fractions of cents"
+    if off:
+        f.ask("7", cents, f"{off.text} The app's own paychecks come to {said(q.cents)}.")
+    else:
+        f.put("7", cents, q.cents, low, tips, family, note="Rounding on the paychecks, the employees' share only." if q.cents else None)
     answer = b.answers.yes("sick_pay")
     label = "Current quarter's adjustment for sick pay"
-    open_sick = Doubt("Say first if an insurance company paid sick pay.", "sick_pay") if answer is None and pays else None
-    if open_sick:
+    if answer is None and pays:
         f.ask("8", label, "Did an insurance company pay sick pay to one of your people?", "sick_pay")
     elif answer and pays:
         f.ask("8", label, "It comes from the insurance company's statement. Your accountant can help.", "sick_pay")
     else:
         f.blank("8", label, "No sick pay from an insurance company.")
     f.blank("9", "Current quarter's adjustments for tips and group-term life insurance", "Only if you could not take an employee's share of the tax out of the pay.")
-    after = (tips, family, sick, open_sick)
+    after = (low, off, tips, family, sick)
     f.put("10", "Total taxes after adjustments. Combine lines 6 through 9", q.total, *after)
     f.blank("11", "Qualified small business payroll tax credit for increasing research activities. Attach Form 8974", "Only with Form 8974.")
     f.put("12", "Total taxes after adjustments and nonrefundable credits. Subtract line 11 from line 10", q.total, *after, zero=True)
@@ -460,15 +505,24 @@ def _when(b: Books, quarter: int, q: Quarter) -> When:
     return When(sorted((k, money(v)) for k, v in days.items()), {m: v if v is None else money(v) for m, v in months.items()}, old, sorted(ask) if unplaced else [], q.ours, wrong)
 
 
+def _small_before(b: Books, quarter: int) -> bool | None:
+    """Whether line 12 of the quarter before was under $2,500; None: ask."""
+    if quarter > 1 and b.in_quarter(quarter - 1):
+        return _quarter(b, quarter - 1).total < SMALL
+    return b.small_before(quarter)
+
+
 def _schedule(b: Books, quarter: int, q: Quarter) -> tuple[str | None, str | None]:
     """(small, monthly, semiweekly or None: ask, a sentence why)"""
-    when = _when(b, quarter, q)
-    if any(tax >= NEXT_DAY for _day, tax in when.days):
-        return "semiweekly", "One pay day alone reached $100,000 of tax. That makes you a semiweekly depositor, with one day to pay."
-    if q.total < SMALL:
-        return "small", None
-    if quarter > 1 and b.in_quarter(quarter - 1) and _quarter(b, quarter - 1).total < SMALL and q.total < NEXT_DAY:
-        return "small", "The quarter before was under $2,500."
+    reached = b.next_day(quarter)
+    now = reached and reached.year == b.year and quarter_of(reached) == quarter
+    if not now:
+        if q.total < SMALL:
+            return "small", None
+        if _small_before(b, quarter) and q.total < NEXT_DAY:
+            return "small", "The quarter before was under $2,500."
+    if reached:
+        return "semiweekly", f"By {spoken(reached)} the tax of one month had reached $100,000. That makes you a semiweekly depositor for the rest of that year and for the next one."
     answer = b.answers.get("deposit_schedule")
     return (answer, None) if answer in ("monthly", "semiweekly") else (None, None)
 
@@ -479,18 +533,25 @@ def _part_2(f: Sheet, b: Books, quarter: int, q: Quarter) -> None:
     f.form.days = when.days
     twelve = f.form.get("12")
     doubt = Doubt(twelve.note, twelve.key, twelve.about) if twelve.state == "proposal" else None
+    # the quarter before is not in the books: the first box may be the right one
+    unknown = why is None and schedule != "small" and q.ours and _small_before(b, quarter) is None
+    first = Doubt("Say first if line 12 of the form for the quarter before was under $2,500.", "small_before", f"quarter:{quarter}") if unknown else None
+    old = max((sum((p.tax for p in b.in_quarter(n) if not p.day), ZERO) for n in range(1, quarter + 1)), default=ZERO)
+    many = Doubt("Your old payroll had $100,000 of tax or more in a quarter. If that much came together within one month, you are a semiweekly depositor.") if schedule == "monthly" and old >= NEXT_DAY else None
     boxes = (
         ("16.1", "small", "Line 12 on this return is less than $2,500 or line 12 on the return for the prior quarter was less than $2,500, and you didn't incur a $100,000 next-day deposit obligation during the current quarter"),
         ("16.2", "monthly", "You were a monthly schedule depositor for the entire quarter"),
         ("16.3", "semiweekly", "You were a semiweekly schedule depositor for any part of this quarter"),
     )
     for line, name, label in boxes:
-        if schedule is None and name != "small" and not q.ours:
+        if name == "small" and first:
+            f.ask(line, label, "Was line 12 of the form for the quarter before under $2,500?", first.key, first.about)
+        elif schedule is None and name != "small" and not q.ours:
             f.ask(line, label, OLD_PAYROLL)
         elif schedule is None and name != "small":
             f.ask(line, label, "How does the IRS want your payroll tax: once a month, or a few days after each pay day?", "deposit_schedule")
         else:
-            f.tick(line, label, schedule == name, note=why if schedule == name else None)
+            f.tick(line, label, schedule == name, first, many, note=why if schedule == name else None)
     if schedule in ("small", "semiweekly"):
         note = "Leave the months empty." if schedule == "small" else "Leave the months empty and fill in Schedule B."
         for n in (1, 2, 3):
@@ -538,6 +599,17 @@ def _rounding(pays) -> Decimal:
     return Decimal("0.01") * sum(1 if p.day else 14 for p in pays) + Decimal("0.01")
 
 
+def _drafts(f: Sheet, b: Books, quarter: int | None = None) -> None:
+    for run in b.drafts:
+        if quarter in (None, quarter_of(run.pay_date)):
+            f.check("warn", f"The pay run for {spoken(run.pay_date)} is still a draft. It is not in these figures.")
+
+
+def _not_over(f: Sheet, b: Books) -> None:
+    if _today() <= date(b.year, 12, 31):
+        f.check("warn", "The year is not over yet. The figures change with the next pay run.")
+
+
 def _checks_941(f: Sheet, b: Books, quarter: int, q: Quarter, app: dict) -> None:
     kind = b.answers.get("form_941_or_944")
     if kind == "944":
@@ -546,17 +618,23 @@ def _checks_941(f: Sheet, b: Books, quarter: int, q: Quarter, app: dict) -> None
         f.check("warn", "No pay in this quarter. The IRS still wants this form, with zeros, unless you are a seasonal employer or sent your last Form 941 earlier.")
     if _today() <= date(b.year, 12, 31) and quarter_of(_today()) == quarter and _today().year == b.year:
         f.check("warn", "This quarter is not over yet. The figures change with the next pay run.")
+    _drafts(f, b, quarter)
+    if gap := b.fica_gap(quarter=quarter):
+        f.check("stop", f"{gap} Lines 4 to 12 are not right without them.")
+    for text in _off(b, q.pays):
+        f.check("stop", f"{text} Pay it back or take it, on a pay run, before you file.")
     if q.pays and not q.ours:
         f.check("warn", "All pay of this quarter came through your old payroll. It may have sent this form already.")
     share = q.employer - (q.ss_wages + q.ss_tips) * SS_RATE - q.medicare_wages * MEDICARE_RATE
-    if max(abs(q.cents), abs(share)) > _rounding(q.pays):
+    if max(abs(share), abs(q.cents)) > _rounding(q.pays) and not gap and not _off(b, q.pays):
         f.check("stop", "The tax on the paychecks is not 6.2% and 1.45% of the wages, and rounding does not explain it. Have it looked at before you file.")
     if b.tips_missing and q.pays:
         f.check("stop", "Your tips are not in payroll, so these figures are too low. Enter them on a pay run first.")
     if b.answers.yes("sick_pay") and q.pays:
         f.check("stop", "An insurance company paid sick pay. Get its statement; lines 2, 5a, 5c and 8 change with it.")
-    if any(tax >= NEXT_DAY for _day, tax in f.form.days):
-        f.check("warn", "One pay day alone reached $100,000 of tax. It had to be paid the next business day.")
+    reached = b.next_day(quarter)
+    if reached and reached.year == b.year and quarter_of(reached) == quarter:
+        f.check("warn", f"By {spoken(reached)} the tax had reached $100,000. It had to be paid the next business day.")
     _wrongly_taken(f, b, q.pays)
 
     f.differs("2", app["total_wages"], money(q.wages), "The app's own print has gross pay here. The form wants the wages of W-2 box 1, after retirement and health deductions.")
@@ -599,14 +677,15 @@ def _unemployment(b: Books) -> Unemployment:
     picked = b.answers.many("exempt_wages") or []
     exempt = {int(p.split(":")[1]) for p in picked if p.startswith("employee:") and p.split(":")[1].isdigit()} & set(b.people)
     working = {i for i, wages in futa.by_employee.items() if wages}
-    everybody = "all" in picked or bool(working) and working <= exempt
+    # a pay item can be free of the state's tax: the books say that by themselves
+    everybody = "all" in picked or bool(working) and working <= exempt or futa.taxable > 0 and money(futa.free) == money(futa.taxable)
     covered = set() if everybody else {st for st in futa.states if _covered(b, st, exempt)}
     late = b.answers.yes("sut_paid_on_time") is False
     ten, doubt = ZERO, None
     if futa.taxable and not everybody:
         if late:
             ten = None
-        elif exempt & working:
+        elif exempt & working or futa.free:
             ten, doubt = _worksheet(b, exempt)
     schedule = {}
     for state in sorted(covered):
@@ -629,8 +708,8 @@ def _unemployment(b: Books) -> Unemployment:
 
 
 def _covered(b: Books, state: str, exempt: set) -> bool:
-    here = {s.employee_id for s in b.stubs if w2_w3._stub_state(s, None).strip() == state}
-    here |= {i for (st, i) in b.futa.by_state if st == state}
+    here = {s.employee_id for s in b.stubs if w2_w3._stub_state(s, None).strip() == state and stub_taxable_wages(s)["suta"]}
+    here |= {i for (st, i), wages in b.futa.by_state.items() if st == state and wages}
     return bool(here - exempt)
 
 
@@ -650,9 +729,12 @@ def _worksheet(b: Books, exempt: set) -> tuple[Decimal, Doubt | None]:
 
 
 def form_940(db, year: int, answers: dict | None = None) -> Form:
-    b = Books(db, year, answers)
-    futa, u = b.futa, _unemployment(b)
-    app = upstream_940.compute_940(db, year)
+    return _form_940(Books(db, year, answers))
+
+
+def _form_940(b: Books) -> Form:
+    year, futa, u = b.year, b.futa, _unemployment(b)
+    app = upstream_940.compute_940(b.db, year)
     f = Sheet("940", year, None, "Form 940, Employer's Annual Federal Unemployment (FUTA) Tax Return", "2026")
     _employer(f, b, "EIN", "Name", "Address", "Trade name")
     for box, label in (("a", "Amended"), ("b", "Successor employer"), ("d", "Final: Business closed or stopped paying wages")):
@@ -705,16 +787,18 @@ def _parts_2_and_3(f: Sheet, b: Books, u: Unemployment, family) -> None:
     futa = b.futa
     gap, sick = _tip_gap(b, b.pays), _sick_doubt(b, b.pays)
     old = Doubt(" ".join(dict.fromkeys(futa.guessed)) + " The tax is the same either way.") if futa.guessed else None
+    unsaid = Doubt(" ".join(futa.unsaid)) if futa.unsaid else None
+    free = _free_doubt(b)
     f.put("3", "Total payments to all employees", futa.total, gap, sick, note="With what you paid into benefits. Those payments come off again on line 4." if futa.gifts else None)
-    f.put("4", "Payments exempt from FUTA tax", futa.exempt, old, family, sick)
+    f.put("4", "Payments exempt from FUTA tax", futa.exempt, unsaid, old, family, sick)
     for box, label in KINDS_940.items():
-        guess = Doubt("Going by the name of the benefit.") if futa.kinds.get(box) else None
+        guess = Doubt("The books say that it was free of this tax, not why." if box == "4e" else "Going by the name of the benefit.") if futa.kinds.get(box) else None
         f.tick(box, label, box in futa.kinds and bool(futa.exempt), guess)
     over = futa.total - futa.exempt - futa.taxable
-    f.put("5", "Total of payments made to each employee in excess of $7,000", over, old, family, gap)
-    f.put("6", "Subtotal (line 4 + line 5 = line 6)", futa.total - futa.taxable, family, sick, gap)
-    f.put("7", "Total taxable FUTA wages (line 3 – line 6 = line 7)", futa.taxable, family, gap)
-    f.put("8", "FUTA tax before adjustments (line 7 × 0.006 = line 8)", u.line_8, family, gap)
+    f.put("5", "Total of payments made to each employee in excess of $7,000", over, unsaid, old, family, sick, gap)
+    f.put("6", "Subtotal (line 4 + line 5 = line 6)", futa.total - futa.taxable, unsaid, family, sick, gap)
+    f.put("7", "Total taxable FUTA wages (line 3 – line 6 = line 7)", futa.taxable, unsaid, family, sick, gap)
+    f.put("8", "FUTA tax before adjustments (line 7 × 0.006 = line 8)", u.line_8, unsaid, family, sick, gap)
 
     nine = "If ALL of the taxable FUTA wages you paid were excluded from state unemployment tax, multiply line 7 by 0.054"
     ten = "If SOME of the taxable FUTA wages you paid were excluded from state unemployment tax, OR you paid ANY state unemployment tax late, complete the worksheet"
@@ -726,19 +810,21 @@ def _parts_2_and_3(f: Sheet, b: Books, u: Unemployment, family) -> None:
     if b.answers.get("exempt_wages") is None:
         f.ask("9", nine, "Was anybody's pay free of state unemployment tax?", "exempt_wages")
     elif u.everybody:
-        f.put("9", nine, u.line_9, family)
+        f.put("9", nine, u.line_9, unsaid, family, None if "all" in (b.answers.many("exempt_wages") or []) else free)
     else:
         f.blank("9", nine, "Your state taxed at least some of the pay.")
     if u.everybody:
         f.blank("10", ten, "Empty when line 9 is filled in.")
         f.blank("11", eleven, "Empty when line 9 is filled in.")
         return
-    if b.answers.get("sut_paid_on_time") is None:
+    if b.answers.get("sut_paid_on_time") is not None and b.answers.get("exempt_wages") is None:
+        f.ask("10", ten, "Was anybody's pay free of state unemployment tax?", "exempt_wages")
+    elif b.answers.get("sut_paid_on_time") is None:
         f.ask("10", ten, f"Is all state unemployment tax for {b.year} paid by {LAST_DAY}?", "sut_paid_on_time")
     elif u.line_10 is None:
         f.ask("10", ten, "Late state tax counts for less. The worksheet for line 10 is in the IRS instructions; your accountant can fill it in with you.")
     else:
-        f.put("10", ten, u.line_10, u.line_10_doubt, family)
+        f.put("10", ten, u.line_10, u.line_10_doubt, free, unsaid, family)
     if _state_doubt(b) and not u.line_11:
         f.ask("11", eleven, _state_doubt(b).text)
     else:
@@ -747,7 +833,14 @@ def _parts_2_and_3(f: Sheet, b: Books, u: Unemployment, family) -> None:
 
 def _reduction_doubts(b: Books, family) -> list:
     unsure = Doubt("Say first if anybody's pay was free of state unemployment tax.", "exempt_wages") if b.answers.get("exempt_wages") is None else None
-    return [family, unsure, _state_doubt(b), _split_doubt(b), _tip_gap(b, b.pays)]
+    lack = Doubt(" ".join(b.futa.unsaid)) if b.futa.unsaid else None
+    return [family, unsure, _free_doubt(b), lack, _state_doubt(b), _split_doubt(b), _tip_gap(b, b.pays), _sick_doubt(b, b.pays)]
+
+
+def _free_doubt(b: Books) -> Doubt | None:
+    if not b.futa.free:
+        return None
+    return Doubt(f"{said(b.futa.free)} of the wages on line 7 is free of state unemployment tax in the books{f' ({_names(b.futa.free_items)})' if b.futa.free_items else ''}. Look at your state report: is it so?")
 
 
 def _parts_4_and_5(f: Sheet, b: Books, u: Unemployment) -> None:
@@ -832,8 +925,10 @@ def _checks_940(f: Sheet, b: Books, u: Unemployment, app: dict) -> None:
         f.check("warn", f"Pay all state unemployment tax for {b.year} by {LAST_DAY}. Later, this tax gets higher.")
     if b.tips_missing:
         f.check("stop", "Your tips are not in payroll, so these figures are too low. Enter them on a pay run first.")
-    if _today() <= date(b.year, 12, 31):
-        f.check("warn", "The year is not over yet. The figures change with the next pay run.")
+    _not_over(f, b)
+    _drafts(f, b)
+    for text in futa.unsaid:
+        f.check("stop", text)
 
     f.differs("3", app["total_payments"], money(futa.total), "The app's own print leaves out what you paid into benefits. The form wants it here and again on line 4. The tax is the same.")
     f.differs("4", app["exempt_payments"], money(futa.exempt), "The app's own print has lines 4 and 5 together here.")
@@ -857,8 +952,28 @@ class Item:
     doubt: Doubt | None = None
 
 
+def _benefit_items(b: Books, employee_id: int, w: dict) -> list[Item]:
+    """Box 12 from the benefits: by their letters, and, as proposals, what has
+    no letter and what the old payroll's opening balance leaves open."""
+    sums = {row["code"]: row["amount"] for row in w.get("box12") or []}
+    doubts: dict = {}
+    if b.old_benefits_missing(employee_id):
+        doubts |= dict.fromkeys(sums, ["The old payroll's amounts for it are not in the opening balance."])
+    for code, (amount, names) in b.by_name(employee_id).items():
+        one = f"{_names(repr(n) for n in names)} {'has' if len(names) == 1 else 'have'} no letter for box 12 in the app. By name and kind it is code {code}. Set it under Benefits, W-2 box 12 code."
+        sums[code] = sums.get(code, ZERO) + money(amount)
+        doubts[code] = [*doubts.get(code, []), one]
+    old = b.old_deferral(employee_id)
+    if old:
+        code = next((c for c in sums if c in DEFERRED_COMPENSATION), "D")
+        sums[code] = sums.get(code, ZERO) + old
+        doubts[code] = [f"With {said(old)} that the old payroll took before income tax but not before social security tax, as a retirement plan does. Its opening balance does not say for what."]
+    in_order = sorted(sums, key=lambda c: (len(c), c))
+    return [Item(c, sums[c], Doubt(" ".join(doubts[c])) if c in doubts else None) for c in in_order]
+
+
 def _box_12(b: Books, employee_id: int, w: dict, pays) -> list[Item]:
-    items = [Item(row["code"], row["amount"]) for row in w.get("box12") or []]
+    items = _benefit_items(b, employee_id, w)
     tips = sum((p.tips for p in pays), ZERO)
     if tips:
         items.append(Item("TP", money(tips), _tip_doubt(b, pays)))
@@ -931,6 +1046,8 @@ def _home(f: Sheet, person) -> None:
 def _wage_boxes(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
     tips, gap, family, sick = _tip_doubt(b, pays), _tip_gap(b, pays), _family_doubt(b, pays), _sick_doubt(b, pays)
     free = FAMILY[b.family(employee_id) or "no"][0]
+    lack, _low = _gap(b.fica_gap(employee_id))
+    off = _off_doubt(b, pays)
     ss_tips = sum((p.ss_tips for p in pays), ZERO)
 
     def fica(box) -> Decimal:
@@ -938,10 +1055,10 @@ def _wage_boxes(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
 
     f.put("1", "Wages, tips, other compensation", w["box1_federal_wages"], gap, sick)
     f.put("2", "Federal income tax withheld", w["box2_federal_tax_withheld"])
-    f.put("3", "Social security wages", max(ZERO, fica("box3_ss_wages") - ss_tips), tips, family, sick)
-    f.put("4", "Social security tax withheld", fica("box4_ss_tax_withheld"), gap, family)
-    f.put("5", "Medicare wages and tips", fica("box5_medicare_wages"), gap, family, sick)
-    f.put("6", "Medicare tax withheld", fica("box6_medicare_tax_withheld"), gap, family)
+    f.put("3", "Social security wages", max(ZERO, fica("box3_ss_wages") - ss_tips), lack, tips, family, sick)
+    f.put("4", "Social security tax withheld", fica("box4_ss_tax_withheld"), lack, off, gap, family)
+    f.put("5", "Medicare wages and tips", fica("box5_medicare_wages"), lack, gap, family, sick)
+    f.put("6", "Medicare tax withheld", fica("box6_medicare_tax_withheld"), lack, off, gap, family)
     if (b.tips_open and pays) or (b.tips_missing and not ss_tips):
         f.ask("7", "Social security tips", "Did anyone get tips?" if b.tips_open else tips.text, "tip_items")
     else:
@@ -966,8 +1083,11 @@ def _more_boxes(f: Sheet, b: Books, employee_id: int, w: dict, pays, items) -> N
     f.blank("13.1", "Statutory employee", "Only for certain drivers, sales people and home workers.")
     about = "Is this person in a pension, SEP or other retirement plan of the company?"
     plan = b.answers.many("retirement_plan")
+    guessed = next((x for x in items if x.code in RETIREMENT_PLAN and x.doubt), None)
     if w.get("box13_retirement_plan"):
         f.put("13.2", "Retirement plan", TICK)
+    elif guessed and f"employee:{employee_id}" not in (plan or []):
+        f.put("13.2", "Retirement plan", TICK, Doubt(f"Because of code {guessed.code} in box 12, which is not settled yet."))
     elif plan is None:
         f.ask("13.2", "Retirement plan", about, "retirement_plan")
     else:
@@ -1023,16 +1143,20 @@ def _box_12_lines(f: Sheet, items: list[Item], part: str) -> None:
 
 
 def _states_w2(f: Sheet, b: Books, person, states: list, places: list, part: str) -> None:
+    gap, untaxed = b.state_gap(person.id), b.state_doubt(person.id)
+    lack, _low = _gap(gap)
+    home = Doubt(f"{gap} Counted as earned in {(person.work_state or '').upper()}.") if gap and person.work_state else gap and Doubt(gap)
+    asked = _tip_gap(b, b.of(person.id)), _sick_doubt(b, b.of(person.id))
     for row in states:
         st = row["state"]
         head = f"{part}, {st}" if part else st
         f.put("15.state", "State", st, part=head)
         _state_id(f, b, st, head)
-        f.put("16", "State wages, tips, etc.", row["box16_state_wages"], _tip_gap(b, b.of(person.id)), part=head)
-        f.put("17", "State income tax", row["box17_state_income_tax"], part=head)
+        f.put("16", "State wages, tips, etc.", row["box16_state_wages"], home, *asked, part=head)
+        f.put("17", "State income tax", row["box17_state_income_tax"], lack, untaxed and Doubt(untaxed), part=head)
     if not states and not part:
-        home = (person.work_state or "").upper()
-        f.blank("15", "State, state ID number, state wages and tax", f"{home} has no income tax on pay." if home in NO_INCOME_TAX else "No state pay for this person.")
+        at = (person.work_state or "").upper()
+        f.blank("15", "State, state ID number, state wages and tax", f"{at} has no income tax on pay." if at in NO_INCOME_TAX else "No state pay for this person.")
     for row in places:
         head = f"{part}, {row['box20_locality']}" if part else row["box20_locality"]
         f.put("18", "Local wages, tips, etc.", row["box18_local_wages"], part=head)
@@ -1063,6 +1187,14 @@ def _checks_w2(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
     base = ss_wage_base(b.year)
     both = boxes["3"] + boxes["7"]
     slack = _rounding(pays)
+    _not_over(f, b)
+    _drafts(f, b)
+    if gap := b.fica_gap(employee_id):
+        f.check("stop", f"{gap} Boxes 3 to 6 are open without them.")
+        boxes = dict.fromkeys(boxes, ZERO)  # nothing to compare yet
+        both = ZERO
+    if gap := b.state_gap(employee_id):
+        f.check("stop", f"{gap} Box 17 is open without them.")
     if boxes["5"] < both:
         f.check("stop", "Box 5 is less than boxes 3 and 7 together. The SSA sends such a form back.")
     if boxes["4"] and not both:
@@ -1073,7 +1205,7 @@ def _checks_w2(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
         f.check("stop", f"Boxes 3 and 7 together are more than {said(base)}, the most for {b.year}.")
     if abs(boxes["4"] - both * SS_RATE) > slack:
         f.check("stop", "Box 4 is not 6.2% of boxes 3 and 7. Have the paychecks looked at before you file.")
-    high = sum((p.high_wages for p in pays), ZERO)
+    high = ZERO if b.fica_gap(employee_id) else sum((p.high_wages for p in pays), ZERO)
     if abs(boxes["6"] - boxes["5"] * MEDICARE_RATE - high * MEDICARE_ADDITIONAL_RATE) > slack:
         f.check("stop", "Box 6 is not 1.45% of box 5 (and 0.9% of the part over $200,000). Have the paychecks looked at before you file.")
     for text in _missing(person):
@@ -1100,7 +1232,7 @@ def _checks_w2(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
     states = _names([ln["state"] for ln in b.state_lines(employee_id)] or ["no state"])
     worked = [ln["state"] for ln in w2_w3._state_lines(b.stubs_of(employee_id), b.openings.get(employee_id), person, False) if ln["state"] not in NO_INCOME_TAX or ln["box17_state_income_tax"]]
     f.differs("15.state", _names(worked or ["no state"]), states, "The app's own print names the state worked in. The tax was taken for the state this person lives in.")
-    if boxes["3"] != w["box3_ss_wages"]:
+    if boxes["3"] != w["box3_ss_wages"] and not b.fica_gap(employee_id):
         why = "The app's own print counts tips as wages. The form wants them in box 7." if boxes["7"] else "The app's own print counts pay that is free of this tax."
         f.differs("3", w["box3_ss_wages"], boxes["3"], why)
 
@@ -1117,7 +1249,10 @@ def _missing(person) -> list[str]:
 
 
 def w2_people(db, year: int) -> list[dict]:
-    b = Books(db, year)
+    return _w2_people(Books(db, year))
+
+
+def _w2_people(b: Books) -> list[dict]:
     return [
         {
             "employee_id": i,
@@ -1135,9 +1270,13 @@ def w2_people(db, year: int) -> list[dict]:
 
 
 def w3(db, year: int, answers: dict | None = None) -> Form:
-    b = Books(db, year, answers)
+    return _w3(Books(db, year, answers))
+
+
+def _w3(b: Books) -> Form:
+    year = b.year
     sheets = {i: _w2(b, i) for i in b.people if i in b.w2s}
-    app = w2_w3.compute_w3(db, year)
+    app = w2_w3.compute_w3(b.db, year)
     f = Sheet("W-3", year, None, "Form W-3, Transmittal of Wage and Tax Statements", str(year))
 
     def total(line, label, boxes=None):
@@ -1177,8 +1316,8 @@ def w3(db, year: int, answers: dict | None = None) -> Form:
     f.blank("9", "(no name)", "Always empty.")
     total("10", "Dependent care benefits")
     f.blank("11", "Nonqualified plans", "Only for pay from a special deferred pay plan.")
-    plans = [row["amount"] for w in b.w2s.values() for row in w.get("box12") or [] if row["code"] in DEFERRED_COMPENSATION]
-    f.put("12a", "Deferred compensation", sum(plans, ZERO), note="The total of the retirement plan codes in box 12, without a letter." if plans else None)
+    plans = [x for i, w in b.w2s.items() for x in _benefit_items(b, i, w) if x.code in DEFERRED_COMPENSATION]
+    f.put("12a", "Deferred compensation", sum((x.amount for x in plans), ZERO), *(x.doubt for x in plans), note="The total of the retirement plan codes in box 12, without a letter." if plans else None)
     f.blank("12b", "(no name)", "Always empty.")
     f.blank("13", "For third-party sick pay use only", "Leave it empty.")
     if sick:
@@ -1208,9 +1347,12 @@ def w3(db, year: int, answers: dict | None = None) -> Form:
     f.blank("fax", "Employer's fax number", "Only if you have one.")
 
     f.check("warn", "This form goes only with W-2s sent on paper. When you file W-2s online, the SSA makes it for you.")
+    _not_over(f, b)
+    _drafts(f, b)
     f.form.checks += _ties(b, f.form)
     f.differs("c", str(app["num_w2"]), str(count), "The app's own print counts people. The form wants the number of W-2 forms.")
-    f.differs("3", app["box3_ss_wages"], f.form.value("3") or ZERO, "The app's own print counts tips, or pay that is free of this tax, as wages.")
+    if f.form.get("3").state != "ask":
+        f.differs("3", app["box3_ss_wages"], f.form.value("3") or ZERO, "The app's own print counts tips, or pay that is free of this tax, as wages.")
     f.differs("16", app["box16_state_wages"], f.form.value("16") or ZERO, "The app's own print also adds pay in states without an income tax.")
     return f.form
 
@@ -1243,8 +1385,11 @@ def _ties(b: Books, form: Form) -> list[tuple[str, str]]:
         ("Line 5c", sum((money(q.medicare_wages) for q in quarters), ZERO), "box 5", box("5")),
     ]
     out = []
+    lacking = b.fica_gap()
     for lines, left, names, right in pairs:
-        if left == right:
+        if lacking and names in ("boxes 3 and 7", "box 5"):
+            out.append(("stop", f"{lines} and {names} of the W-3 cannot be compared yet. {lacking}"))
+        elif left == right:
             out.append(("ok", f"{lines} and {names} of the W-3 agree: {said(left)}."))
         else:
             out.append(("stop", f"{lines} say {said(left)}, {names} of the W-3 says {said(right)}. The government compares them, so have this looked at before you file."))
@@ -1265,12 +1410,32 @@ def has_payroll(db, year: int) -> bool:
     return bool(b.stubs or b.openings)
 
 
-def notes(db, year: int, answers: dict | None = None) -> list[str]:
-    """What the forms of this year leave out or cannot know."""
-    b = Books(db, year, answers)
+def december_schedule(b: Books) -> str | None:
+    """How the tax of December is due: "small", "monthly", "semiweekly", or
+    None when it was not said."""
+    return _schedule(b, 4, _quarter(b, 4))[0]
+
+
+def holes(b: Books) -> list[tuple[int, str]]:
+    """(employee, what the opening balance of the old payroll does not say)"""
     out = []
-    drafts = db.query(PayRun).filter(PayRun.status == PayRunStatus.DRAFT, PayRun.pay_date >= date(year, 1, 1), PayRun.pay_date <= date(year, 12, 31))
-    for run in drafts.order_by(PayRun.pay_date, PayRun.id):
+    for i in b.people:
+        if i in b.openings:
+            old = b.old_deferral(i)
+            said_ = old and f"{b.people[i].full_name}'s opening balance does not say for what the old payroll took {said(old)} before income tax. Add the amounts under Benefits."
+            out += [(i, text) for text in (b.fica_gap(i), b.state_gap(i), said_) if text]
+    return out
+
+
+def notes(db, year: int, answers: dict | None = None) -> list[str]:
+    return _notes(Books(db, year, answers))
+
+
+def _notes(b: Books) -> list[str]:
+    """What the forms of this year leave out or cannot know."""
+    db, year = b.db, b.year
+    out = []
+    for run in b.drafts:
         out.append(f"The pay run for {spoken(run.pay_date)} is still a draft. It is on no form until you process it, or discard it.")
     if b.openings:
         names = [b.people[i].full_name for i in b.people if i in b.openings]
@@ -1278,6 +1443,7 @@ def notes(db, year: int, answers: dict | None = None) -> list[str]:
             f"Part of the pay of {_names(names)} was paid by your old payroll before you started here. "
             "The totals include it, but the app does not know its pay days, its overtime or its tips."
         )
+    out += [text for _i, text in holes(b)]
     out += w2_w3.missing_work_state(db, year)
     out += w2_w3.local_opening_notes(db, year)
     out += box12_opening_notes(db, year)
@@ -1289,9 +1455,12 @@ ALL_FORMS = ["941", "940", "w2", "w3"]
 
 
 def questions(db, year: int, answers: dict | None = None) -> list[Question]:
+    return _questions(Books(db, year, answers))
+
+
+def _questions(b: Books) -> list[Question]:
     """What this company's books make necessary to ask. Some follow from an
     earlier answer, so ask again after each one."""
-    b = Books(db, year, answers)
     if not (b.stubs or b.openings):
         return []
     out = [*_about_company(b), *_about_people(b), *_about_quarters(b)]
@@ -1357,7 +1526,7 @@ def _about_company(b: Books) -> list[Question]:
             "many",
             [("none", "No, no tips"), *((str(i), n) for i, n in sorted(b.pay_items.items(), key=lambda kv: kv[1])), ("missing", "Yes, but the tips are not in payroll yet")],
             suggested=[str(i) for i, n in sorted(b.pay_items.items()) if re.search(r"\btips?\b", n, re.I)] or None,
-            needed_for=["941", "w2", "w3"],
+            needed_for=ALL_FORMS,
             owner=True,
         )
     )
@@ -1369,7 +1538,7 @@ def _about_company(b: Books) -> list[Question]:
             "For example while somebody was ill for a longer time. The insurance company sends you a statement about it in January.",
             "yesno",
             YES_NO,
-            needed_for=["941", "w2", "w3"],
+            needed_for=ALL_FORMS,
             owner=True,
         )
     )
@@ -1481,6 +1650,9 @@ def _about_quarters(b: Books) -> list[Question]:
             continue
         out.append(Question("deposits", f"quarter:{n}", f"How much payroll tax did you send the IRS for {month_name[3 * n - 2]} to {month_name[3 * n]}?", "Your payments for Form 941, for example from EFTPS. Count what belongs to these months, also when you paid it later. Enter 0 if you sent nothing.", "money", needed_for=["941"]))
         schedule, _why = _schedule(b, n, q)
+        if schedule != "small" and _why is None and _small_before(b, n) is None:
+            before = f"October to December {b.year - 1}" if n == 1 else f"{month_name[3 * n - 5]} to {month_name[3 * n - 3]}"
+            out.append(Question("small_before", f"quarter:{n}", f"Was your payroll tax for {before} under $2,500?", "It is line 12 of the Form 941 for that time. Say no if you sent no such form.", "yesno", YES_NO, needed_for=["941"]))
         unsettled |= schedule is None or (schedule != "small" and _why is None)
         if schedule != "small":
             months.update({m: q for m in _when(b, n, q).old_months})
