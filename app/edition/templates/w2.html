@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Form W-2</title>
+<style>
+{% include '_print_text.html' %}
+    @page { size: letter; margin: 0.6in 0.75in; }
+    body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 10pt; color: #1a1a2e; line-height: 1.4; }
+    .header { display: flex; justify-content: space-between; margin-bottom: 20px; }
+    .form-title h1 { font-size: 22pt; font-weight: 700; color: #003366; margin: 0; letter-spacing: 0.05em; }
+    .form-title .sub { font-size: 9pt; color: #666; margin-top: 4px; }
+    .year-tag { text-align: right; }
+    .year-tag .yr { font-size: 24pt; font-weight: 700; color: #003366; }
+    .year-tag .lbl { font-size: 8pt; color: #666; text-transform: uppercase; letter-spacing: 0.05em; }
+    .parties { display: flex; gap: 24px; margin-bottom: 20px; }
+    .party { flex: 1; border: 1px solid #003366; padding: 8px 12px; }
+    .party-label { font-size: 8pt; font-weight: 700; text-transform: uppercase; color: #003366; letter-spacing: 0.05em; margin-bottom: 4px; }
+    .party-text { font-size: 9pt; color: #333; }
+    table.boxes { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+    table.boxes td { border: 1px solid #888; padding: 6px 10px; vertical-align: top; width: 50%; }
+    .box-num { font-size: 7pt; font-weight: 700; color: #003366; text-transform: uppercase; letter-spacing: 0.03em; }
+    .box-val { font-size: 12pt; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .next-page { page-break-after: always; break-after: page; }
+    .federal-note { font-size: 9pt; color: #555; }
+    table.states { width: 100%; border-collapse: collapse; }
+    table.states th { font-size: 7pt; font-weight: 700; color: #003366; text-transform: uppercase; letter-spacing: 0.03em; text-align: left; padding: 2px 6px; }
+    table.states td { border: none; border-top: 1px solid #ccc; padding: 4px 6px; width: auto; }
+    td.state-lines { padding: 0 !important; }
+    .footer { position: fixed; bottom: 0; left: 0; right: 0; text-align: center; font-size: 7pt; color: #999; padding: 8px 0; line-height: 1.5; }
+    .footer .audit { font-family: 'Courier New', monospace; color: #777; }
+    .footer .audit strong { color: #555; }
+</style>
+</head>
+<body>
+{%- macro box12_rows(lines) %}
+        {%- for pair in lines | batch(2) %}
+        {%- set row = loop.index0 %}
+        <tr>
+            {%- for line in pair %}
+            <td{% if pair | length == 1 %} colspan="2"{% endif %}>
+                <div class="box-num">Box 12{{ 'abcd'[row * 2 + loop.index0] }} &mdash; {{ line.label }}</div>
+                <div class="box-val">{{ line.code }} {{ line.amount | currency }}</div>
+            </td>
+            {%- endfor %}
+        </tr>
+        {%- endfor %}
+{%- endmacro %}
+{% set forms = forms or [{"number": 1, "of": 1, "federal": True, "states": [{"state": data.employee.work_state if data.employee else '', "box16_state_wages": data.box16_state_wages, "box17_state_income_tax": data.box17_state_income_tax}]}] %}
+{% for form in forms %}
+<div class="w2-form{% if not loop.last %} next-page{% endif %}">
+    {% include "_records_only.html" %}
+    <div class="header">
+        <div class="form-title">
+            <h1>FORM W-2</h1>
+            <div class="sub">Wage and Tax Statement{% if form.of > 1 %} &middot; Form {{ form.number }} of {{ form.of }}{% endif %}</div>
+        </div>
+        <div class="year-tag">
+            <div class="lbl">Tax Year</div>
+            <div class="yr">{{ data.year }}</div>
+        </div>
+    </div>
+
+    <div class="parties">
+        <div class="party">
+            <div class="party-label">Employer</div>
+            <div class="party-text">
+                <strong>{{ company.get('name') or 'Company' }}</strong><br>
+                {% if company.get('address') %}{{ company.get('address') }}<br>{% endif %}
+                {% if edition_suite() %}{{ edition_suite() }}<br>{% endif %}
+                {% if company.get('city') %}{{ company.get('city') }}, {{ company.get('state', '') }} {{ company.get('zip', '') }}<br>{% endif %}
+                {% if company.get('ein') %}EIN: {{ company.get('ein') }}{% endif %}
+            </div>
+        </div>
+        <div class="party">
+            <div class="party-label">Employee</div>
+            <div class="party-text">
+                {% if data.employee %}
+                <strong>{{ data.employee.name }}</strong><br>
+                SSN: XXX-XX-{{ data.employee.ssn_last_four or 'XXXX' }}<br>
+                {% if data.employee.address1 %}{{ data.employee.address1 }}<br>{% endif %}
+                {% if data.employee.address2 %}{{ data.employee.address2 }}<br>{% endif %}
+                {% if data.employee.city %}{{ data.employee.city }}, {{ data.employee.state or '' }} {{ data.employee.zip or '' }}{% endif %}
+                {% else %}
+                <strong>Employee #{{ data.employee_id }}</strong>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <table class="boxes">
+        {% if form.federal %}
+        <tr>
+            <td>
+                <div class="box-num">Box 1 &mdash; Wages, tips, other compensation</div>
+                <div class="box-val">{{ data.box1_federal_wages | currency }}</div>
+            </td>
+            <td>
+                <div class="box-num">Box 2 &mdash; Federal income tax withheld</div>
+                <div class="box-val">{{ data.box2_federal_tax_withheld | currency }}</div>
+            </td>
+        </tr>
+        <tr>
+            <td>
+                <div class="box-num">Box 3 &mdash; Social Security wages</div>
+                <div class="box-val">{{ data.box3_ss_wages | currency }}</div>
+            </td>
+            <td>
+                <div class="box-num">Box 4 &mdash; Social Security tax withheld</div>
+                <div class="box-val">{{ data.box4_ss_tax_withheld | currency }}</div>
+            </td>
+        </tr>
+        <tr>
+            <td>
+                <div class="box-num">Box 5 &mdash; Medicare wages and tips</div>
+                <div class="box-val">{{ data.box5_medicare_wages | currency }}</div>
+            </td>
+            <td>
+                <div class="box-num">Box 6 &mdash; Medicare tax withheld</div>
+                <div class="box-val">{{ data.box6_medicare_tax_withheld | currency }}</div>
+            </td>
+        </tr>
+        {{- box12_rows(form.box12 or []) }}
+        {%- if data.box13_retirement_plan %}
+        <tr>
+            <td colspan="2">
+                <div class="box-num">Box 13 &mdash; Retirement plan</div>
+                <div class="box-val">X</div>
+            </td>
+        </tr>
+        {%- endif %}
+        {%- if data.box14 or data.box14_local_services_tax %}
+        <tr>
+            <td colspan="2">
+                <div class="box-num">Box 14{{ 'a' if data.year >= 2026 }} &mdash; Other</div>
+                {%- for line in data.box14 or [] %}
+                <div class="box-val">{{ line.label }}: {{ line.amount | currency }}</div>
+                {%- endfor %}
+                {%- if data.box14_local_services_tax %}
+                <div class="box-val">LST {{ data.box14_local_services_tax | currency }}</div>
+                {%- endif %}
+            </td>
+        </tr>
+        {%- endif %}
+        {% else %}
+        <tr>
+            <td colspan="2" class="federal-note">
+                {%- if data.box12 | default([]) | length > 4 %}
+                Boxes 1&ndash;11, 13 and 14 are reported on Form 1 of {{ form.of }}: this form carries only the lines
+                that did not fit there (more than four in box 12, or more than two states or localities).
+                {%- else %}
+                Boxes 1&ndash;14 are reported on Form 1 of {{ form.of }}: this form carries only the state {{ 'and local ' if data.localities }}lines
+                that did not fit there (more than two states{{ ' or localities' if data.localities }}).
+                {%- endif %}
+            </td>
+        </tr>
+        {{- box12_rows(form.box12 or []) }}
+        {% endif %}
+        {%- if form.states or (form.federal and not data.localities) %}
+        <tr class="state-head">
+            <td colspan="2">
+                <div class="box-num">Boxes 15&ndash;17 &mdash; State, state wages, state income tax</div>
+            </td>
+        </tr>
+        <tr>
+            <td colspan="2" class="state-lines">
+                <table class="states">
+                    <thead><tr><th scope="col">Box 15 &mdash; State</th><th scope="col">Box 16 &mdash; State wages, tips, etc.</th><th scope="col">Box 17 &mdash; State income tax</th></tr></thead>
+                    <tbody>
+                    {% for line in form.states %}
+                    <tr>
+                        <td class="box-val">{{ line.state }}</td>
+                        <td class="box-val">{{ line.box16_state_wages | currency }}</td>
+                        <td class="box-val">{{ line.box17_state_income_tax | currency }}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </td>
+        </tr>
+        {%- endif %}
+        {%- if form.localities %}
+        <tr class="state-head">
+            <td colspan="2">
+                <div class="box-num">Boxes 18&ndash;20 &mdash; Local wages, local income tax, locality</div>
+            </td>
+        </tr>
+        <tr>
+            <td colspan="2" class="state-lines">
+                <table class="states" style="table-layout:fixed">
+                    <thead><tr><th scope="col">Box 18 &mdash; Local wages, tips, etc.</th><th scope="col">Box 19 &mdash; Local income tax</th><th scope="col">Box 20 &mdash; Locality name</th></tr></thead>
+                    <tbody>
+                    {% for line in form.localities %}
+                    <tr>
+                        <td class="box-val">{{ line.box18_local_wages | currency }}</td>
+                        <td class="box-val">{{ line.box19_local_income_tax | currency }}</td>
+                        <td class="box-val">{{ line.box20_locality }}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </td>
+        </tr>
+        {%- endif %}
+    </table>
+</div>
+{% endfor %}
+
+    <div class="footer">
+        Generated by {{ product_name }} &middot; This is not an official IRS form. Employees get the official copies, which Social Security's site prints.
+        {% if audit and audit.id %}
+        <br><span class="audit">Generated <strong>{{ audit.timestamp }}</strong> &middot; Audit ID <strong>#{{ audit.id }}</strong> &middot; Hash <strong>{{ audit.hash_short }}</strong></span>
+        {% endif %}
+    </div>
+</body>
+</html>

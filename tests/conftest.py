@@ -879,6 +879,25 @@ def _ai_section_as_the_edition_has_it(request, monkeypatch):
     monkeypatch.setitem(swept.KEEPER_NOTES, "#/settings", notes)
 
 
+@pytest.fixture(autouse=True)
+def _upstreams_own_prints_for_its_own_tests(request, monkeypatch):
+    """Six tax forms are printed from app/edition/templates. Upstream's tests
+    that compare a page with one kept from before, letter for letter, get
+    upstream's templates; ours have tests/edition/test_tax_prints.py."""
+    if request.module.__name__.rsplit(".", 1)[-1] not in ("test_earnings_types_unchanged_1690", "test_local_tax_ordinary_prints_1691", "test_local_templates_1235"):
+        yield
+        return
+    from jinja2 import FileSystemLoader
+
+    from app.services import pdf_service
+
+    env = pdf_service._jinja_env
+    monkeypatch.setattr(env.loader, "builtin", FileSystemLoader(str(pdf_service.TEMPLATE_DIR)))
+    env.cache.clear()
+    yield
+    env.cache.clear()
+
+
 # A paper is sent, and its page asked for, with fetch() itself. That a refusal
 # is said in words there is tested in tests/edition/test_browser_papers.py.
 @pytest.fixture(autouse=True)

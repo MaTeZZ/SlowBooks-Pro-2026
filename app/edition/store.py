@@ -19,7 +19,7 @@ import sqlalchemy as sa
 
 from app import database
 
-SCHEMA = 4  # 2: agreed and asked, with the schedules; 3: what the AI cost; 4: documents
+SCHEMA = 5  # 2: agreed and asked, with the schedules; 3: what the AI cost; 4: documents; 5: Tax season
 MD = sa.MetaData()
 _LOCK = 7264099  # the advisory lock on Postgres; upstream uses 7264013
 
@@ -216,6 +216,30 @@ vendor_paper = sa.Table(
     sa.Column("vendor_id", sa.Integer, primary_key=True, autoincrement=False),
     sa.Column("marks", sa.Text, nullable=False),  # JSON
     sa.Column("seen_at", sa.String(32), nullable=False),
+)
+# Tax season: what a person answered, and what became of each form
+tax_answers = sa.Table(
+    "edition_tax_answers",
+    MD,
+    sa.Column("year", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("about", sa.String(40), primary_key=True),  # company, vendor:12, quarter:4
+    sa.Column("key", sa.String(40), primary_key=True),
+    sa.Column("value", sa.Text, nullable=False),  # JSON
+    sa.Column("by", sa.String(100)),
+    sa.Column("at", sa.String(32), nullable=False),
+)
+tax_marks = sa.Table(
+    "edition_tax_marks",
+    MD,
+    sa.Column("year", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("item", sa.String(40), primary_key=True),  # 941:Q4, nec, pack
+    sa.Column("state", sa.String(12), nullable=False),  # filed | handed | not_needed | later
+    sa.Column("until", sa.String(10)),  # later: from this day on it is said again
+    sa.Column("note", sa.Text),  # the confirmation number
+    # JSON {name: figure} of that moment, to tell when the books changed since
+    sa.Column("figures", sa.Text),
+    sa.Column("by", sa.String(100)),
+    sa.Column("at", sa.String(32), nullable=False),
 )
 
 OPEN = ("ready", "needs_you", "applying", "unclear", "failed")

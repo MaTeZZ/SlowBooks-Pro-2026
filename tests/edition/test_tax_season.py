@@ -1,0 +1,380 @@
+"""The Tax season page as a whole: dates by who files, what is missing, the
+answers, what became of each form, reminders, and who may see what."""
+
+import json
+from datetime import date
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from app.edition import gatekeeper, policy, store
+from app.edition.tax import facts, season
+from app.main import app
+from app.models.banking import BankTransaction
+from app.models.payroll import PayRun
+from tests.edition.tax_books import TODAY, Workshop
+
+YEAR = "/api/edition/tax/2026"
+
+
+@pytest.fixture(autouse=True)
+def then(monkeypatch):
+    monkeypatch.setattr(season, "today", lambda: TODAY)
+
+
+@pytest.fixture
+def shop(client, seed_accounts, db_session):
+    return Workshop(client, db_session)
+
+
+@pytest.fixture
+def full(shop):
+    return shop.everybody().payroll(months=(1, 10, 11, 12))
+
+
+def as_role(client, role) -> TestClient:
+    """Somebody else of this company, signed in."""
+    made = client.post("/api/users", json={"username": role, "password": "another-pass-123", "role": role})
+    assert made.status_code in (200, 201), made.text
+    other = TestClient(app)
+    assert other.post("/api/auth/login", json={"username": role, "password": "another-pass-123"}).status_code == 200
+    return other
+
+
+def items(shop) -> list:
+    return [(d["item"], d["date"]) for d in shop.get("2026")["dates"]]
+
+
+# -- the dates -----------------------------------------------------------------
+
+
+def test_nobody_said_who_files_yet(full):
+    seen = full.get("2026")
+    assert seen["who_files"] == {"contractors": None, "payroll": None} and seen["has"] == {"contractors": True, "payroll": True}
+    assert seen["questions"] == [] and not [d for d in seen["dates"] if d["mine"] or d["late"]]
+
+
+def test_an_accountant_files(full):
+    full.files("accountant", "accountant")
+    seen = full.get("2026")
+    first, *others = seen["dates"]
+    assert (first["item"], first["date"], first["mine"]) == ("pack", "2027-01-15", True) and "not a legal date" in first["more"]
+    assert not first["late"], "our own advice is not late before the day it is for"
+    # the government's dates, for whoever wants to look
+    assert [(d["item"], d["date"]) for d in others] == [
+        ("941:Q4", "2027-02-01"), ("940", "2027-02-01"), ("w2", "2027-02-01"), ("nec", "2027-02-01"),
+    ]  # fmt: skip
+    assert not any(d["mine"] or d["late"] for d in others)
+    # only what the accountant cannot find out alone
+    assert seen["questions"] and all(q["owner"] for q in seen["questions"])
+
+
+def test_i_file_myself(full):
+    full.files("me", "me")
+    full.say(("company", "deposit_schedule", "monthly"))
+    assert items(full) == [
+        ("bso", "2027-01-04"), ("iris", "2027-01-04"), ("order", "2027-01-08"), ("deposit", "2027-01-15"),
+        ("941:Q4", "2027-02-01"), ("940", "2027-02-01"), ("w2", "2027-02-01"), ("nec", "2027-02-01"),
+    ]  # fmt: skip
+    by = {d["item"]: d for d in full.get("2026")["dates"]}
+    assert all(by[i]["safer"] == "2027-01-29" for i in ("941:Q4", "940", "w2", "nec")) and by["bso"]["safer"] is None
+    assert by["deposit"]["late"] and not by["bso"]["late"]  # January 20: one is the law's day, one is our advice
+    assert not any(ch.isdigit() for ch in by["bso"]["more"]), "Social Security's own words could not be read: no number of days"
+    assert by["bso"]["link"]["url"].startswith("https://www.ssa.gov/") and "disaster" in by["941:Q4"]["link"]["url"]
+    assert any(not q["owner"] for q in full.get("2026")["questions"])
+
+
+def test_the_payday_decides_when_the_deposit_is_due(full):
+    full.files(payroll="me")
+    full.say(("company", "deposit_schedule", "semiweekly"))
+    assert ("deposit", "2027-01-06") in items(full)  # paid on December 31
+    full.say(("company", "deposit_schedule", "unknown"))
+    assert "deposit" not in dict(items(full))
+
+
+def test_a_misc_form_has_two_days(full):
+    full.files("me")
+    full.say((f"vendor:{full.vendors['Pier 9 Storage']}", "sort_1099", "misc:1"))
+    by = {d["item"]: d for d in full.get("2026")["dates"]}
+    assert (by["misc:copies"]["date"], by["misc"]["date"]) == ("2027-02-01", "2027-03-01") and "March 31, 2027" in by["misc"]["more"]
+
+
+def test_a_company_with_nothing_to_file(shop):
+    seen = shop.get("2026")
+    assert (seen["dates"], seen["checklist"], seen["questions"], seen["warnings"]) == ([], [], [], [])
+    assert shop.client.get("/api/edition/count").json()["reminders"] == 0
+
+
+def test_another_year_has_no_figures(full):
+    seen = full.get("2027")
+    assert seen["supported"] is False and not seen["dates"]
+    for path in ("contractors", "forms/941", "forms/940", "forms/w2", "dates.ics"):
+        full.get(f"2025/{path}", status=404)
+    assert full.client.post("/api/edition/tax/2027/pack", json={}).status_code == 404
+
+
+# -- what is missing -----------------------------------------------------------
+
+
+def test_the_list_of_what_is_missing(full):
+    by = {c["key"]: c for c in full.get("2026")["checklist"]}
+    assert by["w9"] == {"key": "w9", "n": 1, "text": "Ask Tomas Reed for a Form W-9.", "go": f"#/vendors/{full.vendors['Tomas Reed']}"}
+    assert by["sort"]["n"] == 4 and by["sort"]["go"] == "#/tax-season/contractors"
+    assert by["employees"]["n"] == 1 and by["employees"]["text"].startswith("Sam Boyd: ")
+    assert by["reconcile"]["n"] == 3 and "ein" not in by and "company" not in by
+
+
+def test_the_companys_own_gaps(full):
+    full.put("/api/settings", company_tax_id="12-345", company_zip="", company_phone="")
+    by = {c["key"]: c["text"] for c in full.get("2026")["checklist"]}
+    assert "nine digits" in by["ein"] and by["company"] == "Your company has no ZIP code, no telephone number in Settings."
+
+
+def test_what_is_not_in_the_books_yet(full, db_session):
+    """A draft pay run, and a line on the bank page."""
+    full.post("/api/payroll", period_start="2026-09-01", period_end="2026-09-30", pay_date="2026-09-30", stubs=[{"employee_id": full.people[0]}])
+    bank = full.post("/api/banking/accounts", name="Checking", account_id=full.ids["1000"])["id"]
+    db_session.add(BankTransaction(bank_account_id=bank, date=date(2026, 9, 2), amount=-12, payee="X", match_status="unmatched"))
+    db_session.commit()
+    by = {c["key"]: c for c in full.get("2026")["checklist"]}
+    assert by["draft"]["text"] == "A pay run of 2026 is still a draft. Finish or delete it."
+    assert by["bank"]["text"] == "One line on your bank page has no category yet."
+
+
+# -- answers -------------------------------------------------------------------
+
+
+def test_only_what_is_asked_can_be_answered(full):
+    full.say(("company", "favourite_colour", "blue"), status=404)
+    full.say(("vendor:999", "sort_1099", "nec"), status=404)
+    full.say((f"vendor:{full.vendors['Mill Yard']}", "sort_1099", "misc:99"), status=422)
+    full.say(("company", "withheld_24", "maybe"), status=422)
+    full.say(("company", "who_files_contractors", "my dog"), status=422)
+    full.say(("company", "pay_app_account", ["1"]), status=422)
+    full.say(("company", "withheld_24", ["yes"]), status=422)
+    full.say(("company", "withheld_24", 1), status=422)
+    full.say(("company", "legal_name_ok", "x" * 201), status=422)
+    assert season.answers(2026) == {}
+
+
+def test_one_answer_brings_up_the_next(full):
+    nora = f"vendor:{full.vendors['Nora Finch']}"
+    full.say((nora, "withheld_24", "5.00"), status=404)
+    full.say(("company", "withheld_24", "yes"), (nora, "withheld_24", "5"))
+    assert season.answers(2026)[nora, "withheld_24"] == "5.00"
+    full.say((nora, "withheld_24", "-5"), status=422)
+    full.say((nora, "withheld_24", "NaN"), status=422)
+    full.say((nora, "withheld_24", None))
+    assert (nora, "withheld_24") not in season.answers(2026)
+
+
+def test_what_was_said_is_not_in_the_evidence(full, db_session):
+    full.say(("company", "legal_name_ok", "Secret Name"))
+    rows = db_session.execute(sa.text("SELECT event, actor, data FROM edition_evidence")).all()
+    assert [r.event for r in rows] == ["tax_answer"] and rows[0].actor == "admin" and "Secret" not in rows[0].data
+
+
+# -- marks ---------------------------------------------------------------------
+
+
+def test_filed_and_then_the_books_changed(full):
+    full.files("me", "me")
+    full.mark("nec", "filed", note=" ABC-1 ")
+    full.mark("941:Q4", "filed")
+    kept = full.get("2026")["marks"]
+    assert (kept["nec"]["state"], kept["nec"]["note"], kept["nec"]["by"], kept["nec"]["changed"]) == ("filed", "ABC-1", "admin", [])
+    full.bill("Nora Finch", "100.00", "2026-12-30")
+    seen = full.get("2026")
+    assert seen["marks"]["nec"]["changed"] == [{"line": "Nora Finch, box 1a", "before": "4200.00", "now": "4300.00"}]
+    assert [w for w in seen["warnings"] if "changed after you filed 1099-NEC" in w and "4200.00 then, 4300.00 now" in w]
+    page = full.get(f"2026/forms/nec?who={full.vendors['Nora Finch']}")
+    assert page["mark"]["changed"] == [{"line": "1a", "before": "4200.00", "now": "4300.00"}] and page["item"] is None
+    assert full.get(f"2026/forms/nec?who={full.vendors['Tomas Reed']}")["mark"]["changed"] == []
+
+
+def test_a_pay_run_taken_back_after_the_941_was_filed(full, db_session):
+    full.files(payroll="me")
+    full.mark("941:Q4", "filed")
+    full.mark("w2", "filed")
+    before = full.get("2026/forms/941?period=Q4")
+    assert before["item"] == "941:Q4" and before["mark"]["changed"] == [] and before["links"]
+    run = db_session.query(PayRun).filter(PayRun.pay_date == date(2026, 12, 31)).one().id
+    assert full.client.post(f"/api/payroll/{run}/void", json={"confirm": True}).status_code == 200
+    db_session.expire_all()
+    after = full.get("2026/forms/941?period=Q4")
+    wages = next(c for c in after["mark"]["changed"] if c["line"] == "2")
+    assert (wages["before"], wages["now"]) == ("24000.00", "16000.00")
+    lena = full.get(f"2026/forms/w2?who={full.people[0]}")["mark"]["changed"]
+    assert {"line": "1", "before": "20000.00", "now": "15000.00"} in lena
+
+
+def test_the_pack_was_handed_over(full):
+    full.files("accountant", "accountant")
+    full.mark("pack", "handed")
+    assert full.get("2026")["marks"]["pack"]["state"] == "handed" and not full.get("2026")["warnings"]
+    full.bill("Tomas Reed", "50.00")
+    (said,) = full.get("2026")["warnings"]
+    assert "after you gave your accountant the tax pack" in said and "1099-NEC, Tomas Reed, box 1a: 2950.00 then, 3000.00 now" in said
+
+
+def test_a_mark_is_taken_back(full):
+    full.mark("940", "filed")
+    full.mark("940", "open")
+    assert full.get("2026")["marks"] == {}
+    full.mark("1040", "filed", status=404)
+    full.mark("940", "later", status=422)
+
+
+# -- reminders -----------------------------------------------------------------
+
+
+def reminded(shop) -> list:
+    seen = shop.client.get("/api/edition/inbox").json()["reminders"]
+    count = shop.client.get("/api/edition/count").json()
+    assert count["reminders"] == len(seen) and count["waiting"] == count["ready"] + count["needs_you"] >= len(seen)
+    return [r["item"] for r in seen]
+
+
+def test_the_inbox_reminds(full, monkeypatch):
+    def on(day):
+        monkeypatch.setattr(season, "today", lambda: day)
+        return reminded(full)
+
+    assert on(date(2026, 12, 15)) == [] and on(date(2026, 12, 31)) == []
+    assert on(date(2027, 1, 2)) == ["start"]
+    full.files("accountant", "accountant")
+    assert on(date(2026, 12, 31)) == [] and on(date(2027, 1, 2)) == ["pack"]
+    full.mark("pack", "later", until="2027-01-25")
+    assert on(date(2027, 1, 24)) == [] and on(date(2027, 1, 25)) == ["pack"]
+    full.mark("pack", "handed")
+    assert on(date(2027, 1, 26)) == []
+    full.files("me", "me")
+    assert on(date(2027, 1, 17)) == ["bso", "iris", "order"]
+    assert on(date(2027, 1, 18)) == ["bso", "iris", "order", "941:Q4", "940", "w2", "nec"]
+    full.mark("941:Q4", "filed")
+    full.mark("bso", "not_needed")
+    late = {r["item"]: r["late"] for r in season.reminders(full.db)}
+    assert "941:Q4" not in late and "bso" not in late and not any(late.values())
+    monkeypatch.setattr(season, "today", lambda: date(2027, 2, 2))
+    assert all(r["late"] for r in season.reminders(full.db))
+    assert on(date(2027, 5, 1)) == []
+
+
+def test_a_reminder_has_no_amount(full):
+    full.files("me", "me")
+    for r in full.client.get("/api/edition/inbox").json()["reminders"]:
+        assert set(r) == {"item", "title", "date", "late"} and "$" not in r["title"]
+
+
+def test_the_inbox_opens_when_the_dates_cannot_be_worked_out(full, monkeypatch):
+    def broken(db):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(season, "reminders", broken)
+    assert reminded(full) == []
+
+
+def test_the_minutes_count_does_not_read_the_books_again(full, monkeypatch):
+    """Only when something was saved since."""
+    read = []
+    real = season._due
+    monkeypatch.setattr(season, "_due", lambda *a: read.append(1) or real(*a))
+    assert reminded(full) == reminded(full) == ["start"] and len(read) == 1
+    full.files("accountant", "accountant")
+    assert reminded(full) == ["pack"] and len(read) == 2
+    full.bill("Nora Finch", "1.00")
+    assert reminded(full) == ["pack"] and len(read) == 3
+
+
+def test_payroll_or_not(shop):
+    """Asked in two ways, one of them quick."""
+    assert season.has_payroll(shop.db, 2026) is season._payroll().has_payroll(shop.db, 2026) is False
+    shop.payroll(months=(3,))
+    shop.db.expire_all()
+    assert season.has_payroll(shop.db, 2026) is season._payroll().has_payroll(shop.db, 2026) is True
+    assert season.has_payroll(shop.db, 2025) is False
+
+
+def test_the_calendar_file(full):
+    full.files("me", "me")
+    answer = full.client.get(f"{YEAR}/dates.ics")
+    assert answer.headers["content-type"].startswith("text/calendar") and "Tax season 2026.ics" in answer.headers["content-disposition"]
+    text = answer.text
+    assert all(len(line.encode()) <= 75 for line in text.split("\r\n")) and "\n" not in text.replace("\r\n", "")
+    whole = text.replace("\r\n ", "")
+    assert whole.count("BEGIN:VEVENT") == whole.count("END:VEVENT") == len(full.get("2026")["dates"])
+    assert "DTSTART;VALUE=DATE:20270129" in whole and "At the latest February 1\\, 2027." in whole
+
+
+# -- who sees what -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["bookkeeper", "readonly", "accountant"])
+def test_everybody_else_gets_the_dates_and_the_contractors(full, role):
+    full.files("me", "me")
+    full.say(("company", "deposit_schedule", "monthly"))
+    full.mark("941:Q4", "filed")
+    full.bill("Nora Finch", "100.00")
+    other = as_role(full.client, role)
+    seen = other.get(YEAR).json()
+    assert {"941:Q4", "940", "w2", "nec"} <= {d["item"] for d in seen["dates"]}
+    assert {"deposit_schedule", "sick_pay"}.isdisjoint(q["key"] for q in seen["questions"])
+    assert "employees" not in {c["key"] for c in seen["checklist"]} and seen["marks"]["941:Q4"]["changed"] == []
+    for secret in ("24000", "20,000", "Ortiz", "Boyd", "123-45-6789", "98-7654321"):
+        assert secret not in json.dumps(seen), secret
+    for form in ("941", "940", "w2", "w3", f"w2?who={full.people[0]}"):
+        assert other.get(f"{YEAR}/forms/{form}").status_code == 403, form
+    people = other.get(f"{YEAR}/contractors").json()["people"]
+    assert "6789" in [p["tin"] for p in people] and "123-45" not in json.dumps(people)
+    page = other.get(f"{YEAR}/forms/nec", params={"who": full.vendors["Nora Finch"]}).json()
+    assert next(ln["value"] for ln in page["lines"] if ln["line"] == "TIN" and ln["part"] == "Recipient") == "ends in 6789"
+    assert "123-45" not in json.dumps(page)
+
+    may = role == "bookkeeper"
+    said = other.put(f"{YEAR}/answers", json={"answers": [{"about": "company", "key": "withheld_24", "value": "no"}]})
+    assert said.status_code == (200 if may else 403)
+    for key, value in (("who_files_payroll", "accountant"), ("deposit_schedule", "monthly")):
+        assert other.put(f"{YEAR}/answers", json={"answers": [{"about": "company", "key": key, "value": value}]}).status_code in (403, 404)
+    assert other.post(f"{YEAR}/marks", json={"item": "nec", "state": "filed"}).status_code == (200 if may else 403)
+    assert other.post(f"{YEAR}/pack", json={"full_tins": True, "password": "another-pass-123"}).status_code == 403
+
+
+@pytest.mark.parametrize("label", ["AI assistant (Claude Code)", "My own script"])
+def test_no_token_gets_anything(full, client, label):
+    made = client.post("/api/tokens", json={"label": label, "role": "bookkeeper", "allow_payroll": True, "allow_tax_forms": True, "allow_backups": True})
+    assert made.status_code in (200, 201), made.text
+    token = {"Authorization": f"Bearer {made.json()['token']}"}
+    with TestClient(app) as nobody:
+        for path in ("", "/contractors", "/forms/941", f"/forms/nec?who={full.vendors['Nora Finch']}", "/dates.ics"):
+            assert nobody.get(f"{YEAR}{path}", headers=token).status_code == 403, path
+        assert nobody.put(f"{YEAR}/answers", headers=token, json={"answers": [{"about": "company", "key": "withheld_24", "value": "no"}]}).status_code == 403
+        assert nobody.post(f"{YEAR}/pack", headers=token, json={}).status_code == 403
+        assert nobody.post(f"{YEAR}/marks", headers=token, json={"item": "nec", "state": "filed"}).status_code == 403
+        assert nobody.get("/api/edition/inbox", headers=token).json()["reminders"] == []
+
+
+def test_no_ai_may_read_any_route_of_it():
+    paths = {r[2] for r in gatekeeper._table(app) if str(r[2]).startswith("/api/edition/tax")}
+    assert len(paths) == 7 and not any(policy.may_read(p) for p in paths)
+    assert not any(policy.rule(m, p) for m in ("PUT", "POST") for p in paths)
+
+
+def test_signed_out_gets_nothing(unauthed_client):
+    assert unauthed_client.get(YEAR).status_code == 401
+
+
+def test_the_tables_are_not_in_an_accountants_copy(full):
+    """store.forget_in_copy drops whatever starts with edition_."""
+    assert {store.tax_answers.name, store.tax_marks.name} == {"edition_tax_answers", "edition_tax_marks"}
+    full.files("me")
+    raw = full.db.connection().connection.driver_connection.cursor()
+    try:
+        store.forget_in_copy(raw)
+        assert not raw.execute("SELECT name FROM sqlite_master WHERE name LIKE 'edition%'").fetchall()
+    finally:
+        full.db.rollback()
+
+
+def test_the_facts_are_shown_with_their_day(shop):
+    assert shop.get("2026")["checked"] == facts.CHECKED.isoformat()
