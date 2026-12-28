@@ -59,7 +59,7 @@
     <table>
         {% for name, about in inside %}<tr><td style="width: 150pt;">{{ name }}</td><td>{{ about }}</td></tr>{% endfor %}
     </table>
-    <p class="small">The .csv files open in Excel. {% if full_tins %}The whole tax numbers of the contractors are in this pack: keep it safe.{% else %}Tax numbers show their last four digits.{% endif %}{% if payroll %} Social Security numbers of employees are never in it, only their last four digits.{% endif %}</p>
+    <p class="small">The .csv files open in Excel. {% if full_tins %}The whole tax numbers of the contractors are in this pack: keep it safe.{% else %}Tax numbers show their last four digits.{% endif %}{% if payroll %} Social Security numbers of employees are never in it, only their last four digits: ask the client for them.{% endif %}</p>
 
     {% if client or accountant %}
     <div class="sheet" id="questions">

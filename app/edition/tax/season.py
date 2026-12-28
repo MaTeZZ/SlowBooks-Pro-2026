@@ -258,6 +258,18 @@ def snapshot(db, year: int, item: str, given: dict) -> dict:
 _NAMES = {"nec": "1099-NEC", "misc": "1099-MISC", "w2": "W-2", "940": "Form 940", "944": "Form 944", "945": "Form 945", **{f"941:Q{n}": f"Form 941, Q{n}" for n in (1, 2, 3, 4)}}
 
 
+_SENT = {"w2": "filed the W-2s", "nec": "filed the 1099-NECs", "misc": "filed the 1099-MISCs", "misc:copies": "sent the 1099-MISC copies"}
+
+
+def _place(line: str) -> str:
+    """ "line 5a" for "5a.1"; what is no line of a form stays as it is."""
+    return f"line {line.split('.')[0]}" if re.match(r"\d", line) else line
+
+
+def _told(value: str | None) -> str:
+    return f"{Decimal(value):,.2f}" if re.fullmatch(r"-?\d+\.\d\d", value or "") else value or "nothing"
+
+
 def changed(db, year: int, item: str, given: dict, kept: dict) -> list[dict]:
     if kept["state"] not in ("filed", "handed"):
         return []
@@ -339,8 +351,8 @@ def _dates(db, year: int, given: dict, rows: list, payroll: bool, kept: dict, ma
             )  # fmt: skip
         if made < facts.of("efile.count"):
             add(
-                "order", advice["order"], "Order the paper forms, in case a code comes too late", "free, from the IRS",
-                more=f"Our advice. They take up to {paper} business days. A printout from a computer is not accepted.", link=facts.link("order", "Order at the IRS"), last=by_then,
+                "order", advice["order"], "Order the paper forms, in case a code comes too late",
+                more=f"Our advice. They are free from the IRS and take up to {paper} business days. A printout from a computer is not accepted.", link=facts.link("order", "Order at the IRS"), last=by_then,
             )  # fmt: skip
     grace = f"By {facts.long_date(facts.of('due.all_paid'))} if you paid all of its tax on time and in full."
     relief = facts.link("disaster", "Disaster areas with later dates")
@@ -483,10 +495,9 @@ def _warnings(db, year: int, given: dict, rows: list, payroll: bool, visible: di
     out, who = [], who_files(given)
     for item, m in visible.items():
         if m["changed"]:
-            what = "you gave your accountant the tax pack. Make a new one" if item == "pack" else f"you filed {_NAMES.get(item, item)}. It may need a correction: ask your accountant"
-            line = "line " if item.startswith("94") else ""
-            few = "; ".join(f"{line}{c['line']}: {c['before'] or 'nothing'} then, {c['now'] or 'nothing'} now" for c in m["changed"][:3])
-            out.append(f"The figures changed after {what}. {few}{'; and more' if len(m['changed']) > 3 else ''}.")
+            what = "you gave your accountant the tax pack. Make a new one" if item == "pack" else f"you {_SENT.get(item) or f'filed {_NAMES.get(item, item)}'}. It may need a correction: ask your accountant"
+            few = "; ".join(f"{_place(c['line'])}: {_told(c['before'])} then, {_told(c['now'])} now" for c in m["changed"][:3])
+            out.append(f"The figures changed after {what}. {few[0].upper()}{few[1:]}{'; and more' if len(m['changed']) > 3 else ''}.")
     mine = [p for p, has in (("contractors", bool(rows)), ("payroll", payroll)) if has and who[p] == "me"]
     if not mine:
         return out

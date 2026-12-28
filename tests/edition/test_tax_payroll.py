@@ -1082,3 +1082,21 @@ def test_a_made_up_year_worked_out_a_second_way(client, db_session, seed):
     assert len(levels(w3, "ok")) == 4 and not levels(w3, "stop")
     assert w3.value("1") == line_2 and w3.value("3") + (w3.value("7") or 0) == line_5ab
     assert w3.value("16") == sum((fica(r) + r[4] for r in rows if r[5] != "NV"), D(0))
+
+
+def test_the_name_in_settings_is_the_trade_name_when_the_person_says_so(client, db_session):
+    co = Company(client, db_session)
+    co.run(1, co.hire("Ann", 60000))
+    said = {**CALM, ("company", "legal_name_ok"): "Ann Example"}
+
+    def trade(**more):
+        form = payroll.form_941(db_session, YEAR, 1, said | {("company", k): v for k, v in more.items()})
+        return form.value("Name"), form.value("Trade name"), form.get("Trade name").state
+
+    asked = [q for q in payroll.questions(db_session, YEAR, said) if q.key == "trade_name"]
+    assert [q.text for q in asked] == ["Do you do business as Example Co?"] and [v for v, _ in asked[0].choices] == ["yes", "none"]
+    assert trade() == ("Ann Example", "Example Co", "proposal")
+    assert trade(trade_name="yes") == ("Ann Example", "Example Co", "exact")
+    assert trade(trade_name="none") == ("Ann Example", None, "blank")
+    # the name in Settings is the legal one: there is nothing to ask
+    assert not [q for q in payroll.questions(db_session, YEAR, CALM) if q.key == "trade_name"]

@@ -187,7 +187,7 @@ def test_filed_and_then_the_books_changed(full):
     full.bill("Nora Finch", "100.00", "2026-12-30")
     seen = full.get("2026")
     assert seen["marks"]["nec"]["changed"] == [{"line": "Nora Finch, box 1a", "before": "4200.00", "now": "4300.00"}]
-    assert [w for w in seen["warnings"] if "changed after you filed 1099-NEC" in w and "4200.00 then, 4300.00 now" in w]
+    assert [w for w in seen["warnings"] if "changed after you filed the 1099-NECs" in w and "4,200.00 then, 4,300.00 now" in w]
     page = full.get(f"2026/forms/nec?who={full.vendors['Nora Finch']}")
     assert page["mark"]["changed"] == [{"line": "1a", "before": "4200.00", "now": "4300.00"}] and page["item"] is None
     assert full.get(f"2026/forms/nec?who={full.vendors['Tomas Reed']}")["mark"]["changed"] == []
@@ -215,7 +215,16 @@ def test_the_pack_was_handed_over(full):
     assert full.get("2026")["marks"]["pack"]["state"] == "handed" and not full.get("2026")["warnings"]
     full.bill("Tomas Reed", "50.00")
     (said,) = full.get("2026")["warnings"]
-    assert "after you gave your accountant the tax pack" in said and "1099-NEC, Tomas Reed, box 1a: 2950.00 then, 3000.00 now" in said
+    assert "after you gave your accountant the tax pack" in said and "1099-NEC, Tomas Reed, box 1a: 2,950.00 then, 3,000.00 now" in said
+
+
+def test_the_warning_names_what_was_sent(full):
+    full.files("me")
+    full.say((f"vendor:{full.vendors['Pier 9 Storage']}", "sort_1099", "misc:1"))
+    full.mark("misc:copies", "filed")
+    full.bill("Pier 9 Storage", "400.00", account=full.rent)
+    told = [w for w in full.get("2026")["warnings"] if "changed" in w]
+    assert told == ["The figures changed after you sent the 1099-MISC copies. It may need a correction: ask your accountant. Pier 9 Storage, box 1: 9,600.00 then, 10,000.00 now."]
 
 
 def test_a_mark_is_taken_back(full):

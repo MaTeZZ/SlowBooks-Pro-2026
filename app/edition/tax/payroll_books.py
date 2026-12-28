@@ -12,6 +12,7 @@ from datetime import date
 from decimal import Decimal
 from functools import cached_property
 
+from app.edition.tax import facts
 from app.edition.tax.shapes import money
 from app.models.payroll import PayRunType
 from app.models.time_entries import TimeEntry
@@ -27,7 +28,7 @@ from app.services.state_tax import list_states
 from app.services.tax_forms import w2_w3
 
 ZERO = Decimal("0")
-CHECKED_YEAR = 2026
+CHECKED_YEAR = facts.YEAR
 
 HALF = Decimal("0.5")
 _OVERTIME = re.compile(r"\bover[ -]?time\b|\bot\b", re.I)

@@ -91,7 +91,7 @@ def _payroll_forms(db, year: int, given: dict) -> dict:
 
 def _tax_numbers(db, rows: list, full: bool, actor: str) -> dict:
     """{vendor: his tax number as the pack shows it}. A whole one is noted in
-    the audit log, as the app does when it shows an employee's number."""
+    the audit log, as every file is that takes such numbers out of the app."""
     out = {}
     for p in rows:
         v = db.get(Vendor, p["vendor_id"]) if full and p["tin"] and p["needed"] else None
@@ -101,7 +101,7 @@ def _tax_numbers(db, rows: list, full: bool, actor: str) -> dict:
             continue
         # a number without its dashes loses its first zero in a spreadsheet
         out[p["vendor_id"]] = f"{nine[:3]}-{nine[3:5]}-{nine[5:]}" if p["tin_kind"] == "ssn" else f"{nine[:2]}-{nine[2:]}" if p["tin_kind"] == "ein" else f"{nine[:3]} {nine[3:6]} {nine[6:]}"
-        log_event(db, table_name="vendors", record_id=v.id, action="REVEAL", new_values={"field": "Tax number", "purpose": "tax pack", "vendor": v.name}, username=actor)
+        log_event(db, table_name="vendors", record_id=v.id, action="EXPORT", new_values={"field": "Tax number", "purpose": "tax pack", "vendor": v.name}, username=actor)
     db.commit()
     return out
 
@@ -186,7 +186,7 @@ def _w2_csv(people: list) -> str:
             row[key] = ln.value
             if ln.state != "exact":
                 unsettled.append(f"{key}: {STATES[ln.state]}")
-            columns.setdefault(key, (order[ln.line], n, f"{key}: {ln.label}"))
+            columns.setdefault(key, (order[ln.line], n, f"{key}: {_short(ln.label)}"))
         if any(ln.state == "ask" for ln in home):
             unsettled.insert(0, f"address: {STATES['ask']}")
         rows.append((person, ", ".join(str(ln.value) for ln in home if ln.value), row, unsettled))
@@ -209,13 +209,13 @@ def _about(db, q: Question, rows: list) -> str:
 
 def _said(q: Question) -> str:
     """An answer in the words of its choices."""
-    words = dict(q.choices) | ({"yes": "Yes", "no": "No"} if q.kind == "yesno" else {})
+    words = {"none": "None"} | dict(q.choices) | ({"yes": "Yes", "no": "No"} if q.kind == "yesno" else {})
     if q.value in (None, ""):
         return ""
     if q.value == UNKNOWN:
         return "I don't know"
     if isinstance(q.value, list):
-        return "None" if q.value == ["none"] else ", ".join(words.get(v, v) for v in q.value)
+        return ", ".join(words.get(v, v) for v in q.value)
     return words.get(q.value, str(q.value))
 
 
@@ -246,8 +246,10 @@ _SENTENCE = re.compile(r"(?<=[.?!]) +(?=[A-Z])")
 
 
 def _short(label: str) -> str:
-    """The form's words without the arithmetic that comes after them."""
-    return re.sub(r" including \w+ 12$", " with the 12th in it", re.split(r"\. |, including overpayment", label)[0])
+    """The form's words without the arithmetic that comes after them, and
+    without what is only one quarter's or one person's."""
+    label = re.sub(r" including: .* 12 \(Quarter \d\)$", " with the 12th of the quarter's last month", label)
+    return re.split(r"\. |, including overpayment| for code ", label)[0]
 
 
 def _sheet(title: str, columns: list[tuple[tuple[str, str], Form]], words=()) -> dict:

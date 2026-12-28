@@ -1,74 +1,10 @@
 """A made-up workshop with contractors of every sort and three people on the
-payroll, entered through the app. Not a test itself: test_tax_*.py use it.
-
-Where app/edition/tax/payroll.py is not there, a small stand-in answers in its
-place: these tests are about what the page does with payroll's figures. What
-the figures are is test_tax_payroll.py's.
-"""
+payroll, entered through the app. Not a test itself: test_tax_*.py use it."""
 
 import calendar
-import importlib.util
-import sys
-import types
 from datetime import date
-from decimal import Decimal as D
 
 TODAY = date(2027, 1, 20)
-
-
-def _stand_in():
-    from app.edition.tax.shapes import Form, Line, Question
-    from app.models.payroll import PayRun, PayRunStatus, PayStub
-
-    def stubs(db, first=1, last=12):
-        rows = db.query(PayStub).join(PayRun).filter(PayRun.status == PayRunStatus.PROCESSED).all()
-        return [s for s in rows if first <= s.pay_run.pay_date.month <= last]
-
-    def form(name, year, period, rows, box):
-        made = Form(name, year, period, f"Form {name}", "2026")
-        made.lines = [
-            Line(box, "Wages, tips, other compensation", sum((D(s.gross_pay) for s in rows), D(0)), "exact"),
-            Line("13", "Total deposits", None, "ask", "Not in the books.", "deposits", "quarter:4"),
-            Line("9", "Tips", None, "blank", "None."),
-        ]
-        return made
-
-    def w3(db, year, answers=None):
-        made = form("W-3", year, None, stubs(db), "1")
-        made.lines.insert(0, Line("c", "Total number of Forms W-2", str(len({s.employee_id for s in stubs(db)})), "exact"))
-        return made
-
-    def w2(db, year, employee_id, answers=None):
-        rows = [s for s in stubs(db) if s.employee_id == employee_id]
-        made = form("W-2", year, None, rows, "1")
-        made.lines.append(Line("12a", "Code TT", D("10.00"), "proposal", "Please confirm.", "overtime_ok", f"employee:{employee_id}"))
-        return made
-
-    def people(db, year):
-        found = {s.employee_id: s.employee for s in stubs(db)}
-        return [{"employee_id": i, "name": e.full_name, "last4": e.ssn_last_four, "has_full_ssn": bool(e.ssn_enc), "missing": [] if e.zip else ["The address is not complete."]} for i, e in sorted(found.items())]
-
-    fake = types.ModuleType("app.edition.tax.payroll")
-    fake.Books = lambda db, year, answers=None: (db, year, answers)
-    fake._w2 = lambda books, employee_id: w2(books[0], books[1], employee_id, books[2])
-    fake.has_payroll = lambda db, year: bool(stubs(db))
-    fake.form_941 = lambda db, year, quarter, answers=None: form("941", year, f"Q{quarter}", stubs(db, 3 * quarter - 2, 3 * quarter), "2")
-    fake.form_940 = lambda db, year, answers=None: form("940", year, None, stubs(db), "3")
-    fake.w3, fake.w2, fake.w2_people, fake.notes = w3, w2, people, lambda db, year, answers=None: []
-    fake.questions = lambda db, year, answers=None: [
-        Question("deposits", "quarter:4", "How much payroll tax did you send the IRS for October to December?", "", "money", needed_for=["941"]),
-        Question("sick_pay", "company", "Did an insurance company pay sick pay to one of your people?", "", "yesno", [("yes", "Yes"), ("no", "No")], needed_for=["941", "w2"], owner=True),
-        Question("deposit_schedule", "company", "How often must you send payroll tax to the IRS?", "", "choice", [("monthly", "Once a month"), ("semiweekly", "A few days after each pay day")], needed_for=["941"]),
-    ]  # fmt: skip
-    sys.modules[fake.__name__] = fake
-    import app.edition.tax
-
-    app.edition.tax.payroll = fake
-
-
-STAND_IN = importlib.util.find_spec("app.edition.tax.payroll") is None
-if STAND_IN:
-    _stand_in()
 
 
 class Workshop:
@@ -148,11 +84,14 @@ class Workshop:
             self.post("/api/employees", **person, first_name="Sam", last_name="Boyd", pay_rate=36000)["id"],
         ]
         for m in months:
-            last = calendar.monthrange(2026, m)[1]
-            stubs = [{"employee_id": i} for i in self.people]
-            run = self.post("/api/payroll", period_start=f"2026-{m:02d}-01", period_end=f"2026-{m:02d}-{last}", pay_date=f"2026-{m:02d}-{last}", stubs=stubs)
-            self.post(f"/api/payroll/{run['id']}/process")
+            self.pay(m)
         return self
+
+    def pay(self, m):
+        last = calendar.monthrange(2026, m)[1]
+        stubs = [{"employee_id": i} for i in self.people]
+        run = self.post("/api/payroll", period_start=f"2026-{m:02d}-01", period_end=f"2026-{m:02d}-{last}", pay_date=f"2026-{m:02d}-{last}", stubs=stubs)
+        self.post(f"/api/payroll/{run['id']}/process")
 
     # -- the page
 

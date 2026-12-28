@@ -221,7 +221,10 @@ const EditionTax = {
         });
     },
 
-    _put(answers) { return API.put(`/edition/tax/${EditionTax._year}/answers`, { answers }, { readOnly: true }); },
+    async _put(answers) {
+        await API.put(`/edition/tax/${EditionTax._year}/answers`, { answers }, { readOnly: true });
+        EditionInbox.count();  // who files, and how often, decides what is due
+    },
 
     skip(button) {
         const { about, key } = button.closest('form').dataset;
@@ -339,7 +342,7 @@ const EditionTax = {
         openModal('Make the tax pack', `<form id="tx-pack-form" class="ed-item" data-enter-submits onsubmit="EditionTax.makePack(event)">
             <p class="ed-part">It holds ${EditionTax._parts().map(([, , name]) => name).join(' and ')} with every payment behind them, and a first page that says what is still open.</p>
             <label class="ed-mode"><input type="checkbox" id="tx-books" checked> <span>Put the year’s books in too<br><span class="ed-meta">Profit and loss, balance sheet, general ledger and bank reconciliations</span></span></label>
-            ${App.isAdmin() ? `<label class="ed-mode"><input type="checkbox" id="tx-tins" onchange="EditionTax.askPassword(this.checked)"> <span>Show the whole tax ID of each contractor<br><span class="ed-meta">Otherwise the last four digits. Social Security numbers of employees are never in it.</span></span></label>
+            ${App.isAdmin() ? `<label class="ed-mode"><input type="checkbox" id="tx-tins" onchange="EditionTax.askPassword(this.checked)"> <span>Show the whole tax ID of each contractor<br><span class="ed-meta">Otherwise the last four digits. Social Security numbers of employees are never in it: give those to your accountant yourself.</span></span></label>
             <div class="form-group" id="tx-password-row" hidden><label for="tx-password">Your password</label><input type="password" id="tx-password" autocomplete="current-password"></div>` : ''}
             <p id="tx-error" class="ed-error" role="alert"></p>
             <div class="form-actions"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -436,7 +439,8 @@ const EditionTax = {
     },
 
     // whether this form is the person's own to file
-    _mine() { return EditionTax._files('me').includes(['nec', 'misc', '1096'].includes(EditionTax._form.data.form) ? 'contractors' : 'payroll'); },
+    _mine() { return EditionTax._whose() === 'me'; },
+    _whose() { return EditionTax._data.who_files[['nec', 'misc', '1096'].includes(EditionTax._form.data.form) ? 'contractors' : 'payroll']; },
 
     // What this form asks. When somebody else files it, only what the page
     // asks too: the rest is not the owner's to know.
@@ -463,20 +467,27 @@ const EditionTax = {
         }).join('');
         const fold = (title, list) => (list.length ? `<details class="tx-fold"><summary>${title}</summary><ul class="tx-list">${list.map(html => `<li>${html}</li>`).join('')}</ul></details>` : '');
         const quarter = /^Q[1-4]$/.test(f.period || '') ? `For ${EditionTax.QUARTERS[f.period[1] - 1]} ${f.year}. ` : '';
-        return `<p class="ed-lead">${mine ? 'Hold this page beside the form and copy each value onto the line with the same number.' : 'You need not copy this. It goes into the tax pack, with what is still open.'}</p>
+        const lead = {
+            me: 'Hold this page beside the form and copy each value onto the line with the same number.',
+            payroll_company: 'You need not copy this. Compare it with the copy that your payroll company gives you.',
+        }[EditionTax._whose()] || 'You need not copy this. It goes into the tax pack, with what is still open.';
+        return `<p class="ed-lead">${lead}</p>
             <p>${quarter}Edition of the form: ${escapeHtml(f.edition)}.</p>
             ${mine && links.length ? `<p class="tx-links">${links.join('')}</p>` : ''}
             ${loud.map(([level, text]) => `<p class="${level === 'stop' ? 'note--alert' : 'note--caution'} ed-note">${escapeHtml(text)}</p>`).join('')}
-            ${EditionTax._changedHtml(f.mark)}
+            ${EditionTax._changedHtml(f)}
             ${open.length ? `<section class="tx-first"><h3>${open.length === 1 ? 'One question first' : 'A few questions first'}</h3><p class="ed-lead">Then the figures marked “not final” are settled.</p>${EditionTax._nextHtml(open)}</section>` : ''}
             <div class="tx-sheet"><table><caption class="visually-hidden">${escapeHtml(f.title)}, line by line</caption>
-                <thead><tr><th scope="col">${f.form.startsWith('94') ? 'Line' : 'Box'}</th><th scope="col">What the form says</th><th scope="col" class="tx-value">Value</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+                <thead><tr><th scope="col">${EditionTax._numbered(f.form)}</th><th scope="col">What the form says</th><th scope="col" class="tx-value">Value</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>
             ${fold(`${empty.length} ${empty.length === 1 ? 'line stays' : 'lines stay'} empty`, empty.map(l => `<strong>${escapeHtml(EditionTax._number(l))}</strong> ${escapeHtml(l.label)}${l.note ? `. <span class="ed-meta">${escapeHtml(l.note)}</span>` : ''}`))}
             ${EditionTax._daysHtml(f)}
             ${fold('Why the Tax Forms page shows other figures', f.differs.map(([n, v, why]) => `<strong>${escapeHtml(n)}</strong>${v ? ` There: ${escapeHtml(EditionTax._shown(v))}.` : ''} ${escapeHtml(why)}`))}
             ${fold(`What was checked (${quiet.length})`, quiet.map(([, text]) => escapeHtml(text)))}
             ${mine && !EditionTax._form.list ? EditionTax._filedHtml(f) : ''}`;
     },
+
+    // the 94x have lines, the others boxes
+    _numbered(form) { return form.startsWith('94') ? 'Line' : 'Box'; },
 
     // the number printed on the form: "5a" of "5a.1", none for "Address.city"
     _number(l) { return (/^(\d+[a-z]?|[a-z])(?=\.|$)/.exec(l.line) || [''])[0]; },
@@ -499,13 +510,16 @@ const EditionTax = {
         // question above says once for all of them.
         const waits = l.state === 'proposal' && q && EditionTax._isOpen(q);
         const tick = l.value === 'X';
-        const value = missing ? `<span class="tx-open">${q ? 'Not answered' : 'Still open'}</span>` : tick ? 'Tick this box' : escapeHtml(EditionTax._shown(l.value));
+        // the number and the address of an employee are on the employee's page
+        const [, person] = (missing && !q && /^[af](\.|$)/.test(l.line) && /\/w2\?who=(\d+)$/.exec(EditionTax._form.path)) || [];
+        const value = missing ? `<span class="tx-open">${q ? 'Not answered' : person && l.line === 'a' ? 'Not shown here' : 'Still open'}</span>` : tick ? 'Tick this box' : escapeHtml(EditionTax._shown(l.value));
         const copy = missing || tick || waits ? '' : `<button type="button" class="btn btn-sm btn-secondary" data-readonly-ok data-copy="${escapeHtml(l.value)}" aria-label="Copy ${name}" onclick="EditionTax.copy(this)">Copy</button>`;
         const ask = !q || waits ? '' : `<button type="button" class="btn btn-sm ${missing ? 'btn-primary' : 'btn-secondary'}" data-write data-ask aria-expanded="${open}" aria-label="${missing ? 'Answer for' : 'Change'} ${name}" onclick="EditionTax.ask(this)">${missing ? 'Answer' : 'Change'}</button>`;
+        const look = person ? `<button type="button" class="btn btn-sm btn-secondary" aria-label="Open the employee for ${name}" onclick="EmployeesPage.showForm(${Number(person)})">Employee</button>` : '';
         return `<tr data-row="${escapeHtml(id)}" data-state="${escapeHtml(l.state)}">
             <th scope="row">${escapeHtml(number)}</th>
             <td>${escapeHtml(l.label)}${l.state === 'proposal' && !waits ? '<div class="ed-why">Our proposal. Please check it.</div>' : ''}${l.note && !(waits && !App.isLocked()) ? `<div class="ed-meta">${escapeHtml(l.note)}</div>` : ''}</td>
-            <td class="tx-value"><span>${value}</span>${waits ? '<div class="ed-why">Not final</div>' : ''}</td><td class="tx-do">${copy}${ask}</td></tr>
+            <td class="tx-value"><span>${value}</span>${waits ? '<div class="ed-why">Not final</div>' : ''}</td><td class="tx-do">${copy}${ask}${look}</td></tr>
             ${open ? `<tr class="tx-answer"><td colspan="4">${EditionTax._askHtml(q, '<button type="button" class="tx-plain" onclick="EditionTax.ask(null)">Not now</button>', 'tx-b')}</td></tr>` : ''}`;
     },
 
@@ -534,11 +548,16 @@ const EditionTax = {
     },
 
     // what is different from the day it was filed or handed over
-    _changedHtml(mark) {
+    _changedHtml({ mark, lines, form }) {
         const changed = (mark && mark.changed) || [];
         if (!changed.length) return '';
+        const name = id => {
+            const l = lines.find(x => x.line === id);
+            const number = l && EditionTax._number(l);
+            return !l ? id : number ? `${EditionTax._numbered(form)} ${number}, ${l.label}` : l.label;
+        };
         return `<div class="note--caution ed-note"><strong>The books changed after you filed this.</strong><ul class="tx-list">${changed.map(c =>
-            `<li>Line ${escapeHtml(c.line)}: ${escapeHtml(EditionTax._shown(c.before || 'empty'))} then, ${escapeHtml(EditionTax._shown(c.now || 'empty'))} now</li>`).join('')}</ul></div>`;
+            `<li>${escapeHtml(name(c.line))}: ${escapeHtml(EditionTax._shown(c.before || 'empty'))} then, ${escapeHtml(EditionTax._shown(c.now || 'empty'))} now</li>`).join('')}</ul></div>`;
     },
 
     _filedHtml({ item, mark }, title = 'this') {

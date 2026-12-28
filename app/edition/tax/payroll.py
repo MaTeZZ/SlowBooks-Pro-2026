@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from app.edition.tax import facts
 from app.edition.tax.occupations import OCCUPATIONS
 from app.edition.tax.payroll_books import (
     FAMILY,
@@ -43,16 +44,16 @@ from app.services.w2_box12 import DEFERRED_COMPENSATION, box12_opening_notes
 
 __all__ = ["YearNotChecked", "form_940", "form_941", "has_payroll", "notes", "overtime", "questions", "w2", "w2_people", "w3"]
 
-SMALL = Decimal("2500")  # Form 941, line 16
-NEXT_DAY = Decimal("100000")
-FUTA_RATE = Decimal("0.006")
-STATE_CREDIT = Decimal("0.054")
-SMALL_EMPLOYER = Decimal("1500")  # who must file Form 940
-FUTA_BY_QUARTER = Decimal("500")  # Form 940, Part 5
+SMALL = facts.of("deposit.small")  # Form 941, line 16
+NEXT_DAY = facts.of("deposit.next_day")
+FUTA_RATE = facts.of("futa.rate")
+STATE_CREDIT = facts.of("futa.excluded")
+SMALL_EMPLOYER = facts.of("futa.employer")  # who must file Form 940
+FUTA_BY_QUARTER = facts.of("futa.quarters")  # Form 940, Part 5
 SCHEDULE_B = "Schedule B (Form 941)"
 SCHEDULE_A = "Schedule A (Form 940)"
 EMPTY = "Zero: leave it empty."
-LAST_DAY = "February 1, 2027"
+LAST_DAY = facts.long_date(facts.of("due.suta"))
 OLD_PAYROLL = "All pay of this quarter came from your old payroll. Its own Form 941 has this."
 
 
@@ -140,9 +141,10 @@ def _employer(f: Sheet, b: Books, ein: str, name: str, address: str, trade: str 
     else:
         f.put(name, label, kept if str(legal).lower() == "yes" else str(legal))
     if trade:
-        used = b.answers.get("trade_name") or (kept if _other_legal_name(b) else None)
-        if used:
-            f.put(trade, "Trade name (if any)", str(used))
+        # the name in Settings, when the legal name is another one
+        used = b.answers.get("trade_name")
+        if kept and _other_legal_name(b) and used != "none":
+            f.put(trade, "Trade name (if any)", kept, None if used else Doubt("Say first if you do business under this name.", "trade_name"))
         else:
             f.blank(trade, "Trade name (if any)", "Only if you do business under another name.")
 
@@ -753,11 +755,9 @@ def _parts_4_and_5(f: Sheet, b: Books, u: Unemployment) -> None:
     deposited = "FUTA tax deposited for the year, including any overpayment applied from a prior year"
     due, over = "Balance due. If line 12 is more than line 13, enter the excess on line 14", "Overpayment. If line 13 is more than line 12, enter the difference"
     total = u.line_12
-    doubts = [
-        Doubt(row.note, row.key, row.about)
-        for row in (f.form.get(n) for n in ("8", "9", "10", "11"))
-        if row.state in ("proposal", "ask")
-    ]
+    rows = [row for row in (f.form.get(n) for n in ("8", "9", "10", "11")) if row.state in ("proposal", "ask")]
+    # one reason for each question: lines 9 and 11 can wait for the same one
+    doubts = list({row.key or row.note: Doubt(row.note, row.key, row.about) for row in rows}.values())
     if total is None:
         f.ask("12", twelve, "Comes from line 10.")
     else:
@@ -1303,8 +1303,19 @@ def _about_company(b: Books) -> list[Question]:
             needed_for=ALL_FORMS,
         )
     ]
-    if _other_legal_name(b):
-        out.append(Question("trade_name", "company", "Do you do business under another name?", "The IRS calls it the trade name. Leave it empty if you have none.", "text", suggested=name or None, needed_for=["941", "940"]))
+    if name and _other_legal_name(b):
+        out.append(
+            Question(
+                "trade_name",
+                "company",
+                f"Do you do business as {name}?",
+                "That name is in Settings, and the legal name is another one. The IRS calls it the trade name.",
+                "choice",
+                [("yes", f"Yes, as {name}"), ("none", "No, only under the legal name")],
+                suggested="yes",
+                needed_for=["941", "940"],
+            )
+        )
     out.append(
         Question(
             "form_941_or_944",

@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 from app.edition.tax import pack, season
 from app.routes.reports import package
-from tests.edition.tax_books import STAND_IN, TODAY, Workshop
+from tests.edition.tax_books import TODAY, Workshop
 from tests.edition.test_tax_season import as_role
 
 PACK = "/api/edition/tax/2026/pack"
@@ -99,13 +99,26 @@ def test_payroll_is_the_pages_own(full):
     assert lena["1: Wages, tips, other compensation"] == "10000.00"
     assert {r["Form"] for r in sheets["940.csv"]} == {"940", "W-3"}
     assert all(t in words for t in ("W-2 figures", "Form W-3", "Form 941", "Form 940", "10,000.00", "SSN ends in 9999"))
+    # four quarters share a row, so it does not say the month of one
+    assert "for the pay period with the 12th of the quarter's last month" in words and "including: Mar" not in words
+
+
+def test_one_column_holds_every_code_of_box_12(full):
+    benefit = {"code": "401K", "name": "401(k)", "kind": "both", "category": "pretax", "calc_method": "fixed_amount", "rate": {"employee_rate": 100, "employer_rate": 0},
+               "reduces_federal": True, "reduces_state": True, "w2_box12_employee": "D"}  # fmt: skip
+    code = full.post("/api/benefits/codes", **benefit)["id"]
+    full.post("/api/benefits/enrollments", employee_id=full.people[0], benefit_code_id=code)
+    full.pay(6)
+    _, sheets, _ = opened(full.client.post(PACK, json={"books": False}))
+    lena, sam = (next(r for r in sheets["w2.csv"] if r["Name"].startswith(n)) for n in ("Lena", "Sam"))
+    assert (lena["12a.code: Box 12a: code"], lena["12a.amount: Box 12a: amount"], sam["12a.amount: Box 12a: amount"]) == ("D", "100.00", "")
 
 
 def test_it_says_what_is_open(full):
     full.say(("company", "withheld_24", "no"), (f"vendor:{full.vendors['Mill Yard']}", "sort_1099", "unknown"))
     _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
     by = {(r["About"], r["Question"]): r for r in sheets["questions.csv"]}
-    said = by["The company", "Did you hold back 24% tax from anybody on this list in 2026?"]
+    said = by["The company", "Did you hold back 24% tax from what you paid a contractor in 2026?"]
     assert (said["Answer"], said["State"], said["Who can say"]) == ("No", "answered", "the client")
     mill = by["Mill Yard", "What did you pay Mill Yard for?"]
     assert (mill["Answer"], mill["State"]) == ("I don't know", "open")
@@ -135,7 +148,7 @@ def test_whole_tax_numbers_take_the_password_and_leave_a_trace(full, db_session)
     assert by["Pablo Wen"]["Tax number"] == "98-7654321" and by["Ada Finch"]["Tax number"] == "ends in 4321"  # no form, no number
     assert "keep it safe" in words
     assert "219-09-9999" not in everything(z, words) and "219099999" not in everything(z, words)
-    rows = db_session.execute(sa.text("SELECT record_id, username, new_values FROM audit_log WHERE action = 'REVEAL' AND table_name = 'vendors'")).all()
+    rows = db_session.execute(sa.text("SELECT record_id, username, new_values FROM audit_log WHERE action = 'EXPORT' AND table_name = 'vendors'")).all()
     assert {r.record_id for r in rows} == {full.vendors[n] for n in ("Nora Finch", "Pablo Wen", "Mill Yard", "Cobalt Supply Inc")}
     assert all(r.username == "admin" and "6789" not in r.new_values and "4321" not in r.new_values for r in rows)
     assert full.client.post(PACK, json={**right, "password": None}).status_code == 403, "asked for every time"
@@ -181,7 +194,6 @@ def test_the_desktop_window_gets_it_too(full):
     assert answer.headers["content-disposition"].startswith("inline;")
 
 
-@pytest.mark.skipif(STAND_IN, reason="needs payroll's own figures")
 def test_many_people_fit_on_the_page(full):
     """Nine people: three sheets of W-2s, each figure under its person."""
     forms = [({"name": f"Person {n}", "last4": "0000", "missing": []}, season._payroll().w2(full.db, 2026, full.people[n % 2], {})) for n in range(9)]

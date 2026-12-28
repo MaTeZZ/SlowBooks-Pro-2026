@@ -63,6 +63,7 @@ SOURCES = {
     "fw2": Source("Form W-2", "2026", "https://www.irs.gov/pub/irs-prior/fw2--2026.pdf"),
     "fw3": Source("Form W-3", "2026", "https://www.irs.gov/pub/irs-prior/fw3--2026.pdf"),
     "iw2w3": Source("General Instructions for Forms W-2 and W-3", "2026", "https://www.irs.gov/pub/irs-prior/iw2w3--2026.pdf"),
+    "ttoc": Source("Treasury Tipped Occupation Codes", "read December 28, 2026", "https://www.irs.gov/TippedOccupations"),
     "disaster": Source("Tax relief in disaster situations", "read December 28, 2026", "https://www.irs.gov/newsroom/tax-relief-in-disaster-situations"),
     "bso": Source("Social Security, Business Services Online", "extract read December 28, 2026", "https://www.ssa.gov/bso/bsowelcome.htm", look_there=True),
 }
@@ -106,8 +107,23 @@ FACTS = {
     "withheld.percent": Fact(24, "p1099", "p. 20", "Tax held back from a contractor who gives no tax number"),
     "efile.count": Fact(10, "efile10", "(c)(1); Publication 1099 p. 10", "This many 1099 and W-2 forms together must be sent online"),
     "deposit.small": Fact(Decimal("2500"), "i941", "p. 8 and 13", "Payroll tax of a quarter below this may be paid with Form 941"),
+    "deposit.next_day": Fact(Decimal("100000"), "i941", "p. 12 and 13", "So much payroll tax on one day is due the next business day"),
     "futa.deposit": Fact(Decimal("500"), "i940", "p. 5", "Federal unemployment tax above this must be paid electronically"),
     # -- how long it takes -----------------------------------------------------
+    "futa.quarters": Fact(Decimal("500"), "i940", "p. 14", "Form 940 shows the tax of each quarter only above this"),
+    "futa.employer": Fact(Decimal("1500"), "i940", "p. 3", "Wages of a quarter that make a business file Form 940"),
+    # What the forms are worked out with. The app has its own tables for its
+    # paychecks: tests/edition/test_tax_whole.py holds them against these.
+    "ss.most": Fact(Decimal("184500"), "i941", "p. 1", "Social security tax is due on a person's pay up to this"),
+    "ss.rate": Fact(Decimal("0.062"), "i941", "p. 1 and 10", "Social security tax, for the employee and the employer each"),
+    "medicare.rate": Fact(Decimal("0.0145"), "i941", "p. 1 and 10", "Medicare tax, for the employee and the employer each"),
+    "medicare.more_rate": Fact(Decimal("0.009"), "i941", "p. 10 and 11", "Additional Medicare tax, the employee's alone"),
+    "medicare.more": Fact(Decimal("200000"), "i941", "p. 5 and 10", "Additional Medicare tax is taken from a person's pay above this"),
+    "futa.most": Fact(Decimal("7000"), "i940", "p. 3 and 5", "Federal unemployment tax is due on a person's pay up to this"),
+    "futa.rate": Fact(Decimal("0.006"), "i940", "p. 6 and 10", "Federal unemployment tax where state tax was paid"),
+    "futa.excluded": Fact(Decimal("0.054"), "i940", "p. 11", "Added to it where no state tax had to be paid"),
+    "futa.reduction": Fact({"CA": Decimal("0.015")}, "f940sa", "p. 2", "Credit reduction: added to it for pay in these states"),
+    "occupations": Fact("app/edition/tax/occupations.py", "ttoc", "the whole list", "Codes of tipped work, W-2 box 14b"),
     "iris.days": Fact(45, "p5717", "p. 8", "Days the IRS asks for before the IRIS sign-up code is there"),
     "order.days": Fact(15, "order", "tax year 2026 products", "Business days until ordered paper forms arrive"),
     # -- Form 1096 -------------------------------------------------------------
@@ -167,7 +183,7 @@ def _shown(value) -> str:
     if isinstance(value, date):
         return long_date(value)
     if isinstance(value, Decimal):
-        return "any amount" if value == _ANY else f"${value:,}"
+        return "any amount" if value == _ANY else f"${value:,}" if value >= 1 else f"{(value * 100).normalize()}%"
     if isinstance(value, dict):
         return "; ".join(f"{_shown(k)}: {_shown(v)}" for k, v in value.items())
     return ", ".join(value) if isinstance(value, tuple) else str(value)

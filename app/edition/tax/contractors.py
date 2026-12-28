@@ -347,7 +347,7 @@ def questions(db, year: int, answers: dict, rows: list[dict]) -> list[Question]:
         )  # fmt: skip
         percent = facts.of("withheld.percent")
         ask(
-            "withheld_24", "company", f"Did you hold back {percent}% tax from anybody on this list in {year}?",
+            "withheld_24", "company", f"Did you hold back {percent}% tax from what you paid a contractor in {year}?",
             "Only when somebody gave you no tax number, or the IRS told you to. If you paid everybody in full, the answer is no.",
             "yesno", suggested="no", needed_for=["nec", "misc", "945"], owner=True,
         )  # fmt: skip

@@ -105,6 +105,8 @@ def test_tax_forms_points_here(show):
 def test_it_asks_who_files_before_anything_else(show):
     tax = Tax(None, None)
     page = show(tax)
+    counts = []
+    page.on("request", lambda r: r.url.endswith("/api/edition/count") and counts.append(r))
     assert page.locator("#tx .tx-steps").count() == 0
     page.get_by_role("group", name="Contractor forms (1099)").get_by_label("My accountant").check()
     page.wait_for_function("() => document.querySelector('[name=tx-who-contractors]:checked')")
@@ -112,6 +114,7 @@ def test_it_asks_who_files_before_anything_else(show):
     page.get_by_role("group", name="Payroll forms (W-2, 941, 940)").get_by_label("I do").check()
     page.wait_for_selector(".tx-steps")
     assert _put(tax) == [("company", "who_files_contractors", "accountant"), ("company", "who_files_payroll", "me")]
+    assert len(counts) == 2, "who files decides what is due: the number at the Inbox goes with it"
     assert page.inner_text("#tx-who-line").startswith("Your accountant files the 1099s. You file the payroll forms.")
     _press(page, "Change who files")
     assert page.locator(".tx-who input:checked").count() == 2
@@ -265,6 +268,8 @@ def test_a_payroll_company_and_an_accountant(show):
     page = show(Tax("accountant", "payroll_company"))
     assert "Ask your payroll company whether" in page.inner_text("#tx-dates")
     assert page.locator("#tx-pack a").all_inner_texts() == ["Contractors"]
+    page = show(Tax("accountant", "payroll_company"), "/941-4")
+    assert "Compare it with the copy that your payroll company gives you." in page.inner_text("#tx")
 
 
 # -- a form ----------------------------------------------------------------------
@@ -374,7 +379,7 @@ def test_i_have_filed_this(show):
     tax.marks["941:Q4"]["changed"] = [{"line": "2", "before": "28450.00", "now": "26450.00"}]
     page.evaluate("App.navigate(location.hash)")
     page.wait_for_selector("text=The books changed after you filed this.")
-    assert "Line 2: 28,450.00 then, 26,450.00 now" in page.inner_text("#tx")
+    assert "Line 2, Wages, tips, and other compensation: 28,450.00 then, 26,450.00 now" in page.inner_text("#tx")
     _press(page, "Not filed yet: this")
     page.wait_for_selector("text=I have filed this")
 

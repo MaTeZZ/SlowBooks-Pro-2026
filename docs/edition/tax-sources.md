@@ -34,7 +34,20 @@ Made from `app/edition/tax/facts.py` with `python -m app.edition.tax.facts`: cha
 | Tax held back from a contractor who gives no tax number | 24 | [Publication 1099](https://www.irs.gov/pub/irs-pdf/p1099.pdf) | p. 20 |
 | This many 1099 and W-2 forms together must be sent online | 10 | [26 CFR 301.6011-2, the 10-return rule](https://www.law.cornell.edu/cfr/text/26/301.6011-2) | (c)(1); Publication 1099 p. 10 |
 | Payroll tax of a quarter below this may be paid with Form 941 | $2,500 | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 8 and 13 |
+| So much payroll tax on one day is due the next business day | $100,000 | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 12 and 13 |
 | Federal unemployment tax above this must be paid electronically | $500 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 5 |
+| Form 940 shows the tax of each quarter only above this | $500 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 14 |
+| Wages of a quarter that make a business file Form 940 | $1,500 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 3 |
+| Social security tax is due on a person's pay up to this | $184,500 | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 1 |
+| Social security tax, for the employee and the employer each | 6.2% | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 1 and 10 |
+| Medicare tax, for the employee and the employer each | 1.45% | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 1 and 10 |
+| Additional Medicare tax, the employee's alone | 0.9% | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 10 and 11 |
+| Additional Medicare tax is taken from a person's pay above this | $200,000 | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 5 and 10 |
+| Federal unemployment tax is due on a person's pay up to this | $7,000 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 3 and 5 |
+| Federal unemployment tax where state tax was paid | 0.6% | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 6 and 10 |
+| Added to it where no state tax had to be paid | 5.4% | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 11 |
+| Credit reduction: added to it for pay in these states | CA: 1.5% | [Schedule A (Form 940)](https://www.irs.gov/pub/irs-pdf/f940sa.pdf) | p. 2 |
+| Codes of tipped work, W-2 box 14b | app/edition/tax/occupations.py | [Treasury Tipped Occupation Codes](https://www.irs.gov/TippedOccupations) | the whole list |
 | Days the IRS asks for before the IRIS sign-up code is there | 45 | [Publication 5717, IRIS Taxpayer Portal User Guide](https://www.irs.gov/pub/irs-pdf/p5717.pdf) | p. 8 |
 | Business days until ordered paper forms arrive | 15 | [Order paper information returns and employer returns](https://www.irs.gov/EmployerForms) | tax year 2026 products |
 | Boxes that Form 1096 box 5 adds up for 1099-NEC | 1a, 3 | [Corrections to Form 1096, box 5 and addresses](https://www.irs.gov/forms-pubs/form-1096-corrections-to-box-5-instructions-and-filing-addresses) | the correction; Form 1096 p. 3 |
@@ -80,5 +93,6 @@ Not from the government, and said so on the page.
 | Form W-2 | 2026 | https://www.irs.gov/pub/irs-prior/fw2--2026.pdf |
 | Form W-3 | 2026 | https://www.irs.gov/pub/irs-prior/fw3--2026.pdf |
 | General Instructions for Forms W-2 and W-3 | 2026 | https://www.irs.gov/pub/irs-prior/iw2w3--2026.pdf |
+| Treasury Tipped Occupation Codes | read December 28, 2026 | https://www.irs.gov/TippedOccupations |
 | Tax relief in disaster situations | read December 28, 2026 | https://www.irs.gov/newsroom/tax-relief-in-disaster-situations |
 | Social Security, Business Services Online | extract read December 28, 2026 (could not be read by a program: look there yourself) | https://www.ssa.gov/bso/bsowelcome.htm |
