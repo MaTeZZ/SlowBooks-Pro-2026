@@ -109,7 +109,8 @@ const EditionTax = {
         const first = d.dates.filter(x => x.mine && x.item !== 'pack' && !EditionTax._isForm(x.item));
         if (first.length) steps.push(['tx-dates', 'Do these first', EditionTax._datesHtml(first)]);
         if (d.checklist.length || accountant.length) steps.push(['tx-list', accountant.length ? 'Fill in what your accountant needs' : 'Fill in what is missing', EditionTax._listHtml()]);
-        if (EditionTax._questions().length) steps.push(['tx-questions', EditionTax._openQuestions().length ? 'Answer a few questions' : 'Your answers', EditionTax._questionsHtml()]);
+        const open = EditionTax._openQuestions().length;
+        if (open || EditionTax._answered().length) steps.push(['tx-questions', open ? 'Answer a few questions' : 'Your answers', EditionTax._questionsHtml()]);
         if (self.length) steps.push(['tx-forms', 'Copy the figures onto the forms', EditionTax._formsHtml(self)]);
         if (accountant.length) steps.push(['tx-pack', 'Give your accountant the tax pack', EditionTax._packHtml(accountant)]);
         const others = d.dates.filter(x => !x.mine);
@@ -130,17 +131,18 @@ const EditionTax = {
 
     // What a form of one person asks is asked on that form, and what a
     // vendor was paid for beside his payments.
-    _questions() {
+    _openQuestions() {
         const own = { vendor: EditionTax._files('me').includes('contractors'), employee: EditionTax._files('me').includes('payroll') };
-        return EditionTax._data.questions.filter(q => q.key !== 'sort_1099' && !own[q.about.split(':')[0]]);
+        return EditionTax._data.questions.filter(q => EditionTax._isOpen(q) && q.key !== 'sort_1099' && !own[q.about.split(':')[0]]);
     },
+    // Every answer can be changed here, also one given on a form.
+    _answered() { return EditionTax._data.questions.filter(q => !EditionTax._isOpen(q) && q.key !== 'sort_1099'); },
     _isOpen(q) { return q.value === null || q.value === undefined || q.value === ''; },
-    _openQuestions() { return EditionTax._questions().filter(EditionTax._isOpen); },
 
     // One at a time; the ones that are answered are folded under it.
     _questionsHtml() {
         const open = EditionTax._openQuestions();
-        const done = EditionTax._questions().filter(q => !open.includes(q));
+        const done = EditionTax._answered();
         if (open.length && App.isLocked()) return `<p class="ed-lead">${open.length} open. An administrator or a bookkeeper answers them.</p>`;
         return `${open.length ? EditionTax._nextHtml(open) : '<p class="tx-ok">All answered.</p>'}
             ${done.length ? `<details class="tx-fold"><summary>Answered (${done.length})</summary><ul class="ed-cards">${done.map(q => `<li class="ed-card" data-about="${escapeHtml(q.about)}" data-key="${escapeHtml(q.key)}">

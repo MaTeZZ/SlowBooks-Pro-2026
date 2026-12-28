@@ -242,6 +242,10 @@ def test_filing_oneself_starts_with_the_sign_ups(show):
     assert forms.locator("a").evaluate_all("all => all.map(a => a.getAttribute('href'))") == ["#/tax-season/941-4", "#/tax-season/w2", "#/tax-season/contractors"]
     # what a form of one person asks is asked there
     assert "overtime" not in page.inner_text("#tx-questions")
+    tax.questions[5]["value"] = "66.59"
+    page.evaluate("App.navigate(location.hash)")
+    page.click("text=Answered (1)")
+    assert "overtime?" in page.inner_text("#tx-questions details"), "and changed here"
     assert page.locator("#tx-pack").count() == 0
     _press(page, "Done: Sign up with Social Security for W-2 Online")
     page.wait_for_selector("#tx-dates .badge")
