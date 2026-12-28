@@ -58,7 +58,7 @@ def test_pay_from_before_the_app_is_asked_about_once(full):
     lena, sam = (f"employee:{i}" for i in full.people)
     full.say(("company", "paid_elsewhere", [lena, "other"]))
     listed = {c["key"]: c for c in full.get("2026")["checklist"]}
-    assert listed["opening"]["go"] == lena and listed["opening"]["text"] == "Enter what Lena Ortiz was paid elsewhere from January 1 to June 30: Employees, Opening YTD."
+    assert listed["opening"]["go"] == lena and listed["opening"]["text"] == "Enter what Lena Ortiz was paid elsewhere from January 1 to June 30: under Employees, Opening YTD."
     assert listed["others"]["go"] == "#/employees"
     # somebody without a hire date who comes later was not asked about
     full.people.append(full.post("/api/employees", first_name="Nia", last_name="Wood", pay_type="salary", pay_rate=36000, pay_frequency="monthly", filing_status="single", work_state="CA")["id"])

@@ -185,7 +185,7 @@ def _loose_csv(db, loose: dict) -> str:
     the client's word is what the accountant may want to look at."""
     said = {None: "not answered", UNKNOWN: "does not know", "no": "to nobody who needs a 1099"}
     names = dict(db.query(Vendor.id, Vendor.name))
-    rows = [(r, said.get(word) or f"to {names.get(int(word.split(':')[1]), 'a vendor')}") for *_, r, word in loose["topic"].parts]
+    rows = [(r, said.get(word) or f"{'to' if r['amount'] > 0 else 'from'} {names.get(int(word.split(':')[1]), 'a vendor')}") for *_, r, word in loose["topic"].parts]
     rows += [(r, "not asked: by its text it was paid by card") for r in loose["cards"]]
     rows.sort(key=lambda x: (x[0]["date"], x[0]["id"]))
     return _csv([["Date", "What", "Number", "Text", "Booked as", "Amount", "What the client says"], *([r["date"].isoformat(), r["what"], _cell(r["number"]), r["text"], r["account"], r["amount"], words] for r, words in rows)])

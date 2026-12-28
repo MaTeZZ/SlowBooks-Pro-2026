@@ -53,8 +53,13 @@ def is_open(shop, name, total, back, line="1a", form="nec"):
     assert note.startswith(f"${back} came back from {name}") and all(word in note for word in ("rent", "work", "deposit", "card", "last year", "not taken off"))
     assert box(shop, name, line, form) == (total, "proposal")
     pays = [r for r in table(shop, "contractor-payments.csv") if r["Name"] == name]
-    assert [r["Counted"] for r in pays if r["Amount"].startswith("-")] == ["not taken off: please check"]
+    assert {r["Counted"] for r in pays if r["Amount"].startswith("-")} - {"no, the client says that it was something else"} == {"not taken off: please check"}
     assert sum(float(r["Amount"]) for r in pays if r["Counted"] == "yes") == float(total)
+
+
+def money_back(shop, name, word="yes"):
+    """The owner says whether what came in was money back of this year."""
+    shop.say((about(shop, name), shop.key("came_back", about(shop, name)), word))
 
 
 def goes_to_the_accountant(shop, name, back):
@@ -64,7 +69,7 @@ def goes_to_the_accountant(shop, name, back):
     assert (row["About"], row["State"], row["Who can say"]) == (name, "open", "the client or the accountant")
 
 
-def test_an_ordinary_refund_comes_off_for_certain(acme):
+def test_an_ordinary_refund_comes_off_once_the_owner_has_said_so(acme):
     for name, back in (("Work Wes", acme.work), ("Rent Rae", acme.rent)):
         acme.vendor(name, vendor_1099_type="MISC" if back == acme.rent else None)
         acme.bill(name, "5000.00", account=back)
@@ -72,8 +77,90 @@ def test_an_ordinary_refund_comes_off_for_certain(acme):
         credit(acme, name, "100.00", back)
         bank(acme, name, 100, acme.ids["2000"], on="2026-06-02")
     acme.say((about(acme, "Rent Rae"), "sort_1099", "misc:1"))
+    is_open(acme, "Work Wes", "5000.00", "500.00")
+    money_back(acme, "Work Wes")
+    money_back(acme, "Rent Rae")
     assert box(acme, "Work Wes") == ("4500.00", "exact") and box(acme, "Rent Rae", "1", "misc") == ("4500.00", "exact")
-    assert not [key for _, key in asked(acme) if key.startswith("came_back")]
+    assert not acme.get("2026")["for_accountant"]
+
+
+def test_money_back_of_last_year_is_not_taken_for_this_years(acme):
+    """It came when enough was paid this year already, on the same account:
+    the books cannot tell, and without the refund a form is due."""
+    acme.vendor("Old Olly")
+    acme.expense("Old Olly", "2100.00", on="2026-01-05")
+    slip(acme, "Old Olly", "400.00", acme.work, on="2026-01-20", memo="overpaid in 2025")
+    is_open(acme, "Old Olly", "2100.00", "400.00")
+    money_back(acme, "Old Olly", "no")
+    p = acme.people_now()["Old Olly"]
+    assert (p["total"], p["needed"], p["exact"]) == ("2100.00", True, True)
+
+
+def test_money_back_that_names_nobody_is_pointed_out(acme):
+    for name, to in (("Nora Finch", acme.work), ("Pier Landlord", acme.rent)):
+        acme.vendor(name)
+        acme.expense(name, "5000.00", account=to)
+    acme.say((about(acme, "Pier Landlord"), "sort_1099", "misc:1"))
+    bank(acme, None, 30, acme.supplies, on="2026-07-01", payee="STAPLES RETURN")  # nobody who gets a 1099
+    assert not [key for _, key in asked(acme) if key.startswith("unnamed_1099")]
+    slip(acme, None, "50.00", acme.work, on="2026-05-01")  # before she was paid
+    assert box(acme, "Nora Finch") == ("5000.00", "exact")
+    slip(acme, None, "1000.00", acme.work, on="2026-06-20")
+    bank(acme, None, -380, acme.work, payee="CHECK 1099")
+    text = "1 payment names no vendor, $380.00 in all, and $1,050.00 came in that names nobody"
+    now = acme.people_now()
+    assert "$1,000.00 came in that names nobody. If Nora Finch paid it back" in " ".join(now["Nora Finch"]["missing"])
+    assert not any("came in" in m for m in now["Pier Landlord"]["missing"])  # nobody was paid there on the rent
+    assert any(c["text"] == f"{text}. A 1099 may be missing or wrong." for c in acme.get("2026")["checklist"])
+    q = next(q for (_, key), q in asked(acme).items() if key.startswith("unnamed_1099"))
+    assert q["text"] == f"{text}. Did any of it go to somebody who worked for you, or to a landlord, or come back from one?" and "who paid it back" in q["help"]
+    assert q["key"] == "unnamed_1099:143000"  # one more in and one more out is another question
+    back = next(i["id"] for i in q["items"] if i["amount"] == "-1000.00")
+    acme.say(("company", q["key"], [f"{back}={acme.vendors['Nora Finch']}", *(f"{i['id']}=no" for i in q["items"] if i["id"] != back)]))
+    assert [r["What the client says"] for r in table(acme, "payments-without-a-vendor.csv") if r["Amount"] == "-1000.00"] == ["from Nora Finch"]
+    money_back(acme, "Nora Finch")
+    assert box(acme, "Nora Finch") == ("4000.00", "exact") and acme.people_now()["Pier Landlord"]["exact"]
+    assert "from Nora Finch" in [r["What the client says"] for r in table(acme, "payments-without-a-vendor.csv")]  # and it can still be changed
+    acme.say(("company", "unnamed_1099=named", "no"))
+    assert box(acme, "Nora Finch") == ("5000.00", "exact")
+
+
+def test_money_back_on_the_bills_without_a_name_may_be_anybodys(acme):
+    acme.vendor("Nora Finch")
+    acme.expense("Nora Finch", "5000.00")
+    bank(acme, None, 700, acme.ids["2000"], on="2026-06-20")
+    assert box(acme, "Nora Finch") == ("5000.00", "proposal")
+    acme.say(("company", "unnamed_1099:-70000", "no"))
+    assert box(acme, "Nora Finch") == ("5000.00", "exact")
+
+
+def test_how_it_was_paid_is_nobodys_name(acme):
+    """A vendor called "Zelle" did not get what a bank's text says was sent with it."""
+    acme.vendor("Nora Finch")
+    acme.expense("Nora Finch", "1500.00")
+    acme.vendor("Zelle", is_1099_vendor=False)
+    bank(acme, None, -850, acme.work, payee="ZELLE TO N FINCH PAINTING")
+    assert not acme.people_now()["Nora Finch"]["exact"]
+    q = asked(acme)["company", "unnamed_1099:85000"]
+    acme.say(("company", q["key"], [f"{q['items'][0]['id']}={acme.vendors['Nora Finch']}"]))
+    assert box(acme, "Nora Finch") == ("2350.00", "exact")
+
+
+@pytest.mark.parametrize("how", ["PayPal", "Venmo", "a card without its kind"])
+def test_what_does_not_look_like_a_check_or_a_transfer_is_asked_about(acme, how):
+    acme.vendor("Nora Finch")
+    acme.expense("Nora Finch", "1500.00")
+    if how.startswith("a card"):
+        acme.expense("Nora Finch", "900.00", by=account(acme, "American Express", "2991", "liability"))
+    else:
+        bank(acme, "Nora Finch", -900, acme.work, payee=f"{how.upper()} *NORAFINCH")
+    assert box(acme, "Nora Finch") == ("2400.00", "proposal")
+    assert "PayPal" in asked(acme)[about(acme, "Nora Finch"), "card_paid:90000"]["text"]
+    acme.say((about(acme, "Nora Finch"), "card_paid:90000", "yes"))
+    p = acme.people_now()["Nora Finch"]
+    assert (p["total"], p["needed"], p["exact"]) == ("1500.00", False, True)
+    acme.say((about(acme, "Nora Finch"), "card_paid=yes", "no"))  # a loan, or a transfer all the same
+    assert box(acme, "Nora Finch") == ("2400.00", "exact")
 
 
 def test_a_deposit_that_was_no_pay_does_not_lower_the_rent(acme):
@@ -128,6 +215,8 @@ def test_a_refund_never_makes_a_form_disappear_by_a_name(acme):
     is_open(acme, name, "5000.00", "80.00")
     acme.say((about(acme, name), "came_back:-8000", "no"))
     slip(acme, name, "300.00", crane)
+    is_open(acme, name, "5000.00", "300.00")
+    money_back(acme, name)
     assert box(acme, name) == ("4700.00", "exact")
 
 
@@ -137,6 +226,8 @@ def test_a_landlords_refund_on_the_bills_needs_a_credit_that_shows_it(acme):
     acme.bill(name, "3000.00", account=acme.rent)
     acme.say((about(acme, name), "sort_1099", "misc:1"))
     bank(acme, name, 1500, acme.ids["2000"], on="2026-06-06")
+    is_open(acme, name, "3000.00", "1,500.00", "1", "misc")
+    money_back(acme, name)
     is_open(acme, name, "3000.00", "1,500.00", "1", "misc")
     credit(acme, name, "1500.00", acme.rent, on="2026-06-05")
     p = acme.people_now()[name]
@@ -198,6 +289,7 @@ def test_more_than_was_paid_is_never_taken_off_twice(acme):
     acme.expense(name, "2500.00")
     for amount in ("1500.00", "1400.00"):
         slip(acme, name, amount, acme.work)
+    money_back(acme, name)
     p = acme.people_now()[name]
     assert (p["total"], p["exact"], p["came_in"][0]["amount"]) == ("1000.00", False, "-1400.00")
     assert box(acme, name) == ("1000.00", "proposal") and "can only get smaller" in p["missing"][-1]

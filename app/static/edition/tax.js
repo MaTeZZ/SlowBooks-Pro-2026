@@ -286,7 +286,7 @@ const EditionTax = {
     // both.
     _paysHtml(q) {
         const row = r => `<li data-pay="${escapeHtml(r.id)}"><div class="ed-card__what">${escapeHtml(r.text || 'No text')}<div class="ed-meta">${formatDate(r.date)}, ${escapeHtml(r.account)}</div></div>
-            <strong>${formatCurrency(r.amount)}</strong><div class="tx-pay__who">${r.who || EditionTax._yesNo(q) ? EditionTax._whoSelect(q, r) : `<button type="button" class="btn btn-sm btn-secondary" data-write aria-label="Choose who got ${escapeHtml(r.text)}, ${formatCurrency(r.amount)}" onclick="EditionTax.whoGot(this)">Choose who got it</button>`}</div></li>`;
+            <strong>${formatCurrency(r.amount)}</strong><div class="tx-pay__who">${r.who || EditionTax._yesNo(q) ? EditionTax._whoSelect(q, r) : `<button type="button" class="btn btn-sm btn-secondary" data-write aria-label="Choose who ${Number(r.amount) < 0 ? 'paid back' : 'got'} ${escapeHtml(r.text)}, ${formatCurrency(r.amount)}" onclick="EditionTax.whoGot(this)">Choose who ${Number(r.amount) < 0 ? 'paid it back' : 'got it'}</button>`}</div></li>`;
         const few = q.items.slice(0, 8);
         const more = q.items.slice(8);
         return `<ul class="tx-pays">${few.map(row).join('')}</ul>${more.length ? `<details class="tx-fold"><summary>Show ${more.length} more</summary><ul class="tx-pays">${more.map(row).join('')}</ul></details>` : ''}`;
@@ -869,7 +869,7 @@ const EditionTax = {
         const self = (EditionTax._data.copy || EditionTax._files('me').includes('contractors')) && p.needed && ['nec', 'misc'].includes(form);
         const q = p.answer && EditionTax._sortQuestion(p);
         return `<li class="ed-card${missing.length ? ' ed-card--look' : ''}" data-vendor="${Number(p.vendor_id)}"><div class="ed-card__what"><span class="ed-title">${name}</span>${p.company ? ` <span class="ed-meta">${escapeHtml(p.company)}</span>` : ''}
-                <div><strong>${p.sure && !p.exact ? 'At most ' : ''}${formatCurrency(p.total)}</strong>${p.needed && EditionTax._boxName(p.box) ? ` on ${EditionTax._boxName(p.box)}` : ''}${p.tin ? `, tax ID ends in ${escapeHtml(p.tin)}` : ''}</div>
+                <div><strong>${p.sure && !p.exact && !p.needed ? 'At most ' : ''}${formatCurrency(p.total)}</strong>${p.needed && EditionTax._boxName(p.box) ? ` on ${EditionTax._boxName(p.box)}` : ''}${p.tin ? `, tax ID ends in ${escapeHtml(p.tin)}` : ''}</div>
                 ${q ? `<div class="ed-meta">You said: ${escapeHtml(EditionTax._said(q))} <button type="button" class="tx-plain" data-write aria-label="Change what you said about ${name}" onclick="EditionTax.resort(${Number(p.vendor_id)})">Change</button></div>` : ''}
                 ${missing.map(m => `<div class="ed-why">${escapeHtml(m)}</div>`).join('')}${EditionTax._paidHtml(p)}</div>
             <div class="ed-card__do">${self ? `<a class="btn btn-secondary" href="${EditionTax._hash(`${form}-${Number(p.vendor_id)}`)}" aria-label="Open the form of ${name}">Form</a>` : ''}

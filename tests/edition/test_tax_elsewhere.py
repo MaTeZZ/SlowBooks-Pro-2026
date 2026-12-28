@@ -2,9 +2,10 @@
 part: a switch or a pause during the year, people who come and go, opening
 balances that are whole, partial, in one row or missing, hire dates that are
 right, missing or only the day of the entry. Whatever a form then has as
-certain has to be what the whole year says."""
+certain has to be what the whole year says. PAY_SEEDS=100-300 runs more."""
 
 import calendar
+import os
 import random
 from collections import defaultdict
 from datetime import date, timedelta
@@ -73,7 +74,13 @@ class Known:
         his = self.paid[start : r.choice([len(self.paid), r.randint(start + 1, len(self.paid))])]
         hired = self.paid[start][0] if start or new else date(2023, 5, 1)
         step = money(D(r.choice([26000, 60000, 300000])) / TIMES[self.freq])
-        away = [p for p in his if p not in self.here]
+        here = [p for p in his if p in self.here]
+        if len(here) > 3 and r.random() < 0.25:  # the company pays on, and this person is not paid here for a while
+            a, b = sorted(r.sample(range(1, len(here)), 2))
+            skipped, here = here[a:b], here[:a] + here[b:]
+            if r.random() < 0.4:  # not at all: unpaid leave
+                his = [p for p in his if p not in skipped]
+        away = [p for p in his if p not in here]
         self.count += 1
         if away == his and r.random() < 0.5:  # had left, and nobody has entered him
             self.missing.add("other")
@@ -92,12 +99,11 @@ class Known:
         if rows:
             body = {"year": YEAR, "as_of": str(first[2] - timedelta(1)), "quarters": [{"quarter": q, "futa_tax": 0, "net": 0, "pretax_deductions": 0, **{f: str(v) for f, v in row.items()}} for q, row in rows.items()]}
             self.c._ok(self.client.put(f"/api/employees/{who}/opening-ytd", json=body))
-        if sum((q["gross"] for q in rows.values()), D(0)) != whole or any(p[2] > first[2] for p in away):
+        if sum((q["gross"] for q in rows.values()), D(0)) != whole or any(p[2] >= first[2] for p in away):
             self.missing.add(f"employee:{who}" if rows or away != his else "other")
         self.each[who] = [(p[2], step, money(step / 10)) for p in away]
-        for p in his:
-            if p in self.here:
-                self.runs[p].append(who)
+        for p in here:
+            self.runs[p].append(who)
 
     @staticmethod
     def old_payroll(periods, step) -> dict:
@@ -127,7 +133,7 @@ class Known:
                         into[name] += amount
 
 
-@pytest.mark.parametrize("seed", range(14))
+@pytest.mark.parametrize("seed", range(*map(int, os.environ.get("PAY_SEEDS", "0-14").split("-"))))
 def test_nothing_is_certain_that_the_whole_year_contradicts(client, db_session, seed):
     k = Known(client, db_session, seed)
     if not k.runs:

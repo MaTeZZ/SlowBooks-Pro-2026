@@ -543,8 +543,8 @@ def test_a_bill_paid_by_card_from_a_bank_account_is_asked_about(shop):
     assert "$6,000.00 that you paid Debit Method looks as if it was paid by card" in asked(shop)[about, "card_paid:600000"]["text"]
     shop.say((about, "card_paid:600000", "yes"))
     p = shop.people_now()["Debit Method"]
-    assert (p["total"], p["sure"], [(r["what"], r["amount"]) for r in p["left_out"]]) == ("5010.00", True, [("Paid by card", "3000.00")] * 2)
-    assert "by card from a bank account" in lines(shop, "nec", "Debit Method")["form"]["differs"][0][2]
+    assert (p["total"], p["sure"], [(r["what"], r["amount"]) for r in p["left_out"]]) == ("5010.00", True, [("Paid by card or payment app", "3000.00")] * 2)
+    assert "by card or payment app from a bank account" in lines(shop, "nec", "Debit Method")["form"]["differs"][0][2]
     shop.say((about, "card_paid=yes", "no"))
     assert box(shop, "Debit Method") == ("11010.00", "exact")
 
@@ -675,7 +675,11 @@ def test_what_a_contractor_paid_back_comes_off(shop):
     made = slip(shop, "Slip Sue", "3500.00", shop.work, memo="overpaid")
     shop.post("/api/vendor-credits", vendor_id=shop.vendors["Credit Cy"], date="2026-06-01", lines=[{"account_id": shop.work, "description": "x", "quantity": 1, "rate": "3500"}])
     bank(shop, "Credit Cy", 3500, shop.ids["2000"], on="2026-06-02")
+    shop.files("accountant")
     for name in ("Slip Sue", "Credit Cy"):
+        p, his = shop.people_now()[name], f"vendor:{shop.vendors[name]}"
+        assert (p["total"], p["needed"], p["sure"]) == ("5000.00", True, False), name  # nobody has said yet that it is
+        shop.say((his, "came_back:-350000", "yes"))
         p = shop.people_now()[name]
         assert (p["total"], p["needed"], p["sure"], p["payments"][-1]["amount"]) == ("1500.00", False, True, "-3500.00"), name
         assert "does not take off the money that came back" in lines(shop, "nec", name)["form"]["differs"][0][2]
@@ -893,14 +897,16 @@ def test_a_little_beside_the_rent_is_no_question(shop):
     assert [k for a, k in asked(shop) if a == about] == ["sort_1099"]
     shop.say((about, "sort_1099", "misc:1"))
     assert box(shop, "Pier 9", "1", "misc") == ("23440.00", "exact")
-    note = lines(shop, "misc", "Pier 9")["Amounts", "1"]["note"]
-    assert "that is not booked as rent" in note and [k for a, k in asked(shop) if a == about] == ["sort_1099"]
+    assert [k for a, k in asked(shop) if a == about] == ["sort_1099"]
     bill("2026-12-01", (shop.rent, "1850.00"), (shop.ids["6900"], "44.00"))
     assert box(shop, "Pier 9", "1", "misc") == ("25334.00", "exact")
     shop.vendor("Lift Lou")
     shop.expense("Lift Lou", "9000.00")
     shop.expense("Lift Lou", "60.00", account=rents[1])
-    assert box(shop, "Lift Lou") == ("9060.00", "exact")
+    assert box(shop, "Lift Lou") == ("9060.00", "proposal")  # nobody has said what the 60 was for
+    text = "$60.00 of it is booked as rent and counted as work, because it is little. Please check."
+    assert text in lines(shop, "nec", "Lift Lou")["Amounts", "1a"]["note"] and [k for a, k in asked(shop) if a == f"vendor:{shop.vendors['Lift Lou']}"] == []
+    assert f"Lift Lou gets a 1099. {text}" in shop.get("2026")["for_accountant"]
 
 
 def test_rent_and_work_of_one_person_on_two_vendor_pages(shop):

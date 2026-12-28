@@ -662,8 +662,8 @@ def checklist(case: Case, admin: bool) -> list[dict]:
     add("sort", len(asks), _s(len(asks), f"Decide whether {asks[0]['name']} gets a 1099, and which one." if asks else "", "Decide whether {n} vendors get a 1099, and which one."), "#/tax-season/contractors")
     loose = contractors.unnamed(db, case.year, given)
     if loose["new"] and (needs or loose["total"] >= facts.limit("nec:1a")):  # who does not know leaves it to the accountant
-        left = loose["topic"].sum(None)
-        add("unnamed", loose["new"], f"{_s(loose['new'], 'One payment names', '{n} payments name')} no vendor, {contractors._dollars(left)} in all. A 1099 may be missing or too low.", "question:unnamed_1099")
+        new = [row for _, _, row, word in loose["topic"].parts if word is None]
+        add("unnamed", loose["new"], f"{contractors.nobodys(new)}. A 1099 may be missing or wrong.", "question:unnamed_1099")
     twins = {p["one"]: [p["name"], *p["same"]] for p in rows if p["needed"] and p["same"]}
     add("same_tin", len(twins), "; ".join(f"{' and '.join(names)} have the same tax number" for names in twins.values()) + ". One person gets one form of a kind with all of the money, or a number is wrong.", "#/tax-season/contractors")
     people = list({p["vendor_id"]: p for p in rows if p["needed"] and p["marked"]}.values())  # one with two forms is asked once

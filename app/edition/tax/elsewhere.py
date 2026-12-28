@@ -4,7 +4,8 @@ by the payroll program before this one, by another one, or by hand.
 One rule. The year of a person counts as complete only when the books show it:
 the first paycheck here is the first one of the year; or the person was hired
 so that no payday came before it; or the opening balance has the months
-before it, quarter by quarter; and the company then paid on without a break.
+before it, quarter by quarter; and the company then paid on without a break,
+and this person with it, as a salary is paid on every payday.
 Everything else is asked of the owner once, for the whole company, and until
 then, and for whoever is named, the figures that it touches are proposals.
 """
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import cached_property
 
-from app.models.payroll import PayRunType
+from app.models.payroll import PayRunType, PayType
 
 KEY = "paid_elsewhere"  # the question
 OTHER = "other"  # its answer for somebody who has no pay here at all
@@ -126,6 +127,21 @@ class Elsewhere:
             out.append((last, Span(last.day + DAY, self.today)))
         return out
 
+    @cached_property
+    def _skips(self) -> dict[int, list[Span]]:
+        """{employee: the days} where the company paid and this person was not:
+        between two paychecks of somebody with a salary, or more than a month
+        of anybody. Whose pay ends has left: that is ordinary."""
+        out = {}
+        for i, person in self.b.people.items():
+            his, salary, spans = self._paydays[i], person.pay_type == PayType.SALARY, []
+            for one, two in zip(his, his[1:]):
+                if two.day >= self.new_year and not _follows(one, two) and (salary or two.before - one.day > timedelta(days=31)):
+                    spans.append(Span(max(one.day + DAY, self.new_year), max(two.before, one.day + DAY, self.new_year)))
+            if spans:
+                out[i] = spans
+        return out
+
     def _hired(self, i: int) -> date | None:
         """The hire date, unless it says nothing. The app proposes the day on
         which somebody is entered: for those who were entered when the company
@@ -191,6 +207,7 @@ class Elsewhere:
             his = [p for p in [*self._paydays[i], *([_until(opening)] if opening else [])] if p.day <= last.day]
             if his and _follows(max(his, key=lambda p: p.day), last):
                 out.append(span)
+        out += [s for s in self._skips.get(i, []) if not any(s.since <= x.until and x.since <= s.until for x in out)]
         return sorted(out, key=lambda s: s.since)
 
     @cached_property
@@ -277,6 +294,10 @@ class Elsewhere:
         if breaks:
             days = ", and none from ".join(breaks[:3]) + (", and none at some other times" if len(breaks) > 3 else "")
             return f"Who was paid in {year} by another payroll program or by hand, and that pay is not in PraxeumBooks?", f"There is no payday here from {days}. Their tax forms need all pay of the year."
+        if self._skips:
+            who, days = next(iter(self._skips.items()))
+            more = f" The same goes for {len(self._skips) - 1} more." if len(self._skips) > 1 else ""
+            return f"Who was paid in {year} by another payroll program or by hand, and that pay is not in PraxeumBooks?", f"{self.b.people[who].full_name} has no paycheck here from {_and(map(str, days[:3]))}.{more} The tax forms need all pay of the year. Nobody is right for unpaid leave, and for somebody who had left and came back."
         if self.b.openings:
             when = f" before {_long(self.first.day)}" if self.first and not self.from_the_start else ""
             return f"Who was paid in {year}{when}, and that pay is not in PraxeumBooks yet?", "You entered what your old payroll paid. Is somebody missing, or some of the pay? Their tax forms need all pay of the year."
@@ -372,13 +393,16 @@ class Elsewhere:
             if skipped := self._skipped(i) if i in self.b.openings else []:
                 out.append((i, f"{person.full_name}'s opening balance has no pay for {months_of(skipped)}. Enter each quarter's pay under its own quarter: Employees, Opening YTD. If nothing was paid then, enter the hire date."))
             elif (said := self.touched.get(i)) and said[0] == "lacking":
-                out.append((i, f"Enter what {person.full_name} was paid elsewhere from {_and(str(s) for s in said[1])}: Employees, Opening YTD."))
+                first = min((p.day for p in self._paydays[i] if p.day >= self.new_year), default=None)
+                how = [text for text, any_ in (("under Employees, Opening YTD", any(first is None or s.since < first for s in said[1])), ("as pay runs", any(first and s.since >= first for s in said[1]))) if any_]
+                out.append((i, f"Enter what {person.full_name} was paid elsewhere from {_and(str(s) for s in said[1])}: {', and '.join(how)}."))
         if self._picked and OTHER in self._picked:
             out.append((None, "Enter everybody who was paid elsewhere this year and has no pay here: Employees, then Opening YTD. After that, change your answer about who was paid elsewhere."))
         return out
 
 
-ENTER = "Enter it under Employees: open the person, Opening YTD."
+# an opening balance is only for the time before somebody's first paycheck here
+ENTER = "Enter it: pay from before the first paycheck here under Employees, Opening YTD, and later pay as a pay run."
 
 
 def _long(day: date) -> str:

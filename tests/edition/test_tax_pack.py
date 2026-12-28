@@ -329,7 +329,7 @@ def test_payments_that_name_nobody_go_along(client, seed_accounts, db_session):
     assert "$6,000.00" in listed["text"]
     _, sheets, words = opened(shop.pack())
     assert [(r["Date"], r["Booked as"], r["Amount"], r["What the client says"]) for r in sheets["payments-without-a-vendor.csv"]] == [("2026-05-05", "Subcontractor Costs", "6000.00", "not answered")]
-    assert "Nobody was paid enough" not in words and "1 payment names no vendor, 6,000.00 in all" in words
+    assert "Nobody was paid enough" not in words and "1 payment names no vendor, $6,000.00 in all" in words
     asked = next(q for q in shop.get("2026")["questions"] if q["key"].startswith("unnamed_1099"))
     shop.say(("company", asked["key"], "no"))
     _, sheets, words = opened(shop.pack())

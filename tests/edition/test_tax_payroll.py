@@ -1865,6 +1865,33 @@ def test_with_an_old_payroll_somebody_may_be_missing(client, db_session):
     assert payroll.holes(payroll.Books(db_session, YEAR, {**OPEN_YEAR, AWAY: ["other"]}))[0][0] is None
 
 
+def test_a_salary_that_is_not_paid_on_every_payday_is_asked_about(client, db_session):
+    """The company pays on, and Kim has no paycheck here for a while: paid by
+    hand, or not at all. The books cannot tell."""
+    c = Company(client, db_session)
+    pat, kim, joe = c.hire("Pat", 60000), c.hire("Kim", 48000), c.hire("Joe", hourly=20)
+    for month in range(1, 13):
+        c.run(month, pat, *([] if month in (4, 5, 6) else [kim]), *([] if month == 9 else [{"employee_id": joe, "hours": 80}]))  # a month off, by the hour, is ordinary
+    q = asked_away(db_session)
+    assert [v for v, _ in q.choices] == ["none", f"employee:{kim}"] and "Kim Example has no paycheck here from April 1 to June 30." in q.help
+    states = lambda who, answers: [f.get("2").state for f in forms(db_session, who, answers)[0]] + [payroll.w2(db_session, YEAR, who, answers).get("1").state]  # noqa: E731
+    assert states(pat, OPEN_YEAR) == ["exact", "proposal", "exact", "exact", "exact"] and states(kim, OPEN_YEAR)[-1] == "proposal"
+    assert states(kim, OPEN_YEAR | {AWAY: ["none"]}) == ["exact"] * 5  # unpaid leave
+    named = OPEN_YEAR | {AWAY: [f"employee:{kim}"]}
+    assert states(kim, named) == ["exact", "proposal", "exact", "exact", "proposal"]
+    # no opening balance can hold what was paid after the first paycheck here
+    assert payroll.holes(payroll.Books(db_session, YEAR, named)) == [(kim, "Enter what Kim Example was paid elsewhere from April 1 to June 30: as pay runs.")]
+
+
+def test_somebody_whose_pay_ends_has_left(client, db_session):
+    c = Company(client, db_session)
+    pat, kim = c.hire("Pat", 60000), c.hire("Kim", 48000)
+    for month in range(1, 13):
+        c.run(month, pat, *([kim] if month < 6 else []))
+    assert asked_away(db_session) is None
+    exact(payroll.w2(db_session, YEAR, kim, OPEN_YEAR), "1", D(20000))
+
+
 def test_one_paycheck_for_eight_months(client, db_session):
     c = Company(client, db_session)
     amy = c.hire("Amy", 60000)

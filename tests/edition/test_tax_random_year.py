@@ -30,6 +30,7 @@ class Year:
         self.deposits, self.petty = make("1810", "Security Deposits"), make("1020", "Petty Cash")
         self.crane = make("6511", "Equipment Rental", "expense")
         self.venmo = make("1095", "Venmo Business", detail_type="bank", bank_kind="bank")
+        self.amex = make("2991", "American Express", "liability")  # a card that nobody marked as one
         self.bank, self.bills, self.own, self.equipment, self.travel, self.repairs = (shop.ids[n] for n in ("1000", "2000", "3000", "1500", "6140", "6600"))
         # who does what: rent and work, a landlord, and work alone, once on an account that sounds like rent
         self.kinds = {"Nora Finch": (shop.rent, shop.work), "Pier Nine": (shop.rent,), "Tomas Reed": (shop.work,), "Ivy Marsh": (shop.work, self.repairs), "Crane Carl": (self.crane,), "Gale Holt": (shop.work,)}
@@ -52,7 +53,7 @@ class Year:
     def keep(self, kind, vendor, account, amount, pay=True, counts=True, card=False, back=None):
         """`vendor`: who got it, or gave it, in truth."""
         id_ = f"{kind}{self.latest({'p': 'bill_payments', 't': 'transactions', 'd': 'deposit_other_lines'}[kind])}"
-        self.truth.append({"id": id_, "v": vendor, "a": account, "m": D(amount), "pay": pay, "counts": counts, "card": card, "back": back, "void": False})
+        self.truth.append({"id": id_, "v": vendor, "a": account, "m": D(amount), "pay": pay, "counts": counts, "card": card, "back": back, "void": False, "on": self.on})
         self.log.append(self.truth[-1])
 
     def money(self, low=20, high=1800):
@@ -65,16 +66,17 @@ class Year:
         r, shop = self.r, self.shop
         v = r.choice(list(self.names))
         name, on, amount = self.names[v], f"2026-{r.randint(2, 12):02d}-{r.randint(1, 28):02d}", self.money()
+        self.on = on
         account = r.choice(self.kinds[self.first[v]])
         odd = r.random() < 0.15  # a deposit, a machine, or costs paid back
         pay = True
         if odd:
             account, pay = r.choice([(self.deposits, False), (self.equipment, True), (self.travel, r.random() < 0.5)])
-        what = r.choice(["expense", "expense", "bill", "bill", "entry", "card", "text", "nobody", "back", "back", "back", "last year", "deposit back", "void", "rename", "new", "change"])
+        what = r.choice(["expense", "expense", "bill", "bill", "entry", "card", "text", "nobody", "back", "back", "back", "last year", "deposit back", "void", "rename", "new", "change", "way", "back from nobody"])
         if what == "expense":
-            by, counts = r.choice([(self.bank, True)] * 5 + [(self.petty, True), (shop.card, False), (shop.paypal, False), (self.venmo, False)])
+            by, counts = r.choice([(self.bank, True)] * 5 + [(self.petty, True), (shop.card, False), (shop.paypal, False), (self.venmo, False), (self.amex, False)])
             shop.post("/api/expenses", date=on, vendor_id=v, expense_account_id=account, paid_from_account_id=by, amount=str(amount))
-            self.keep("t", v, account, amount, pay, counts)
+            self.keep("t", v, account, amount, pay, counts, by == self.amex)
         elif what == "bill":
             shop.n += 1
             bill = shop.post("/api/bills", vendor_id=v, bill_number=f"B{shop.n}", date=on, lines=[{"account_id": account, "description": "x", "quantity": 1, "rate": str(amount)}])
@@ -99,6 +101,22 @@ class Year:
             other = r.choice([None, *(o for o in self.names if o != v)]) if account not in (self.deposits, self.equipment) else None
             self.keep("t", v if his else other, account, amount, pay)
             self.truth[-1] |= {"wrong": not his and v, "text": text}  # the text names somebody else, and only he can be asked
+        elif what == "way":  # from the bank, and how it was sent is in the text
+            way, app = r.choice([("ZELLE TO", False), ("PAYPAL INST XFER", True), ("VENMO PAYMENT", True), ("CASH APP*", True)])
+            named = r.random() < 0.5
+            account = account if named else r.choice([shop.work, self.repairs])
+            self.entry(v if named else None, -amount, account, on, f"{way} {r.randint(100, 999)}")
+            self.keep("t", v if named else r.choice([None, *self.names]), account, amount, pay or not named, not app, app)
+        elif what == "back from nobody":
+            account = r.choice(self.kinds[self.first[v]])
+            who, amount = r.choice([v, None]), self.money(5, 600)
+            if r.random() < 0.5:
+                shop.post("/api/deposits", date=on, deposit_to_account_id=self.bank, total=str(amount), other_lines=[{"account_id": account, "amount": str(amount), "memo": "refund"}])
+                self.keep("d", who, account, -amount, back=bool(who))
+            else:
+                self.entry(None, amount, account, on, "REFUND")
+                self.keep("t", who, account, -amount, back=bool(who))
+            self.truth[-1]["nameless"] = True
         elif what == "nobody":
             account = r.choice([shop.work, self.repairs])
             self.entry(None, -amount, account, on, f"CHECK {r.randint(1000, 9999)}")
@@ -178,7 +196,7 @@ class Year:
                 first = self.first.get(int(who))
                 said = "none:other" if first is None else "misc:1" if first == "Pier Nine" else "both" if first == "Nora Finch" and "both" in dict(q.choices) else "nec"
                 if first == "Nora Finch" and said == "nec":  # rent alone so far
-                    rent = {self.rent(t["v"], t["a"]) for t in self.truth if t["v"] == int(who) and t["pay"] and t["counts"] and not t["void"]}
+                    rent = {self.rent(t["v"], t["a"]) for t in self.truth if t["v"] == int(who) and t["pay"] and t["counts"] and not t["void"] and t["m"] > 0}
                     said = "misc:1" if rent == {True} else "nec"
             else:
                 said = {"pay_app_account": [c for c, _ in q.choices], "withheld_24": "no", "others_1099": ["none"]}[root]
@@ -190,6 +208,8 @@ class Year:
     def sums(self, vendor, refunds=True):
         out = defaultdict(D)
         for t in self.truth:
+            if t.get("nameless") and not any(p["v"] == t["v"] and p["a"] == t["a"] and p["m"] > 0 and p["counts"] and not p["void"] and p["on"] <= t["on"] for p in self.truth):
+                continue  # nothing was paid there before it: money back of last year
             if t["v"] == vendor and t["pay"] and t["counts"] and not t["void"] and (refunds or t["m"] > 0):
                 out["misc:1" if self.rent(vendor, t["a"]) else "nec:1a"] += t["m"]
         return {box: amount for box, amount in out.items() if amount}
@@ -216,7 +236,7 @@ class Year:
                 assert due <= {p["box"] for p in mine if p["needed"]}, about
             for p in mine:
                 assert sum((r["amount"] for r in p["payments"]), D(0)) == sum(x["total"] for x in mine), about
-                if p["of"].doubt:
+                if p["of"].doubt or p["of"].nameless:
                     assert not p["exact"], about
             if mine and all(p["exact"] for p in mine):
                 sure += 1
@@ -227,8 +247,8 @@ class Year:
                 assert all(p["needed"] == (p["total"] >= 2000) for p in mine), about
             elif mine and answered and any(p["needed"] for p in mine):
                 x = mine[0]["of"]
-                assert x.doubt and name in points, about  # nothing else is open, and the accountant hears of it
-                assert sum(p["total"] for p in mine) - x.in_doubt <= sum(true.values()) + sum((-t["m"] for t in self.truth if t["v"] == v and not t["void"] and t["m"] < 0), D(0)), about
+                assert (x.doubt or x.with_it) and name in points, about  # nothing else is open, and the accountant hears of it
+                assert sum(p["total"] for p in mine) - x.in_doubt - x.nameless <= sum(true.values()) + sum((-t["m"] for t in self.truth if t["v"] == v and not t["void"] and t["m"] < 0), D(0)), about
                 assert sum(true.values()) <= sum(p["total"] for p in mine) <= sum(gross.values()), about
         return sure
 
@@ -258,7 +278,7 @@ def test_whatever_is_certain_is_true(client, seed_accounts, db_session, seed):
     for p in now:
         assert paid[p["name"]] == sum(D(x["total"]) for x in now if x["name"] == p["name"])
         if p["needed"] and not p["sure"]:
-            assert f"came back from {p['name']}" in questions
+            assert f"came back from {p['name']}" in questions or f"{p['name']} gets a 1099" in questions
         if p["box"]:
             form, line = p["box"].split(":")
             made = shop.get(f"2026/forms/{form}?who={p['vendor_id']}")
