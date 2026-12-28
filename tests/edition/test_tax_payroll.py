@@ -1638,7 +1638,7 @@ def test_the_letter_of_a_name(name, category, letter):
 
 
 def test_the_100000_of_a_semiweekly_depositor_come_within_a_few_days(client, db_session):
-    """Pub. 15 (2026), section 11: $95,000 on a Monday and $10,000 on the
+    """Pub. 15 (2026), section 11: $95,000 on a Tuesday and $10,000 on the
     Wednesday are two periods. For who pays once a month they are one."""
     c = Company(client, db_session)
     amy = c.hire("Amy", 120000)

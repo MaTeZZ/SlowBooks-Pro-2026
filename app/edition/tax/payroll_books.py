@@ -595,7 +595,7 @@ class Books:
 
     def _overtime(self, employee_id, employee) -> dict | None:
         total, unsure, how, unknown, seen = ZERO, [], [], False, False
-        self._sheets = []  # (hours over 40 by the time sheets, hours paid as overtime) of the paychecks where they differ
+        self._sheets = []  # (hours over 40 by the time sheets, hours paid as overtime) of the paychecks that go by them
         hourly = _by_the_hour(employee)
         for stub in self.stubs_of(employee_id):
             found = self._extra_half(stub, hourly)
@@ -607,10 +607,12 @@ class Books:
             total += amount or ZERO
             how += [w for w in words if w not in how]
             unsure += [w for w in doubts if w not in unsure]
-        if self._sheets:
-            counted, over = (sum(hours, ZERO) for hours in zip(*self._sheets, strict=True))
+        differ = [hours for hours in self._sheets if hours[0] < hours[1]]
+        if differ:
+            counted, over = (sum(hours, ZERO) for hours in zip(*differ, strict=True))
             unsure.insert(0, f"The time sheets show {counted:.2f} hours over 40 in a week among {over:.2f} hours paid as overtime. Only those are in this figure.")
-        if seen and self.week_start is None and self._week_matters(employee_id):
+        weeks = bool(self._sheets) and self._week_matters(employee_id)
+        if weeks and self.week_start is None:
             unsure.append("This goes by weeks from Monday to Sunday. With another first day of the work week it is another sum: see the question.")
         if hourly and employee_id in self.openings:
             seen = unknown = True
@@ -626,6 +628,7 @@ class Books:
             "amount": None if unknown else money(total),
             "how": said.strip(),
             "unsure": unsure,
+            "weeks": weeks,  # whether it hangs on the day the work week starts
         }
 
     def _extra_half(self, stub, hourly: bool) -> tuple[Decimal | None, list, list] | None:
@@ -663,10 +666,10 @@ class Books:
             return None, [], ["This person is paid by union rates or by the prevailing wage of a public job."]
         weighted = d(stub.regular_hours) + d(stub.overtime_hours) * Decimal("1.5") + d(stub.doubletime_hours) * 2
         counted = self._over_forty(stub)
-        if counted is not None and counted < over:
+        if counted is not None:
             self._sheets.append((counted, over))
-            over = counted
-        elif counted is None and w2_w3._stub_state(stub, None).strip() in _BY_THE_DAY:
+            over = min(over, counted)
+        elif w2_w3._stub_state(stub, None).strip() in _BY_THE_DAY:
             unsure.append("Without time sheets the app cannot tell overtime by the day from hours over 40 in a week. Only the second kind counts.")
         total += money(cash / weighted * over / 2)
         how.append("Half the pay rate for each hour of overtime and double time.")
@@ -710,7 +713,7 @@ class Books:
 
     @property
     def asks_week_start(self) -> bool:
-        return any(self._week_matters(i) for i in self.overtime)
+        return any(row["weeks"] for row in self.overtime.values())
 
     # A pay item of its own can be overtime under any name.
 

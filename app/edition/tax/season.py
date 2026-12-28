@@ -42,7 +42,7 @@ PAYROLL_ITEMS = ("941:Q1", "941:Q2", "941:Q3", "941:Q4", "940", "944", "w2", "bs
 ITEMS = (*PAYROLL_ITEMS, "company", "pack", "nec", "misc", "misc:copies", "945", "iris", "order", "start")
 # Questions in the order they are asked. First what only the owner can know.
 OWNERS = (
-    "others_1099", "sort_1099", "unnamed_1099", "earlier_1099", "also_paid", "came_back", "card_paid", "was_pay", "all_one", "pay_app_account", "withheld_24", "withheld_small", "withheld_in",
+    "others_1099", "sort_1099", "unnamed_1099", "earlier_1099", "also_paid", "came_back", "card_paid", "was_pay", "all_one", "pay_app_account", "withheld_small", "withheld_24", "withheld_in",
     "tip_items", "tip_occupation", "family", "sick_pay", "retirement_plan", "week_start", "overtime_items", "overtime_ok", "other_forms",
 )  # fmt: skip
 # Then what is not in the books and an accountant may know. The owner is asked
@@ -665,7 +665,7 @@ def checklist(case: Case, admin: bool) -> list[dict]:
         left = loose["topic"].sum(None)
         add("unnamed", loose["new"], f"{_s(loose['new'], 'One payment names', '{n} payments name')} no vendor, {contractors._dollars(left)} in all. A 1099 may be missing or too low.", "question:unnamed_1099")
     twins = {p["one"]: [p["name"], *p["same"]] for p in rows if p["needed"] and p["same"]}
-    add("same_tin", len(twins), "; ".join(f"{' and '.join(names)} have the same tax number" for names in twins.values()) + ". One person gets one form with both sums, or a number is wrong.", "#/tax-season/contractors")
+    add("same_tin", len(twins), "; ".join(f"{' and '.join(names)} have the same tax number" for names in twins.values()) + ". One person gets one form of a kind with all of the money, or a number is wrong.", "#/tax-season/contractors")
     people = list({p["vendor_id"]: p for p in rows if p["needed"] and p["marked"]}.values())  # one with two forms is asked once
     for key, one, many, wanted in (
         ("w9", "Ask {name} for a Form W-9.", "Ask {n} contractors for a Form W-9.", lambda p: not p["w9"]),
