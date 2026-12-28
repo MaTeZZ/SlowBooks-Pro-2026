@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 IRS_941 = "https://www.irs.gov/pub/irs-pdf/f941.pdf"
 SSA = "https://www.ssa.gov/bso/bsowelcome.htm"
+W9 = {"text": "A Form W-9 is one page with name, address and tax number.", "link": {"text": "Form W-9 at the IRS (PDF)", "url": "https://www.irs.gov/pub/irs-pdf/fw9.pdf"}}
 
 
 def question(key, text, kind="yesno", about="company", **more):
@@ -88,20 +89,20 @@ def sort_question(p):
 def usual_people():
     pay = [{"date": "2026-03-04", "what": "Bill payment", "number": "1044", "amount": "2100.00"}, {"date": "2026-07-19", "what": "Bill payment", "number": "1131", "amount": "2100.00"}]
     who = {"company": None, "tin_kind": "ssn", "w9": True, "address_ok": True, "missing": [], "payments": pay, "left_out": [], "limit": "2000.00",
-           "sure": True, "why_not": None, "suggested": None, "answer": None, "asks": False}  # fmt: skip
+           "sure": True, "why_not": None, "suggested": None, "answer": None, "asks_sort": False}  # fmt: skip
     return [
         who | {"vendor_id": 12, "name": "Mara Quill", "box": "nec:1a", "total": "4200.00", "needed": True, "marked": True, "tin": "4321"},
         who | {"vendor_id": 13, "name": "Tomas Reed", "company": "Reed Finishing", "box": "nec:1a", "total": "2950.00", "needed": True, "marked": True, "tin": None, "w9": False,
                "missing": ["No tax number.", "The address has no ZIP code."], "left_out": [{"date": None, "what": "Visa", "number": "", "amount": "300.00"}]},
         who | {"vendor_id": 14, "name": "Pier 9 Storage", "box": "misc:1", "total": "9600.00", "needed": True, "marked": False, "tin": None, "tin_kind": None,
-               "sure": False, "suggested": "misc:1", "asks": True},
+               "sure": False, "suggested": "misc:1", "asks_sort": True},
         who | {"vendor_id": 15, "name": "Ada Finch", "box": "nec:1a", "total": "640.00", "needed": False, "marked": True, "tin": "1188"},
     ]  # fmt: skip
 
 
 def usual_dates():
     def date(item, day, title, safer=None, **more):
-        return {"item": item, "date": day, "safer": safer, "title": title, "for_whom": "", "state": None, "until": None, "mark": None, "late": False, "more": "", "link": None, "mine": True} | more
+        return {"item": item, "date": day, "safer": safer, "title": title, "for_whom": "", "state": None, "until": None, "mark": None, "late": False, "more": "", "link": None, "mine": True, "admin": item in ("bso", "941:Q4", "w2")} | more
 
     return [
         date("pack", "2027-01-15", "Give your accountant the tax pack"),
@@ -120,10 +121,13 @@ class Tax:
         self.people = usual_people()
         self.dates = usual_dates()
         self.checklist = [
-            {"key": "w9", "text": "Ask Tomas Reed for a Form W-9. His tax ID is missing.", "go": "#/vendors/13", "n": 1},
-            {"key": "sort", "text": "Decide whether Pier 9 Storage gets a 1099.", "go": "#/tax-season/contractors", "n": 1},
-            {"key": "draft", "text": "Finish or delete the pay run of December 30. It is still a draft.", "go": "#/payroll", "n": 1},
+            {"key": "w9", "text": "Ask Tomas Reed for a Form W-9. His tax ID is missing.", "go": "#/vendors/13", "n": 1, "more": W9["text"], "link": W9["link"]},
+            {"key": "sort", "text": "Decide whether Pier 9 Storage gets a 1099.", "go": "#/tax-season/contractors", "n": 1, "more": "", "link": None},
+            {"key": "draft", "text": "Finish or delete the pay run of December 30. It is still a draft.", "go": "#/payroll", "n": 1, "more": "", "link": None},
         ]
+        self.for_accountant = []
+        self.below = None
+        self.copy = self.not_over = False
         self.warnings = []
         self.marks = {}
         self.password = "right-pass"
@@ -132,7 +136,10 @@ class Tax:
 
     def overview(self, year):
         if year != 2026:
-            return {"year": year, "supported": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "warnings": []}
+            return {"year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [],
+                    "warnings": [], "below": None, "marks": {}}  # fmt: skip
+        if self.copy:
+            return self.overview(0) | {"year": year, "supported": True, "copy": True, "who_files": {"contractors": None, "payroll": None}, "has": self.has}
         # as the server has it: only the days of this choice, and whose each is
         part = {"nec": "contractors", "pack": "", "company": ""}
         dates = []
@@ -141,11 +148,11 @@ class Tax:
             if d["item"] == "pack" and "accountant" not in self.who.values() or d["item"] == "bso" and self.who["payroll"] != "me" or its and not self.has[its]:
                 continue
             mark = self.marks.get(d["item"])
-            dates.append(d | {"mine": not its or self.who[its] == "me", "state": mark and mark["state"], "mark": mark})
+            dates.append(d | {"mine": not its or self.who[its] == "me", "state": mark and mark["state"], "mark": mark and {k: mark[k] for k in ("state", "until", "note", "by", "at")}})
         if self.who["payroll"] == "payroll_company":
             dates.append(dates[0] | {"item": "company", "title": "Ask your payroll company whether your forms are on their way", "more": "Ask for a copy of each form.", "mine": True, "mark": None, "state": None})
-        return {"year": year, "supported": True, "who_files": self.who, "has": self.has, "dates": dates, "checklist": self.checklist, "questions": self.questions + [sort_question(p) for p in self.people if p["asks"] or p["answer"]],
-                "warnings": self.warnings, "marks": self.marks}
+        return {"year": year, "supported": True, "who_files": self.who, "has": self.has, "dates": dates, "checklist": self.checklist, "questions": self.questions + [sort_question(p) for p in self.people if p["asks_sort"] or p["answer"]],
+                "for_accountant": self.for_accountant, "below": self.below, "copy": False, "not_over": self.not_over, "warnings": self.warnings, "marks": self.marks}
 
     def form(self, form, query):
         if form != "nec" and not self.admin:
@@ -178,9 +185,14 @@ class Tax:
         if what == "pack":
             if body["full_tins"] and body.get("password") != self.password:
                 return route.fulfill(status=403, json={"detail": "That is not your password."})
+            self.marks["pack"] = self._pack_mark() | {"made": {"at": "2027-01-19T18:00:00+00:00", "changed": False}}
             return route.fulfill(status=200, body=b"PK", headers={"Content-Type": "application/zip", "Content-Disposition": 'inline; filename="Tax pack 2026 Harbor Light.zip"'})
         status, said = self._answer(req.method, what, year, query, body)
         return route.fulfill(status=status, json=said)
+
+    def _pack_mark(self):
+        """As pack_mark of the server has it: what was made, and what was given."""
+        return self.marks.get("pack") or {"state": None, "until": None, "note": None, "by": None, "at": None, "changed": [], "early": False, "parts": {}, "made": None}
 
     def _answer(self, method, what, year, query, body):
         if not what:
@@ -192,10 +204,16 @@ class Tax:
                 for p in self.people:
                     if (a["about"], a["key"]) == (f"vendor:{p['vendor_id']}", "sort_1099"):
                         sure = a["value"] != "unknown"
-                        p.update(answer=a["value"] if sure else None, needed=not a["value"].startswith("none"), box=a["value"] if sure else p["box"], said=a["value"])
+                        p.update(asks_sort=not sure, answer=a["value"] if sure else None, needed=not a["value"].startswith("none"), box=a["value"] if sure else p["box"], said=a["value"])
                 for q in self.questions:
                     if (q["about"], q["key"]) == (a["about"], a["key"]):
                         q["value"] = a["value"]
+            return 200, {}
+        if what == "marks" and body["item"] == "pack" and body["state"] in ("handed", "open"):
+            its = {"by": "ana", "at": "2027-01-20T18:00:00+00:00"}
+            given = {p: its for p in (("contractors", "payroll") if self.admin else ("contractors",))} if body["state"] == "handed" else {}
+            whole = body["state"] == "handed" and (self.admin or self.who["payroll"] != "accountant")
+            self.marks["pack"] = self._pack_mark() | {"state": "handed" if whole else None, "parts": given, "changed": [], "made": None if given else {"at": "2027-01-19T18:00:00+00:00", "changed": False}}
             return 200, {}
         if what == "marks":
             if body["state"] == "open":
@@ -204,7 +222,7 @@ class Tax:
             self.marks[body["item"]] = {"state": body["state"], "until": body.get("until"), "note": body.get("note"), "by": "ana", "at": "2027-01-20T18:00:00+00:00", "changed": []}
             return 200, {}
         if what == "contractors":
-            return 200, {"people": [{k: v for k, v in p.items() if k not in ("asks", "said")} for p in self.people]}
+            return 200, {"people": [{k: v for k, v in p.items() if k != "said"} for p in self.people], "w9": W9}
         if what.startswith("forms/"):
             return self.form(what.removeprefix("forms/"), query)
         return 404, {"detail": "Not Found"}

@@ -7,6 +7,7 @@ and never get here.)
 """
 
 import logging
+import threading
 import time
 from decimal import Decimal
 
@@ -17,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app import database
 from app.edition import cards, daily, documents, gatekeeper, paper, proposals, replay, store
-from app.schemas.common import StrictModel
+from app.edition.bodies import StrictModel
 
 router = APIRouter(prefix="/api/edition", tags=["edition"], include_in_schema=False)
 
@@ -86,7 +87,7 @@ def _due_forms(request: Request) -> list:
         return []
     db = database.SessionLocal()
     try:
-        return season.reminders(db)
+        return season.reminders(db, request.session.get("role") == "admin")
     except store.NewerThanThisApp:
         raise
     except Exception:
@@ -213,6 +214,7 @@ def confirm_password(request: Request, given: str | None, wanted: str) -> None:
 
 
 _wrong: dict = {}
+_counting = threading.Lock()
 
 
 def _password_is_right(request: Request, given: str) -> bool:
@@ -220,9 +222,15 @@ def _password_is_right(request: Request, given: str) -> bool:
     from app.services import auth
 
     who = (database.served_company(), request.session["user_id"])
-    count, since = _wrong.get(who, (0, 0.0))
-    if count >= _MAX_WRONG and time.monotonic() - since < 600:
-        raise HTTPException(403, "Too many wrong passwords. Try again in ten minutes.")  # the page replaces a 429's own sentence
+    # Every try counts before it is looked at, or forty at once would all be
+    # the first. A right one takes the count away again.
+    with _counting:
+        count, since = _wrong.get(who, (0, 0.0))
+        if time.monotonic() - since >= 600:
+            count = 0
+        if count >= _MAX_WRONG:
+            raise HTTPException(403, "Too many wrong passwords. Try again in ten minutes.")  # the page replaces a 429's own sentence
+        _wrong[who] = (count + 1, time.monotonic())
     db = database.SessionLocal()
     try:
         user = db.get(User, request.session["user_id"])
@@ -230,9 +238,8 @@ def _password_is_right(request: Request, given: str) -> bool:
     finally:
         db.close()
     if right:
-        _wrong.pop(who, None)
-    else:
-        _wrong[who] = (count + 1 if time.monotonic() - since < 600 else 1, time.monotonic())
+        with _counting:
+            _wrong.pop(who, None)
     return right
 
 

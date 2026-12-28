@@ -115,9 +115,30 @@ def test_it_asks_who_files_before_anything_else(show):
     page.wait_for_selector(".tx-steps")
     assert _put(tax) == [("company", "who_files_contractors", "accountant"), ("company", "who_files_payroll", "me")]
     assert len(counts) == 2, "who files decides what is due: the number at the Inbox goes with it"
+    assert len(page.locator(".tx-who input:checked").all()) == 2, "the choices stay until they are done with"
+    _press(page, "Continue")
     assert page.inner_text("#tx-who-line").startswith("Your accountant files the 1099s. You file the payroll forms.")
+    assert page.evaluate(FOCUS) == "Change who files"
     _press(page, "Change who files")
     assert page.locator(".tx-who input:checked").count() == 2
+
+
+def test_the_arrow_keys_reach_every_choice(show):
+    """The browser chooses with each arrow: nothing may close under it."""
+    tax = Tax("accountant", None, {"payroll": False})
+    page = show(tax)
+    _press(page, "Change who files")
+    for value in ("payroll_company", "me"):
+        page.keyboard.press("ArrowDown")
+        page.wait_for_function("v => document.querySelector('.tx-who input:checked')?.value === v && document.activeElement.value === v", arg=value)
+        page.evaluate(SETTLE)
+    assert [v for _, _, v in _put(tax)][-1] == "me" and tax.who["contractors"] == "me"
+    # two at once: the last one counts
+    page.keyboard.press("ArrowUp")
+    page.keyboard.press("ArrowUp")
+    page.wait_for_function("() => document.querySelector('.tx-who input:checked')?.value === 'accountant' && !!document.querySelector('#tx-pack')")
+    page.evaluate(SETTLE)
+    assert tax.who["contractors"] == "accountant" and page.evaluate("document.activeElement.value") == "accountant"
 
 
 def test_only_what_the_company_has_is_shown(show):
@@ -127,6 +148,13 @@ def test_only_what_the_company_has_is_shown(show):
     said = page.inner_text("#tx")
     assert "nothing to file for 2026" in said
     assert page.locator("#tx button, #tx .note--caution").count() == 0
+    # somebody is marked already: no word about marking
+    tax = Tax(None, None, {"payroll": False, "contractors": False})
+    tax.below = "1 contractor was paid less than $2,000, so no 1099 is needed."
+    page = show(tax)
+    said = page.inner_text("#tx")
+    assert tax.below in said and "mark them" not in said
+    assert page.get_by_role("link", name="Look at the payments").get_attribute("href") == "#/tax-season/contractors"
 
 
 # -- my accountant files ---------------------------------------------------------
@@ -135,7 +163,7 @@ def test_only_what_the_company_has_is_shown(show):
 def test_the_accountants_way_is_three_steps(show):
     page = show(Tax())
     assert page.locator(".tx-steps h3").all_inner_texts() == ["Fill in what your accountant needs", "Answer a few questions", "Give your accountant the tax pack"]
-    assert page.locator("#tx-list a").evaluate_all("all => all.map(a => a.getAttribute('href'))") == ["#/vendors/13", "#/tax-season/contractors", "#/payroll"]
+    assert page.locator("#tx-list .ed-card__do a").evaluate_all("all => all.map(a => a.getAttribute('href'))") == ["#/vendors/13", "#/tax-season/contractors", "#/payroll"]
     assert "Fri, Jan 15, 2027" in page.inner_text("#tx-pack") and "our advice" in page.inner_text("#tx-pack")
     # the official dates are one line until they are opened
     assert not page.is_visible("text=Form 941 for October to December")
@@ -176,6 +204,28 @@ def test_questions_come_one_at_a_time(show):
     ]  # fmt: skip
 
 
+def test_what_goes_to_the_accountant_is_said_when_all_is_answered(show):
+    tax = Tax()
+    tax.for_accountant = ["What is the legal name of the business?", "Which form do you send the IRS for payroll tax?"]
+    page = show(tax)
+    assert "go to your accountant" not in page.inner_text("#tx-questions"), "not while there is something to answer"
+    tax.questions = []
+    page.evaluate("App.navigate(location.hash)")
+    page.click("text=2 questions go to your accountant with the tax pack")
+    said = page.inner_text("#tx-questions")
+    assert "You have answered everything we ask you." in said and "Which form do you send" in said and "All answered." not in said
+
+
+def test_go_opens_the_employee_it_names(show):
+    """The page of all employees is closed when payroll is switched off."""
+    tax = Tax()
+    tax.checklist = [{"key": "employees", "text": "Sam Boyd: The home address is not complete.", "go": "employee:2", "n": 1, "more": "", "link": None}]
+    page = show(tax)
+    page.evaluate("EmployeesPage.showForm = id => { window.opened = id; }")
+    _press(page, "Go: Sam Boyd: The home address is not complete.")
+    assert page.evaluate("opened") == 2
+
+
 def test_an_answer_can_be_changed(show):
     tax = Tax()
     tax.questions[1]["value"], tax.questions[2]["value"], tax.questions[3]["value"] = "monthly", "unknown", ["4", "7"]
@@ -194,7 +244,10 @@ def test_an_answer_can_be_changed(show):
 def test_the_tax_pack(show):
     tax = Tax()
     page = show(tax)
+    assert page.locator("#tx-handed").count() == 0, "nothing is given that was not made"
     _press(page, "Make the tax pack")
+    said = page.inner_text("#tx-pack-form")
+    assert "the figures for the 1099s and the payroll forms, every payment to a contractor" in said and "The forms themselves are not in it" in said
     assert not page.is_visible("#tx-password")
     page.check("#tx-tins")
     page.fill("#tx-password", "wrong")
@@ -211,9 +264,32 @@ def test_the_tax_pack(show):
         _press(page, "Make it", "#modal")
     packs = [body for _, what, body in tax.calls if what == "pack"]
     assert packs[1:] == [{"full_tins": True, "books": True, "password": "right-pass"}, {"full_tins": False, "books": False}]
+    page.wait_for_selector("#tx-handed")
     _press(page, "I have given it to my accountant")
-    assert "Given to your accountant on Wed, Jan 20, 2027." in page.inner_text("#tx-pack")
-    assert tax.marks["pack"]["state"] == "handed"
+    assert "Given to your accountant on Wed, Jan 20, 2027 by ana." in page.inner_text("#tx-pack")
+    assert tax.marks["pack"]["state"] == "handed" and page.locator("#tx-handed").count() == 0
+    # taken back, and given again
+    _press(page, "Undo: given to my accountant")
+    assert tax.marks["pack"]["state"] is None and "Given to" not in page.inner_text("#tx-pack")
+    _press(page, "I have given it to my accountant")
+    # the books change: a new one is made, and can be given
+    tax.warnings = ["The figures changed after you made the tax pack that your accountant has. Make a new one."]
+    _press(page, "Make the tax pack")
+    with page.expect_download():
+        _press(page, "Make it", "#modal")
+    page.wait_for_selector("text=I have given the new one to my accountant")
+    _press(page, "I have given the new one to my accountant")
+    assert page.locator("#tx-handed").count() == 0
+
+
+def test_a_pack_that_is_old_before_it_is_given(show):
+    tax = Tax()
+    tax.marks["pack"] = tax._pack_mark() | {"made": {"at": "2027-01-04T18:00:00+00:00", "changed": True}}
+    tax.not_over = True
+    page = show(tax)
+    said = page.inner_text("#tx-pack")
+    assert "Made on Mon, Jan 4, 2027. The books changed since. Make a new one before you give it to anybody." in said
+    assert "The year is not over yet." in said and "Make a new one after December 31, 2026." in said
 
 
 def test_a_pack_that_was_not_made_says_why(show):
@@ -425,10 +501,35 @@ def test_a_bookkeeper_is_shown_no_way_to_payroll_figures(show):
     assert page.locator("#tx-pack a").all_inner_texts() == ["Contractors"]
     _press(page, "Make the tax pack")
     assert page.is_visible("#tx-books") and not page.is_visible("#tx-tins")
+    said = page.inner_text("#tx-pack-form")
+    assert "The payroll part is not in it. An administrator has to make that pack." in said and "the figures for the 1099s, every payment" in said
+    with page.expect_download():
+        _press(page, "Make it", "#modal")
+    page.wait_for_selector("#tx-handed")
+    _press(page, "I have given it to my accountant")
+    assert "The contractor part was given on Wed, Jan 20, 2027 by ana. The payroll part was not. An administrator makes that pack." in page.inner_text("#tx-pack")
     tax.who["payroll"] = "me"
     page = show(tax, role="bookkeeper")
     assert page.locator('#tx a[href*="w2"], #tx a[href*="941"], #tx a[href*="940"]').count() == 0
     assert "Only an administrator sees the payroll figures." in page.inner_text("#tx")
+    # and what is payroll's he does not call done
+    assert page.locator('[data-item="bso"]').count() == 1 and page.locator('[data-item="bso"] button').count() == 0
+    tax.who["payroll"], tax.has["contractors"] = "accountant", False
+    page = show(tax, role="bookkeeper")
+    assert page.locator("#tx-pack button").count() == 0 and "an administrator makes it" in page.inner_text("#tx-pack")
+
+
+def test_an_accountants_copy_shows_the_forms_to_read(show):
+    tax = Tax(None, None)
+    tax.copy = True
+    page = show(tax)
+    assert "ask your client for the tax pack" in page.inner_text("#tx") and "Who files?" not in page.inner_text("#tx")
+    assert page.locator("#tx .ed-cards a").evaluate_all("all => all.map(a => a.getAttribute('href').split('/').pop())") == ["contractors", "w2", "941-1", "941-2", "941-3", "941-4", "940", "w3"]
+    page = show(tax, "/941-4")
+    assert "What your client answered is not in this copy." in page.inner_text("#tx") and page.locator("#tx [data-ask], #tx .tx-first").count() == 0
+    page = show(tax, "/contractors")
+    assert page.locator("#tx-people h3").all_inner_texts() == ["Not decided (1)", "Get a 1099 (2)"] and page.locator("#tx form").count() == 0
+    assert "A Form W-9 is one page" in page.inner_text("#tx")
 
 
 @pytest.mark.parametrize("role", ["readonly", "accountant"])
@@ -468,12 +569,20 @@ def test_the_inbox_says_what_is_due(show):
 
 # -- how it looks ----------------------------------------------------------------
 
-EVERY = [("accountant", ""), ("me", ""), (None, ""), ("me", "/941-4"), ("me", "/w2"), ("me", "/w2-1"), ("me", "/contractors")]
+EVERY = [("accountant", ""), ("copy", ""), ("me", ""), (None, ""), ("me", "/941-4"), ("me", "/w2"), ("me", "/w2-1"), ("me", "/contractors")]
+
+
+def _its(who):
+    tax = Tax(None if who == "copy" else who, None if who == "copy" else who)
+    tax.copy = who == "copy"
+    tax.not_over = True
+    tax.marks["pack"] = tax._pack_mark() | {"parts": {"contractors": {"by": "ana", "at": "2027-01-04T18:00:00+00:00"}}, "made": {"at": "2027-01-04T18:00:00+00:00", "changed": True}}
+    return tax
 
 
 def test_text_reads_in_both_themes(show):
     for who, at in EVERY:
-        page = show(Tax(who, who), at)
+        page = show(_its(who), at)
         page.evaluate("document.querySelectorAll('#tx details').forEach(d => { d.open = true; })")
         if at == "/941-4":
             _press(page, "Answer for line 13")
@@ -484,7 +593,7 @@ def test_text_reads_in_both_themes(show):
 
 def test_on_a_phone_nothing_is_past_the_edge(show):
     for who, at in EVERY:
-        page = show(Tax(who, who), at, width=390)
+        page = show(_its(who), at, width=390)
         page.evaluate("document.querySelectorAll('#tx details').forEach(d => { d.open = true; })")
         if at == "/941-4":
             _press(page, "Answer for line 13")
@@ -495,7 +604,8 @@ def test_on_a_phone_nothing_is_past_the_edge(show):
 def test_what_the_server_says_is_text(show):
     bad = '<img src=x onerror="window.hit=1">'
     tax = Tax("me", "me")
-    tax.checklist = [{"key": bad, "text": bad, "go": "javascript:window.hit=1", "n": 1}]
+    tax.checklist = [{"key": bad, "text": bad, "go": "javascript:window.hit=1", "n": 1, "more": bad, "link": {"text": bad, "url": "javascript:window.hit=1"}}]
+    tax.for_accountant, tax.below = [bad], bad
     tax.questions = [question(bad, bad, "choice", help=bad, choices=[[bad, bad]])]
     tax.warnings = [bad]
     tax.dates = [d | {"title": bad, "for_whom": bad, "more": bad, "link": {"text": bad, "url": "javascript:window.hit=1"}} for d in tax.dates]

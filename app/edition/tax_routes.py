@@ -19,7 +19,7 @@ from app.edition.routes import _approver, _password_is_right
 from app.edition.tax import contractors, facts, pack, season
 from app.edition.tax.shapes import plain
 from app.routes.csv import _DESKTOP_HEADER
-from app.schemas.common import StrictModel
+from app.edition.bodies import StrictModel
 from app.services.request_utils import content_disposition
 
 router = APIRouter(prefix="/api/edition/tax", tags=["edition"], include_in_schema=False)
@@ -88,7 +88,7 @@ def marks(year: int, body: Mark, request: Request, db: Session = Depends(get_db)
     actor = _approver(request)
     _checked(year)
     try:
-        season.mark(db, year, body.item, body.state, actor, body.until, body.note)
+        season.mark(db, year, body.item, body.state, actor, _person(request), body.until, body.note)
     except season.Refused as exc:
         raise _refused(exc) from None
     return {"item": body.item, "state": body.state}
@@ -98,9 +98,9 @@ def marks(year: int, body: Mark, request: Request, db: Session = Depends(get_db)
 def people(year: int, request: Request, db: Session = Depends(get_db)):
     _person(request)
     _checked(year)
-    rows = contractors.people(db, year, season.answers(year))
-    keep = ("vendor_id", "name", "company", "box", "total", "limit", "needed", "marked", "sure", "tin", "tin_kind", "w9", "address_ok", "missing", "why_not", "suggested", "answer", "payments", "left_out")
-    return {"people": plain([{k: p[k] for k in keep} for p in rows])}
+    rows = season.Case(db, year).rows
+    keep = ("vendor_id", "name", "company", "box", "total", "limit", "needed", "marked", "sure", "asks_sort", "tin", "tin_kind", "w9", "address_ok", "missing", "why_not", "suggested", "answer", "payments", "left_out")
+    return {"people": plain([{k: p[k] for k in keep} for p in rows]), "w9": {"text": season.W9, "link": season.w9_link()}}
 
 
 @router.get("/{year}/forms/{form}")
@@ -109,7 +109,8 @@ def form(year: int, form: str, request: Request, period: str | None = None, who:
     the 1096. who: the vendor, or the employee; W-2 without one lists them."""
     admin = _person(request)
     _checked(year)
-    given = season.answers(year)
+    case = season.Case(db, year)
+    given = case.given
     payroll = form in ("941", "940", "w2", "w3")
     if payroll and not admin:
         raise HTTPException(403, "Payroll figures are for an administrator.")
@@ -118,32 +119,33 @@ def form(year: int, form: str, request: Request, period: str | None = None, who:
         quarter = (period or "Q4").upper().removeprefix("Q")
         if quarter not in ("1", "2", "3", "4"):
             raise HTTPException(422, "period is Q1, Q2, Q3 or Q4.")
-        item, made = f"941:Q{quarter}", season._payroll().form_941(db, year, int(quarter), given)
+        item, made = f"941:Q{quarter}", case.form_941(int(quarter))
     elif form == "940":
-        item, made = "940", season._payroll().form_940(db, year, given)
+        item, made = "940", case.form_940
     elif form == "w3":
-        made = season._payroll().w3(db, year, given)
+        made = case.w3
     elif form == "w2":
-        staff = season._payroll().w2_people(db, year)
         if who is None:
-            return {"people": plain(staff)}
-        if who in {p["employee_id"] for p in staff}:
-            made = season._payroll().w2(db, year, who, given)
-    elif form in ("nec", "misc") and who is not None:
+            return {"people": plain(case.staff)}
+        if who in {p["employee_id"] for p in case.staff}:
+            made = season._payroll()._w2(case.books, who)
+    elif form in ("nec", "misc") and who in {p["vendor_id"] for p in case.rows}:  # a number too large for the database, too
         make = contractors.form_nec if form == "nec" else contractors.form_misc
         made = make(db, year, who, given, full_tin=admin)
     elif form == "1096":
-        made = contractors.form_1096(db, year, given, "misc" if (period or "").lower() == "misc" else "nec")
+        made = contractors.form_1096(db, year, given, "misc" if (period or "").lower() == "misc" else "nec", case.online_only)
     if made is None:
         raise HTTPException(404, "There is no such form for this year.")
+    if not payroll and season.not_over(year):
+        made.checks.insert(0, ("warn", "The year is not over yet. The figures change with the next payment."))
 
     group = item or ("w2" if form in ("w2", "w3") else form)
-    kept = season.shown_mark(db, year, group, given, season.marks(year).get(group))
+    kept = season.shown_mark(case, group, season.marks(year).get(group), admin)
     if kept and item is None:  # one person's page: only what is about that person
-        name = {"w3": "Total, "}.get(form) or f"{next((p['name'] for p in (staff if form == 'w2' else contractors.people(db, year, given)) if who in (p.get('employee_id'), p.get('vendor_id'))), '')}, "
+        name = {"w3": "Total, "}.get(form) or f"{next((p['name'] for p in (case.staff if form == 'w2' else case.rows) if who in (p.get('employee_id'), p.get('vendor_id'))), '')}, "
         kept["changed"] = [{**c, "line": c["line"].removeprefix(name).removeprefix("box ")} for c in kept["changed"] if c["line"].startswith(name)]
-    asked = {(ln.about, ln.key) for ln in made.lines if ln.key}
-    its = [q.plain() for q in season.questions(db, year, given, admin) if (q.about, q.key) in asked] if asked else []
+    asked = dict.fromkeys((ln.about, ln.key) for ln in made.lines if ln.key)  # looked up one by one: a contractor's form needs no payroll read
+    its = [q.plain() for q in (season.question(case, admin, *key) for key in asked) if q]
     return {**made.plain(), "item": item, "mark": plain(kept), "links": facts.links(form), "questions": its}
 
 
@@ -157,8 +159,9 @@ def make_pack(year: int, body: Pack, request: Request, db: Session = Depends(get
             raise HTTPException(403, "Enter your password to put whole tax numbers into the pack.", headers=ask)
         if not _password_is_right(request, body.password):
             raise HTTPException(403, "That is not your password.", headers=ask)
-    name, data = pack.build(db, year, {"full_tins": body.full_tins, "books": body.books}, actor, _person(request))
-    season.noted(db, year, "tax_pack", actor, full_tins=body.full_tins, books=body.books)
+    case, admin = season.Case(db, year), _person(request)
+    name, data = pack.build(case, {"full_tins": body.full_tins, "books": body.books}, actor, admin)
+    season.pack_made(case, actor, admin, full_tins=body.full_tins, books=body.books)
     # the desktop window takes an attachment for itself and never hands it to the page
     how = "inline" if request.headers.get(_DESKTOP_HEADER) else "attachment"
     return Response(data, media_type="application/zip", headers={"Content-Disposition": content_disposition(name, how), "Cache-Control": "private, no-store"})

@@ -51,6 +51,7 @@ SOURCES = {
     "p509_2026": Source("Publication 509, Tax Calendars", "for use in 2026", "https://www.irs.gov/pub/irs-prior/p509--2026.pdf"),
     "p15": Source("Publication 15, Employer's Tax Guide", "for use in 2027", "https://www.irs.gov/pub/irs-pdf/p15.pdf"),
     "p15_2026": Source("Publication 15, Employer's Tax Guide", "for use in 2026", "https://www.irs.gov/pub/irs-prior/p15--2026.pdf"),
+    "fw9": Source("Form W-9", "Rev. March 2024", "https://www.irs.gov/pub/irs-pdf/fw9.pdf"),
     "f941": Source("Form 941", "Rev. March 2026", "https://www.irs.gov/pub/irs-pdf/f941.pdf"),
     "i941": Source("Instructions for Form 941", "Rev. March 2026", "https://www.irs.gov/pub/irs-pdf/i941.pdf"),
     "f941sb": Source("Schedule B (Form 941)", "Rev. March 2024", "https://www.irs.gov/pub/irs-pdf/f941sb.pdf"),
@@ -86,10 +87,13 @@ FACTS = {
     "due.futa": Fact(_FEB_1, "i940", "p. 5", "The rest of the 2026 federal unemployment tax, when it is more than $500"),
     "due.suta": Fact(_FEB_1, "i940", "p. 5", "State unemployment tax for 2026, for the full credit on Form 940"),
     "deposit.monthly": Fact(date(2027, 1, 15), "p509", "p. 6", "Payroll tax of December 2026, for a business that pays once a month"),
-    # {last day of a run of paydays: when its tax is due}
+    # {(first and last of a run of paydays): when its tax is due}
     "deposit.semiweekly": Fact(
-        {date(2026, 12, 25): date(2026, 12, 30), date(2026, 12, 29): date(2027, 1, 4), date(2026, 12, 31): date(2027, 1, 6)},
-        "p509_2026", "p. 11", "Payroll tax of the paydays December 23 to 31, for a business that pays within days of each payday",
+        {
+            (date(2026, 12, 19), date(2026, 12, 22)): date(2026, 12, 28), (date(2026, 12, 23), date(2026, 12, 25)): date(2026, 12, 30),
+            (date(2026, 12, 26), date(2026, 12, 29)): date(2027, 1, 4), (date(2026, 12, 30), date(2026, 12, 31)): date(2027, 1, 6),
+        },
+        "p509_2026", "p. 11", "Payroll tax of the paydays December 19 to 31, for a business that pays within days of each payday",
     ),  # fmt: skip
     # -- how much --------------------------------------------------------------
     "limit.nec:1a": Fact(_2000, "i1099", "p. 1 and 8", "1099-NEC box 1a, work by somebody who is no employee"),
@@ -184,6 +188,8 @@ def _shown(value) -> str:
         return long_date(value)
     if isinstance(value, Decimal):
         return "any amount" if value == _ANY else f"${value:,}" if value >= 1 else f"{(value * 100).normalize()}%"
+    if isinstance(value, tuple) and isinstance(value[0], date):
+        return " to ".join(_shown(day) for day in value)
     if isinstance(value, dict):
         return "; ".join(f"{_shown(k)}: {_shown(v)}" for k, v in value.items())
     return ", ".join(value) if isinstance(value, tuple) else str(value)

@@ -18,7 +18,7 @@ Made from `app/edition/tax/facts.py` with `python -m app.edition.tax.facts`: cha
 | The rest of the 2026 federal unemployment tax, when it is more than $500 | February 1, 2027 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 5 |
 | State unemployment tax for 2026, for the full credit on Form 940 | February 1, 2027 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 5 |
 | Payroll tax of December 2026, for a business that pays once a month | January 15, 2027 | [Publication 509, Tax Calendars](https://www.irs.gov/pub/irs-pdf/p509.pdf) | p. 6 |
-| Payroll tax of the paydays December 23 to 31, for a business that pays within days of each payday | December 25, 2026: December 30, 2026; December 29, 2026: January 4, 2027; December 31, 2026: January 6, 2027 | [Publication 509, Tax Calendars](https://www.irs.gov/pub/irs-prior/p509--2026.pdf) | p. 11 |
+| Payroll tax of the paydays December 19 to 31, for a business that pays within days of each payday | December 19, 2026 to December 22, 2026: December 28, 2026; December 23, 2026 to December 25, 2026: December 30, 2026; December 26, 2026 to December 29, 2026: January 4, 2027; December 30, 2026 to December 31, 2026: January 6, 2027 | [Publication 509, Tax Calendars](https://www.irs.gov/pub/irs-prior/p509--2026.pdf) | p. 11 |
 | 1099-NEC box 1a, work by somebody who is no employee | $2,000 | [Instructions for Forms 1099-MISC and 1099-NEC](https://www.irs.gov/pub/irs-pdf/i1099mec.pdf) | p. 1 and 8 |
 | 1099-NEC box 3, excess golden parachute payments | any amount | [Instructions for Forms 1099-MISC and 1099-NEC](https://www.irs.gov/pub/irs-pdf/i1099mec.pdf) | p. 11 |
 | 1099-MISC box 1, rent | $2,000 | [Instructions for Forms 1099-MISC and 1099-NEC](https://www.irs.gov/pub/irs-pdf/i1099mec.pdf) | p. 2 and 5 |
@@ -82,6 +82,7 @@ Not from the government, and said so on the page.
 | Publication 509, Tax Calendars | for use in 2026 | https://www.irs.gov/pub/irs-prior/p509--2026.pdf |
 | Publication 15, Employer's Tax Guide | for use in 2027 | https://www.irs.gov/pub/irs-pdf/p15.pdf |
 | Publication 15, Employer's Tax Guide | for use in 2026 | https://www.irs.gov/pub/irs-prior/p15--2026.pdf |
+| Form W-9 | Rev. March 2024 | https://www.irs.gov/pub/irs-pdf/fw9.pdf |
 | Form 941 | Rev. March 2026 | https://www.irs.gov/pub/irs-pdf/f941.pdf |
 | Instructions for Form 941 | Rev. March 2026 | https://www.irs.gov/pub/irs-pdf/i941.pdf |
 | Schedule B (Form 941) | Rev. March 2024 | https://www.irs.gov/pub/irs-pdf/f941sb.pdf |

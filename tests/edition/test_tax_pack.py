@@ -2,13 +2,20 @@
 
 import csv
 import io
+import re
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from decimal import Decimal as D
+from types import SimpleNamespace
 
 import pypdfium2
 import pytest
 import sqlalchemy as sa
+from fastapi import HTTPException
 
+from app.edition import routes
 from app.edition.tax import pack, season
 from app.routes.reports import package
 from tests.edition.tax_books import TODAY, Workshop
@@ -92,8 +99,12 @@ def test_payroll_is_the_pages_own(full):
     _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
     page = full.get("2026/forms/941?period=Q4")
     mine = [r for r in sheets["941.csv"] if r["Quarter"] == "Q4" and r["Part"] != "Tax by payday"]
-    assert [(r["Line"], r["Value"]) for r in mine] == [(ln["line"], ln["value"] or "") for ln in page["lines"] if ln["state"] != "blank"]
-    assert {r["State"] for r in mine if r["Line"] == "13"} == {"open"}
+    lines = [r for r in mine if r["Part"] != "Check"]
+    assert [(r["What the form says"], r["Value"]) for r in lines] == [(ln["label"], ln["value"] or "") for ln in page["lines"] if ln["state"] != "blank"]
+    assert {r["State"] for r in lines if r["Line or box"] == "13"} == {"open"}
+    assert [r["Note"] for r in mine if r["Part"] == "Check"] == [text for level, text in page["checks"] if level != "ok"]
+    # the numbers printed on the form, as the screens have them
+    assert {"5a", "5c", "16"} <= {r["Line or box"] for r in lines} and not [r for r in lines if "." in r["Line or box"]]
     assert [(r["Name"], r["SSN"]) for r in sheets["w2.csv"]] == [(p["name"], f"ends in {p['last4']}" if p["last4"] else "") for p in full.get("2026/forms/w2")["people"]]
     lena = next(r for r in sheets["w2.csv"] if r["Name"] == "Lena Ortiz")
     assert lena["1: Wages, tips, other compensation"] == "10000.00"
@@ -111,22 +122,90 @@ def test_one_column_holds_every_code_of_box_12(full):
     full.pay(6)
     _, sheets, _ = opened(full.client.post(PACK, json={"books": False}))
     lena, sam = (next(r for r in sheets["w2.csv"] if r["Name"].startswith(n)) for n in ("Lena", "Sam"))
-    assert (lena["12a.code: Box 12a: code"], lena["12a.amount: Box 12a: amount"], sam["12a.amount: Box 12a: amount"]) == ("D", "100.00", "")
+    assert (lena["12a: code"], lena["12a: amount"], sam["12a: amount"]) == ("D", "100.00", "")
 
 
 def test_it_says_what_is_open(full):
     full.say(("company", "withheld_24", "no"), (f"vendor:{full.vendors['Mill Yard']}", "sort_1099", "unknown"))
     _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
     by = {(r["About"], r["Question"]): r for r in sheets["questions.csv"]}
-    said = by["The company", "Did you hold back 24% tax from what you paid a contractor in 2026?"]
+    said = by["The company", "Did the client hold back 24% tax from what the client paid a contractor in 2026?"]
     assert (said["Answer"], said["State"], said["Who can say"]) == ("No", "answered", "the client")
-    mill = by["Mill Yard", "What did you pay Mill Yard for?"]
+    mill = by["Mill Yard", "What did the client pay Mill Yard for?"]
     assert (mill["Answer"], mill["State"]) == ("I don't know", "open")
-    assert "Only the client can say" in words and "Questions for the accountant" in words and "(The client does not know.)" in words
-    assert "Did you hold back" not in words
+    assert "Only the client can say" in words and "For the accountant to look into, or to ask the client" in words and "(The client does not know.)" in words
+    assert "hold back" not in words
+    # somebody else reads it than the one the page speaks to
+    assert not [r["Question"] for r in sheets["questions.csv"] if re.search(r"\byour?\b", r["Question"], re.I)]
+    assert "The client's own EIN" not in words
     n = sum(r["State"] == "open" for r in sheets["questions.csv"])
     assert f"{n} questions without an answer: see page 2." in words
     assert "Ask Tomas Reed for a Form W-9." in words
+
+
+def test_words_about_the_client():
+    def said(text, *names):
+        return pack._to_the_accountant(text, names)
+
+    assert said("How often must you send payroll tax to the IRS?") == "How often must the client send payroll tax to the IRS?"
+    assert said("Do you do business as Thank You Printing?", "Thank You Printing") == "Does the client do business as Thank You Printing?"
+    assert said("Your own EIN is missing. You paid it.") == "The client's own EIN is missing. The client paid it."
+    assert said("How is Yourik related to you?", "Yourik") == "How is Yourik related to the client?"
+
+
+def test_the_first_page_has_the_payers_telephone(full):
+    full.put("/api/settings", company_email="ana@harbor.example")
+    _, _, words = opened(full.client.post(PACK, json={"books": False}))
+    first = words[: words.index("Nothing in this pack")]
+    assert "555-0100" in first and "ana@harbor.example" in first
+
+
+def test_what_is_wrong_is_on_the_first_page_and_in_the_tables(full):
+    full.say(("company", "tip_items", ["missing"]))
+    _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
+    first = words[: words.index("How to read the figures")]
+    assert "Enter the tips on a pay run. Without them the payroll figures are too low." in first
+    assert "Form 941 Q1, Form 941 Q4, Form 940: Your tips are not in payroll" in first
+    for name in ("941.csv", "940.csv"):
+        assert [r for r in sheets[name] if r["Part"] == "Check"], name
+    assert any("tips are not in payroll" in r["Note"] and r["State"] == "wrong or not complete" for r in sheets["941.csv"])
+    assert all("tips are not in payroll" in r["Checks"] for r in sheets["w2.csv"])
+
+
+def test_a_pack_of_a_year_that_still_runs_says_so_everywhere(full, monkeypatch):
+    for module in (season, season._payroll()):
+        monkeypatch.setattr(module, "today" if module is season else "_today", lambda: date(2026, 12, 28))
+    _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
+    first = words[: words.index("What is still open")]
+    assert "Made before the year was over. Everything here can still change: ask for a new pack after December 31, 2026." in first
+    # contractors, W-2, W-3, 941 and 940
+    assert words.count("The year was not over when this was made.") == 5
+    assert "ready" not in {r["State"] for r in sheets["contractors.csv"]} and all("year was not over" in r["What is missing"] for r in sheets["contractors.csv"])
+    assert "4,200.00 *" in words and "is not reconciled" not in words and "not reconciled with" not in words
+    for name in ("941.csv", "940.csv"):
+        sums = [r for r in sheets[name] if re.fullmatch(r"-?\d+\.\d\d", r["Value"]) and r["Part"] != "Tax by payday" and r["Quarter"] not in ("Q1", "Q2", "Q3")]
+        assert sums and all(r["State"] == "please check" and "year was not over" in r["Note"] for r in sums), name
+    assert [r["State"] for r in sheets["941.csv"] if r["Quarter"] == "Q1" and r["Line or box"] == "2"] == [""], "a quarter that is over is over"
+    assert all(r["Not settled"].startswith("every amount: The year was not over") for r in sheets["w2.csv"])
+
+    monkeypatch.setattr(season, "today", lambda: date(2027, 1, 1))
+    _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
+    assert "was not over" not in words and "ready" in {r["State"] for r in sheets["contractors.csv"]}
+
+
+def test_the_boxes_of_a_w2_are_in_the_forms_order(full):
+    """Also when the first person has nothing in box 12."""
+    benefit = {"code": "401K", "name": "401(k)", "kind": "both", "category": "pretax", "calc_method": "fixed_amount", "rate": {"employee_rate": 100, "employer_rate": 0},
+               "reduces_federal": True, "reduces_state": True, "w2_box12_employee": "D"}  # fmt: skip
+    code = full.post("/api/benefits/codes", **benefit)["id"]
+    full.post("/api/benefits/enrollments", employee_id=full.people[0], benefit_code_id=code)  # Ortiz comes after Boyd
+    full.pay(6)
+    _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
+    numbers = [int(m[0]) for name in sheets["w2.csv"][0] if (m := re.match(r"\d+", name))]
+    assert numbers == sorted(numbers) and 12 in numbers
+    w2 = words[words.index("W-2 figures") : words.index("Form W-3: all")]
+    assert w2.index("6 Medicare tax withheld") < w2.index("12a code") < w2.index("13 Retirement plan") < w2.index("16 State wages")
+    assert "Box What the form says" in w2 and not re.search(r"\b1[0-9]\.(month|state|[0-9]\b)", words)
 
 
 def test_tax_numbers_are_cut_short(full):
@@ -152,6 +231,37 @@ def test_whole_tax_numbers_take_the_password_and_leave_a_trace(full, db_session)
     assert {r.record_id for r in rows} == {full.vendors[n] for n in ("Nora Finch", "Pablo Wen", "Mill Yard", "Cobalt Supply Inc")}
     assert all(r.username == "admin" and "6789" not in r.new_values and "4321" not in r.new_values for r in rows)
     assert full.client.post(PACK, json={**right, "password": None}).status_code == 403, "asked for every time"
+
+
+def test_forty_guesses_at_once_are_not_forty_first_ones(monkeypatch):
+    """Checking a password is slow on purpose: the count goes before it."""
+    checked = []
+
+    def slow(given, _hash):
+        checked.append(given)
+        time.sleep(0.05)
+        return given == "right"
+
+    user = SimpleNamespace(password_hash="x")
+    monkeypatch.setattr(routes, "_wrong", {})
+    monkeypatch.setattr(routes.database, "SessionLocal", lambda: SimpleNamespace(get=lambda *_: user, close=lambda: None))
+    monkeypatch.setattr(routes.database, "served_company", lambda: "a")
+    monkeypatch.setattr("app.services.auth.verify_password", slow)
+    asks = SimpleNamespace(session={"user_id": 1})
+
+    def ask(given):
+        try:
+            return routes._password_is_right(asks, given)
+        except HTTPException as exc:
+            return exc.detail
+
+    with ThreadPoolExecutor(40) as pool:
+        said = list(pool.map(ask, ["wrong"] * 29 + ["right"] + ["wrong"] * 10))
+    assert len(checked) <= 10 and sum("Too many wrong passwords" in str(s) for s in said) >= 30
+    # one after another: five, and a right one starts again
+    monkeypatch.setattr(routes, "_wrong", {})
+    assert [ask(p) for p in ("wrong", "wrong", "right", *["wrong"] * 5)] == [False, False, True, *[False] * 5]
+    assert "Too many" in ask("right")
 
 
 def test_a_bookkeepers_pack_has_no_payroll(full):

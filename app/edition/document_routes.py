@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.edition import documents, folder, masking
 from app.edition.routes import _approver
-from app.schemas.common import StrictModel
+from app.edition.bodies import StrictModel
 from app.services.ai_service import AIProviderError
 from app.services.file_store import SERVED_FILE_CSP
 from app.services.request_utils import content_disposition

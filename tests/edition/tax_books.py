@@ -109,5 +109,10 @@ class Workshop:
         assert answer.status_code == status, answer.text
         return answer.json()
 
+    def pack(self, client=None, **more):
+        answer = (client or self.client).post("/api/edition/tax/2026/pack", json={"books": False, **more})
+        assert answer.status_code == 200, answer.text
+        return answer
+
     def people_now(self) -> dict:
         return {p["name"]: p for p in self.get("2026/contractors")["people"]}

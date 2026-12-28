@@ -57,14 +57,16 @@ def test_the_semiweekly_table_a_second_way():
     """Wednesday to Friday: by the next Wednesday. Saturday to Tuesday: by the
     next Friday, and a holiday in between gives a day more."""
     table = facts.of("deposit.semiweekly")
-    for n in range(23, 32):
+    for n in range(19, 32):
         paid = date(2026, 12, n)
-        due = next(day for until, day in sorted(table.items()) if paid <= until)
+        (due,) = [day for (first, last), day in table.items() if first <= paid <= last]
         target = 2 if paid.weekday() in (2, 3, 4) else 4
         day = paid + timedelta(days=1)
         while day.weekday() != target or (day - paid).days < 2:
             day += timedelta(days=1)
         expected = day if day not in HOLIDAYS else next_business_day(day)
+        if paid.day in (19, 20, 21, 22):  # Christmas Day is on the Friday
+            expected = date(2026, 12, 28)
         if paid.day in (30, 31):  # the week of a holiday: three business days at least
             expected = date(2027, 1, 6)
         assert due == expected, paid

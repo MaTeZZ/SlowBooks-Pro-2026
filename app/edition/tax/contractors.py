@@ -252,7 +252,7 @@ def people(db, year: int, answers: dict) -> list[dict]:
             missing.append(f"{_dollars(by_app)} was paid from a payment app. That may not belong on a 1099: see the questions.")
         out.append({
             "vendor_id": v.id, "name": v.name, "company": v.company, "box": box, "total": total, "limit": limit, "needed": bool(needed), "marked": marked or bool(answer),
-            "sure": not (asks or mixed or by_app or abroad or foreign), "suggested": suggested, "answer": answer, "asks_sort": asks, "kind": kind,
+            "sure": not (asks or mixed or by_app or abroad or foreign), "mixed": bool(mixed), "suggested": suggested, "answer": answer, "asks_sort": asks, "kind": kind,
             "withheld": withheld, "tin": (digits(v.tax_id) or "")[-4:] or None, "tin_kind": said(answers, about, "tin_kind") or _kind_hint(v.tax_id),
             "address": ", ".join(t.strip() for t in (v.address1, v.address2, city_line(v.city, v.state, v.zip)) if (t or "").strip()),
             "w9": bool(v.w9_on_file), "address_ok": not any("address" in m.lower() for m in _missing(v)), "missing": missing,
@@ -538,8 +538,9 @@ def form_misc(db, year: int, vendor_id: int, answers: dict, full_tin: bool = Fal
     return made
 
 
-def form_1096(db, year: int, answers: dict, kind: str = "nec") -> Form:
-    """The cover sheet of paper forms, one for each kind of form."""
+def form_1096(db, year: int, answers: dict, kind: str = "nec", online_only: bool = False) -> Form:
+    """The cover sheet of paper forms, one for each kind of form. `online_only`:
+    with the forms made elsewhere there are too many for paper."""
     rows = people(db, year, answers)
     mine = forms_of(rows, kind)
     # Form 1096 box 5 adds up these boxes only. Ours fill none but them.
@@ -568,11 +569,12 @@ def form_1096(db, year: int, answers: dict, kind: str = "nec") -> Form:
         _row("6", f"{words}, {number}", TICK, "Boxes", "An X in this one box and in no other."),
     ]
     where = where_to_mail(_company(db)["state"])
+    if online_only:
+        made.checks.append(("stop", f"You have {facts.of('efile.count')} forms or more together, W-2s and forms made elsewhere counted. They must be sent online, without a Form 1096."))
+        return made
     if where:
         made.checks.append(("ok", f"Mail it with the red forms, flat and not folded, to: {where}"))
     made.checks.append(("warn", "Only the official red paper form counts. A print of it from a computer is refused, and so is ours."))
-    if count(rows) >= facts.of("efile.count"):
-        made.checks.append(("stop", f"You have {facts.of('efile.count')} forms or more. They must be sent online, without a Form 1096."))
     return made
 
 

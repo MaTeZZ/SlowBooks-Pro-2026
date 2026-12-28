@@ -9,7 +9,7 @@ from pydantic import Field
 
 from app.edition import proposals, schedules
 from app.edition.routes import _approver, _refused, confirm_password
-from app.schemas.common import StrictModel
+from app.edition.bodies import StrictModel
 
 router = APIRouter(prefix="/api/edition/schedules", tags=["edition"], include_in_schema=False)
 

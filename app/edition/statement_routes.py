@@ -12,7 +12,7 @@ from pydantic import Field
 
 from app.edition import proposals, statements
 from app.edition.routes import _approver, _refused
-from app.schemas.common import StrictModel
+from app.edition.bodies import StrictModel
 
 router = APIRouter(prefix="/api/edition/statements", tags=["edition"], include_in_schema=False)
 

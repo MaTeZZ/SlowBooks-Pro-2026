@@ -11,7 +11,7 @@ from pydantic import Field
 
 from app.edition import ai_local, ai_use, store
 from app.edition.routes import _approver
-from app.schemas.common import StrictModel
+from app.edition.bodies import StrictModel
 from app.services import ai_service
 
 router = APIRouter(prefix="/api/edition/ai", tags=["edition"], include_in_schema=False)

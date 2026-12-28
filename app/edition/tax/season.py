@@ -10,12 +10,13 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from functools import cached_property
 
 import sqlalchemy as sa
 from sqlalchemy import func
 
 from app import database
-from app.edition import documents, proposals, store
+from app.edition import bodies, documents, proposals, store
 from app.edition.tax import contractors, facts
 from app.edition.tax.contractors import UNKNOWN, said
 from app.edition.tax.shapes import Form, Question, plain
@@ -24,6 +25,7 @@ from app.models.audit import AuditLog
 from app.models.banking import BankAccount, BankTransaction, Reconciliation, ReconciliationStatus
 from app.models.payroll import PayRun, PayRunStatus, PayStub
 from app.models.transactions import Transaction, TransactionLine
+from app.services import accountants_copy
 from app.services.payroll_opening import openings_for_year
 from app.services.settings_service import get_all_settings
 
@@ -33,9 +35,14 @@ WHO = ("accountant", "payroll_company", "me")
 DONE = ("filed", "handed", "not_needed")
 SOON = timedelta(days=14)  # reminded of this long before the day
 QUARTERS = ("January to March", "April to June", "July to September", "October to December")
-# What can be marked: a date of the page, or one of the forms.
-PAYROLL_ITEMS = ("941:Q1", "941:Q2", "941:Q3", "941:Q4", "940", "944", "w2", "bso", "deposit", "company")
-ITEMS = (*PAYROLL_ITEMS, "pack", "nec", "misc", "misc:copies", "945", "iris", "order", "start")
+# What can be marked: a date of the page, or one of the forms. What is about
+# payroll is an administrator's to mark. A deposit of a business that pays
+# within days of each payday is one for each due date: "deposit:2026-12-30".
+PAYROLL_ITEMS = ("941:Q1", "941:Q2", "941:Q3", "941:Q4", "940", "944", "w2", "bso", "deposit", *(f"deposit:{day}" for day in facts.of("deposit.semiweekly").values()))
+ITEMS = (*PAYROLL_ITEMS, "company", "pack", "nec", "misc", "misc:copies", "945", "iris", "order", "start")
+# Questions that payroll.py leaves to whoever files, and that no accountant
+# finds in the books: they are asked of the owner as well.
+OWNERS_TOO = ("deposit_schedule", "deposits", "futa_deposits", "state_id", "sut_paid_on_time", "exempt_wages", "old_payroll_tax")
 
 
 class Refused(Exception):
@@ -57,15 +64,94 @@ def has_payroll(db, year: int) -> bool:
     return run.first() is not None or bool(openings_for_year(db, year))
 
 
-def w2s(db, year: int, given: dict) -> list[tuple[dict, Form]]:
-    """Everybody's W-2, from one reading of the books."""
-    p = _payroll()
-    books = p.Books(db, year, given)
-    return [(person, p._w2(books, person["employee_id"])) for person in p.w2_people(db, year)]
+class Case:
+    """The year as the books have it at this moment. Whatever the parts of a
+    page need of it is worked out once: a big company's year takes seconds."""
+
+    def __init__(self, db, year: int, given: dict | None = None):
+        self.db, self.year = db, year
+        self.given = answers(year) if given is None else given
+        self._quarters: dict = {}
+
+    @cached_property
+    def who(self) -> dict:
+        return who_files(self.given)
+
+    @cached_property
+    def rows(self) -> list[dict]:
+        return contractors.people(self.db, self.year, self.given)
+
+    @cached_property
+    def payroll(self) -> bool:
+        return has_payroll(self.db, self.year)
+
+    @property
+    def has(self) -> dict:
+        return {"contractors": any(p["needed"] or p["asks_sort"] for p in self.rows), "payroll": self.payroll}
+
+    @cached_property
+    def books(self):
+        return _payroll().Books(self.db, self.year, self.given)
+
+    @cached_property
+    def staff(self) -> list[dict]:
+        return _payroll().w2_people(self.db, self.year)
+
+    @cached_property
+    def w2s(self) -> list[tuple[dict, Form]]:
+        """Everybody's W-2."""
+        return [(person, _payroll()._w2(self.books, person["employee_id"])) for person in self.staff]
+
+    def form_941(self, quarter: int) -> Form:
+        if quarter not in self._quarters:
+            self._quarters[quarter] = _payroll()._form_941(self.books, quarter)
+        return self._quarters[quarter]
+
+    @cached_property
+    def form_940(self) -> Form:
+        return _payroll().form_940(self.db, self.year, self.given)
+
+    @cached_property
+    def w3(self) -> Form:
+        return _payroll().w3(self.db, self.year, self.given)
+
+    @cached_property
+    def payroll_questions(self) -> list[Question]:
+        out = _payroll().questions(self.db, self.year, self.given)
+        for q in out:
+            q.owner = q.owner or q.key in OWNERS_TOO
+        return out
+
+    @cached_property
+    def payroll_notes(self) -> list[str]:
+        return _payroll().notes(self.db, self.year)
+
+    @cached_property
+    def made(self) -> int:
+        """The 1099 and W-2 forms of this app together, for whoever files any
+        of them alone. 0 when nobody has to know."""
+        if "me" not in self.who.values():
+            return 0
+        n = contractors.count(self.rows)
+        return n + int(Decimal(str(self.w3.value("c") or 0))) if self.payroll else n
+
+    @property
+    def together(self) -> int:
+        """And with those made elsewhere: from ten on all must go online."""
+        return self.made + int(said(self.given, "company", "other_forms") or 0) if self.made else 0
+
+    @property
+    def online_only(self) -> bool:
+        return self.together >= facts.of("efile.count")
 
 
 def today() -> date:
     return date.today()
+
+
+def not_over(year: int) -> bool:
+    """While the year runs, no figure of it is final."""
+    return today() <= date(year, 12, 31)
 
 
 def _write(db):
@@ -82,31 +168,54 @@ def answers(year: int) -> dict:
     """{(about, key): value} of the year."""
     with store.read() as c:
         rows = [] if c is None else c.execute(sa.select(A.c.about, A.c.key, A.c.value).where(A.c.year == year)).all()
-    return {(r.about, r.key): json.loads(r.value) for r in rows}
+    return {(r.about, r.key): _readable(json.loads(r.value)) for r in rows}
 
 
-def questions(db, year: int, given: dict, admin: bool, rows: list | None = None, made: int | None = None) -> list[Question]:
+def _readable(value):
+    """Half an emoji, kept before such text was refused, breaks every page
+    and paper it comes to: it is left out."""
+    if isinstance(value, list):
+        return [_readable(v) for v in value]
+    return bodies.HALF.sub("", value) if isinstance(value, str) else value
+
+
+def questions(case: Case, admin: bool) -> list[Question]:
     """Every question this company's books make necessary, answered or not.
     Payroll's are an administrator's."""
-    rows = contractors.people(db, year, given) if rows is None else rows
-    out = {(q.about, q.key): q for q in contractors.questions(db, year, given, rows)}
-    if admin and has_payroll(db, year):
-        for q in _payroll().questions(db, year, given):
+    given = case.given
+    out = {(q.about, q.key): q for q in contractors.questions(case.db, case.year, given, case.rows)}
+    if admin and case.payroll:
+        for q in case.payroll_questions:
             same = out.get((q.about, q.key))
             q.needed_for = list(dict.fromkeys([*q.needed_for, *(same.needed_for if same else ())]))
             out[q.about, q.key] = q
     for (about, key), q in out.items():
         q.value = given.get((about, key))
-    if made is None:
-        made = _forms_made(db, year, given, rows)
-    if 0 < made < facts.of("efile.count"):
-        q = Question(
-            "other_forms", "company", "How many other forms of this kind do you send, made outside PraxeumBooks?",
-            "Other 1099s, 1098s or 1095s, for example. Type 0 if none. They count toward the number that must be sent online.",
-            "text", value=given.get(("company", "other_forms")), needed_for=["nec", "misc", "w2"], owner=True,
-        )  # fmt: skip
+    if 0 < case.made < facts.of("efile.count"):
+        q = _other_forms(given)
         out[q.about, q.key] = q
     return list(out.values())
+
+
+def _other_forms(given: dict) -> Question:
+    return Question(
+        "other_forms", "company", "How many other forms of this kind do you send, made outside PraxeumBooks?",
+        "Other 1099s, 1098s or 1095s, for example. Type 0 if none. They count toward the number that must be sent online.",
+        "text", value=given.get(("company", "other_forms")), needed_for=["nec", "misc", "w2"], owner=True,
+    )  # fmt: skip
+
+
+def question(case: Case, admin: bool, about: str, key: str) -> Question | None:
+    """One question, when it is asked. Payroll is read only for payroll's."""
+    same = (q for q in contractors.questions(case.db, case.year, case.given, case.rows) if (q.about, q.key) == (about, key))
+    found = next(same, None)
+    if found or about.startswith("vendor:"):
+        return found
+    if (about, key) == ("company", "other_forms"):
+        return _other_forms(case.given) if 0 < case.made < facts.of("efile.count") else None
+    if not admin or not case.payroll:
+        return None
+    return next((q for q in case.payroll_questions if (q.about, q.key) == (about, key)), None)
 
 
 def _value(q: Question, value):
@@ -142,21 +251,20 @@ def _value(q: Question, value):
     return text
 
 
-def _one_by_one(db, year: int, known: dict, value) -> dict:
+def _one_by_one(case: Case, value) -> dict:
     """One question about many vendors, kept as an answer for each: a vendor
     who comes later was not in it, and is asked about. Those that were ticked
     are asked what the money was for."""
     return {
         (f"vendor:{p['vendor_id']}", "sort_1099"): UNKNOWN if value == UNKNOWN else "" if str(p["vendor_id"]) in value else p["suggested"]
-        for p in contractors.shops(contractors.people(db, year, known), known)
+        for p in contractors.shops(case.rows, case.given)
     }
 
 
 def answer(db, year: int, given: list[dict], actor: str, admin: bool) -> None:
     """Keeps what a person said. Only what is asked can be answered, and one
     answer may bring up the question of the next."""
-    known = answers(year)
-    keep, asked = {}, None
+    case, keep = Case(db, year), {}
     for one in given:
         about, key, value = one["about"], one["key"], one["value"]
         if about == "company" and key in (f"who_files_{p}" for p in PARTS):
@@ -165,16 +273,13 @@ def answer(db, year: int, given: list[dict], actor: str, admin: bool) -> None:
             if value is not None and value not in WHO:
                 raise Refused("Say who files: your accountant, a payroll company, or you.")
         elif value is not None:
-            find = {(q.about, q.key): q for q in asked or ()}
-            if (about, key) not in find:
-                asked = questions(db, year, known, admin)
-                find = {(q.about, q.key): q for q in asked}
-            if (about, key) not in find:
+            asked = question(case, admin, about, key)
+            if asked is None:
                 raise Refused("This is not asked for this year, or an administrator answers it.", 404)
-            value = _value(find[about, key], value)
-        said_now = _one_by_one(db, year, known, value) if key == "others_1099" and value is not None else {(about, key): value}
+            value = _value(asked, value)
+        said_now = _one_by_one(case, value) if key == "others_1099" and value is not None else {(about, key): value}
         keep |= said_now
-        known = {k: v for k, v in (known | said_now).items() if v is not None}
+        case = Case(db, year, {k: v for k, v in (case.given | said_now).items() if v is not None})
     with _write(db) as c:
         for (about, key), value in keep.items():
             c.execute(sa.delete(A).where(A.c.year == year, A.c.about == about, A.c.key == key))
@@ -196,20 +301,104 @@ def marks(year: int) -> dict:
     return {r["item"]: {**r, "figures": json.loads(r["figures"] or "{}")} for r in rows}
 
 
-def mark(db, year: int, item: str, state: str, actor: str, until: date | None = None, note: str | None = None) -> None:
+def _is_payrolls(item: str, who: dict) -> bool:
+    """Whether an administrator alone says what became of this."""
+    return item in PAYROLL_ITEMS or item == "company" and who["payroll"] == "payroll_company"
+
+
+def mark(db, year: int, item: str, state: str, actor: str, admin: bool, until: date | None = None, note: str | None = None) -> None:
     if item not in ITEMS:
         raise Refused("There is no such form or date on the page.", 404)
     if state == "later" and until is None:
         raise Refused("Say until when.")
-    figures = snapshot(db, year, item, answers(year)) if state in ("filed", "handed") else {}
+    if state == "handed" and item != "pack":
+        raise Refused("Only the tax pack is given to somebody.")
+    case, kept = Case(db, year), marks(year)
+    if state == "later" and (kept.get(item) or {}).get("state") in DONE:
+        raise Refused("That is marked as done already.", 409)
+    if state != "later" and not admin and _is_payrolls(item, case.who):
+        raise Refused("An administrator says that.", 403)
+    row = {"state": state, "until": until.isoformat() if until and state == "later" else None, "note": (note or "").strip() or None}
+    new, gone = {}, {item}
+    if item == "pack" and state in ("handed", "open"):
+        # nobody but an administrator has had payroll in his hands. The figures
+        # are those of the pack the accountant has, not of today: up to its
+        # `until`. Its note keeps when that was made, for an Undo
+        was_ = "made" if state == "handed" else "given"
+        for p in PARTS if admin else PARTS[:1]:
+            m = kept.get(f"{was_}:{p}")
+            if m and state == "handed":
+                new[f"given:{p}"] = {**row, "until": m["until"], "note": m["at"], "figures": m["figures"]}
+            elif m and f"made:{p}" not in kept:  # there may be a newer one
+                new[f"made:{p}"] = {"state": "made", "until": m["until"], "note": None, "figures": m["figures"], "at": m["note"]}
+            gone |= {f"{was_}:{p}"} if m else set()
+        if state == "handed" and not new:
+            raise Refused("Make the tax pack first. Then say that you have given it to your accountant.")
+    elif state != "open":
+        new = {item: row | {"figures": snapshot(case, item) if state == "filed" else {}}}
     with _write(db) as c:
-        c.execute(sa.delete(M).where(M.c.year == year, M.c.item == item))
-        if state != "open":
-            c.execute(sa.insert(M).values(
-                year=year, item=item, state=state, until=until.isoformat() if until and state == "later" else None, note=(note or "").strip() or None,
-                figures=json.dumps(figures), by=actor, at=store.now(),
-            ))  # fmt: skip
-        store.note(c, "tax_mark", None, actor, year=year, item=item, state=state)
+        # what is written over or taken back stays in the evidence, with its confirmation number
+        was = {i: {k: kept[i][k] for k in ("state", "note", "by", "at", "figures")} for i in {*gone, *new} if i in kept and kept[i]["state"] in DONE}
+        _keep_marks(c, year, gone, new, actor)
+        store.note(c, "tax_mark", None, actor, year=year, item=item, state=state, **({"was": was} if was else {}))
+
+
+def _keep_marks(c, year: int, gone, new: dict, actor: str) -> None:
+    """Marks taken away, and marks in the place of what was there."""
+    c.execute(sa.delete(M).where(M.c.year == year, M.c.item.in_([*gone, *new])))
+    at = store.now()
+    for item, row in new.items():
+        c.execute(sa.insert(M).values(year=year, item=item, by=actor, **{"at": at, **row, "figures": json.dumps(row["figures"])}))
+
+
+# -- the pack: made, and given to the accountant, each in its two parts. A
+# bookkeeper's holds the contractors only.
+
+
+def pack_made(case: Case, actor: str, admin: bool, **how) -> None:
+    """Keeps the figures of a pack at the moment it is made: hours or days may
+    pass until somebody hands it over and says so."""
+    new = {f"made:{p}": {"state": "made", "until": today().isoformat(), "note": None, "figures": _part_of_pack(case, p)} for p in (PARTS if admin and case.payroll else PARTS[:1])}
+    with _write(case.db) as c:
+        _keep_marks(c, case.year, (), new, actor)
+        store.note(c, "tax_pack", None, actor, year=case.year, payroll="made:payroll" in new, **how)
+
+
+def _part_of_pack(case: Case, part: str) -> dict:
+    forms = ("nec", "misc") if part == "contractors" else ("w2", "941:Q1", "941:Q2", "941:Q3", "941:Q4", "940") if case.payroll else ()
+    return {f"{_NAMES[f]}, {k}": v for f in forms for k, v in snapshot(case, f).items()}
+
+
+def pack_mark(case: Case, kept: dict, admin: bool) -> dict | None:
+    """What became of the pack, for the page: which parts the accountant has,
+    from whom, whether the books changed since, and whether a pack was made
+    that he has not got. Changed figures of payroll are an administrator's."""
+    given, made = ({p: kept[f"{word}:{p}"] for p in PARTS if f"{word}:{p}" in kept} for word in ("given", "made"))
+    own = kept.get("pack")
+    if not (given or made or own):
+        return None
+    has, his = case.has, [p for p in PARTS if case.who[p] == "accountant"]
+    done = [p for p in his if p in given]
+    whole = bool(done) and all(p in given for p in his if has[p])
+    last = max((given[p] for p in done), key=lambda m: m["at"], default=own)
+    now_: dict = {}
+
+    def moved(p, m) -> list[dict]:
+        if p not in now_:
+            now_[p] = _part_of_pack(case, p)
+        return _differences(m["figures"], now_[p])
+
+    sees = PARTS if admin else PARTS[:1]
+    new = [p for p in sees if p in made]
+    return {
+        "state": "handed" if whole else own and own["state"], "until": own and own["until"], "note": None, "by": last and last["by"], "at": last and last["at"],
+        "changed": [c for p in done if p in sees for c in moved(p, given[p])],
+        # made while the year ran: whatever it says, it says so on every page
+        "early": not not_over(case.year) and any(given[p]["until"] <= f"{case.year}-12-31" for p in done if p in sees),
+        "parts": {p: {"by": given[p]["by"], "at": given[p]["at"]} for p in done},
+        # made, and not yet given: when, and whether the books changed since
+        "made": {"at": max(made[p]["at"] for p in new), "changed": any(moved(p, made[p]) for p in new)} if new else None,
+    }  # fmt: skip
 
 
 def _figures(form: Form | None, name: str = "") -> dict:
@@ -226,30 +415,24 @@ def _figures(form: Form | None, name: str = "") -> dict:
     return out
 
 
-def snapshot(db, year: int, item: str, given: dict) -> dict:
+def snapshot(case: Case, item: str) -> dict:
     """The figures behind an item, as they are now."""
     form = item.split(":")[0]
     if form in ("nec", "misc", "945"):
-        rows = contractors.people(db, year, given)
         if form == "945":
-            return {p["name"]: str(p["withheld"]) for p in rows if p["withheld"]}
+            return {p["name"]: str(p["withheld"]) for p in case.rows if p["withheld"]}
         out: dict = {}
-        for p in contractors.forms_of(rows, form):  # two vendors can have one name
+        for p in contractors.forms_of(case.rows, form):  # two vendors can have one name
             key = f"{p['name']}, box {p['box'].split(':')[1]}"
             out[key] = str(Decimal(out.get(key, 0)) + p["total"])
         return out
-    if item == "pack":
-        parts = ["nec", "misc"]
-        if has_payroll(db, year):
-            parts += ["w2", "941:Q1", "941:Q2", "941:Q3", "941:Q4", "940"]
-        return {f"{_NAMES[p]}, {k}": v for p in parts for k, v in snapshot(db, year, p, given).items()}
     if form == "941":
-        return _figures(_payroll().form_941(db, year, int(item[-1]), given))
+        return _figures(case.form_941(int(item[-1])))
     if item == "940":
-        return _figures(_payroll().form_940(db, year, given))
+        return _figures(case.form_940)
     if item == "w2":
-        out = _figures(_payroll().w3(db, year, given), "Total, box ")
-        for person, form_ in w2s(db, year, given):
+        out = _figures(case.w3, "Total, box ")
+        for person, form_ in case.w2s:
             out |= _figures(form_, f"{person['name']}, box ")
         return out
     return {}
@@ -263,57 +446,68 @@ _SENT = {"w2": "filed the W-2s", "nec": "filed the 1099-NECs", "misc": "filed th
 
 def _place(line: str) -> str:
     """ "line 5a" for "5a.1"; what is no line of a form stays as it is."""
-    return f"line {line.split('.')[0]}" if re.match(r"\d", line) else line
+    return f"line {line.split('.')[0]}" if re.match(r"\d+[a-z]?(\.|$)", line) else line
 
 
 def _told(value: str | None) -> str:
     return f"{Decimal(value):,.2f}" if re.fullmatch(r"-?\d+\.\d\d", value or "") else value or "nothing"
 
 
-def changed(db, year: int, item: str, given: dict, kept: dict) -> list[dict]:
-    if kept["state"] not in ("filed", "handed"):
-        return []
-    before, now_ = kept["figures"], snapshot(db, year, item, given)
+def _differences(before: dict, now_: dict) -> list[dict]:
     return [{"line": k, "before": before.get(k), "now": now_.get(k)} for k in dict.fromkeys([*before, *now_]) if before.get(k) != now_.get(k)]
 
 
-def shown_mark(db, year: int, item: str, given: dict, kept: dict | None) -> dict | None:
+def shown_mark(case: Case, item: str, kept: dict | None, admin: bool = True) -> dict | None:
+    """A mark as the page has it, with what changed in the books since."""
     if kept is None:
         return None
-    return {**{k: kept[k] for k in ("state", "until", "note", "by", "at")}, "changed": changed(db, year, item, given, kept)}
-
-
-def noted(db, year: int, event: str, actor: str, **data) -> None:
-    with _write(db) as c:
-        store.note(c, event, None, actor, year=year, **data)
+    changed = _differences(kept["figures"], snapshot(case, item)) if kept["state"] == "filed" and (admin or not _is_payrolls(item, case.who)) else []
+    return {**{k: kept[k] for k in ("state", "until", "note", "by", "at")}, "changed": changed}
 
 
 # -- dates ---------------------------------------------------------------------
 
 
-def _paid_in_december(db, year: int) -> date | None:
-    return (
-        db.query(func.max(PayRun.pay_date))
+def _december_paydays(db, year: int) -> list[date]:
+    found = (
+        db.query(PayRun.pay_date)
         .filter(PayRun.status == PayRunStatus.PROCESSED, PayRun.pay_date >= date(year, 12, 1), PayRun.pay_date <= date(year, 12, 31))
-        .scalar()
+        .distinct()
     )
+    return sorted(day for (day,) in found)
 
 
-def _forms_made(db, year: int, given: dict, rows: list) -> int:
-    """1099 and W-2 forms together, for whoever files any of them alone: from
-    ten on they must be sent online. 0 when nobody has to know."""
-    if "me" not in who_files(given).values():
-        return 0
-    n = contractors.count(rows)
-    if has_payroll(db, year):
-        n += int(Decimal(str(_payroll().w3(db, year, given).value("c") or 0)))
-    return n
+def _deposits(paydays: list[date]) -> dict[date, list[date]]:
+    """{when the tax is due: the paydays it is for}, for a business that pays
+    within days of each payday."""
+    table, out = facts.of("deposit.semiweekly"), {}
+    for day in paydays:
+        due = next((due for (first, last), due in table.items() if first <= day <= last), None)
+        if due:
+            out.setdefault(due, []).append(day)
+    return out
 
 
-def _dates(db, year: int, given: dict, rows: list, payroll: bool, kept: dict, made: int) -> list[dict]:
+def _iris_words(case: Case, by: date) -> str:
+    """What to say about the sign-up, so that nobody waits for a code that
+    comes too late."""
+    days, most = facts.of("iris.days"), facts.of("efile.count")
+    out = f"Our advice: start now. The IRS asks for up to {days} days before the code is there."
+    late = today() + timedelta(days=days) > by
+    if late:
+        out += f" That may be after {facts.long_date(by)}, when the forms are due."
+    if not case.online_only:
+        return f"{out} Fewer than {most} forms can go on paper instead."
+    if late:
+        return f"{out} With {most} forms or more, paper is not allowed. Somebody who has such a code already can send them for you: an accountant, or a company that files 1099s for others. Ask now."
+    return out
+
+
+def _dates(case: Case, kept: dict) -> list[dict]:
     """The days that touch this company, by who files. The advice is ours, and
-    says so; everything else is in facts.py with its source."""
-    who, out = who_files(given), []
+    says so; everything else is in facts.py with its source. `kept`: the
+    marks, with the pack's as pack_mark has it."""
+    year, given, rows, who, has, out = case.year, case.given, case.rows, case.who, case.has, []
     advice, by_then = facts.ADVICE, facts.of("due.nec")
 
     def add(item, day, title, for_whom="", safer=False, more="", link=None, last=None, mine=True):
@@ -324,12 +518,14 @@ def _dates(db, year: int, given: dict, rows: list, payroll: bool, kept: dict, ma
             "state": state and state["state"], "until": state and state["until"], "mark": state and {k: state[k] for k in ("state", "until", "note", "by", "at")},
             # our own advice is not "late" before the day it is there for
             "late": bool(mine and not done and today() > (last or day)), "more": more, "link": link, "mine": mine,
+            "admin": _is_payrolls(item, who),  # who says that it is done
         })  # fmt: skip
 
     needs = [p for p in rows if p["needed"] or p["asks_sort"]]
-    has = {"contractors": bool(needs), "payroll": payroll}
-    nec, misc = (bool(contractors.forms_of(rows, f)) for f in ("nec", "misc"))
-    nec = nec or bool(needs) and not misc  # not sorted yet: the earlier date counts
+    misc = bool(contractors.forms_of(rows, "misc")) or any(p["mixed"] for p in needs)
+    # Whoever is not settled as a 1099-MISC may get a 1099-NEC, whose day is
+    # the earlier one. A vendor with rent and work gets both.
+    nec = any(p["mixed"] or p["asks_sort"] or not p["marked"] or not (p["box"] or "").startswith("misc:") for p in needs)
     self_1099, self_pay = (has[p] and who[p] == "me" for p in PARTS)
     if any(has[p] and who[p] == "accountant" for p in PARTS):
         add("pack", advice["pack"], "Give your accountant the tax pack", more="Our advice, so that there is time for questions. It is not a legal date.", last=by_then)
@@ -343,13 +539,9 @@ def _dates(db, year: int, given: dict, rows: list, payroll: bool, kept: dict, ma
                 more="Our advice: start now. Social Security sends a code by mail; allow several weeks. Look there for how it goes.", link=facts.link("bso", "Social Security, Business Services Online"), last=by_then,
             )  # fmt: skip
         if self_1099:
-            days = facts.of("iris.days")
-            add(
-                "iris", advice["sign_up"], "Sign up for the IRS filing site, IRIS", "to send the 1099s online",
-                more=f"Our advice: start now. The IRS asks for up to {days} days before the code is there. Fewer than {facts.of('efile.count')} forms can go on paper instead.",
-                link=facts.link("iristcc", "Apply at the IRS"), last=by_then,
-            )  # fmt: skip
-        if made < facts.of("efile.count"):
+            due = by_then if nec else facts.of("due.misc.online")
+            add("iris", advice["sign_up"], "Sign up for the IRS filing site, IRIS", "to send the 1099s online", more=_iris_words(case, due), link=facts.link("iristcc", "Apply at the IRS"), last=due)
+        if not case.online_only:
             add(
                 "order", advice["order"], "Order the paper forms, in case a code comes too late",
                 more=f"Our advice. They are free from the IRS and take up to {paper} business days. A printout from a computer is not accepted.", link=facts.link("order", "Order at the IRS"), last=by_then,
@@ -358,13 +550,12 @@ def _dates(db, year: int, given: dict, rows: list, payroll: bool, kept: dict, ma
     relief = facts.link("disaster", "Disaster areas with later dates")
     if has["payroll"]:
         mine = self_pay
-        schedule, last_pay = said(given, "company", "deposit_schedule"), _paid_in_december(db, year)
-        if mine and last_pay and schedule == "monthly":
+        schedule, paydays = said(given, "company", "deposit_schedule"), _december_paydays(case.db, year) if mine else []
+        if paydays and schedule == "monthly":
             add("deposit", facts.of("deposit.monthly"), "Pay the payroll tax for December", "to the IRS")
-        if mine and last_pay and schedule == "semiweekly":
-            due = next((due for until, due in sorted(facts.of("deposit.semiweekly").items()) if last_pay <= until and last_pay >= date(year, 12, 23)), None)
-            if due:
-                add("deposit", due, f"Pay the payroll tax for the payday of {facts.long_date(last_pay)}", "to the IRS")
+        for due, days in _deposits(paydays).items() if schedule == "semiweekly" else ():
+            words = " and ".join(facts.long_date(day) for day in days)
+            add(f"deposit:{due}", due, f"Pay the payroll tax for the payday{'' if len(days) == 1 else 's'} of {words}", "to the IRS")
         if said(given, "company", "form_941_or_944") == "944":
             add("944", facts.of("due.944"), "Form 944 for the year", "to the IRS", True, f"{grace} PraxeumBooks has the figures by quarter, as Form 941.", relief, mine=mine)
         else:
@@ -379,7 +570,10 @@ def _dates(db, year: int, given: dict, rows: list, payroll: bool, kept: dict, ma
             add("nec", facts.of("due.nec"), "1099-NEC", "to your contractors and to the IRS", True, mine=mine)
         if misc:
             add("misc:copies", facts.of("due.misc.copies"), "1099-MISC copies", "to the people you paid", True, mine=mine)
-            add("misc", facts.of("due.misc.paper"), "1099-MISC", "to the IRS", more=f"On paper. Online you have until {facts.long_date(facts.of('due.misc.online'))}.", mine=mine)
+            paper, online = facts.of("due.misc.paper"), facts.of("due.misc.online")
+            on_paper = not case.online_only and today() <= paper
+            more = f"On paper. Online you have until {facts.long_date(online)}." if on_paper else "Online." if case.online_only else f"Online. The day for paper was {facts.long_date(paper)}."
+            add("misc", paper if on_paper else online, "1099-MISC", "to the IRS", more=more, mine=mine)
     if any(p["withheld"] for p in rows):
         percent = facts.of("withheld.percent")
         add("945", facts.of("due.945"), f"Form 945, for the {percent}% you held back", "to the IRS", True, f"{grace} PraxeumBooks does not fill it in. Line 2 is the sum you held back.",
@@ -394,24 +588,25 @@ def _s(n: int, one: str, many: str) -> str:
     return one if n == 1 else many.format(n=n)
 
 
-def checklist(db, year: int, given: dict, rows: list, admin: bool) -> list[dict]:
-    """What an accountant would ask back for, each with the place to do it."""
-    out = []
+def checklist(case: Case, admin: bool) -> list[dict]:
+    """What an accountant would ask back for, each with the place to do it:
+    an address of the app, or "employee:ID" for the window of that person."""
+    db, given, rows, out = case.db, case.given, case.rows, []
 
-    def add(key, n, text, go):
+    def add(key, n, text, go, more="", link=None):
         if n:
-            out.append({"key": key, "text": text, "go": go, "n": n})
+            out.append({"key": key, "text": text, "go": go, "n": n, "more": more, "link": link})
 
     s = get_all_settings(db)
     gaps = [w for w, k in (("street", "address1"), ("city", "city"), ("state", "state"), ("ZIP code", "zip"), ("telephone number", "phone")) if not (s.get(f"company_{k}") or "").strip()]
     needs = [p for p in rows if p["needed"] or p["asks_sort"]]
-    if needs or has_payroll(db, year):
+    if needs or case.payroll:
         add("ein", contractors.digits(s.get("company_tax_id")) is None, "Your own EIN is missing or does not have nine digits.", "#/settings")
         add("company", len(gaps), f"Your company has no {', no '.join(gaps)} in Settings.", "#/settings")
 
     asks = [p for p in rows if p["asks_sort"] and not said(given, f"vendor:{p['vendor_id']}", "sort_1099")]
     add("sort", len(asks), _s(len(asks), f"Decide whether {asks[0]['name']} gets a 1099, and which one." if asks else "", "Decide whether {n} vendors get a 1099, and which one."), "#/tax-season/contractors")
-    people = [p for p in rows if p["needed"] and p["marked"]]
+    people = list({p["vendor_id"]: p for p in rows if p["needed"] and p["marked"]}.values())  # one with two forms is asked once
     for key, one, many, wanted in (
         ("w9", "Ask {name} for a Form W-9.", "Ask {n} contractors for a Form W-9.", lambda p: not p["w9"]),
         ("tin", "The tax number of {name} is missing or wrong.", "The tax numbers of {n} contractors are missing or wrong.", lambda p: not p["tin"] and p["w9"]),
@@ -419,26 +614,51 @@ def checklist(db, year: int, given: dict, rows: list, admin: bool) -> list[dict]
     ):
         found = [p for p in people if wanted(p)]
         if found:
-            add(key, len(found), one.format(name=found[0]["name"]) if len(found) == 1 else many.format(n=len(found)), f"#/vendors/{found[0]['vendor_id']}" if len(found) == 1 else "#/tax-season/contractors")
-    if admin and has_payroll(db, year):
-        lacking = [p for p in _payroll().w2_people(db, year) if p["missing"]]
-        add("employees", len(lacking), f"{lacking[0]['name']}: {' '.join(lacking[0]['missing'])}" if len(lacking) == 1 else f"{len(lacking)} employees have something missing for their W-2.", "#/employees")
-    _books(db, year, add, admin)
+            more, link = (W9, w9_link()) if key == "w9" else ("", None)
+            add(key, len(found), one.format(name=found[0]["name"]) if len(found) == 1 else many.format(n=len(found)), f"#/vendors/{found[0]['vendor_id']}" if len(found) == 1 else "#/tax-season/contractors", more, link)
+    if admin and case.payroll:
+        lacking = [p for p in case.staff if p["missing"]]
+        # not the page of all employees: it is closed while payroll is switched off
+        add("employees", len(lacking), f"{lacking[0]['name']}: {' '.join(lacking[0]['missing'])}" if len(lacking) == 1 else f"{len(lacking)} employees have something missing for their W-2.",
+            f"employee:{lacking[0]['employee_id']}" if len(lacking) == 1 else "#/tax-season/w2")  # fmt: skip
+        if "missing" in (said(given, "company", "tip_items") or ()):
+            add("tips", 1, "Enter the tips on a pay run. Without them the payroll figures are too low.", *_payroll_page(s))
+    _books(case, add, admin, s)
     return out
 
 
-def _books(db, year: int, add, admin: bool) -> None:
+W9 = (
+    "A Form W-9 is one page. On it, whoever you pay writes down name, address and tax number for you. Send them the form from the IRS. "
+    "When it is back, open the vendor, press Edit, type the number under Tax ID and set W-9 on file to Yes."
+)
+
+
+def w9_link() -> dict:
+    return facts.link("fw9", "Form W-9 at the IRS (PDF)")
+
+
+def _payroll_page(settings: dict) -> tuple[str, str]:
+    """(where pay runs are, what to say first)"""
+    if str(settings.get("feature_payroll", "true")).lower() == "false":
+        return "#/settings", "Payroll & HR is turned off for this company. Turn it on under Settings first."
+    return "#/payroll", ""
+
+
+def _books(case: Case, add, admin: bool, settings: dict) -> None:
     """What is not in the books yet, or not looked at: the figures move with it."""
+    db, year = case.db, case.year
     end = date(year, 12, 31)
     if admin:
         drafts = db.query(func.count(PayRun.id)).filter(PayRun.status == PayRunStatus.DRAFT, PayRun.pay_date >= date(year, 1, 1), PayRun.pay_date <= end).scalar()
-        add("draft", drafts, _s(drafts, f"A pay run of {year} is still a draft. Finish or delete it.", "{n} pay runs of " + str(year) + " are still drafts. Finish or delete them."), "#/payroll")
+        add("draft", drafts, _s(drafts, f"A pay run of {year} is still a draft. Finish or delete it.", "{n} pay runs of " + str(year) + " are still drafts. Finish or delete them."), *_payroll_page(settings))
     items, papers = proposals.waiting(), documents.counts()
     waiting = items["ready"] + items["needs_you"] + papers["needs_you"]
     add("inbox", waiting, _s(waiting, "One entry waits in your Inbox. It is not in the books yet.", "{n} entries wait in your Inbox. They are not in the books yet."), "#/inbox")
     lines = db.query(func.count(BankTransaction.id)).filter(BankTransaction.match_status == "unmatched", BankTransaction.date <= end).scalar()
     add("bank", lines, _s(lines, "One line on your bank page has no category yet.", "{n} lines on your bank page have no category yet."), "#/banking")
 
+    if not_over(year):  # there is no statement to December 31 yet
+        return
     # accounts with money moved in the year, and how far each was reconciled
     used = {
         i: name for i, name in db.query(Account.id, Account.name)
@@ -458,22 +678,35 @@ def _books(db, year: int, add, admin: bool) -> None:
 
 
 def overview(db, year: int, admin: bool) -> dict:
-    if year != facts.YEAR:
-        return {"year": year, "supported": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "warnings": [], "marks": {}}
-    given, kept = answers(year), marks(year)
-    rows = contractors.people(db, year, given)
-    payroll = has_payroll(db, year)
-    who = who_files(given)
-    visible = {item: shown_mark(db, year, item, given, m) if admin or item not in PAYROLL_ITEMS else {**{k: m[k] for k in ("state", "until", "note", "by", "at")}, "changed": []} for item, m in kept.items()}
-    if not admin and "pack" in visible:  # its figures are payroll's too
-        visible["pack"]["changed"] = [c for c in visible["pack"]["changed"] if c["line"].startswith("1099")]
-    made = _forms_made(db, year, given, rows)
-    asked = [q for q in questions(db, year, given, admin, rows, made) if _for_owner(q, who)]
-    return {
-        "year": year, "supported": True, "who_files": who, "has": {"contractors": any(p["needed"] or p["asks_sort"] or p["answer"] for p in rows), "payroll": payroll},
-        "dates": _dates(db, year, given, rows, payroll, kept, made), "checklist": checklist(db, year, given, rows, admin),
-        "questions": [q.plain() for q in asked], "warnings": _warnings(db, year, given, rows, payroll, visible, admin, made), "marks": visible, "checked": facts.CHECKED,
+    out = {
+        "year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [],
+        "warnings": [], "below": None, "marks": {}, "checked": facts.CHECKED,
     }  # fmt: skip
+    if year != facts.YEAR:
+        return out
+    case, kept = Case(db, year), marks(year)
+    out |= {"supported": True, "not_over": not_over(year), "who_files": case.who, "has": {**case.has, "contractors": any(p["needed"] or p["asks_sort"] or p["answer"] for p in case.rows)}}
+    if accountants_copy.mode():  # the answers and the marks stay with the client
+        return {**out, "copy": True}
+    pack = pack_mark(case, kept, admin)
+    visible = {item: shown_mark(case, item, m, admin) for item, m in kept.items() if item in ITEMS and item != "pack"} | ({"pack": pack} if pack else {})
+    asked = questions(case, admin)
+    mine = [q for q in asked if _for_owner(q, case.who)]
+    return {
+        **out, "dates": _dates(case, kept | ({"pack": pack} if pack else {})), "checklist": checklist(case, admin), "questions": [q.plain() for q in mine],
+        "for_accountant": [q.text for q in asked if _goes_along(q, case.who)], "warnings": _warnings(case, visible, admin), "below": _below(case), "marks": visible,
+    }  # fmt: skip
+
+
+def _below(case: Case) -> str | None:
+    """That somebody who is marked for a 1099 needs none this year, for a page
+    that would otherwise say to mark him."""
+    few = [p for p in case.rows if p["marked"] and not p["needed"] and not p["asks_sort"] and not p["answer"]]
+    if not few:
+        return None
+    limits = {p["limit"] for p in few}
+    under = f"less than {contractors._dollars(limits.pop()).removesuffix('.00')}" if len(limits) == 1 and None not in limits else "too little for a 1099"
+    return f"{_s(len(few), '1 contractor was', '{n} contractors were')} paid {under}, so no 1099 is needed{' so far' if not_over(case.year) else ''}."
 
 
 def _side(q: Question) -> set:
@@ -491,22 +724,32 @@ def _for_owner(q: Question, who: dict) -> bool:
     return False
 
 
-def _warnings(db, year: int, given: dict, rows: list, payroll: bool, visible: dict, admin: bool, made: int) -> list[str]:
-    out, who = [], who_files(given)
+def _goes_along(q: Question, who: dict) -> bool:
+    """Whether the accountant gets this question with the pack: it is open,
+    and nobody asks the owner any more."""
+    if q.value not in (None, "", UNKNOWN) or q.key == "others_1099" or not any(who[p] == "accountant" for p in _side(q)):
+        return False
+    return q.value == UNKNOWN or not _for_owner(q, who)
+
+
+def _warnings(case: Case, visible: dict, admin: bool) -> list[str]:
+    out, who = [], case.who
+    new = f"Make a new one{f' after December 31, {case.year}' if not_over(case.year) else ''}"
+    if (visible.get("pack") or {}).get("early") and not visible["pack"]["changed"]:
+        out.append(f"The tax pack that your accountant has was made before the year was over. {new}.")
     for item, m in visible.items():
         if m["changed"]:
-            what = "you gave your accountant the tax pack. Make a new one" if item == "pack" else f"you {_SENT.get(item) or f'filed {_NAMES.get(item, item)}'}. It may need a correction: ask your accountant"
+            what = f"you made the tax pack that your accountant has. {new}" if item == "pack" else f"you {_SENT.get(item) or f'filed {_NAMES.get(item, item)}'}. It may need a correction: ask your accountant"
             few = "; ".join(f"{_place(c['line'])}: {_told(c['before'])} then, {_told(c['now'])} now" for c in m["changed"][:3])
             out.append(f"The figures changed after {what}. {few[0].upper()}{few[1:]}{'; and more' if len(m['changed']) > 3 else ''}.")
-    mine = [p for p, has in (("contractors", bool(rows)), ("payroll", payroll)) if has and who[p] == "me"]
+    mine = [p for p, has in (("contractors", bool(case.rows)), ("payroll", case.payroll)) if has and who[p] == "me"]
     if not mine:
         return out
     most = facts.of("efile.count")
-    other = said(given, "company", "other_forms")
-    if made + int(other or 0) >= most:
+    if case.online_only:
         out.append(f"You have {most} or more 1099 and W-2 forms together. They must all be sent online; paper is not allowed.")
     if "payroll" in mine and admin:
-        out += [n for n in _payroll().notes(db, year) if " is still a draft" not in n]  # a draft is on the list of what is missing
+        out += [n for n in case.payroll_notes if " is still a draft" not in n]  # a draft is on the list of what is missing
     if "contractors" in mine:
         out.append("Your state may want its own copies, and from smaller amounts. Ask your state's tax office.")
     return out
@@ -518,7 +761,7 @@ def _warnings(db, year: int, given: dict, rows: list, payroll: bool, visible: di
 _kept: dict = {}  # {company: (what it was worked out from, the reminders)}
 
 
-def reminders(db, year: int = facts.YEAR) -> list[dict]:
+def reminders(db, admin: bool = True, year: int = facts.YEAR) -> list[dict]:
     """What is due within two weeks or late, for the Inbox: a name and a day,
     never an amount. The menu asks for it every minute, so it is worked out
     again only when something was saved since."""
@@ -527,25 +770,30 @@ def reminders(db, year: int = facts.YEAR) -> list[dict]:
         return []
     given, kept = answers(year), marks(year)
     last = db.query(AuditLog.id, AuditLog.save_id, AuditLog.timestamp).order_by(AuditLog.id.desc()).first()
-    of = (now, tuple(last or ()), repr(sorted(given.items())), repr([(i, m["state"], m["until"]) for i, m in kept.items()]))
-    company = database.served_company()
+    of = (now, tuple(last or ()), repr(sorted(given.items())), repr([(i, m["state"], m["until"], m["at"]) for i, m in kept.items()]))
+    company = (database.served_company(), admin)
     if _kept.get(company, (None,))[0] != of:
-        _kept[company] = of, _due(db, year, given, kept, now)
+        _kept[company] = of, _due(Case(db, year, given), kept, now, admin)
     return _kept[company][1]
 
 
-def _due(db, year: int, given: dict, kept: dict, now: date) -> list[dict]:
-    who = who_files(given)
-    payroll = has_payroll(db, year)
-    rows = contractors.people(db, year, given)
-    has = {"contractors": any(p["needed"] or p["asks_sort"] for p in rows), "payroll": payroll}
-    due = [d for d in _dates(db, year, given, rows, payroll, kept, _forms_made(db, year, given, rows)) if d["mine"]]
+def _due(case: Case, kept: dict, now: date, admin: bool = True) -> list[dict]:
+    who, has = case.who, case.has
+    pack = pack_mark(case, kept, admin)
+    due = [d for d in _dates(case, kept | ({"pack": pack} if pack else {})) if d["mine"]]
+    if pack and (pack["early"] or pack["changed"] and not not_over(case.year)):  # while the year runs it changes with every payment
+        # he works with it until the forms are filed. Asked to wait a week, it waits.
+        day, own = facts.of("due.nec"), kept.get("pack") or {}
+        due = [d for d in due if d["item"] != "pack"]
+        due.insert(0, {"item": "pack", "date": day, "title": "Your accountant has an old tax pack. Make a new one", "late": now > day, "state": own.get("state"), "until": own.get("until"), "now": True})
+    if not admin and pack and "contractors" in pack["parts"]:
+        due = [d for d in due if d["item"] != "pack" or d.get("now")]  # the other half is an administrator's to give
     if any(has[p] and not who[p] for p in PARTS):
         start = kept.get("start")
         due.insert(0, {"item": "start", "date": facts.ADVICE["pack"], "title": "Say who files your tax forms", "late": now > facts.of("due.nec"), "state": start and start["state"], "until": start and start["until"]})
     out = []
     for d in due:
-        if d["state"] in DONE or d["date"] - SOON > now or d["state"] == "later" and (d["until"] or "") > now.isoformat():
+        if d["state"] in DONE or d["date"] - SOON > now and not d.get("now") or d["state"] == "later" and (d["until"] or "") > now.isoformat():
             continue
         out.append({"item": d["item"], "title": d["title"], "date": d["date"], "late": d["late"]})
     return out
@@ -556,9 +804,9 @@ def _due(db, year: int, given: dict, kept: dict, now: date) -> list[dict]:
 
 def calendar(db, year: int) -> str:
     """The dates that are still open, for any calendar program."""
-    given = answers(year)
-    rows = contractors.people(db, year, given)
-    due = [d for d in _dates(db, year, given, rows, has_payroll(db, year), marks(year), _forms_made(db, year, given, rows)) if d["mine"] and d["state"] not in DONE]
+    case, kept = Case(db, year), marks(year)
+    pack = pack_mark(case, kept, admin=False)
+    due = [d for d in _dates(case, kept | ({"pack": pack} if pack else {})) if d["mine"] and d["state"] not in DONE]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Beeon.net//PraxeumBooks Tax season//EN"]
     for d in due:

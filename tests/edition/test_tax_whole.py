@@ -77,6 +77,7 @@ def test_the_accountants_way_from_the_first_press_to_the_pack(full, show, tmp_pa
         page.wait_for_function("name => [...document.querySelectorAll('#tx fieldset')].find(f => f.innerText.includes(name))?.querySelector(':checked') || document.querySelector('.tx-steps')", arg=form)
         page.evaluate(SETTLE)
     page.wait_for_selector(".tx-steps")
+    _press(page, "Continue")
     page.get_by_role("link", name="Go: Decide whether 4 vendors get a 1099, and which one.").click()
     page.wait_for_selector("#tx-people .tx-sort")
     for left in (3, 2, 1, 0):
@@ -88,7 +89,8 @@ def test_the_accountants_way_from_the_first_press_to_the_pack(full, show, tmp_pa
     page.click("text=Back to Tax season")
     page.wait_for_selector("#tx-questions form")
     _answer_everything(page)
-    assert "All answered." in page.inner_text("#tx-questions")
+    assert "You have answered everything we ask you." in page.inner_text("#tx-questions")
+    along = page.locator("#tx-along li").count()
 
     page.click("#tx-make")
     page.uncheck("#tx-books")
@@ -103,10 +105,13 @@ def test_the_accountants_way_from_the_first_press_to_the_pack(full, show, tmp_pa
         page.evaluate("at => App.navigate('#/tax-season/' + at)", at)
         page.wait_for_function("words => document.querySelector('.page-header h2')?.innerText.includes(words) && document.querySelector('.tx-sheet')", arg=f"Form {form}")
         page.evaluate(SETTLE)
-        shown = dict(page.evaluate("() => [...document.querySelectorAll('#tx tr[data-row]')].map(tr => [tr.dataset.row.split('|').slice(0, 2).join('|'), tr.querySelector('.tx-value > span').innerText.replace(/,/g, '')])"))
-        packed = {f"{r['Part']}|{r['Line']}": {"X": "Tick this box"}.get(r["Value"], r["Value"].replace(",", "")) for r in rows if (r["Form"], r["Quarter"]) == (form, quarter) and r["Part"] != "Tax by payday" and r["State"] != "open"}
+        shown = dict(page.evaluate("() => [...document.querySelectorAll('#tx tr[data-row]')].map(tr => [[tr.dataset.row.split('|')[0], tr.querySelector('th').innerText, tr.dataset.row.split('|')[2]].join('|'), tr.querySelector('.tx-value > span').innerText.replace(/,/g, '')])"))
+        packed = {f"{r['Part']}|{r['Line or box']}|{r['What the form says']}": {"X": "Tick this box"}.get(r["Value"], r["Value"].replace(",", "")) for r in rows if (r["Form"], r["Quarter"]) == (form, quarter) and r["Part"] not in ("Tax by payday", "Check") and r["State"] != "open"}
         assert len(packed) > 15
         assert packed == {k: v for k, v in shown.items() if k in packed}
+    # what the page said would go along is what the pack asks
+    asked = list(csv.DictReader(io.StringIO(pack.read("questions.csv").decode("utf-8-sig"))))
+    assert len([r for r in asked if r["State"] == "open"]) == along > 0
 
 
 def test_filing_oneself_every_figure_is_final_and_a_change_is_told(full, show, db_session):
@@ -149,7 +154,7 @@ def test_the_number_of_an_employee_is_one_press_from_the_w2(full, show):
 
 
 def _keys(row) -> set:
-    return set(row) - {"asks", "said"}  # the stand-in's own notes
+    return set(row) - {"said"}  # the stand-in's own note
 
 
 def test_the_stand_in_answers_in_the_servers_shapes(full):
@@ -163,6 +168,14 @@ def test_the_stand_in_answers_in_the_servers_shapes(full):
         want = _keys(ours[part][0])
         assert all(_keys(x) == want for x in (*ours[part], *theirs[part])), part
     assert {d["item"] for d in theirs["dates"]} <= set(season.ITEMS)
+    full.files("accountant", "accountant")
+    full.pack()
+    full.mark("pack", "handed")
+    fake.handle(SimpleNamespace(request=SimpleNamespace(url="http://x/api/edition/tax/2026/pack", method="POST", post_data='{"full_tins": false}'), fulfill=lambda **_: None))
+    fake._answer("POST", "marks", 2026, {}, {"item": "pack", "state": "handed"})
+    real, made = full.get("2026")["marks"]["pack"], fake.marks["pack"]
+    assert set(real) == set(made) and set(real["parts"]["payroll"]) == set(made["parts"]["payroll"])
+    assert set(full.get("2026/contractors")["w9"]) == set(fake._answer("GET", "contractors", 2026, {}, None)[1]["w9"])
     people = full.get("2026/contractors")["people"]
     assert _keys(people[0]) == _keys(fake._answer("GET", "contractors", 2026, {}, None)[1]["people"][0])
     assert _keys(full.get("2026/forms/w2")["people"][0]) == _keys(fake.form("w2", {})[1]["people"][0])

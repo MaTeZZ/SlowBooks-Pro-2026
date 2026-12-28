@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
 from app.edition import ask
-from app.schemas.common import StrictModel
+from app.edition.bodies import StrictModel
 from app.services.rate_limit import limiter
 
 PATH = "/api/edition/ask"
