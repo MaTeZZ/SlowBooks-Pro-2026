@@ -19,6 +19,11 @@ class Workshop:
         self.put("/api/settings", company_name="Harbor Light Woodworks", company_address1="1 Test Street", company_address2="Suite 9", company_city="Fresno", company_state="California",
                  company_zip="93650", company_phone="555-0100", company_tax_id="12-3456789")  # fmt: skip
         self.vendors, self.n = {}, 0
+        self.starts()
+
+    def starts(self, on="2025-12-31"):
+        """The books begin with money in the bank, before the year does."""
+        self.post("/api/journal", date=on, description="Start", lines=[{"account_id": self.ids["1000"], "debit": "1000", "credit": "0"}, {"account_id": self.ids["3000"], "debit": "0", "credit": "1000"}])
 
     def post(self, path, **body):
         answer = self.client.post(path, json=body)
@@ -39,7 +44,7 @@ class Workshop:
 
     def vendor(self, name, **more) -> int:
         home = {"address1": "5 Fake Road", "city": "Reno", "state": "NV", "zip": "89501"}
-        self.vendors[name] = self.post("/api/vendors", **({"name": name, "is_1099_vendor": True, "w9_on_file": True, "tax_id": "98-7654321"} | home | more))["id"]
+        self.vendors[name] = self.post("/api/vendors", **({"name": name, "is_1099_vendor": True, "w9_on_file": True, "tax_id": f"{len(self.vendors) + 10}-7654321"} | home | more))["id"]
         return self.vendors[name]
 
     def bill(self, name, amount, on="2026-04-02", account=None, by=None, number=None):
@@ -69,7 +74,7 @@ class Workshop:
         self.bill("Quill Law Office", "650.00", account=self.ids["6950"])
         self.vendor("Mill Yard", vendor_1099_type="MISC")
         self.bill("Mill Yard", "24000.00")
-        self.vendor("Pablo Wen")
+        self.vendor("Pablo Wen", tax_id="98-7654321")
         self.bill("Pablo Wen", "1700.00")
         self.expense("Pablo Wen", "800.00", by=self.paypal)
         return self

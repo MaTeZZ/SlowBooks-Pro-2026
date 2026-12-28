@@ -111,6 +111,7 @@ FACTS = {
     "withheld.percent": Fact(24, "p1099", "p. 20", "Tax held back from a contractor who gives no tax number"),
     "efile.count": Fact(10, "efile10", "(c)(1); Publication 1099 p. 10", "This many 1099 and W-2 forms together must be sent online"),
     "deposit.small": Fact(Decimal("2500"), "i941", "p. 8 and 13", "Payroll tax of a quarter below this may be paid with Form 941"),
+    "deposit.945": Fact(Decimal("2500"), "i945", "p. 5", "Tax held back from contractors: from this much in the year it has to be sent in during the year"),
     "deposit.next_day": Fact(Decimal("100000"), "i941", "p. 12 and 13", "So much payroll tax on one day is due the next business day"),
     "futa.deposit": Fact(Decimal("500"), "i940", "p. 5", "Federal unemployment tax above this must be paid electronically"),
     # -- how long it takes -----------------------------------------------------

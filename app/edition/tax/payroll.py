@@ -984,10 +984,14 @@ def _more_boxes(f: Sheet, b: Books, employee_id: int, w: dict, pays, items) -> N
     if w.get("box14_local_services_tax"):
         other.append(("LST", w["box14_local_services_tax"]))
     for label, amount in other:
-        f.put("14a", f"Other: {label}", amount)
-    if not other:
-        premiums = any(d(p.stub.state_other_employee) for p in pays if p.stub)
-        f.blank("14a", "Other", "Some states want their insurance and leave premiums here, by name. The pay stubs list them." if premiums else "Nothing to put here.")
+        f.put(f"14a.{label}", f"Other: {label}", amount)
+    premiums, _local = b.premiums(employee_id)
+    before = employee_id in b.openings and not any(label.endswith("old payroll") for label in premiums)
+    for label, amount in premiums.items():
+        f.put(f"14a.{label}", f"Other: {label}", amount, Doubt("Taken from the pay for the state's insurance or leave. Many states want it here, by name. Your state says so."),
+              before and Doubt("What your old payroll took for it is not in this sum."))  # fmt: skip
+    if not other and not premiums:
+        f.blank("14a", "Other", "Nothing to put here.")
     _occupations(f, b, employee_id, pays)
 
 
@@ -1034,7 +1038,13 @@ def _states_w2(f: Sheet, b: Books, person, states: list, places: list, part: str
         f.put("18", "Local wages, tips, etc.", row["box18_local_wages"], part=head)
         f.put("19", "Local income tax", row["box19_local_income_tax"], part=head)
         f.put("20", "Locality name", row["box20_locality"], part=head)
-    if not places and not part:
+    unplaced = b.premiums(person.id)[1] if not part else {}
+    for state, amount in unplaced.items():
+        head = f"{state}, local tax"
+        f.ask("18", "Local wages, tips, etc.", "The pay that this city or county taxes. The books do not say it apart.", part=head)
+        f.put("19", "Local income tax", amount, Doubt("Taken at the local rate of the person's page. More than one place needs a line each."), part=head)
+        f.ask("20", "Locality name", "The books have the rate and no name. Your city or county says what to write.", part=head)
+    if not places and not unplaced and not part:
         f.blank("18", "Local wages, local income tax, locality name", "No local tax for this person.")
 
 
@@ -1079,7 +1089,7 @@ def _checks_w2(f: Sheet, b: Books, employee_id: int, w: dict, pays) -> None:
     if person.scorp_shareholder and not any(i.subject["federal"] and not i.subject["ss"] for s in b.stubs_of(employee_id) for i in earnings_types.non_cash_of(s)):
         f.check("warn", "This person owns more than 2% of an S corporation. If the company pays the health insurance, its cost belongs in box 1, and it is not there.")
     if person.local_tax_rate and not w.get("localities"):
-        f.check("warn", "Local tax was taken at one flat rate. The app does not know the place, so boxes 18 to 20 are empty. Fill them in by hand.")
+        f.check("warn", "Local tax was taken at one flat rate. The app does not know the place: fill in boxes 18 and 20 by hand.")
     for text in [
         *w2_w3.missing_work_state(b.db, b.year, employee_id=employee_id),
         *w2_w3.local_opening_notes(b.db, b.year, employee_id),

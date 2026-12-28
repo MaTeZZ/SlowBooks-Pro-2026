@@ -34,6 +34,7 @@ Made from `app/edition/tax/facts.py` with `python -m app.edition.tax.facts`: cha
 | Tax held back from a contractor who gives no tax number | 24 | [Publication 1099](https://www.irs.gov/pub/irs-pdf/p1099.pdf) | p. 20 |
 | This many 1099 and W-2 forms together must be sent online | 10 | [26 CFR 301.6011-2, the 10-return rule](https://www.law.cornell.edu/cfr/text/26/301.6011-2) | (c)(1); Publication 1099 p. 10 |
 | Payroll tax of a quarter below this may be paid with Form 941 | $2,500 | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 8 and 13 |
+| Tax held back from contractors: from this much in the year it has to be sent in during the year | $2,500 | [Instructions for Form 945](https://www.irs.gov/pub/irs-pdf/i945.pdf) | p. 5 |
 | So much payroll tax on one day is due the next business day | $100,000 | [Instructions for Form 941](https://www.irs.gov/pub/irs-pdf/i941.pdf) | p. 12 and 13 |
 | Federal unemployment tax above this must be paid electronically | $500 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 5 |
 | Form 940 shows the tax of each quarter only above this | $500 | [Instructions for Form 940](https://www.irs.gov/pub/irs-pdf/i940.pdf) | p. 14 |
