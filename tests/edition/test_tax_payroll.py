@@ -973,6 +973,7 @@ def test_every_open_line_has_its_question(company, request):
             assert q.kind in ("yesno", "choice", "money", "text", "many") and q.needed_for, q
             answers.setdefault(where, q.suggested or {"yesno": "no" if q.key == "sick_pay" else "yes", "choice": q.choices and q.choices[0][0], "money": "0", "text": "77", "many": q.choices and [q.choices[0][0]]}[q.kind])
     left = {row.line for form in every_form(c.db, answers) for row in form.lines if row.state in ("ask", "proposal")}
+    left = {line for line in left if not line.startswith("14a.")}  # the state's insurance: the state decides, nobody is asked
     assert left <= {"a", "contact", "phone", "email", "f.address1", "f.city", "f.state", "f.zip"}, left
 
 
@@ -1104,3 +1105,46 @@ def test_the_name_in_settings_is_the_trade_name_when_the_person_says_so(client, 
     assert trade(trade_name="none") == ("Ann Example", None, "blank")
     # the name in Settings is the legal one: there is nothing to ask
     assert not [q for q in payroll.questions(db_session, YEAR, CALM) if q.key == "trade_name"]
+
+
+def test_what_the_state_took_for_insurance_is_in_box_14a(client, db_session):
+    """California takes disability insurance from the pay. Nobody else says it
+    on the W-2, so it is there with its name and the sum of the paychecks."""
+    c = Company(client, db_session, state="CA")
+    who, other = c.hire("Sam", yearly=60000, works="CA"), c.hire("Ora", yearly=48000, works="OR")
+    for month in (1, 2, 3):
+        c.run(month, who, other)
+    for person, names in ((who, ["CA SDI"]), (other, ["OR Paid Leave", "OR statewide transit tax"])):
+        form = payroll.w2(db_session, YEAR, person, CALM)
+        rows = [ln for ln in form.lines if ln.line.startswith("14a")]
+        assert [ln.label for ln in rows] == [f"Other: {n}" for n in names]
+        assert {ln.state for ln in rows} == {"proposal"} and "Many states want it here" in rows[0].note
+        taken = db_session.execute(text("SELECT SUM(state_other_employee) FROM pay_stubs WHERE employee_id = :i"), {"i": person}).scalar()
+        assert sum(ln.value for ln in rows) == money(taken) > 0
+
+
+def test_box_14a_when_the_paychecks_do_not_say_it_line_by_line_and_from_the_old_payroll(client, db_session):
+    c = Company(client, db_session, state="CA")
+    who = c.hire("Sam", yearly=60000, works="CA")
+    c.opening(who, "2026-03-31", full_quarter(1, 15000, states=[{"state": "CA", "wages": 15000, "withholding": 500, "other_employee": 195}]))
+    c.run(4, who)
+    stub = db_session.query(PayStub).one()
+    stub.detail_json = "{}"
+    db_session.commit()
+    rows = {ln.label: ln.value for ln in payroll.w2(db_session, YEAR, who, CALM).lines if ln.line.startswith("14a")}
+    assert rows == {"Other: CA insurance and leave": money(stub.state_other_employee), "Other: CA insurance and leave, old payroll": D("195.00")}
+    c.opening(who := c.hire("Ora", yearly=60000, works="CA"), "2026-03-31", full_quarter(1, 15000, states=[{"state": "CA", "wages": 15000, "withholding": 500}]))
+    c.run(5, who)
+    assert "What your old payroll took for it is not in this sum." in payroll.w2(db_session, YEAR, who, CALM).get("14a.CA SDI").note
+
+
+def test_a_local_tax_without_a_place_is_asked_for_and_not_called_none(client, db_session):
+    c = Company(client, db_session)
+    who = c.hire("Kim", yearly=60000, works="KY", local_tax_rate="2.0")
+    c.run(1, who)
+    form = payroll.w2(db_session, YEAR, who, CALM)
+    assert (form.get("19").value, form.get("19").state) == (D("100.00"), "proposal")
+    assert form.get("18").state == form.get("20").state == "ask"
+    assert form.get("14a").state == "blank"  # Kentucky takes nothing else
+    total = payroll.w3(db_session, YEAR, CALM)
+    assert total.value("19") == D("100.00") and total.get("18").state == "ask"

@@ -17,6 +17,7 @@ from app.edition.tax.shapes import money
 from app.models.payroll import PayRunType
 from app.models.time_entries import TimeEntry
 from app.services import earnings_types, prevailing, settings_service
+from app.services.local_tax import stub_total
 from app.services.payroll_opening import openings_for_year
 from app.services.payroll_service import (
     FUTA_WAGE_BASE,
@@ -567,6 +568,32 @@ class Books:
             for st, (wages, tax) in sorted(found.items())
             if tax or (wages and st not in NO_INCOME_TAX)
         ]
+
+    def premiums(self, employee_id: int) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+        """What the states took from the pay besides income tax: {"CA SDI":
+        sum} by the names on the pay stubs, and {"CA": sum} of a local tax for
+        which the books name no place. Taxes of a named place are left to
+        boxes 18 to 20."""
+        found, local = {}, {}
+        for stub in self.stubs_of(employee_id):
+            rest = d(stub.state_other_employee) - stub_total(stub)
+            if rest <= 0:
+                continue
+            state = w2_w3._stub_state(stub, None).strip()
+            named = {}
+            for label, amount in _details(stub).items():
+                if re.match(r"[A-Z]{2} ", label) and not label.endswith("(employer)") and not re.fullmatch(r"[A-Z]{2} income tax", label):
+                    named[label] = d(amount)
+            if sum(named.values(), ZERO) != rest:  # the stub does not say it line by line
+                named = {f"{state} insurance and leave".strip(): rest}
+            for label, amount in named.items():
+                into, name = (local, label[:2]) if label.endswith(" local income tax") else (found, label.removesuffix(" (employee)"))
+                into[name] = into.get(name, ZERO) + amount
+        for row in self.openings[employee_id].states if employee_id in self.openings else ():
+            if d(row.other_employee):
+                name = f"{row.state} insurance and leave, old payroll"
+                found[name] = found.get(name, ZERO) + d(row.other_employee)
+        return found, local
 
 
 # Box 12 letters of retirement plans.
