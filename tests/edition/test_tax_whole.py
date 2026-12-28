@@ -70,7 +70,8 @@ def _answer_everything(page):
     raise AssertionError("the questions do not end")
 
 
-def test_the_accountants_way_from_the_first_press_to_the_pack(full, show, tmp_path):
+@pytest.mark.parametrize("rest, said", [("Answer them", "You have answered everything we ask you."), ("Leave the rest to my accountant", "You left the rest to your accountant.")])
+def test_the_accountants_way_from_the_first_press_to_the_pack(full, show, tmp_path, rest, said):
     page = show(served(full.client), day=NOON)
     for form in ("Contractor forms (1099)", "Payroll forms (W-2, 941, 940)"):
         page.get_by_role("group", name=form).get_by_label("My accountant").check()
@@ -89,7 +90,10 @@ def test_the_accountants_way_from_the_first_press_to_the_pack(full, show, tmp_pa
     page.click("text=Back to Tax season")
     page.wait_for_selector("#tx-questions form")
     _answer_everything(page)
-    assert "You have answered everything we ask you." in page.inner_text("#tx-questions")
+    assert "Your accountant may know the answers to the last" in page.inner_text("#tx-rest")
+    _press(page, rest)
+    _answer_everything(page)
+    assert said in page.inner_text("#tx-questions")
     along = page.locator("#tx-along li").count()
 
     page.click("#tx-make")

@@ -327,12 +327,12 @@ def test_work_booked_as_equipment_counts_in_full_and_is_asked_about(shop):
     assert differs == [["1a", "2500.00", "The Tax Forms page leaves out what is booked as Equipment."]]
     shop.files("accountant")
     half, billed = (f"vendor:{shop.vendors[n]}" for n in ("Deck Half", "Billed Bob"))
-    assert "Was that pay" in asked(shop)[half, f"was_pay:{equipment}"]["text"]
-    shop.say((half, f"was_pay:{equipment}", "yes"), (billed, f"was_pay:{equipment}", "no"))
+    assert "Was that pay" in asked(shop)[half, f"was_pay:{equipment}:700000"]["text"]
+    shop.say((half, f"was_pay:{equipment}:700000", "yes"), (billed, f"was_pay:{equipment}:1500000", "no"))
     assert box(shop, "Deck Half") == ("9500.00", "exact")
     billed_now = shop.people_now()["Billed Bob"]
     assert (billed_now["total"], billed_now["needed"], billed_now["sure"]) == ("0.00", False, True)
-    assert (billed, f"was_pay:{equipment}") in asked(shop)  # and can be taken back
+    assert asked(shop)[billed, f"was_pay:{equipment}=no"]["value"] == "no"  # and can be taken back
     assert "$15,000.00 booked as Equipment is not in it" in lines(shop, "nec", "Billed Bob")["Amounts", "1a"]["note"]
 
 
@@ -384,11 +384,14 @@ def test_what_quickbooks_and_a_journal_entry_paid_is_found_by_the_name(shop):
     assert "2 payments have the name Oak Framing in the text, $14,000.00" in asked(shop)[about, key]["text"]
     shop.say((about, key, "yes"))
     assert box(shop, "Oak Framing") == ("19000.00", "exact")
-    journal(shop, "Oak Framing, the last part", "100.00", on="2026-12-30")  # what comes later is asked anew
-    assert not shop.people_now()["Oak Framing"]["sure"] and (about, "also_paid:1410000") in asked(shop)
-    shop.say((about, "also_paid:1410000", "no"))
+    journal(shop, "Oak Framing, the last part", "100.00", on="2026-12-30")  # what comes later is asked about by itself
+    assert not shop.people_now()["Oak Framing"]["sure"] and asked(shop)[about, "also_paid=yes"]["value"] == "yes"
+    assert asked(shop)[about, "also_paid:10000"]["text"].startswith("1 payment has the name Oak Framing in the text since ")
+    shop.say((about, "also_paid:10000", "no"))
     p = shop.people_now()["Oak Framing"]
-    assert p["total"] == "5000.00" and "$14,100.00 of payments name nobody" in p["missing"][0]
+    assert p["total"] == "19000.00" and "$100.00 of payments name nobody" in p["missing"][0]
+    shop.say((about, "also_paid=yes", "no"))  # and all of it was somebody else's
+    assert shop.people_now()["Oak Framing"]["total"] == "5000.00" and [k for a, k in asked(shop) if k.startswith("also_paid")] == ["also_paid=no"]
 
 
 def test_payments_that_name_nobody_leave_every_sum_open_until_somebody_says(shop, db_session):
@@ -404,10 +407,12 @@ def test_payments_that_name_nobody_leave_every_sum_open_until_somebody_says(shop
     shop.files("accountant")
     key = ("company", "unnamed_1099:1100000")
     q = asked(shop)[key]
-    assert "2 payments name no vendor, $11,000.00 in all" in q["text"] and "Rent or Lease $7,000.00; Subcontractor Costs $4,000.00" in q["help"]
-    shop.say((*key, "yes"))
+    assert "2 payments name no vendor, $11,000.00 in all" in q["text"] and q["kind"] == "payments"
+    assert [(r["date"], r["text"], r["account"], r["amount"], r["who"]) for r in q["items"]] == [("2026-05-05", "Expense: Jane Nobody", "Rent or Lease", "7000.00", None), ("2026-05-05", "Zelle O. Framer", "Subcontractor Costs", "4000.00", None)]
+    shop.say((*key, "yes"), status=422)
+    shop.say((*key, "unknown"))
     assert not shop.people_now()["Nora Finch"]["sure"]  # they still name nobody
-    shop.say((*key, "no"))
+    shop.say(("company", "unnamed_1099=unknown", "no"))
     assert box(shop, "Nora Finch") == ("2500.00", "exact")
 
 
@@ -417,7 +422,10 @@ def test_with_nobody_on_the_page_the_payments_without_a_name_are_asked_about(sho
     bank(shop, None, -1, shop.work, payee="Zelle O. Framer")
     given = season.answers(2026)
     assert [q.key for q in contractors.questions(db_session, 2026, given, contractors.people(db_session, 2026, given))] == ["unnamed_1099:200000"]
-    assert contractors.asks_anyway(db_session, 2026, given, []) and not contractors.asks_anyway(db_session, 2026, {("company", "unnamed_1099:200000"): "no"}, [])
+    assert contractors.asks_anyway(db_session, 2026, given, [])
+    shop.files("accountant")
+    shop.say(("company", "unnamed_1099:200000", "no"))
+    assert not contractors.asks_anyway(db_session, 2026, season.answers(2026), [])
 
 
 def test_a_shop_in_the_text_of_a_bank_line_is_nobody_for_a_1099(shop):
@@ -472,10 +480,13 @@ def test_rent_and_work_each_have_their_own_limit(shop):
     assert "$3,000.00 that you paid Rent Mostly is not booked as rent. Was it rent all the same?" == asked(shop)[about, "all_one:300000"]["text"]
     shop.say((about, "all_one:300000", "yes"))
     assert rows() == [("misc:1", "12000.00", True)]
-    shop.expense("Rent Mostly", "500.00")  # work that comes after the answer is no rent unseen
-    assert rows() == [("misc:1", "9000.00", False), ("nec:1a", "3500.00", False)]
-    shop.say((about, "all_one:350000", "no"))
-    assert rows() == [("misc:1", "9000.00", True), ("nec:1a", "3500.00", True)]
+    shop.expense("Rent Mostly", "1400.00")  # work that comes after the answer is no rent unseen
+    assert rows() == [("misc:1", "12000.00", False), ("nec:1a", "1400.00", False)]
+    assert "$1,400.00 that you paid Rent Mostly since " in asked(shop)[about, "all_one:140000"]["text"]
+    shop.say((about, "all_one:140000", "no"))
+    assert rows() == [("misc:1", "12000.00", True), ("nec:1a", "1400.00", True)]
+    shop.say((about, "all_one=yes", "no"))
+    assert rows() == [("misc:1", "9000.00", True), ("nec:1a", "4400.00", True)]
 
 
 # -- 24% held back ----------------------------------------------------------------
@@ -528,12 +539,12 @@ def test_a_bill_paid_by_card_from_a_bank_account_is_asked_about(shop):
     about = f"vendor:{shop.vendors['Debit Method']}"
     assert box(shop, "Debit Method") == ("11010.00", "proposal")
     shop.files("accountant")
-    assert "$6,000.00 that you paid Debit Method is entered as paid by card" in asked(shop)[about, "card_paid:600000"]["text"]
+    assert "$6,000.00 that you paid Debit Method looks as if it was paid by card" in asked(shop)[about, "card_paid:600000"]["text"]
     shop.say((about, "card_paid:600000", "yes"))
     p = shop.people_now()["Debit Method"]
     assert (p["total"], p["sure"], [(r["what"], r["amount"]) for r in p["left_out"]]) == ("5010.00", True, [("Paid by card", "3000.00")] * 2)
     assert "by card from a bank account" in lines(shop, "nec", "Debit Method")["form"]["differs"][0][2]
-    shop.say((about, "card_paid:600000", "no"))
+    shop.say((about, "card_paid=yes", "no"))
     assert box(shop, "Debit Method") == ("11010.00", "exact")
 
 
@@ -633,8 +644,8 @@ def test_the_words_beside_the_question(shop):
     assert "property manager" in asks[f"vendor:{shop.vendors['Metro Property Management LLC']}", "sort_1099"]["help"]
     assert not now["Travel Tia"]["sure"] and "$900.00 of it is booked as" in now["Travel Tia"]["missing"][0]
     tia = f"vendor:{shop.vendors['Travel Tia']}"
-    assert "receipts" in asks[tia, f"was_pay:{shop.ids['6140']}"]["help"]
-    shop.say((tia, f"was_pay:{shop.ids['6140']}", "no"))
+    assert "receipts" in asks[tia, f"was_pay:{shop.ids['6140']}:90000"]["help"]
+    shop.say((tia, f"was_pay:{shop.ids['6140']}:90000", "no"))
     assert (shop.people_now()["Travel Tia"]["total"], shop.people_now()["Travel Tia"]["needed"]) == ("1500.00", False)
     assert "may need a 1099-MISC too" in asks[f"vendor:{shop.vendors['Quill Law Office']}", "sort_1099"]["help"]
     shop.say((f"vendor:{shop.vendors['Quill Law Office']}", "sort_1099", "misc:10"))
@@ -645,3 +656,261 @@ def test_the_united_states_of_america_are_not_abroad(shop):
     shop.vendor("Long Address", country="United States of America")
     shop.expense("Long Address", "2500.00")
     assert shop.people_now()["Long Address"]["sure"]
+
+
+# -- money that came back -----------------------------------------------------------
+
+
+def slip(shop, name, amount, account, on="2026-06-01", **more):
+    """A line of Make Deposits that is no customer's payment."""
+    line = {"account_id": account, "amount": amount, **({"vendor_id": shop.vendors[name]} if name else {}), **more}
+    return shop.post("/api/deposits", date=on, deposit_to_account_id=shop.ids["1000"], total=amount, other_lines=[line])
+
+
+def test_what_a_contractor_paid_back_comes_off(shop):
+    for name in ("Slip Sue", "Credit Cy"):
+        shop.vendor(name)
+        shop.bill(name, "5000.00")
+    made = slip(shop, "Slip Sue", "3500.00", shop.work, memo="overpaid")
+    shop.post("/api/vendor-credits", vendor_id=shop.vendors["Credit Cy"], date="2026-06-01", lines=[{"account_id": shop.work, "description": "x", "quantity": 1, "rate": "3500"}])
+    bank(shop, "Credit Cy", 3500, shop.ids["2000"])
+    for name in ("Slip Sue", "Credit Cy"):
+        p = shop.people_now()[name]
+        assert (p["total"], p["needed"], p["sure"], p["payments"][-1]["amount"]) == ("1500.00", False, True, "-3500.00"), name
+        assert "does not take off the money that came back" in lines(shop, "nec", name)["form"]["differs"][0][2]
+    assert shop.client.delete(f"/api/deposits/{made['transaction_id']}").status_code in (200, 204) or shop.client.post(f"/api/deposits/{made['transaction_id']}/void", json={}).status_code == 200
+    assert shop.people_now()["Slip Sue"]["total"] == "5000.00"
+
+
+def test_money_in_that_only_its_text_names_is_asked_about(shop):
+    shop.vendor("Nora Finch")
+    bank(shop, None, -5000, shop.work, payee="CHECK NORA FINCH 3331")
+    bank(shop, None, 3500, shop.work, payee="NORA FINCH REFUND")
+    slip(shop, None, "200.00", shop.work, received_from="Nora Finch")
+    slip(shop, "Nora Finch", "900.00", shop.ids["4900"], memo="old saw, sold to her")  # on an income account it may be a sale
+    shop.files("accountant")
+    nora = f"vendor:{shop.vendors['Nora Finch']}"
+    assert any("$4,600.00 came in from Nora Finch" in text for text in shop.people_now()["Nora Finch"]["missing"])
+    q = asked(shop)[nora, "came_back:-460000"]
+    assert "NORA FINCH REFUND" in q["help"] and "Was that money back" in q["text"]
+    shop.say((nora, shop.key("also_paid", nora), "yes"), (nora, "came_back:-460000", "yes"))
+    p = shop.people_now()["Nora Finch"]
+    assert (p["total"], p["sure"]) == ("400.00", True)
+    shop.say((nora, "came_back=yes", "no"))
+    assert box(shop, "Nora Finch") == ("5000.00", "exact")
+
+
+# -- an answer is about what was there --------------------------------------------------
+
+
+def test_no_pay_is_said_of_a_payment_and_not_of_an_account(shop):
+    shop.vendor("Nora Finch")
+    back, nora = shop.ids["6140"], f"vendor:{shop.vendors['Nora Finch']}"
+    shop.expense("Nora Finch", "5000.00")
+    shop.expense("Nora Finch", "120.00", account=back)
+    shop.files("accountant")
+    shop.say((nora, f"was_pay:{back}:12000", "no"))
+    assert box(shop, "Nora Finch") == ("5000.00", "exact")
+    shop.expense("Nora Finch", "3000.00", "2026-12-30", account=back)
+    p = shop.people_now()["Nora Finch"]
+    assert (p["total"], p["sure"]) == ("8000.00", False) and "$3,000.00 of it is booked as Employee Expense Reimbursements" in p["missing"][0]
+    assert asked(shop)[nora, f"was_pay:{back}:300000"]["value"] is None and asked(shop)[nora, f"was_pay:{back}=no"]["value"] == "no"
+
+
+def test_a_second_payment_app_is_asked_about(shop):
+    shop.vendor("Nora Finch")
+    shop.expense("Nora Finch", "4000.00")
+    shop.expense("Nora Finch", "500.00", by=shop.paypal)
+    shop.files("accountant")
+    shop.say(("company", "pay_app_account", [str(shop.paypal)]))
+    assert box(shop, "Nora Finch") == ("4000.00", "exact")
+    venmo = shop.post("/api/accounts", account_number="1095", name="Venmo Business", account_type="asset", detail_type="bank", bank_kind="bank")["id"]
+    shop.expense("Nora Finch", "2500.00", "2026-12-30", by=venmo)
+    assert box(shop, "Nora Finch") == ("6500.00", "proposal")
+    now = asked(shop)
+    assert [v for v, _ in now["company", "pay_app_account:new"]["choices"]] == [str(venmo)] and now["company", "pay_app_account"]["value"] == [str(shop.paypal)]
+    shop.say(("company", "pay_app_account:new", [str(venmo)]))
+    assert box(shop, "Nora Finch") == ("4000.00", "exact") and ("company", "pay_app_account:new") not in asked(shop)
+    assert asked(shop)["company", "pay_app_account"]["value"] == [str(shop.paypal), str(venmo)]
+
+
+def test_tax_held_back_is_asked_again_after_another_payment(shop):
+    shop.vendor("Nora Finch")
+    nora = f"vendor:{shop.vendors['Nora Finch']}"
+    shop.expense("Nora Finch", "3800.00")
+    shop.files("accountant")
+    shop.say(("company", "withheld_24", "yes"), (nora, "withheld_24", "1200"), (nora, "withheld_in", "net"))
+    assert box(shop, "Nora Finch") == ("5000.00", "exact")
+    shop.expense("Nora Finch", "1000.00", "2026-12-30")
+    assert box(shop, "Nora Finch") == ("6000.00", "proposal")
+    q = asked(shop)[nora, "withheld_24"]
+    assert (q["value"], q["suggested"]) == (None, "1200.00") and "in the whole year" in q["text"]
+    shop.say((nora, "withheld_24", "1440"))
+    assert box(shop, "Nora Finch") == ("6240.00", "exact")
+
+
+def test_the_months_before_the_books_are_asked_again_when_the_books_grow(client, seed_accounts, db_session, monkeypatch):
+    monkeypatch.setattr(Workshop, "starts", lambda self: None)
+    shop = Workshop(client, db_session)
+    shop.vendor("Nora Finch")
+    nora = f"vendor:{shop.vendors['Nora Finch']}"
+    shop.expense("Nora Finch", "4000.00", "2026-07-02")
+    shop.files("accountant")
+    shop.say(("company", "earlier_1099", "yes"), (nora, "earlier_1099", "3000"))
+    assert box(shop, "Nora Finch") == ("7000.00", "exact")
+    shop.expense("Nora Finch", "1000.00", "2026-06-05")  # it was among the 3,000
+    p = shop.people_now()["Nora Finch"]
+    assert (p["total"], p["sure"]) == ("5000.00", False) and "before these books start" in p["missing"][0]
+    q = asked(shop)[nora, "earlier_1099"]
+    assert (q["value"], q["suggested"]) == (None, "3000.00") and "to June 4, 2026" in q["text"] and "another day" in q["help"]
+    assert asked(shop)["company", "earlier_1099"]["value"] == "yes"
+    shop.say((nora, "earlier_1099", "2000"))
+    assert box(shop, "Nora Finch") == ("7000.00", "exact")
+
+
+def test_only_new_payments_are_asked_about(shop):
+    shop.vendor("Nora Finch")
+    shop.expense("Nora Finch", "4000.00")
+    repairs = shop.ids["6600"]
+    for month in range(3, 8):
+        bank(shop, None, -90, repairs, on=f"2026-0{month}-05", payee=f"HANDY {month}")
+    shop.files("accountant")
+    shop.say(("company", "unnamed_1099:45000", "no"))
+    assert box(shop, "Nora Finch") == ("4000.00", "exact")
+    bank(shop, None, -12, repairs, on="2026-12-30", payee="HARDWARE")
+    now = asked(shop)
+    assert now["company", "unnamed_1099:1200"]["text"].startswith("1 new payment names no vendor since ") and "$12.00 in all" in now["company", "unnamed_1099:1200"]["text"]
+    assert now["company", "unnamed_1099=no"]["value"] == "no" and len(now["company", "unnamed_1099=no"]["items"]) == 5
+    row = next(c for c in shop.get("2026")["checklist"] if c["key"] == "unnamed")
+    assert (row["n"], row["go"]) == (1, "question:unnamed_1099")
+    shop.say(("company", "unnamed_1099:45000", "no"), status=404)  # the page of before: nobody has seen the new one there
+
+
+def test_who_got_a_payment_that_names_nobody_can_be_said(shop):
+    shop.vendor("Nora Finch")
+    shop.expense("Nora Finch", "1500.00")
+    bank(shop, None, -850, shop.work, payee="CHECK 1344")
+    bank(shop, None, -700, shop.ids["6800"], payee="MILL TOOLS")
+    bank(shop, None, -60, shop.work, payee="DEBIT CARD CHEVRON")
+    shop.files("accountant")
+    q = asked(shop)["company", "unnamed_1099:155000"]  # the card is not among them
+    assert [r["text"] for r in q["items"]] == ["CHECK 1344", "MILL TOOLS"] and [str(shop.vendors["Nora Finch"]), "Nora Finch"] in q["choices"]
+    check = q["items"][0]["id"]
+    for bad in ([], ["x=1"], [f"{check}=999"], ["DEBIT"]):
+        shop.say(("company", "unnamed_1099:155000", bad), status=422)
+    shop.say(("company", "unnamed_1099:155000", [f"{check}={shop.vendors['Nora Finch']}"]))
+    p = shop.people_now()["Nora Finch"]
+    assert (p["total"], p["needed"], p["sure"]) == ("2350.00", True, False)  # the other one is still open
+    shop.say(("company", "unnamed_1099:70000", "no"))
+    assert box(shop, "Nora Finch") == ("2350.00", "exact")
+    assert "payments that you said went to this vendor" in lines(shop, "nec", "Nora Finch")["form"]["differs"][0][2]
+    named = asked(shop)["company", "unnamed_1099=named"]
+    assert named["value"] == [str(shop.vendors["Nora Finch"])] and named["items"][0]["who"] == str(shop.vendors["Nora Finch"])
+    shop.say(("company", "unnamed_1099=named", "no"))
+    assert shop.people_now()["Nora Finch"]["total"] == "1500.00"
+
+
+# -- paid from elsewhere, and by card ------------------------------------------------------
+
+
+def test_what_petty_cash_and_the_owner_paid_is_asked_about(shop):
+    petty = shop.post("/api/accounts", account_number="1020", name="Petty Cash", account_type="asset")["id"]
+    building = shop.post("/api/accounts", account_number="1550", name="Shop Building Improvements", account_type="asset", detail_type="fixed_asset")["id"]
+    shop.vendor("Nora Finch")
+    shop.expense("Nora Finch", "2500.00")
+    shop.post("/api/expenses", date="2026-05-05", payee="Nora Finch", expense_account_id=shop.work, paid_from_account_id=petty, amount="1500.00")
+    for account, amount in ((shop.ids["3000"], "3000"), (petty, "800")):
+        shop.post("/api/journal", date="2026-06-06", description="Nora Finch, paid by me", lines=[{"account_id": shop.work, "debit": amount, "credit": "0"}, {"account_id": account, "debit": "0", "credit": amount}])
+    bank(shop, None, -9000, building, payee="CHECK 1201 NORA FINCH")
+    # what is only owed, or only booked elsewhere, was not paid
+    for account in (shop.ids["2010"], shop.supplies):
+        shop.post("/api/journal", date="2026-06-07", description="Nora Finch, to be billed", lines=[{"account_id": shop.work, "debit": "70", "credit": "0"}, {"account_id": account, "debit": "0", "credit": "70"}])
+    shop.files("accountant")
+    nora = f"vendor:{shop.vendors['Nora Finch']}"
+    p = shop.people_now()["Nora Finch"]
+    assert (p["total"], p["sure"], len(p["payments"])) == ("16800.00", False, 5)
+    assert "4 payments have the name Nora Finch in the text, $14,300.00" in asked(shop)[nora, "also_paid:1430000"]["text"]
+    shop.say((nora, "also_paid:1430000", "yes"))
+    shop.say((nora, f"was_pay:{building}:900000", "yes"))  # asked once it is known to be hers
+    assert box(shop, "Nora Finch") == ("16800.00", "exact")
+
+
+def test_a_card_in_the_banks_own_words_is_asked_about(shop):
+    shop.vendor("Nora Finch")
+    shop.expense("Nora Finch", "1500.00")
+    bank(shop, "Nora Finch", -2600, shop.work, payee="DEBIT CARD PURCHASE NORA FINCH")
+    shop.files("accountant")
+    nora = f"vendor:{shop.vendors['Nora Finch']}"
+    assert box(shop, "Nora Finch") == ("4100.00", "proposal")
+    assert "DEBIT CARD PURCHASE NORA FINCH" in asked(shop)[nora, "card_paid:260000"]["help"]
+    shop.say((nora, "card_paid:260000", "yes"))
+    p = shop.people_now()["Nora Finch"]
+    assert (p["total"], p["needed"], p["left_out"][0]["amount"]) == ("1500.00", False, "2600.00")
+
+
+# -- what it was for ---------------------------------------------------------------------------
+
+
+def test_a_lawyers_account_that_others_share(shop):
+    mixed = shop.post("/api/accounts", account_number="6971", name="Legal & Professional Fees", account_type="expense")["id"]
+    law = shop.post("/api/accounts", account_number="6972", name="Legal Fees", account_type="expense")["id"]
+    for name, amount, account in (("Hale CPA", "700.00", mixed), ("Bright Web Design", "900.00", mixed), ("Burke and Sons", "700.00", law), ("Quill Law Office", "700.00", mixed)):
+        shop.vendor(name, is_1099_vendor=False)
+        shop.expense(name, amount, account=account)
+    assert set(shop.people_now()) == {"Burke and Sons", "Quill Law Office"}  # from $600: a settlement
+    shop.expense("Hale CPA", "1400.00", account=mixed)
+    p = shop.people_now()["Hale CPA"]
+    assert p["needed"] and "lawyer" not in p["why_not"]
+
+
+def test_a_bill_for_the_owners_own_house_is_no_pay(shop):
+    shop.vendor("Nora Finch")
+    shop.bill("Nora Finch", "5000.00", account=shop.ids["3000"])
+    shop.bill("Nora Finch", "2500.00")
+    assert box(shop, "Nora Finch") == ("2500.00", "exact")
+    made = lines(shop, "nec", "Nora Finch")
+    assert "$5,000.00 booked as Owner's Equity is not in it." in made["Amounts", "1a"]["note"]
+    assert made["form"]["differs"] == [["1a", "7500.00", "The Tax Forms page also counts bills booked as Owner's Equity."]]
+
+
+def test_a_little_beside_the_rent_is_no_question(shop):
+    shop.vendor("Pier 9", vendor_1099_type="MISC")
+    pier, rents = shop.vendors["Pier 9"], [shop.post("/api/accounts", account_number=f"65{n}1", name=name, account_type="expense")["id"] for n, name in enumerate(("Yard Rent", "Truck Rental"), 1)]
+
+    def bill(on, *parts, paid=None):
+        shop.n += 1
+        made = shop.post("/api/bills", vendor_id=pier, bill_number=f"R{shop.n}", date=on, lines=[{"account_id": a, "description": "x", "quantity": 1, "rate": rate} for a, rate in parts])
+        whole = paid or str(sum(D(rate) for _, rate in parts))
+        shop.post("/api/bill-payments", vendor_id=pier, date=on, amount=whole, allocations=[{"bill_id": made["id"], "amount": min(whole, str(sum(D(rate) for _, rate in parts)), key=D)}])
+
+    for month in range(1, 12):
+        bill(f"2026-{month:02d}-01", (shop.rent, "1850.00"), (shop.ids["6900"], "40.00"))
+    bill("2026-11-15", *((a, "1000.00") for a in (shop.rent, *rents)), paid="2500.00")  # a cent stays over
+    bill("2026-11-20", (shop.rent, "100.00"), paid="150.00")  # 50 ahead, on no bill yet
+    shop.files("accountant")
+    about = f"vendor:{pier}"
+    assert [k for a, k in asked(shop) if a == about] == ["sort_1099"]
+    shop.say((about, "sort_1099", "misc:1"))
+    assert box(shop, "Pier 9", "1", "misc") == ("23440.00", "exact")
+    note = lines(shop, "misc", "Pier 9")["Amounts", "1"]["note"]
+    assert "that is not booked as rent" in note and [k for a, k in asked(shop) if a == about] == ["sort_1099"]
+    bill("2026-12-01", (shop.rent, "1850.00"), (shop.ids["6900"], "44.00"))
+    assert box(shop, "Pier 9", "1", "misc") == ("25334.00", "exact")
+    shop.vendor("Lift Lou")
+    shop.expense("Lift Lou", "9000.00")
+    shop.expense("Lift Lou", "60.00", account=rents[1])
+    assert box(shop, "Lift Lou") == ("9060.00", "exact")
+
+
+def test_rent_and_work_of_one_person_on_two_vendor_pages(shop):
+    for name, amount, account in (("Reed Carpentry", "1500.00", shop.work), ("Reed Garage", "900.00", shop.rent)):
+        shop.vendor(name, tax_id="98-7654321", vendor_1099_type="MISC" if account == shop.rent else None)
+        shop.expense(name, amount, account=account)
+    now = shop.people_now()
+    assert [(p["needed"], p["sure"], p["missing"]) for p in now.values()] == [(False, True, [])] * 2
+    assert not [c for c in shop.get("2026")["checklist"] if c["key"] == "same_tin"]
+    shop.expense("Reed Carpentry", "600.00")
+    now = shop.people_now()
+    assert (now["Reed Carpentry"]["needed"], now["Reed Garage"]["needed"]) == (True, False)
+    text = now["Reed Carpentry"]["missing"][-1]
+    assert "Reed Garage has the same tax number" in text and "$3,000.00" in text and "The work goes on a 1099-NEC, $2,100.00" in text and "$900.00 for the rent is too little" in text

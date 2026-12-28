@@ -106,6 +106,13 @@ class Workshop:
         assert answer.status_code == status, answer.text
         return answer.json()
 
+    def key(self, start, about="company", new=True) -> str:
+        """The key of a question about payments: its sum is in it while the
+        payments are new, and the answer afterwards."""
+        found = [q["key"] for q in self.get("2026")["questions"] if q["about"] == about and q["key"].startswith(start) and (q["value"] is None) == new]
+        assert len(found) == 1, (start, about, found)
+        return found[0]
+
     def files(self, contractors=None, payroll=None):
         self.say(*(("company", f"who_files_{part}", who) for part, who in (("contractors", contractors), ("payroll", payroll)) if who))
 

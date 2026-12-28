@@ -11,7 +11,7 @@ W9 = {"text": "A Form W-9 is one page with name, address and tax number.", "link
 
 
 def question(key, text, kind="yesno", about="company", **more):
-    return {"key": key, "about": about, "text": text, "help": "", "kind": kind, "choices": [], "suggested": None, "value": None, "needed_for": [], "owner": False} | more
+    return {"key": key, "about": about, "text": text, "help": "", "kind": kind, "choices": [], "suggested": None, "value": None, "needed_for": [], "owner": False, "accountant": False, "left": False, "items": []} | more
 
 
 def line(number, label, value=None, state="exact", **more):
@@ -201,13 +201,17 @@ class Tax:
             for a in body["answers"]:
                 if a["key"].startswith("who_files_"):
                     self.who[a["key"].removeprefix("who_files_")] = a["value"]
+                if a["key"] == "rest_to_accountant":
+                    for q in self.questions:
+                        if q["accountant"] and q["value"] is None:
+                            q.update(value="unknown", left=True)
                 for p in self.people:
                     if (a["about"], a["key"]) == (f"vendor:{p['vendor_id']}", "sort_1099"):
                         sure = a["value"] != "unknown"
                         p.update(asks_sort=not sure, answer=a["value"] if sure else None, needed=not a["value"].startswith("none"), box=a["value"] if sure else p["box"], said=a["value"])
                 for q in self.questions:
                     if (q["about"], q["key"]) == (a["about"], a["key"]):
-                        q["value"] = a["value"]
+                        q.update(value=a["value"], left=False)
             return 200, {}
         if what == "marks" and body["item"] == "pack" and body["state"] in ("handed", "open"):
             its = {"by": "ana", "at": "2027-01-20T18:00:00+00:00"}

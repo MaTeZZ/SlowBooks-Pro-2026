@@ -223,6 +223,103 @@ def test_questions_come_one_at_a_time(show):
     ]  # fmt: skip
 
 
+def _his(tax):
+    """What the accountant may know comes behind what only the owner can."""
+    for q in tax.questions:
+        q["accountant"] = q["key"] in ("legal_name_ok", "deposit_schedule", "deposits", "state_id")
+    tax.questions.sort(key=lambda q: q["accountant"])
+    return tax
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_rest_can_be_left_to_the_accountant(show, width):
+    tax = _his(Tax())
+    page = show(tax, width=width)
+    asked = page.locator("#tx-questions legend")
+    assert asked.all_inner_texts() == ["Which of these pay items are tips?"] and "2 left" in page.inner_text(".tx-ask"), "only what is the owner's to say"
+    _press(page, "Save")
+    assert page.locator("#tx-rest").count() == 0
+    _press(page, "Save")
+    rest = page.locator("#tx-rest")
+    assert rest.locator("p").all_inner_texts() == ["Your accountant may know the answers to the last 4 questions, about tax payments and numbers."] and asked.count() == 0
+    assert rest.locator("button").all_inner_texts() == ["Answer them", "Leave the rest to my accountant"]
+    boxes = rest.locator("button").evaluate_all("all => all.map(b => { const r = b.getBoundingClientRect(); return [r.left >= 0, r.right <= innerWidth, r.height >= 20]; })")
+    assert all(all(b) for b in boxes)
+    tax.for_accountant = [q["text"] for q in tax.questions if q["accountant"]]
+    _press(page, "Leave the rest to my accountant")
+    assert _put(tax)[-1] == ("company", "rest_to_accountant", "yes")
+    said = page.inner_text("#tx-questions")
+    assert "You left the rest to your accountant." in said and "4 questions go to your accountant with the tax pack" in said
+    assert page.inner_text("#tx-questions h3") == "Your answers" and page.evaluate(FOCUS) == "Your answers"
+    # and one of them answered after all
+    page.click("text=Answered (6)")
+    assert page.locator("#tx-answered strong").all_inner_texts().count("Left to your accountant") == 4
+    _press(page, "Change: What is your employer number with Washington?")
+    page.fill("#tx-a", "600 123")
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => [...document.querySelectorAll('#tx-answered strong')].some(s => s.textContent === '600 123')")
+    assert page.locator("#tx-answered strong").all_text_contents().count("Left to your accountant") == 3
+    # a new question that only the owner can answer is asked, whatever was left
+    tax.questions.insert(0, question("sick_pay", "Did an insurance company pay sick pay?"))
+    page.evaluate("App.navigate(location.hash)")
+    page.wait_for_selector("#tx-questions legend")
+    assert asked.inner_text() == "Did an insurance company pay sick pay?" and page.locator("#tx-rest").count() == 0
+
+
+def test_the_rest_can_be_answered_and_left_halfway(show):
+    tax = _his(Tax())
+    for q in tax.questions:
+        q["value"] = None if q["accountant"] else "0"
+    page = show(tax)
+    _press(page, "Answer them")
+    legend = page.locator("#tx-questions legend")
+    assert legend.inner_text() == "What is the legal name of the business?" and "4 left" in page.inner_text(".tx-ask")
+    _press(page, "Save")
+    assert legend.inner_text() == "How often do you pay payroll tax to the IRS?"
+    _press(page, "Leave the rest to my accountant")
+    assert [q["left"] for q in tax.questions if q["accountant"]] == [False, True, True, True]
+    assert page.locator("#tx-questions legend").count() == 0
+
+
+def _loose(n=2):
+    rows = [("t1:85000", "CHECK 1344", "Subcontractor Costs", "850.00"), ("t2:38000", "CHECK 1377", "Repairs & Maintenance", "380.00")]
+    rows += [(f"t{i}:100", f"CHECK {i}", "Repairs & Maintenance", "1.00") for i in range(3, n + 1)]
+    items = [{"id": i, "date": "2026-12-31", "text": text, "account": account, "amount": amount, "who": None} for i, text, account, amount in rows]
+    return question("unnamed_1099:123000", f"{n} payments name no vendor, $1,230.00 in all.", "payments", choices=[["12", "Mara Quill"], ["13", "Tomas Reed"]], items=items, owner=True)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_go_leads_to_the_payments_that_name_nobody(show, width):
+    tax = Tax()
+    tax.questions.append(_loose(20))
+    tax.checklist = [{"key": "unnamed", "text": "20 payments name no vendor.", "go": "question:unnamed_1099", "n": 20, "more": "", "link": None}]
+    page = show(tax, width=width)
+    assert page.inner_text("#tx-questions legend") == "What is the legal name of the business?"
+    _press(page, "Go: 20 payments name no vendor.")
+    assert page.inner_text("#tx-questions legend").startswith("20 payments")
+    assert page.locator("[data-pay]:visible").count() == 8 and page.locator("text=Show 12 more").count() == 1
+    _press(page, "Save")
+    page.wait_for_selector("text=Choose who got a payment first")
+    assert not _put(tax)
+    _press(page, "Choose who got CHECK 1344")
+    pick = page.get_by_label("Who got CHECK 1344, $850.00")
+    assert pick.locator("option").all_inner_texts() == ["Choose...", "Mara Quill", "Tomas Reed", "Nobody who needs a 1099"] and pick.evaluate("e => e === document.activeElement")
+    pick.select_option("13")
+    over = page.evaluate("() => [...document.querySelectorAll('#tx-questions *')].filter(e => e.offsetParent && e.getBoundingClientRect().right > innerWidth).length")
+    assert over == 0
+    _press(page, "Save")
+    assert _put(tax) == [("company", "unnamed_1099:123000", ["t1:85000=13"])]
+    # once it is answered, the same button opens the answer
+    tax.questions[-1].update(key="unnamed_1099=no", value="no")
+    page.evaluate("App.navigate(location.hash)")
+    page.wait_for_selector("#tx-answered")
+    _press(page, "Go: 20 payments name no vendor.")
+    assert page.locator('#tx-answered [data-key="unnamed_1099=no"] form').is_visible()
+    page.locator("#tx-answered").get_by_role("button", name="No, none of them").click()
+    page.wait_for_function("() => !document.querySelector('#tx-answered form')")
+    assert _put(tax)[-1] == ("company", "unnamed_1099=no", "no")
+
+
 def test_what_goes_to_the_accountant_is_said_when_all_is_answered(show):
     tax = Tax()
     tax.for_accountant = ["What is the legal name of the business?", "Which form do you send the IRS for payroll tax?"]
@@ -508,6 +605,24 @@ def test_the_contractors(show):
     assert "You said: No form: it is a corporation" in page.inner_text('[data-vendor="14"]')
     _press(page, "Change what you said about Pier 9 Storage")
     assert page.input_value('[data-vendor="14"] select') == "none:corporation"
+
+
+def test_choices_for_the_other_vendors_stay_when_one_is_saved(show):
+    """And a Save that follows at once is not lost."""
+    tax = Tax("me", "me")
+    first = next(p for p in tax.people if p["asks_sort"])
+    for n, name in ((21, "Hale CPA"), (22, "Valley Supply Inc")):
+        tax.people.append(first | {"vendor_id": n, "name": name})
+    page = show(tax, "/contractors")
+    picks = {14: "none:corporation", 21: "nec", 22: "none:goods"}
+    for n, value in picks.items():
+        page.locator(f'[data-vendor="{n}"] select').select_option(value)
+    _press(page, "Save for Pier 9 Storage")
+    page.wait_for_function("() => document.querySelectorAll('.tx-sort').length === 2")
+    assert [page.input_value(f'[data-vendor="{n}"] select') for n in (21, 22)] == ["nec", "none:goods"]
+    page.evaluate("() => document.querySelectorAll('.tx-sort button').forEach(b => b.click())")
+    page.wait_for_function("() => !document.querySelector('.tx-sort')")
+    assert _put(tax) == [(f"vendor:{n}", "sort_1099", value) for n, value in picks.items()]
 
 
 # -- who may see what ------------------------------------------------------------

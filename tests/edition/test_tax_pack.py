@@ -328,12 +328,34 @@ def test_payments_that_name_nobody_go_along(client, seed_accounts, db_session):
     listed = next(c for c in shop.get("2026")["checklist"] if c["key"] == "unnamed")
     assert "$6,000.00" in listed["text"]
     _, sheets, words = opened(shop.pack())
-    assert [(r["Date"], r["Booked as"], r["Amount"]) for r in sheets["payments-without-a-vendor.csv"]] == [("2026-05-05", "Subcontractor Costs", "6000.00")]
+    assert [(r["Date"], r["Booked as"], r["Amount"], r["What the client says"]) for r in sheets["payments-without-a-vendor.csv"]] == [("2026-05-05", "Subcontractor Costs", "6000.00", "not answered")]
     assert "Nobody was paid enough" not in words and "1 payment names no vendor, 6,000.00 in all" in words
     asked = next(q for q in shop.get("2026")["questions"] if q["key"].startswith("unnamed_1099"))
     shop.say(("company", asked["key"], "no"))
     _, sheets, words = opened(shop.pack())
-    assert "payments-without-a-vendor.csv" not in sheets and "Nobody was paid enough" in words
+    # answered, they stay in the pack: the accountant sees what was said of each
+    assert [r["What the client says"] for r in sheets["payments-without-a-vendor.csv"]] == ["to nobody who needs a 1099"]
+    assert "Nobody was paid enough" in words and "The client has said who got it, or that no 1099 is needed for it" in words
+    shop.vendor("Nora Finch")
+    row = shop.get("2026")["questions"]
+    row = next(q for q in row if q["key"] == "unnamed_1099=no")["items"][0]
+    shop.say(("company", "unnamed_1099=no", [f"{row['id']}={shop.vendors['Nora Finch']}"]))
+    shop.post("/api/banking/transactions", account_id=shop.ids["1000"], date="2026-05-06", amount=-31, category_account_id=shop.work, payee="DEBIT CARD DUMP FEES")
+    _, sheets, _ = opened(shop.pack())
+    assert [r["What the client says"] for r in sheets["payments-without-a-vendor.csv"]] == ["to Nora Finch", "not asked: by its text it was paid by card"]
+    assert [(r["Name"], r["Amount"]) for r in sheets["contractors.csv"]] == [("Nora Finch", "6000.00")]
+
+
+def test_what_was_left_to_the_accountant_is_said_so(full):
+    full.files("accountant", "accountant")
+    full.say(("company", "rest_to_accountant", "yes"), ("company", "tip_items", "unknown"))
+    _, sheets, words = opened(full.pack())
+    by = {(r["About"], r["Question"]): r for r in sheets["questions.csv"]}
+    row = next(r for (about, text), r in by.items() if about == "Quarter 1" and "payroll tax" in text)
+    assert (row["Answer"], row["State"], row["Who can say"]) == ("Left to the accountant", "open", "the client or the accountant")
+    assert "(The client leaves it to you.)" in words and "(The client does not know.)" in words
+    first, second = (words.index(t) for t in ("Only the client can say", "For the accountant to look into"))
+    assert first < words.index("Did anybody get tips?") < second < words.rindex("The client leaves it to you.")
 
 
 def test_an_old_payroll_with_gaps_is_on_the_first_page(client, seed_accounts, db_session):

@@ -12,6 +12,9 @@ from decimal import ROUND_HALF_UP, Decimal
 STATES = ("exact", "proposal", "ask", "blank")
 LEVELS = ("ok", "warn", "stop")
 
+# A kind of question: payments, each with a place to say who got it.
+PAYMENTS = "payments"
+
 # The value of a box to tick.
 TICK = "X"
 
@@ -77,7 +80,7 @@ class Question:
     about: str  # "company", "employee:ID", "vendor:ID", "quarter:N", "state:CA"
     text: str
     help: str
-    kind: str  # "yesno", "choice", "money", "text", "many"
+    kind: str  # "yesno", "choice", "money", "text", "many", PAYMENTS
     choices: list[tuple[str, str]] = field(default_factory=list)
     suggested: str | list | None = None
     value: str | list | None = None
@@ -85,9 +88,18 @@ class Question:
     # The accountant cannot find it out from the books: asked of the owner
     # also when an accountant files.
     owner: bool = False
+    # The accountant who files may know it: such a question can be left to him,
+    # and whether it was.
+    accountant: bool = False
+    left: bool = False
+    items: list[dict] = field(default_factory=list)  # of PAYMENTS
+    # Not for the page. The answer is kept for each of these: (key, [what it is
+    # about, one by one]). And what is kept beside it, to tell when it is old.
+    covers: tuple | None = None
+    beside: dict | None = None
 
     def plain(self) -> dict:
-        return plain(asdict(self))
+        return plain({k: v for k, v in asdict(self).items() if k not in ("covers", "beside")})
 
 
 def plain(value):

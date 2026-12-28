@@ -257,15 +257,77 @@ def test_somebody_marked_who_got_too_little_is_said(shop):
 def test_the_owner_is_asked_what_no_accountant_finds_in_the_books(full):
     full.files("accountant", "accountant")
     seen = full.get("2026")
-    assert {"deposits", "futa_deposits", "state_id", "deposit_schedule", "sut_paid_on_time"} <= {q["key"] for q in seen["questions"]}
+    assert {"deposits", "futa_deposits", "state_id", "deposit_schedule", "sut_paid_on_time", "legal_name_ok"} <= {q["key"] for q in seen["questions"]}
     # and what is left is said, with what he does not know
-    assert "What is the legal name of the business?" in seen["for_accountant"]
+    assert "Which form do you send the IRS for payroll tax?" in seen["for_accountant"]
     n = len(seen["for_accountant"])
     full.say(("company", "futa_deposits", "unknown"), ("company", "withheld_24", "no"))
     left = full.get("2026")["for_accountant"]
     assert len(left) == n + 1 and any("federal unemployment tax" in t for t in left)
     full.files("accountant", "payroll_company")
     assert "deposits" not in {q["key"] for q in full.get("2026")["questions"]}
+
+
+def _keys(shop, **where) -> list[str]:
+    return [q["key"].split(":")[0] for q in shop.get("2026")["questions"] if all(q[k] == v for k, v in where.items())]
+
+
+def test_what_only_the_owner_can_know_is_asked_first(full):
+    full.files("accountant", "accountant")
+    owners, his = _keys(full, accountant=False), _keys(full, accountant=True)
+    assert _keys(full) == owners + his
+    assert owners.index("sort_1099") < owners.index("tip_items") < owners.index("sick_pay") < owners.index("retirement_plan")
+    assert his == ["deposit_schedule", "deposits", "deposits", "state_id", "sut_paid_on_time", "exempt_wages", "futa_deposits", "legal_name_ok"]
+    full.files("accountant", "me")  # nothing of it is left to anybody
+    assert not [q for q in full.get("2026")["questions"] if q["accountant"]] and _keys(full).index("deposit_schedule") > _keys(full).index("retirement_plan")
+
+
+def test_the_rest_is_left_to_the_accountant_with_one_press(full, db_session):
+    full.say(("company", "rest_to_accountant", "yes"), status=422)  # nobody files yet
+    full.files("accountant", "accountant")
+    before = full.get("2026")
+    his = [q for q in before["questions"] if q["accountant"]]
+    full.say(("company", "deposit_schedule", "monthly"))
+    full.say(("company", "rest_to_accountant", "yes"))
+    now = full.get("2026")
+    by = {(q["about"], q["key"]): q for q in now["questions"]}
+    assert by["company", "deposit_schedule"]["value"] == "monthly" and not by["company", "deposit_schedule"]["left"]
+    assert all((q["value"], q["left"]) == ("unknown", True) for q in now["questions"] if q["accountant"] and q["key"] != "deposit_schedule")
+    assert {q["text"] for q in his if q["key"] != "deposit_schedule"} <= set(now["for_accountant"])
+    # what only the owner can know stays open, also when it comes up later
+    assert by["company", "tip_items"]["value"] is None and by["company", "sick_pay"]["value"] is None
+    full.vendor("Late Lou", is_1099_vendor=False)
+    full.expense("Late Lou", "4000.00")
+    late = next(q for q in full.get("2026")["questions"] if q["about"] == f"vendor:{full.vendors['Late Lou']}")
+    assert late["value"] is None and late["text"] not in full.get("2026")["for_accountant"]
+    # and what he may know is under it, also when it comes up later
+    full.say(("company", "deposit_schedule", None))
+    assert next(q for q in full.get("2026")["questions"] if q["key"] == "deposit_schedule")["left"]
+    # a form asks it no more, and the pack has it among its open questions
+    asked = {q["key"]: q["value"] for q in full.get("2026/forms/941?period=Q3")["questions"]}
+    assert asked["deposits"] == "unknown"
+    # answered later, it is taken back for this one
+    full.say(("quarter:3", "deposits", "1200"))
+    by = {(q["about"], q["key"]): q for q in full.get("2026")["questions"]}
+    assert (by["quarter:3", "deposits"]["value"], by["quarter:3", "deposits"]["left"], by["quarter:4", "deposits"]["left"]) == ("1200.00", False, True)
+    # who files changes: then it is asked again
+    full.files(payroll="me")
+    assert next(q for q in full.get("2026")["questions"] if q["about"] == "quarter:4")["value"] is None
+    full.files(payroll="accountant")
+    full.say(("company", "rest_to_accountant", None))
+    assert not [q for q in full.get("2026")["questions"] if q["left"]]
+
+
+def test_a_bookkeeper_leaves_only_what_he_was_asked(full):
+    full.files("accountant", "accountant")
+    other = as_role(full.client, "bookkeeper")
+    assert [q["key"] for q in other.get(YEAR).json()["questions"] if q["accountant"]] == ["legal_name_ok"]
+    assert other.put(f"{YEAR}/answers", json={"answers": [{"about": "company", "key": "rest_to_accountant", "value": "yes"}]}).status_code == 200
+    assert next(q for q in other.get(YEAR).json()["questions"] if q["key"] == "legal_name_ok")["left"]
+    assert not [q for q in full.get("2026")["questions"] if q["left"]]  # the payroll forms want it as well
+    full.say(("quarter:3", "deposits", "5"))
+    taken = other.put(f"{YEAR}/answers", json={"answers": [{"about": "quarter:3", "key": "deposits", "value": None}]})
+    assert taken.status_code == 404 and season.answers(2026)["quarter:3", "deposits"] == "5.00"
 
 
 HALF = "\ud83d"

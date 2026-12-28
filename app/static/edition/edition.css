@@ -325,6 +325,14 @@
 .tx-q__do { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .tx-plain { padding: 2px 4px; border: 0; background: none; color: var(--text-link); font: inherit; text-decoration: underline; cursor: pointer; }
 .tx-options--long { max-height: 220px; overflow-y: auto; padding: 0 10px; border: 1px solid var(--panel-border); }
+.tx-pays { list-style: none; margin: 8px 0; padding: 0; border: 1px solid var(--panel-border); }
+.tx-pays > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 10px; }
+.tx-pays > li + li { border-top: 1px solid var(--panel-border); }
+.tx-pays .ed-card__what { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.tx-pays strong { font-variant-numeric: tabular-nums; }
+.tx-pay__who { flex: 0 0 170px; }
+.tx-pay__who select { width: 100%; }
+#tx-rest p { margin: 0; }
 .tx-fold { margin: 10px 0; }
 .ed-card .tx-fold { margin: 2px 0 0; }
 .tx-fold > summary { cursor: pointer; color: var(--text-link); }

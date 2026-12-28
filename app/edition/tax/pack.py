@@ -16,7 +16,7 @@ from decimal import Decimal
 from app import __version__
 from app.edition.tax import contractors, facts, season
 from app.edition.tax.contractors import UNKNOWN
-from app.edition.tax.shapes import Form, Question
+from app.edition.tax.shapes import PAYMENTS, Form, Question
 from app.models.contacts import Vendor
 from app.services.addresses import city_line
 from app.services.audit import log_event
@@ -49,9 +49,8 @@ def build(case: season.Case, options: dict, actor: str, admin: bool = True) -> t
     files = [("contractors.csv", _contractors_csv(rows, tins, early), "Every contractor: the sum, the form and box, address, tax number, what is missing")]
     files.append(("contractor-payments.csv", _payments_csv(rows), "Every payment behind those sums, and the card payments that were left out"))
     loose = contractors.unnamed(db, year, case.given)
-    if loose["open"]:
-        table = [["Date", "What", "Number", "Text", "Booked as", "Amount"], *([r["date"].isoformat(), r["what"], _cell(r["number"]), r["text"], r["account"], r["amount"]] for r in loose["payments"])]
-        files.append(("payments-without-a-vendor.csv", _csv(table), "Payments that name nobody. Some may belong on a 1099"))
+    if loose["topic"].parts or loose["cards"]:
+        files.append(("payments-without-a-vendor.csv", _loose_csv(db, loose), "Payments that name nobody, and what the client says of each"))
     if payroll:
         files.append(("w2.csv", _w2_csv(payroll["w2"], early), "The W-2 boxes, one row for each person"))
         files.append(("941.csv", _forms_csv(payroll["941"]), "Form 941 for each quarter, line by line, with the tax of each payday"))
@@ -181,6 +180,17 @@ def _payments_csv(rows: list) -> str:
     return _csv(out)
 
 
+def _loose_csv(db, loose: dict) -> str:
+    """Every payment that names nobody, also those that somebody has settled:
+    the client's word is what the accountant may want to look at."""
+    said = {None: "not answered", UNKNOWN: "does not know", "no": "to nobody who needs a 1099"}
+    names = dict(db.query(Vendor.id, Vendor.name))
+    rows = [(r, said.get(word) or f"to {names.get(int(word.split(':')[1]), 'a vendor')}") for *_, r, word in loose["topic"].parts]
+    rows += [(r, "not asked: by its text it was paid by card") for r in loose["cards"]]
+    rows.sort(key=lambda x: (x[0]["date"], x[0]["id"]))
+    return _csv([["Date", "What", "Number", "Text", "Booked as", "Amount", "What the client says"], *([r["date"].isoformat(), r["what"], _cell(r["number"]), r["text"], r["account"], r["amount"], words] for r, words in rows)])
+
+
 def _cell(value):
     """An amount stays a number; a box, a code or a check number is text. One
     of digits alone would lose its first zeros in a spreadsheet, or its end."""
@@ -272,11 +282,11 @@ def _about(db, q: Question, rows: list) -> str:
 
 def _said(q: Question) -> str:
     """An answer in the words of its choices."""
-    words = {"none": "None"} | dict(q.choices) | ({"yes": "Yes", "no": "No"} if q.kind == "yesno" else {})
+    words = {"none": "None"} | dict(q.choices) | ({"yes": "Yes", "no": "No"} if q.kind in ("yesno", PAYMENTS) else {})
     if q.value in (None, ""):
         return ""
     if q.value == UNKNOWN:
-        return "I don't know"
+        return "Left to the accountant" if q.left else "I don't know"
     if isinstance(q.value, list):
         return ", ".join(words.get(v, v) for v in q.value)
     return words.get(q.value, str(q.value))
@@ -311,7 +321,7 @@ def _as_large(was: str, now_: str) -> str:
 def _asked(q: Question, name: str) -> str:
     """The question; for "which of these", with what is meant."""
     text = _to_the_accountant(q.text, [name])
-    return f"{text} ({', '.join(name for _, name in q.choices)})" if q.key == "pay_app_account" else text
+    return f"{text} ({', '.join(name for _, name in q.choices)})" if q.key.startswith("pay_app_account") else text
 
 
 def _is_open(q: Question) -> bool:
@@ -320,9 +330,9 @@ def _is_open(q: Question) -> bool:
 
 def _questions_csv(db, asked: list, rows: list) -> str:
     out = [["About", "Question", "Answer", "State", "Who can say", "For", "Our proposal"]]
-    for q in sorted(asked, key=lambda q: (not _is_open(q), not q.owner)):
+    for q in sorted(asked, key=lambda q: (not _is_open(q), not q.owner or q.accountant)):
         about = _about(db, q, rows)
-        out.append([about, _asked(q, about), _Identifier(_said(q)), "open" if _is_open(q) else "answered", "the client" if q.owner else "the client or the accountant", ", ".join(_form_name(f) for f in q.needed_for), _Identifier(_said(Question(q.key, q.about, "", "", q.kind, q.choices, value=q.suggested))) if _is_open(q) else ""])
+        out.append([about, _asked(q, about), _Identifier(_said(q)), "open" if _is_open(q) else "answered", "the client" if q.owner and not q.accountant else "the client or the accountant", ", ".join(_form_name(f) for f in q.needed_for), _Identifier(_said(Question(q.key, q.about, "", "", q.kind, q.choices, value=q.suggested))) if _is_open(q) else ""])
     return _csv(out)
 
 
@@ -412,7 +422,7 @@ def _pdf(case, payroll, asked, tins, full_tins, inside, actor, admin, early) -> 
     db, year, rows, who = case.db, case.year, case.rows, case.who
     s = get_all_settings(db)
     ein = contractors.digits(s.get("company_tax_id"))
-    open_ = [{"about": (about := _about(db, q, rows)), "text": _asked(q, about), "unknown": q.value == UNKNOWN, "owner": q.owner} for q in asked if _is_open(q)]
+    open_ = [{"about": (about := _about(db, q, rows)), "text": _asked(q, about), "unknown": q.value == UNKNOWN and not q.left, "left": q.left, "owner": not q.accountant and q.owner} for q in asked if _is_open(q)]
     gets = [p for p in rows if p["needed"] or p["asks_sort"] or not p["sure"]]
     street = [s.get("company_address1"), s.get("company_address2"), city_line(s.get("company_city"), s.get("company_state"), s.get("company_zip"))]
     names = [p["name"] for p in rows] + ([p["name"] for p in case.staff] if payroll else [])

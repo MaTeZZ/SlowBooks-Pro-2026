@@ -19,7 +19,7 @@ from app import database
 from app.edition import bodies, documents, proposals, store
 from app.edition.tax import contractors, facts
 from app.edition.tax.contractors import UNKNOWN, said
-from app.edition.tax.shapes import Form, Question, plain
+from app.edition.tax.shapes import PAYMENTS, Form, Question, plain
 from app.models.accounts import Account
 from app.models.audit import AuditLog
 from app.models.banking import BankAccount, BankTransaction, Reconciliation, ReconciliationStatus
@@ -40,9 +40,15 @@ QUARTERS = ("January to March", "April to June", "July to September", "October t
 # within days of each payday is one for each due date: "deposit:2026-12-30".
 PAYROLL_ITEMS = ("941:Q1", "941:Q2", "941:Q3", "941:Q4", "940", "944", "w2", "bso", "deposit", *(f"deposit:{day}" for day in facts.of("deposit.semiweekly").values()))
 ITEMS = (*PAYROLL_ITEMS, "company", "pack", "nec", "misc", "misc:copies", "945", "iris", "order", "start")
-# Questions that payroll.py leaves to whoever files, and that no accountant
-# finds in the books: they are asked of the owner as well.
-OWNERS_TOO = ("deposit_schedule", "deposits", "futa_deposits", "state_id", "sut_paid_on_time", "exempt_wages", "old_payroll_tax")
+# Questions in the order they are asked. First what only the owner can know.
+OWNERS = (
+    "others_1099", "sort_1099", "unnamed_1099", "earlier_1099", "also_paid", "came_back", "card_paid", "was_pay", "all_one", "pay_app_account", "withheld_24", "withheld_small", "withheld_in",
+    "tip_items", "tip_occupation", "family", "sick_pay", "retirement_plan", "week_start", "overtime_items", "overtime_ok", "other_forms",
+)  # fmt: skip
+# Then what is not in the books and an accountant may know. The owner is asked
+# as well, and can leave all of it to the accountant with one press.
+OWNERS_TOO = ("deposit_schedule", "deposits", "old_payroll_tax", "state_id", "sut_paid_on_time", "exempt_wages", "futa_deposits", "legal_name_ok")
+LEFT = ("company", "rest_to_accountant")  # the parts whose rest was left to him
 
 
 class Refused(Exception):
@@ -117,10 +123,7 @@ class Case:
 
     @cached_property
     def payroll_questions(self) -> list[Question]:
-        out = _payroll()._questions(self.books)
-        for q in out:
-            q.owner = q.owner or q.key in OWNERS_TOO
-        return out
+        return _payroll()._questions(self.books)
 
     @cached_property
     def payroll_notes(self) -> list[str]:
@@ -189,12 +192,24 @@ def questions(case: Case, admin: bool) -> list[Question]:
             same = out.get((q.about, q.key))
             q.needed_for = list(dict.fromkeys([*q.needed_for, *(same.needed_for if same else ())]))
             out[q.about, q.key] = q
-    for (about, key), q in out.items():
-        q.value = given.get((about, key))
     if 0 < case.made < facts.of("efile.count"):
         q = _other_forms(given)
         out[q.about, q.key] = q
-    return list(out.values())
+    order = (*OWNERS, *OWNERS_TOO)
+    at = {q: order.index(q[1]) if q[1] in order else len(order) for q in ((about, re.split("[:=]", key)[0]) for about, key in out)}
+    return sorted((_placed(case, q) for q in out.values()), key=lambda q: at[q.about, re.split("[:=]", q.key)[0]])
+
+
+def _placed(case: Case, q: Question) -> Question:
+    """The question with who may know it, and left to the accountant when that
+    was said of the rest. Whatever only the owner can know is never under it."""
+    his = {p for p in _side(q) if case.who[p] == "accountant"}
+    q.accountant = (not q.owner or q.key in OWNERS_TOO) and bool(his) and "me" not in (case.who[p] for p in _side(q))
+    q.owner = q.owner or q.key in OWNERS_TOO and bool(his)
+    q.left = q.accountant and (q.left or q.value in (None, "")) and his <= set(case.given.get(LEFT) or ())
+    if q.left:
+        q.value = UNKNOWN
+    return q
 
 
 def _other_forms(given: dict) -> Question:
@@ -207,7 +222,7 @@ def _other_forms(given: dict) -> Question:
 
 def question(case: Case, admin: bool, about: str, key: str) -> Question | None:
     """One question, when it is asked. Payroll is read only for payroll's."""
-    same = (q for q in contractors.questions(case.db, case.year, case.given, case.rows) if (q.about, q.key) == (about, key))
+    same = (_placed(case, q) for q in contractors.questions(case.db, case.year, case.given, case.rows) if (q.about, q.key) == (about, key))
     found = next(same, None)
     if found or about.startswith("vendor:"):
         return found
@@ -215,7 +230,7 @@ def question(case: Case, admin: bool, about: str, key: str) -> Question | None:
         return _other_forms(case.given) if 0 < case.made < facts.of("efile.count") else None
     if not admin or not case.payroll:
         return None
-    return next((q for q in case.payroll_questions if (q.about, q.key) == (about, key)), None)
+    return next((_placed(case, q) for q in case.payroll_questions if (q.about, q.key) == (about, key)), None)
 
 
 def _value(q: Question, value):
@@ -225,6 +240,13 @@ def _value(q: Question, value):
     if q.key == "other_forms" and not re.fullmatch(r"[0-9]{1,4}", str(value).strip()):
         raise Refused("Type a number, 0 if there are none.")
     choices = [str(c) for c, _ in q.choices]
+    if q.kind == PAYMENTS:
+        if value == "no":
+            return value
+        pairs = [str(v).rpartition("=")[::2] for v in value] if isinstance(value, list) else []
+        if not pairs or any(i not in q.covers[1] or who not in (*choices, "no") for i, who in pairs):
+            raise Refused("Choose who got a payment, or say that none of them matters.")
+        return dict(pairs)
     if q.kind == "yesno":
         value = ("no", "yes")[value] if isinstance(value, bool) else value
         choices = ["yes", "no"]
@@ -251,6 +273,27 @@ def _value(q: Question, value):
     return text
 
 
+def _by_payment(case: Case, q: Question, value) -> dict:
+    """What an answer is kept as. One about payments is kept for each of them,
+    so that a later payment is asked about; and an answer that holds only for
+    what there was keeps that beside it. Both under the key with "@"."""
+    about, day = q.about, today().isoformat()
+    if q.covers:
+        key, all_ = q.covers
+        kept = contractors.words_of(case.given, about, key)
+        if value is None:
+            return {(about, f"{key}@"): {i: v for i, v in kept.items() if i not in all_} or None}
+        if isinstance(value, dict):  # who got what
+            new = {i: who if who == "no" else f"vendor:{who}" for i, who in value.items()}
+        elif isinstance(value, list):  # those that were ticked
+            new = {i: "yes" if i in value else "no" for i in all_}
+        else:
+            new = dict.fromkeys(all_, value)
+        return {(about, f"{key}@"): {**kept, **new, "at": day}}
+    out = {(about, q.key): value}
+    return out | {(about, f"{q.key}@"): q.beside if value is not None else None} if q.beside is not None else out
+
+
 def _one_by_one(case: Case, value) -> dict:
     """One question about many vendors, kept as an answer for each: a vendor
     who comes later was not in it, and is asked about. Those that were ticked
@@ -266,18 +309,28 @@ def answer(db, year: int, given: list[dict], actor: str, admin: bool) -> None:
     answer may bring up the question of the next."""
     case, keep = Case(db, year), {}
     for one in given:
-        about, key, value = one["about"], one["key"], one["value"]
+        about, key, value, asked = one["about"], one["key"], one["value"], None
         if about == "company" and key in (f"who_files_{p}" for p in PARTS):
             if key == "who_files_payroll" and not admin:
                 raise Refused("An administrator says who files the payroll forms.", 403)
             if value is not None and value not in WHO:
                 raise Refused("Say who files: your accountant, a payroll company, or you.")
+        elif (about, key) == LEFT:
+            its = PARTS if admin else PARTS[:1]  # a bookkeeper has not seen what is asked about payroll
+            if value is not None and (value != "yes" or "accountant" not in (case.who[p] for p in its)):
+                raise Refused("The rest can be left to an accountant who files.")
+            kept = set(case.given.get(LEFT) or ())
+            value = sorted(kept | set(its) if value else kept - set(its)) or None
         elif value is not None:
             asked = question(case, admin, about, key)
             if asked is None:
                 raise Refused("This is not asked for this year, or an administrator answers it.", 404)
             value = _value(asked, value)
-        said_now = _one_by_one(case, value) if key == "others_1099" and value is not None else {(about, key): value}
+        else:  # taken back
+            asked = question(case, admin, about, key)
+            if asked is None and not admin:
+                raise Refused("This is not asked for this year, or an administrator answers it.", 404)
+        said_now = _one_by_one(case, value) if key == "others_1099" and value is not None else _by_payment(case, asked, value) if asked else {(about, key): value}
         keep |= said_now
         case = Case(db, year, {k: v for k, v in (case.given | said_now).items() if v is not None})
     with _write(db) as c:
@@ -608,9 +661,9 @@ def checklist(case: Case, admin: bool) -> list[dict]:
     asks = [p for p in rows if p["asks_sort"] and not said(given, f"vendor:{p['vendor_id']}", "sort_1099")]
     add("sort", len(asks), _s(len(asks), f"Decide whether {asks[0]['name']} gets a 1099, and which one." if asks else "", "Decide whether {n} vendors get a 1099, and which one."), "#/tax-season/contractors")
     loose = contractors.unnamed(db, case.year, given)
-    n = len(loose["payments"])
-    if loose["open"] and (needs or loose["total"] >= facts.limit("nec:1a")):
-        add("unnamed", n, f"{_s(n, 'One payment names', '{n} payments name')} no vendor, {contractors._dollars(loose['total'])} in all. A 1099 may be missing or too low.", "#/banking")
+    if loose["new"] and (needs or loose["total"] >= facts.limit("nec:1a")):  # who does not know leaves it to the accountant
+        left = loose["topic"].sum(None)
+        add("unnamed", loose["new"], f"{_s(loose['new'], 'One payment names', '{n} payments name')} no vendor, {contractors._dollars(left)} in all. A 1099 may be missing or too low.", "question:unnamed_1099")
     twins = {p["one"]: [p["name"], *p["same"]] for p in rows if p["needed"] and p["same"]}
     add("same_tin", len(twins), "; ".join(f"{' and '.join(names)} have the same tax number" for names in twins.values()) + ". One person gets one form with both sums, or a number is wrong.", "#/tax-season/contractors")
     people = list({p["vendor_id"]: p for p in rows if p["needed"] and p["marked"]}.values())  # one with two forms is asked once
@@ -730,7 +783,7 @@ def _for_owner(q: Question, who: dict) -> bool:
     payroll company, only what they cannot find out alone; the rest goes into
     the pack. A payroll company has its own payroll records."""
     for part in _side(q):
-        if who[part] == "me" or q.owner and (who[part] == "accountant" or who[part] and part == "contractors"):
+        if who[part] == "me" or q.owner and (who[part] == "accountant" or who[part] and part == "contractors" and not q.accountant):
             return True
     return False
 
