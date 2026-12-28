@@ -175,7 +175,7 @@ def test_what_is_wrong_is_on_the_first_page_and_in_the_tables(full):
 def test_a_pack_of_a_year_that_still_runs_says_so_everywhere(full, monkeypatch):
     for module in (season, season._payroll()):
         monkeypatch.setattr(module, "today" if module is season else "_today", lambda: date(2026, 12, 28))
-    full.say(("company", "tip_items", ["none"]), ("company", "sick_pay", "no"))
+    full.say(("company", "tip_items", ["none"]), ("company", "sick_pay", "no"), ("company", "paid_elsewhere", ["none"]))
     _, sheets, words = opened(full.client.post(PACK, json={"books": False}))
     first = words[: words.index("What is still open")]
     assert "Made before the year was over. Everything here can still change: ask for a new pack after December 31, 2026." in first

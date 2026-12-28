@@ -49,6 +49,38 @@ def items(shop) -> list:
 # -- the dates -----------------------------------------------------------------
 
 
+def test_pay_from_before_the_app_is_asked_about_once(full):
+    """The first payday here is July 31, and nobody has a hire date."""
+    full.files("accountant", "accountant")
+    q = next(q for q in full.get("2026")["questions"] if q["key"] == "paid_elsewhere")
+    assert q["owner"] and not q["accountant"] and q["value"] is None and "before July 31, 2026" in q["text"]
+    assert next(q["key"] for q in full.get("2026")["questions"] if q["about"] == "company" and q["value"] is None and "w2" in q["needed_for"]) == "paid_elsewhere"  # payroll's first
+    lena, sam = (f"employee:{i}" for i in full.people)
+    full.say(("company", "paid_elsewhere", [lena, "other"]))
+    listed = {c["key"]: c for c in full.get("2026")["checklist"]}
+    assert listed["opening"]["go"] == lena and listed["opening"]["text"] == "Enter what Lena Ortiz was paid elsewhere from January 1 to June 30: Employees, Opening YTD."
+    assert listed["others"]["go"] == "#/employees"
+    # somebody without a hire date who comes later was not asked about
+    full.people.append(full.post("/api/employees", first_name="Nia", last_name="Wood", pay_type="salary", pay_rate=36000, pay_frequency="monthly", filing_status="single", work_state="CA")["id"])
+    run = full.post("/api/payroll", period_start="2026-12-01", period_end="2026-12-31", pay_date="2026-12-31", stubs=[{"employee_id": full.people[-1]}])
+    full.post(f"/api/payroll/{run['id']}/process")
+    q = next(q for q in full.get("2026")["questions"] if q["key"] == "paid_elsewhere")
+    assert q["value"] is None and [name for _v, name in q["choices"]][1:3] == ["Sam Boyd", "Lena Ortiz"]
+    full.say(("company", "paid_elsewhere", ["none"]))
+    assert next(q for q in full.get("2026")["questions"] if q["key"] == "paid_elsewhere")["value"] == ["none"] and not {"opening", "others"} & {c["key"] for c in full.get("2026")["checklist"]}
+    full.say(("company", "paid_elsewhere", "unknown"))  # goes along to the accountant
+    assert q["text"] in full.get("2026")["for_accountant"]
+
+
+def test_whose_w2_has_an_open_question_is_said_on_the_page(full):
+    full.files("me", "me")
+    assert full.get("2026")["asked_on_w2"] == []
+    full.say(("company", "family", [f"employee:{full.people[1]}"]))
+    assert full.get("2026")["asked_on_w2"] == [{"employee_id": full.people[1], "name": "Sam Boyd", "n": 1}]
+    full.files(payroll="accountant")
+    assert full.get("2026")["asked_on_w2"] == []
+
+
 def test_nobody_said_who_files_yet(full):
     seen = full.get("2026")
     assert seen["who_files"] == {"contractors": None, "payroll": None} and seen["has"] == {"contractors": True, "payroll": True}

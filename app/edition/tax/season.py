@@ -43,7 +43,7 @@ ITEMS = (*PAYROLL_ITEMS, "company", "pack", "nec", "misc", "misc:copies", "945",
 # Questions in the order they are asked. First what only the owner can know.
 OWNERS = (
     "others_1099", "sort_1099", "unnamed_1099", "earlier_1099", "also_paid", "came_back", "card_paid", "was_pay", "all_one", "pay_app_account", "withheld_small", "withheld_24", "withheld_in",
-    "tip_items", "tip_occupation", "family", "sick_pay", "retirement_plan", "week_start", "overtime_items", "overtime_ok", "other_forms",
+    "paid_elsewhere", "tip_items", "tip_occupation", "family", "sick_pay", "retirement_plan", "week_start", "overtime_items", "overtime_ok", "other_forms",
 )  # fmt: skip
 # Then what is not in the books and an accountant may know. The owner is asked
 # as well, and can leave all of it to the accountant with one press.
@@ -681,9 +681,11 @@ def checklist(case: Case, admin: bool) -> list[dict]:
         # not the page of all employees: it is closed while payroll is switched off
         add("employees", len(lacking), f"{lacking[0]['name']}: {' '.join(lacking[0]['missing'])}" if len(lacking) == 1 else f"{len(lacking)} employees have something missing for their W-2.",
             f"employee:{lacking[0]['employee_id']}" if len(lacking) == 1 else "#/tax-season/w2")  # fmt: skip
-        lacks = _payroll().holes(case.books) if openings_for_year(db, case.year) else []
+        holes = _payroll().holes(case.books)
+        lacks, others = [x for x in holes if x[0]], [text for i, text in holes if not i]
         who = {i for i, _text in lacks}
-        add("opening", len(lacks), lacks[0][1] if len(lacks) == 1 else f"The opening balances of your old payroll have gaps for {len(who)} employee{'s' if len(who) > 1 else ''}.",
+        add("others", len(others), "".join(others), "#/employees")
+        add("opening", len(lacks), lacks[0][1] if len(lacks) == 1 else f"What was paid outside PraxeumBooks is not complete for {len(who)} employee{'s' if len(who) > 1 else ''}.",
             f"employee:{lacks[0][0]}" if len(who) == 1 else "#/tax-season/w2", (" ".join(text for _i, text in lacks) if len(lacks) > 1 else "") + " The old payroll's last report has it.") if lacks else None  # fmt: skip
         if "missing" in (said(given, "company", "tip_items") or ()):
             add("tips", 1, "Enter the tips on a pay run. Without them the payroll figures are too low.", *_payroll_page(s))
@@ -743,7 +745,7 @@ def _books(case: Case, add, admin: bool, settings: dict) -> None:
 
 def overview(db, year: int, admin: bool) -> dict:
     out = {
-        "year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [], "online_only": False,
+        "year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [], "asked_on_w2": [], "online_only": False,
         "warnings": [], "below": None, "marks": {}, "checked": facts.CHECKED,
     }  # fmt: skip
     if year != facts.YEAR:
@@ -758,8 +760,17 @@ def overview(db, year: int, admin: bool) -> dict:
     mine = [q for q in asked if _for_owner(q, case.who)]
     return {
         **out, "online_only": case.online_only, "dates": _dates(case, kept | ({"pack": pack} if pack else {})), "checklist": checklist(case, admin), "questions": [q.plain() for q in mine],
-        "for_accountant": [q.text for q in asked if _goes_along(q, case.who)], "warnings": _warnings(case, visible, admin), "below": _below(case), "marks": visible,
+        "for_accountant": [q.text for q in asked if _goes_along(q, case.who)], "asked_on_w2": _asked_on_w2(case, mine), "warnings": _warnings(case, visible, admin), "below": _below(case), "marks": visible,
     }  # fmt: skip
+
+
+def _asked_on_w2(case: Case, asked: list[Question]) -> list[dict]:
+    """Whoever files the W-2s himself is asked about one person on that
+    person's form: whose have an open question, and how many."""
+    if case.who["payroll"] != "me":
+        return []
+    open_ = [q.about for q in asked if q.value in (None, "")]
+    return [{"employee_id": p["employee_id"], "name": p["name"], "n": n} for p in (case.staff if any(a.startswith("employee:") for a in open_) else ()) if (n := open_.count(f"employee:{p['employee_id']}"))]
 
 
 def _below(case: Case) -> str | None:

@@ -460,8 +460,27 @@ def test_a_payroll_company_and_an_accountant(show):
     page = show(Tax("accountant", "payroll_company"))
     assert "Ask your payroll company whether" in page.inner_text("#tx-dates")
     assert page.locator("#tx-pack a").all_inner_texts() == ["Contractors"]
-    page = show(Tax("accountant", "payroll_company"), "/941-4")
-    assert "Compare it with the copy that your payroll company gives you." in page.inner_text("#tx")
+    tax = Tax("accountant", "payroll_company")
+    tax.questions = []  # what only the payroll company knows is not asked
+    page = show(tax, "/941-4")
+    said = page.inner_text("#tx")
+    assert "Compare it with the copy that your payroll company gives you." in said
+    # what is not asked here is said once, and not on every line
+    assert "Tips, family, sick pay and pay from outside PraxeumBooks are not looked at here. Your payroll company has them." in said and "First say which pay items are tips." not in said
+
+
+def test_what_is_open_on_one_persons_w2_is_told_before_it_is_opened(show):
+    tax = Tax("accountant", "me")
+    page = show(tax, "/w2")
+    cards = page.locator("#tx .ed-card")
+    assert "One question is open." in cards.nth(0).inner_text() and "open." not in cards.nth(1).inner_text()
+    for q in tax.questions:
+        q["value"] = q["value"] or (None if q["about"] == "employee:1" else "x")
+    page = show(tax)
+    assert "1 question is asked on the W-2 of Lena Ortiz." in page.inner_text("#tx-questions") and "All answered." not in page.inner_text("#tx-questions")
+    next(q for q in tax.questions if q["about"] == "employee:1")["value"] = "66.59"
+    page = show(tax)
+    assert "All answered." in page.inner_text("#tx-questions") and page.locator("#tx-on-w2").count() == 0
 
 
 # -- a form ----------------------------------------------------------------------

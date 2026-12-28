@@ -7,13 +7,13 @@ a quarter and no pay days. Upstream's own reading of a paycheck
 
 import json
 import re
-from calendar import month_name
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import cached_property
 
 from app.edition.tax import facts
+from app.edition.tax.elsewhere import Elsewhere, months_of
 from app.edition.tax.shapes import money
 from app.models.payroll import PayRun, PayRunStatus, PayRunType, PayStub
 from app.models.time_entries import TimeEntry, TimeEntryStatus
@@ -39,7 +39,7 @@ CHECKED_YEAR = facts.YEAR
 
 HALF = Decimal("0.5")
 _OVERTIME = re.compile(
-    r"\bover[ -]?time\b|\bo[./]? ?t(?=\W|\d|$)|\bdouble\b|\bdbl\b|\b(double|half)[ -]?time\b|\btime *(and|&|\+|n) *((a|one)[ -]*)?(half|1/2|½)|"
+    r"\bover[ -]?time\b|\bo[./]? ?t(?=\W|\d|$)|\bdouble\b|\bdbl\b|\b(double|half)[ -]?time\b|\btime[ -]*(and|&|\+|n)[ -]*((a|one)[ -]*)?(half|1/2|½)|"
     r"\b1[.,]5\b|\b1[.,]5 ?x|\bx ?1[.,]5|\b1½|\b1 1/2\b|\bextra hours?\b", re.I,
 )  # fmt: skip
 # Pay with a name that says what it is, and that it is no overtime.
@@ -225,6 +225,7 @@ class Books:
         self.db, self.year, self.answers = db, year, Answers(answers)
         self._lacking: dict = {}
         self._weeks: dict = {}
+        self._off_wages: dict = {}
 
     @cached_property
     def settings(self) -> dict:
@@ -251,6 +252,13 @@ class Books:
         found = {s.employee_id: s.employee for s in self.stubs if s.employee is not None}
         found.update({k: o.employee for k, o in self.openings.items() if o.employee is not None})
         return dict(sorted(found.items(), key=lambda kv: (kv[1].last_name, kv[1].first_name, kv[0])))
+
+    @cached_property
+    def elsewhere(self) -> Elsewhere:
+        """Whose pay of the year may not be all in the books."""
+        from app.edition.tax import payroll
+
+        return Elsewhere(self, payroll._today())  # the one clock of these forms
 
     def stubs_of(self, employee_id: int) -> list:
         return [s for s in self.stubs if s.employee_id == employee_id]
@@ -442,8 +450,8 @@ class Books:
 
     def _small_by_books(self, quarter: int) -> bool | None:
         """None when the books do not reach back that far."""
-        if any(p.quarter < quarter for p in self.pays):
-            return True  # a quarter without pay, after one with pay
+        if any(p.quarter < quarter for p in self.pays):  # a quarter without pay, after one with pay
+            return None if self.elsewhere.quarter(quarter - 1) else True
         last = [s for s in self.year_before if s.pay_run.pay_date.month > 9] if quarter == 1 else []
         if sum((_tax(s) for s in last), ZERO) >= facts.of("deposit.small"):
             return False
@@ -833,7 +841,7 @@ class Books:
 
     def tax_doubt(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
         """Pay without federal income tax: left out, or really none."""
-        rows = {i: [q for q in o.quarters if quarter in (None, q.quarter) and d(q.gross) and not d(q.federal_tax)] for i, o in self._opened(employee_id)}
+        rows = {i: [q for q in o.quarters if quarter in (None, q.quarter) and (d(q.gross) or d(q.medicare_wages) or d(q.ss_wages)) and not d(q.federal_tax)] for i, o in self._opened(employee_id)}
         said = [f"{self.people[i].full_name}'s opening balance has pay and no federal income tax for {_quarters(found)}. Please check it." for i, found in rows.items() if found]
         return " ".join(said) or None
 
@@ -912,6 +920,62 @@ class Books:
                     out.setdefault(code.id, (named.name, letter))
         return out
 
+    def odd_deductions(self, employee_id: int | None = None, quarter: int | None = None) -> list[tuple[str, str | None, bool]]:
+        """(a sentence, the question about it, whether it also lowers social
+        security and Medicare wages) for what was taken off the taxed wages
+        and is none of the two ordinary cases: a retirement plan of the
+        company, which lowers the wages of income tax alone, and what lowers
+        the wages of all these taxes."""
+        if (employee_id, quarter) in self._off_wages:
+            return self._off_wages[employee_id, quarter]
+        sums: dict = {}
+        for s in self.stubs if employee_id is None else self.stubs_of(employee_id):
+            if quarter in (None, quarter_of(s.pay_run.pay_date)):
+                lines = [b for b in s.benefits if b.category == "pretax" and d(b.employee_amount)]
+                typed = d(s.pretax_deductions) - sum((d(b.employee_amount) for b in lines), ZERO)
+                if typed > 0:
+                    sums["typed", None] = sums.get(("typed", None), ZERO) + typed
+                for b in lines:
+                    self._odd(sums, b.benefit_code, b, d(b.employee_amount))
+        for _i, opening in self._opened(employee_id):
+            if quarter is None or any(q.quarter == quarter and d(q.pretax_deductions) for q in opening.quarters):
+                for b in opening.benefits:
+                    if b.benefit_code and b.benefit_code.category == "pretax" and d(b.employee_amount):
+                        self._odd(sums, b.benefit_code, b.benefit_code, d(b.employee_amount))
+        out = []
+        for (kind, name), amount in sums.items():
+            took = f"${amount:,.2f} for {name} was taken off these wages before "
+            if kind == "typed":
+                out.append((f"${amount:,.2f} was typed on a pay run as taken before tax. The books do not say for what. Please check it with your accountant.", None, False))
+            elif kind == "fica":
+                out.append((f"{took}income tax, social security and Medicare tax. By its name it is for retirement. Please check with your accountant whether that is right.", None, True))
+            elif kind == "none":
+                out.append((f"{took}income tax, and you said that it is no plan of the company. Please check with your accountant whether that is right.", None, False))
+            elif kind == "odd":
+                out.append((f"{took}income tax alone. Please check with your accountant whether that is right.", None, False))
+            else:
+                out.append((f"{took}income tax. Say first what this benefit is.", kind, False))
+        self._off_wages[employee_id, quarter] = out
+        return out
+
+    def _odd(self, sums: dict, code, named, amount: Decimal) -> None:
+        name = f"{named.code} {named.name}"
+        letter = code and code.w2_box12_employee
+        if named.reduces_fica:
+            kind = "fica" if letter in RETIREMENT_LETTERS or _PLAN.search(name) and not _HEALTH.search(name) else None
+        elif not named.reduces_federal:
+            return
+        else:
+            key = code and f"box12:{code.id}"
+            word = letter or key and self.answers.get(key)
+            sure = re.search(r"40[13]|457|\b(simple|sep|sarsep)\b", name, re.I) and not re.search(r"\broth\b", name, re.I)
+            if word:
+                kind = "none" if word == "none" else None if word in RETIREMENT_LETTERS - ROTH_LETTERS else "odd"
+            else:
+                kind = None if sure else key if key and _letter(named, True) else "odd"
+        if kind:
+            sums[kind, named.name] = sums.get((kind, named.name), ZERO) + amount
+
     def old_deferral(self, employee_id: int) -> Decimal:
         """What the old payroll took before income tax and not before social
         security tax, as a retirement plan does, and its opening balance does
@@ -984,13 +1048,7 @@ def _by_the_hour(employee) -> bool:
 
 def _quarters(rows) -> str:
     """ "January to June", "July to September" of rows with a quarter."""
-    parts: list = []
-    for n in sorted({r.quarter for r in rows}):
-        if parts and parts[-1][1] == n - 1:
-            parts[-1][1] = n
-        else:
-            parts.append([n, n])
-    return " and ".join(f"{month_name[3 * a - 2]} to {month_name[3 * b]}" for a, b in parts)
+    return months_of(sorted({r.quarter for r in rows}))
 
 
 _HEALTH = re.compile(r"health|medical|dental|vision|insurance", re.I)
@@ -1034,7 +1092,8 @@ def _letter(benefit, own: bool) -> str | None:
 
 
 # Box 12 letters of retirement plans.
-RETIREMENT_LETTERS = frozenset(("D", "E", "F", "G", "H", "S", "Y", "AA", "BB", "EE"))
+ROTH_LETTERS = frozenset(("AA", "BB", "EE"))
+RETIREMENT_LETTERS = frozenset(("D", "E", "F", "G", "H", "S", "Y")) | ROTH_LETTERS
 _BY_NAME = (
     ("4d", re.compile(r"\b(dependen[ct]|child|day) ?care\b|\bdc ?fsa\b", re.I)),
     ("4c", re.compile(r"401|403|457|retire|pension|profit.sharing|\b(simple|sep|ira)\b", re.I)),
