@@ -137,7 +137,7 @@ class Tax:
 
     def overview(self, year):
         if year != 2026:
-            return {"year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [], "online_only": False,
+            return {"year": year, "supported": False, "copy": False, "not_over": False, "who_files": {}, "has": {}, "dates": [], "checklist": [], "questions": [], "for_accountant": [], "asked_on_w2": [], "online_only": False,
                     "warnings": [], "below": None, "marks": {}}  # fmt: skip
         if self.copy:
             return self.overview(0) | {"year": year, "supported": True, "copy": True, "who_files": {"contractors": None, "payroll": None}, "has": self.has}
@@ -153,7 +153,11 @@ class Tax:
         if self.who["payroll"] == "payroll_company":
             dates.append(dates[0] | {"item": "company", "title": "Ask your payroll company whether your forms are on their way", "more": "Ask for a copy of each form.", "mine": True, "mark": None, "state": None})
         return {"year": year, "supported": True, "who_files": self.who, "has": self.has, "dates": dates, "checklist": self.checklist, "questions": self.questions + [sort_question(p) for p in self.people if p["asks_sort"] or p["answer"]],
-                "for_accountant": self.for_accountant, "online_only": self.online_only, "below": self.below, "copy": False, "not_over": self.not_over, "warnings": self.warnings, "marks": self.marks}
+                "for_accountant": self.for_accountant, "asked_on_w2": self.asked_on_w2(), "online_only": self.online_only, "below": self.below, "copy": False, "not_over": self.not_over, "warnings": self.warnings, "marks": self.marks}
+
+    def asked_on_w2(self):
+        n = len([q for q in self.questions if q["about"] == "employee:1" and q["value"] is None])
+        return [{"employee_id": 1, "name": "Lena Ortiz", "n": n}] if n and self.admin and self.who["payroll"] == "me" else []
 
     def form(self, form, query):
         if form != "nec" and not self.admin:
