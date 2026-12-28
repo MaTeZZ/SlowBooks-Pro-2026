@@ -861,8 +861,8 @@ def _sender(db, answers: dict, part: str, who: str) -> list[Line]:
     ]  # fmt: skip
 
 
-def _one(db, year, vendor_id, answers, form, full_tin):
-    rows = [p for p in people(db, year, answers) if p["vendor_id"] == vendor_id]
+def _one(db, year, vendor_id, answers, form, full_tin, rows):
+    rows = [p for p in (people(db, year, answers) if rows is None else rows) if p["vendor_id"] == vendor_id]
     p = next((p for p in rows if (p["box"] or "").startswith(f"{form}:")), rows[0] if rows else None)
     v = db.get(Vendor, vendor_id)
     if p is None or v is None:
@@ -976,9 +976,10 @@ def _why_other(p: dict) -> str:
     return f"The Tax Forms page {'; it '.join(why) or 'counts other payments'}."
 
 
-def form_nec(db, year: int, vendor_id: int, answers: dict, full_tin: bool = False) -> Form | None:
-    """The boxes of one 1099-NEC, or None for a vendor without payments."""
-    found = _one(db, year, vendor_id, answers, "nec", full_tin)
+def form_nec(db, year: int, vendor_id: int, answers: dict, full_tin: bool = False, rows: list | None = None) -> Form | None:
+    """The boxes of one 1099-NEC, or None for a vendor without payments. `rows`:
+    people(), when they were read already."""
+    found = _one(db, year, vendor_id, answers, "nec", full_tin, rows)
     if found is None:
         return None
     p, made = found
@@ -1001,8 +1002,8 @@ def form_nec(db, year: int, vendor_id: int, answers: dict, full_tin: bool = Fals
     return made
 
 
-def form_misc(db, year: int, vendor_id: int, answers: dict, full_tin: bool = False) -> Form | None:
-    found = _one(db, year, vendor_id, answers, "misc", full_tin)
+def form_misc(db, year: int, vendor_id: int, answers: dict, full_tin: bool = False, rows: list | None = None) -> Form | None:
+    found = _one(db, year, vendor_id, answers, "misc", full_tin, rows)
     if found is None:
         return None
     p, made = found

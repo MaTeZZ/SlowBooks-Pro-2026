@@ -1327,7 +1327,12 @@ def test_an_old_payroll_without_social_security_wages(client, db_session):
     assert any("cannot be compared" in words for words in levels(total, "stop"))
     n = payroll.form_940(db_session, YEAR, CALM)
     assert {n.get(x).state for x in ("4", "5", "7", "8", "12")} == {"proposal"} and levels(n, "stop")
+    assert f.value("16.1") == "X" and f.get("16.1").state == "proposal"  # under $2,500 only without them
     assert payroll.form_941(db_session, YEAR, 3, CALM).get("12").state == "exact"  # nothing is missing there
+    # unless the pay comes near the wage base: then they decide what counts
+    c.run(9, {"employee_id": amy, "gross_override": 140000, "supplemental": True})
+    third = payroll.form_941(db_session, YEAR, 3, CALM)
+    assert third.get("5a.1").state == "ask" and third.get("12").state == "proposal"
 
 
 def test_a_pay_item_free_of_state_tax_alone(client, db_session):
@@ -1356,7 +1361,8 @@ def test_the_quarter_before_that_the_books_do_not_have(client, db_session):
     exact(payroll.form_941(db_session, YEAR, 3, monthly), "16.1", "X")  # nothing was due for the second quarter
     f = payroll.form_941(db_session, YEAR, 1, monthly)
     assert (f.get("16.1").state, f.get("16.1").key, f.get("16.2").state) == ("ask", "small_before", "proposal")
-    assert [q.about for q in payroll.questions(db_session, YEAR, monthly) if q.key == "small_before"] == ["quarter:1"]
+    for said in ({}, {("quarter:1", "small_before"): "yes"}):  # an answer can still be changed
+        assert [q.about for q in payroll.questions(db_session, YEAR, {**monthly, **said}) if q.key == "small_before"] == ["quarter:1"]
     exact(payroll.form_941(db_session, YEAR, 1, {**monthly, ("quarter:1", "small_before"): "yes"}), "16.1", "X")
     exact(payroll.form_941(db_session, YEAR, 1, {**monthly, ("quarter:1", "small_before"): "no"}), "16.2", "X")
     c.run(12, {"employee_id": amy, "gross_override": 30000, "supplemental": True}, year=2025)  # enough by itself

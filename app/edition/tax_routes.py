@@ -131,7 +131,7 @@ def form(year: int, form: str, request: Request, period: str | None = None, who:
             made = season._payroll()._w2(case.books, who)
     elif form in ("nec", "misc") and who in {p["vendor_id"] for p in case.rows}:  # a number too large for the database, too
         make = contractors.form_nec if form == "nec" else contractors.form_misc
-        made = make(db, year, who, given, full_tin=admin)
+        made = make(db, year, who, given, full_tin=admin, rows=case.rows)
     elif form == "1096":
         made = contractors.form_1096(db, year, given, "misc" if (period or "").lower() == "misc" else "nec", case.online_only)
     if made is None:

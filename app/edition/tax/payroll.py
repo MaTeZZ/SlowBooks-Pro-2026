@@ -543,8 +543,11 @@ def _part_2(f: Sheet, b: Books, quarter: int, q: Quarter) -> None:
         ("16.2", "monthly", "You were a monthly schedule depositor for the entire quarter"),
         ("16.3", "semiweekly", "You were a semiweekly schedule depositor for any part of this quarter"),
     )
+    # a quarter is called small by its line 12: no surer than that line
+    if schedule == "small":
+        first = doubt if why is None else b.fica_gap(quarter=quarter - 1) and Doubt(f"The quarter before may be higher: {b.fica_gap(quarter=quarter - 1)}")
     for line, name, label in boxes:
-        if name == "small" and first:
+        if name == "small" and schedule != "small" and first:
             f.ask(line, label, "Was line 12 of the form for the quarter before under $2,500?", first.key, first.about)
         elif schedule is None and name != "small" and not q.ours:
             f.ask(line, label, OLD_PAYROLL)
@@ -1650,7 +1653,8 @@ def _about_quarters(b: Books) -> list[Question]:
             continue
         out.append(Question("deposits", f"quarter:{n}", f"How much payroll tax did you send the IRS for {month_name[3 * n - 2]} to {month_name[3 * n]}?", "Your payments for Form 941, for example from EFTPS. Count what belongs to these months, also when you paid it later. Enter 0 if you sent nothing.", "money", needed_for=["941"]))
         schedule, _why = _schedule(b, n, q)
-        if schedule != "small" and _why is None and _small_before(b, n) is None:
+        reached = b.next_day(n)
+        if q.total >= SMALL and not (reached and reached.year == b.year) and b.asks_small_before(n):
             before = f"October to December {b.year - 1}" if n == 1 else f"{month_name[3 * n - 5]} to {month_name[3 * n - 3]}"
             out.append(Question("small_before", f"quarter:{n}", f"Was your payroll tax for {before} under $2,500?", "It is line 12 of the Form 941 for that time. Say no if you sent no such form.", "yesno", YES_NO, needed_for=["941"]))
         unsettled |= schedule is None or (schedule != "small" and _why is None)

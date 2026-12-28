@@ -203,6 +203,7 @@ class Books:
         if year != CHECKED_YEAR:
             raise YearNotChecked(f"The rules of {year} were not checked. This page has figures for {CHECKED_YEAR} only.")
         self.db, self.year, self.answers = db, year, Answers(answers)
+        self._lacking: dict = {}
 
     @cached_property
     def settings(self) -> dict:
@@ -395,16 +396,23 @@ class Books:
 
     def small_before(self, quarter: int) -> bool | None:
         """Whether line 12 of the Form 941 before this quarter's was under
-        $2,500, for a quarter before it without pay in the books; None when
-        they do not reach back that far."""
+        $2,500, for a quarter before it without pay in the books, by them or
+        else by the answer."""
+        known = self._small_by_books(quarter)
+        return self.answers.yes("small_before", f"quarter:{quarter}") if known is None else known
+
+    def asks_small_before(self, quarter: int) -> bool:
+        """Also once it is answered: an answer can be changed."""
+        return not (quarter > 1 and self.in_quarter(quarter - 1)) and self._small_by_books(quarter) is None
+
+    def _small_by_books(self, quarter: int) -> bool | None:
+        """None when the books do not reach back that far."""
         if any(p.quarter < quarter for p in self.pays):
             return True  # a quarter without pay, after one with pay
         last = [s for s in self.year_before if s.pay_run.pay_date.month > 9] if quarter == 1 else []
         if sum((_tax(s) for s in last), ZERO) >= facts.of("deposit.small"):
             return False
-        if len({s.pay_run.pay_date.month for s in last}) == 3:
-            return True
-        return self.answers.yes("small_before", f"quarter:{quarter}")
+        return True if len({s.pay_run.pay_date.month for s in last}) == 3 else None
 
     def on_the_payroll(self, day: date) -> tuple[set[int], set[int]]:
         """(whom line 1 of Form 941 counts: paid for a pay period with this
@@ -701,13 +709,19 @@ class Books:
         return f"{self.people[employee_id].full_name}'s opening balance has wages in {', '.join(none)} and no state tax taken from them. Please check it." if none else None
 
     def fica_gap(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
-        """Whose old payroll's social security and Medicare wages are missing."""
+        """Whose old payroll's social security and Medicare wages are missing.
+        With much pay, they decide in later quarters too what is above the
+        wage base."""
         rows: dict = {}
         for p in self.pays:
-            if p.unsaid and employee_id in (None, p.employee_id) and quarter in (None, p.quarter):
+            if p.unsaid and employee_id in (None, p.employee_id) and (quarter in (None, p.quarter) or p.quarter < quarter and self._counts_later(p.employee_id, quarter)):
                 rows.setdefault(p.employee_id, []).append(p)
         said = [f"{self.people[i].full_name}'s opening balance has no social security or Medicare wages for {_quarters(pays)}." for i, pays in rows.items()]
         return " ".join(said) or None
+
+    def _counts_later(self, employee_id: int, quarter: int) -> bool:
+        his = self.of(employee_id)
+        return sum((p.income_wages for p in his), ZERO) > ss_wage_base(self.year) and any(p.quarter == quarter for p in his)
 
     # -- box 12 ----------------------------------------------------------------
 
@@ -746,7 +760,11 @@ class Books:
     def old_benefits_missing(self, employee_id: int) -> bool:
         """A benefit of box 12 applies to this person, and the opening
         balance has no amount for it."""
-        return bool(box12_opening_notes(self.db, self.year, employee_id)) if employee_id in self.openings else False
+        if employee_id not in self.openings:
+            return False
+        if employee_id not in self._lacking:  # asked for the person's form, for the W-3 and for the count
+            self._lacking[employee_id] = bool(box12_opening_notes(self.db, self.year, employee_id))
+        return self._lacking[employee_id]
 
     def premiums(self, employee_id: int) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
         """What the states took from the pay besides income tax: {"CA SDI":
