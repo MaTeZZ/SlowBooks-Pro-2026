@@ -9,14 +9,14 @@ import json
 import re
 from calendar import month_name
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import cached_property
 
 from app.edition.tax import facts
 from app.edition.tax.shapes import money
 from app.models.payroll import PayRun, PayRunStatus, PayRunType, PayStub
-from app.models.time_entries import TimeEntry
+from app.models.time_entries import TimeEntry, TimeEntryStatus
 from app.services import earnings_types, prevailing, settings_service
 from app.services.local_tax import stub_total
 from app.services.payroll_opening import openings_for_year
@@ -38,7 +38,18 @@ ZERO = Decimal("0")
 CHECKED_YEAR = facts.YEAR
 
 HALF = Decimal("0.5")
-_OVERTIME = re.compile(r"\bover[ -]?time\b|\bot\b|\bo/t\b|\bdouble[ -]?time\b|\btime[ -]and[ -]a[ -]half\b", re.I)
+_OVERTIME = re.compile(
+    r"\bover[ -]?time\b|\bo[./]? ?t(?=\W|\d|$)|\bdouble\b|\bdbl\b|\b(double|half)[ -]?time\b|\btime *(and|&|\+|n) *((a|one)[ -]*)?(half|1/2|½)|"
+    r"\b1[.,]5\b|\b1[.,]5 ?x|\bx ?1[.,]5|\b1½|\b1 1/2\b|\bextra hours?\b", re.I,
+)  # fmt: skip
+# Pay with a name that says what it is, and that it is no overtime.
+_OTHER_PAY = re.compile(
+    r"bonus|commission|\btips?\b|gratuit|holiday|vacation|\bpto\b|time off|sick|\bleave\b|jury|bereave|mileage|reimburs|allowance|stipend|per diem|\bcar\b|vehicle|phone|travel|meal|housing|moving|"
+    r"health|insurance|severance|referral|award|\bgift|retro|back pay|advance|piece|salary|regular|training", re.I,
+)  # fmt: skip
+# States that pay overtime by the day too: such hours are not over 40 in a week by themselves.
+_BY_THE_DAY = frozenset(("AK", "CA", "CO", "NV"))
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 NO_ANSWER = (None, "", "unknown", [])
 
@@ -91,6 +102,14 @@ def _tax(stub) -> Decimal:
 
 def quarter_of(day: date) -> int:
     return (day.month - 1) // 3 + 1
+
+
+def _deposit_period(day: date) -> tuple:
+    """The days whose tax a semiweekly depositor sends together: Wednesday to
+    Friday, Saturday to Tuesday, and never across the end of a quarter
+    (Pub. 15 (2026), section 11)."""
+    first = 2 if day.weekday() in (2, 3, 4) else 5
+    return day - timedelta((day.weekday() - first) % 7), quarter_of(day)
 
 
 def state_code(text) -> str:
@@ -156,6 +175,7 @@ class Pay:
     wrongly_taken: Decimal = ZERO
     # an opening balance with pay, and no social security or Medicare wages
     unsaid: bool = False
+    most: Decimal = ZERO  # what may count toward the wage base of it at the most
 
     @property
     def off(self) -> Decimal:
@@ -204,6 +224,7 @@ class Books:
             raise YearNotChecked(f"The rules of {year} were not checked. This page has figures for {CHECKED_YEAR} only.")
         self.db, self.year, self.answers = db, year, Answers(answers)
         self._lacking: dict = {}
+        self._weeks: dict = {}
 
     @cached_property
     def settings(self) -> dict:
@@ -306,10 +327,13 @@ class Books:
             if opening is not None:
                 pay = self._old_quarter(employee_id, opening, row)
                 ss, medicare, room = pay.ss_wages, pay.medicare_wages, None
-                pay.unsaid = pay.income_wages > 0 and (not medicare or not ss and ss_before.get(employee_id, ZERO) < base)
+                pay.most = medicare
+                pay.unsaid = bool(pay.income_wages or pay.tax) and (not medicare or not ss and ss_before.get(employee_id, ZERO) < base)
+                if pay.unsaid:  # without a gross nobody knows how much it was
+                    pay.most = max(d(row.gross), medicare) or Decimal("Infinity")
             else:
                 pay, ss = self._paycheck(row)
-                medicare = pay.medicare_wages
+                medicare = pay.most = pay.medicare_wages
                 room = max(ZERO, base - ss_before.get(employee_id, ZERO))
             if room is not None:
                 # wages first, then tips, up to the base (i941, line 5b)
@@ -375,20 +399,31 @@ class Books:
 
     # -- when the tax was due --------------------------------------------------
 
-    def next_day(self, quarter: int) -> date | None:
-        """The first day by which the tax of one calendar month had come to
-        $100,000, in the year before or up to the end of this quarter. From
-        then on, and all through the next year, the business is a semiweekly
-        depositor (Pub. 15 (2026), section 11)."""
-        days = [(s.pay_run.pay_date, _tax(s)) for s in self.year_before]
-        days += [(p.day, p.tax) for p in self.pays if p.day and p.quarter <= quarter]
-        month: dict = {}
-        for day, tax in sorted(days, key=lambda x: x[0]):
-            key = (day.year, day.month)
-            month[key] = month.get(key, ZERO) + tax
-            if month[key] >= facts.of("deposit.next_day"):
-                return day
-        return None
+    def big_days(self, quarter: int) -> tuple[date | None, list[tuple[date, bool]]]:
+        """(since when the business is a semiweekly depositor because its tax
+        had come to $100,000, the days of the year up to the end of this
+        quarter whose tax was due the next business day, each with whether
+        that is certain). A monthly depositor's tax adds up over the calendar
+        month, a semiweekly depositor's within one deposit period, and after
+        such a day the count begins anew. Who reaches it is a semiweekly
+        depositor from then on and all through the next year (Pub. 15 (2026),
+        section 11)."""
+        said, most = self.answers.get("deposit_schedule"), facts.of("deposit.next_day")
+        by_day: dict = {}
+        for day, tax in [(s.pay_run.pay_date, _tax(s)) for s in self.year_before] + [(p.day, p.tax) for p in self.pays if p.day and p.quarter <= quarter]:
+            by_day[day] = by_day.get(day, ZERO) + tax
+        since, days, month, period = None, [], {}, {}
+        for day in sorted(by_day):
+            semiweekly = since is not None or said == "semiweekly" and day.year == self.year
+            m, p = (day.year, day.month), _deposit_period(day)
+            month[m], period[p] = month.get(m, ZERO) + by_day[day], period.get(p, ZERO) + by_day[day]
+            if (period[p] if semiweekly else month[m]) < most:
+                continue
+            if day.year == self.year:
+                days.append((day, semiweekly or period[p] >= most or said == "monthly"))
+            since = since or (None if semiweekly else day)
+            month[m] = period[p] = ZERO
+        return since, days
 
     @cached_property
     def year_before(self) -> list:
@@ -500,7 +535,9 @@ class Books:
                 out.exempt += d(b.employer_amount)
                 out.tick(b.benefit_code, b.benefit_code)
         before_tax = sum((d(q.pretax_deductions) for q in opening.quarters), ZERO)
-        if not left_out and counted < min(gross - before_tax, FUTA_WAGE_BASE):
+        # pay into a retirement plan counts, as it does for Medicare tax
+        counts = sum((d(q.medicare_wages) for q in opening.quarters), ZERO) or gross - before_tax
+        if not left_out and counted < min(counts, FUTA_WAGE_BASE):
             out.unsaid.append(f"{name}'s opening balance has {'no' if not counted else 'less'} pay that counts for this tax{'' if not counted else ' than it seems'}. The old payroll's report says how much counted.")
         elif before_tax:
             out.guessed.append(f"{name}'s opening balance does not say which part of the deductions was free of unemployment tax.")
@@ -558,7 +595,8 @@ class Books:
 
     def _overtime(self, employee_id, employee) -> dict | None:
         total, unsure, how, unknown, seen = ZERO, [], [], False, False
-        hourly = employee.pay_type is not None and employee.pay_type.value == "hourly"
+        self._sheets = []  # (hours over 40 by the time sheets, hours paid as overtime) of the paychecks where they differ
+        hourly = _by_the_hour(employee)
         for stub in self.stubs_of(employee_id):
             found = self._extra_half(stub, hourly)
             if found is None:
@@ -569,6 +607,11 @@ class Books:
             total += amount or ZERO
             how += [w for w in words if w not in how]
             unsure += [w for w in doubts if w not in unsure]
+        if self._sheets:
+            counted, over = (sum(hours, ZERO) for hours in zip(*self._sheets, strict=True))
+            unsure.insert(0, f"The time sheets show {counted:.2f} hours over 40 in a week among {over:.2f} hours paid as overtime. Only those are in this figure.")
+        if seen and self.week_start is None and self._week_matters(employee_id):
+            unsure.append("This goes by weeks from Monday to Sunday. With another first day of the work week it is another sum: see the question.")
         if hourly and employee_id in self.openings:
             seen = unknown = True
             unsure.append("The pay from before you started here does not say what was overtime.")
@@ -590,21 +633,21 @@ class Books:
         paycheck; the amount is None when it cannot be worked out; None when
         nothing on it looks like overtime."""
         over = d(stub.overtime_hours) + d(stub.doubletime_hours)
-        items = [ln for ln in stub.earnings if ln.calc_method == "hours_multiplier" and (_OVERTIME.search(ln.name) or d(ln.multiplier) >= Decimal("1.5"))]
+        items = [ln for ln in stub.earnings if ln.calc_method == "hours_multiplier" and (self._is_overtime(ln) or d(ln.multiplier) >= Decimal("1.5") and not self._no_overtime(ln))]
         cash = d(stub.gross_pay) - earnings_types.total_of(stub)
         typed = hourly and cash > 0 and not d(stub.hours) and stub.pay_run.run_type != PayRunType.BONUS
         if typed:
             return None, [], ["A paycheck was typed in as an amount, without hours."]
         # overtime paid as an amount, or at a rate of its own: how much of it
         # is the extra half is nowhere
-        named = [ln for ln in stub.earnings if ln not in items and _OVERTIME.search(ln.name) and d(ln.amount) and not ln.non_cash]
+        named = [ln for ln in stub.earnings if ln not in items and self._is_overtime(ln) and d(ln.amount) and not ln.non_cash]
         if named:
             return None, [], [f"{ln.name} was paid as an amount of its own. The app does not know which part of it is the extra half." for ln in named]
         if not over and not items:
             return None
         total, how, unsure = ZERO, [], []
         for ln in items:
-            if _OVERTIME.search(ln.name):
+            if self._is_overtime(ln):
                 times = d(ln.multiplier)
                 extra = times if times < 1 else times - 1  # 0.5 pays the half alone
                 total += money(d(ln.hours) * d(ln.rate) * min(extra, HALF))
@@ -612,7 +655,8 @@ class Books:
             else:
                 unsure.append(f"{ln.name} pays extra for each hour and is not in this figure. Add half the pay rate for its hours over 40 in a week.")
         if not over:
-            return (total, how, unsure) if how or unsure else None
+            # what is left out is known to be there: no figure, and not a zero
+            return (total if how else None, how, unsure) if how or unsure else None
         if not hourly:
             return None, [], ["This person has a salary and overtime hours."]
         if stub.union_wages or any(k.startswith(prevailing.NOTE_PREFIX) for k in _details(stub)):
@@ -620,8 +664,10 @@ class Books:
         weighted = d(stub.regular_hours) + d(stub.overtime_hours) * Decimal("1.5") + d(stub.doubletime_hours) * 2
         counted = self._over_forty(stub)
         if counted is not None and counted < over:
-            unsure.append(f"For the pay of {spoken(stub.pay_run.pay_date)} the time sheets show {counted} hours over 40 a week, and {over} were paid as overtime. Only the hours over 40 are in this figure.")
+            self._sheets.append((counted, over))
             over = counted
+        elif counted is None and w2_w3._stub_state(stub, None).strip() in _BY_THE_DAY:
+            unsure.append("Without time sheets the app cannot tell overtime by the day from hours over 40 in a week. Only the second kind counts.")
         total += money(cash / weighted * over / 2)
         how.append("Half the pay rate for each hour of overtime and double time.")
         if len(stub.earnings) > len([ln for ln in stub.earnings if ln.non_cash]) + len(items):
@@ -629,29 +675,70 @@ class Books:
         return total, how, unsure
 
     def _over_forty(self, stub) -> Decimal | None:
-        """Hours over 40 in the weeks this paycheck touches, from the time
-        sheets, whatever day the company's week starts; None without any."""
-        run = stub.pay_run
-        rows = self._time.get(stub.employee_id, [])
-        if not any(r.pay_run_id == run.id for r in rows):
+        """How many of the overtime hours on this paycheck are over 40 in a
+        work week by the time sheets; None without any."""
+        if not any(r.pay_run_id == stub.pay_run.id for r in self._time.get(stub.employee_id, [])):
             return None
-        most = ZERO
-        for start in range(7):
+        return self._by_week(stub.employee_id, self.week_start or 0).get(stub.pay_run.id, ZERO)
+
+    def _by_week(self, employee_id: int, start: int) -> dict:
+        """{pay run: overtime hours that are over 40 in a week which begins on
+        this weekday}. Each week counts once, also when two paychecks share
+        it: its hours over 40, and no more than were paid as overtime."""
+        if (employee_id, start) not in self._weeks:
             weeks: dict = {}
-            inside = set()
-            for r in rows:
-                week = (r.date.toordinal() - start) // 7
-                weeks[week] = weeks.get(week, ZERO) + d(r.hours_regular) + d(r.hours_overtime) + d(r.hours_doubletime)
-                if run.period_start <= r.date <= run.period_end:
-                    inside.add(week)
-            most = max(most, sum((max(ZERO, weeks[w] - 40) for w in inside), ZERO))
-        return most
+            for r in self._time.get(employee_id, []):
+                weeks.setdefault((r.date.toordinal() - 1 - start) // 7, []).append(r)
+            out: dict = {}
+            for rows in weeks.values():
+                left = max(ZERO, sum((d(r.hours_regular) + d(r.hours_overtime) + d(r.hours_doubletime) for r in rows), ZERO) - 40)
+                for r in sorted(rows, key=lambda r: (r.date, r.id), reverse=True):
+                    hours = min(left, d(r.hours_overtime) + d(r.hours_doubletime))
+                    out[r.pay_run_id] = out.get(r.pay_run_id, ZERO) + hours
+                    left -= hours
+            self._weeks[employee_id, start] = {run: hours for run, hours in out.items() if run and hours}
+        return self._weeks[employee_id, start]
+
+    @cached_property
+    def week_start(self) -> int | None:
+        """The first day of the company's work week, 0 for Monday; None: not said."""
+        day = self.answers.get("week_start")
+        return WEEKDAYS.index(day) if day in WEEKDAYS else None
+
+    def _week_matters(self, employee_id: int) -> bool:
+        return any(self._by_week(employee_id, start) != self._by_week(employee_id, 0) for start in range(1, 7))
+
+    @property
+    def asks_week_start(self) -> bool:
+        return any(self._week_matters(i) for i in self.overtime)
+
+    # A pay item of its own can be overtime under any name.
+
+    @cached_property
+    def odd_items(self) -> dict[int, str]:
+        """Pay items of people paid by the hour whose names do not say what they are."""
+        lines = [ln for s in self.stubs if _by_the_hour(s.employee) for ln in s.earnings if d(ln.amount) and not ln.non_cash and ln.earnings_type_id not in self.tip_items]
+        return {ln.earnings_type_id: ln.name for ln in lines if not _OVERTIME.search(ln.name) and not _OTHER_PAY.search(ln.name)}
+
+    def _is_overtime(self, line) -> bool:
+        return bool(_OVERTIME.search(line.name)) or str(line.earnings_type_id) in (self.answers.many("overtime_items") or [])
+
+    def _no_overtime(self, line) -> bool:
+        """Whether somebody said so."""
+        return line.earnings_type_id in self.odd_items and self.answers.get("overtime_items") is not None and not self._is_overtime(line)
+
+    def maybe_overtime(self, employee_id: int) -> list[str]:
+        """The pay items of this person that still may be overtime."""
+        if self.answers.get("overtime_items") is not None:
+            return []
+        return list(dict.fromkeys(ln.name for s in self.stubs_of(employee_id) for ln in s.earnings if ln.earnings_type_id in self.odd_items and d(ln.amount) and _by_the_hour(s.employee)))
 
     @cached_property
     def _time(self) -> dict[int, list]:
         out: dict = {}
         ids = [s.employee_id for s in self.stubs if d(s.overtime_hours) or d(s.doubletime_hours)]
-        for row in self.db.query(TimeEntry).filter(TimeEntry.employee_id.in_(set(ids))):
+        # hours that were refused, or not approved yet, or brought in as history, were not worked for this pay
+        for row in self.db.query(TimeEntry).filter(TimeEntry.employee_id.in_(set(ids)), TimeEntry.status == TimeEntryStatus.APPROVED, TimeEntry.source.is_(None)):
             out.setdefault(row.employee_id, []).append(row)
         return out
 
@@ -684,14 +771,23 @@ class Books:
         return [
             {"state": st, "box16_state_wages": money(wages), "box17_state_income_tax": money(tax)}
             for st, (wages, tax) in sorted(found.items())
-            if tax or (wages and st not in NO_INCOME_TAX)
+            if tax or (wages or st in self.no_state_wages(employee_id)) and st not in NO_INCOME_TAX
         ]
 
     @staticmethod
     def _without_state(opening) -> list:
         """The quarters of an opening balance with pay and no line of a state."""
-        told = {row.quarter for row in opening.states} if opening else set()
-        return [q for q in opening.quarters if d(q.gross) and q.quarter not in told] if opening else []
+        told = {r.quarter for r in opening.states if d(r.wages) or _state_sums(r)} if opening else set()
+        return [q for q in opening.quarters if (d(q.gross) or d(q.medicare_wages) or d(q.federal_tax)) and q.quarter not in told] if opening else []
+
+    def no_state_wages(self, employee_id: int) -> dict[str, str]:
+        """{state: what an opening balance lacks that has the state's tax, and
+        no wages for it}"""
+        opening, found = self.openings.get(employee_id), {}
+        for r in opening.states if opening else ():
+            if _state_sums(r) and not d(r.wages) and r.state not in NO_INCOME_TAX:
+                found.setdefault(r.state, []).append(r)
+        return {st: f"{self.people[employee_id].full_name}'s opening balance has tax for {st} and no {st} wages for {_quarters(rows)}." for st, rows in found.items()}
 
     def state_gap(self, employee_id: int) -> str | None:
         """Why the state boxes of the W-2 lack what the old payroll took."""
@@ -708,39 +804,109 @@ class Books:
         none = sorted({r.state for r in opening.states if d(r.wages) and not d(r.withholding) and r.state not in NO_INCOME_TAX}) if opening else []
         return f"{self.people[employee_id].full_name}'s opening balance has wages in {', '.join(none)} and no state tax taken from them. Please check it." if none else None
 
-    def fica_gap(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
-        """Whose old payroll's social security and Medicare wages are missing.
-        With much pay, they decide in later quarters too what is above the
-        wage base."""
-        rows: dict = {}
-        for p in self.pays:
-            if p.unsaid and employee_id in (None, p.employee_id) and (quarter in (None, p.quarter) or p.quarter < quarter and self._counts_later(p.employee_id, quarter)):
-                rows.setdefault(p.employee_id, []).append(p)
-        said = [f"{self.people[i].full_name}'s opening balance has no social security or Medicare wages for {_quarters(pays)}." for i, pays in rows.items()]
+    # -- what an opening balance contradicts itself about: every field of it that was
+    # left out is a zero, and only the other fields can tell
+
+    def wage_gap(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
+        """Whose pay from the old payroll is not all there, for line 2 and box 1."""
+        said = []
+        for i, opening in self._opened(employee_id):
+            name, rows = self.people[i].full_name, [q for q in opening.quarters if quarter in (None, q.quarter)]
+            none = [q for q in rows if _gross_missing(q)]
+            if none:
+                said.append(f"{name}'s opening balance has no gross pay, or less than its other figures need, for {_quarters(none)}.")
+            own, typed = _own_pretax(opening), sum((d(q.pretax_deductions) for q in opening.quarters), ZERO)
+            bare = [q for q in opening.quarters if d(q.gross) and not d(q.pretax_deductions)] or [q for q in opening.quarters if d(q.gross)]
+            if own > typed and (short := [q for q in bare if q in rows]):
+                said.append(f"{name}'s opening balance has ${own:,.2f} of benefits taken before tax, and ${typed:,.2f} of pre-tax deductions. Look at {_quarters(short)}.")
         return " ".join(said) or None
 
-    def _counts_later(self, employee_id: int, quarter: int) -> bool:
-        his = self.of(employee_id)
-        return sum((p.income_wages for p in his), ZERO) > ss_wage_base(self.year) and any(p.quarter == quarter for p in his)
+    def wage_doubt(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
+        """More pay than Medicare wages: a deduction is missing, or the pay
+        was free of that tax."""
+        rows = {i: [q for q in o.quarters if quarter in (None, q.quarter) and ZERO < d(q.medicare_wages) < d(q.gross) - d(q.pretax_deductions)] for i, o in self._opened(employee_id)}
+        said = [f"{self.people[i].full_name}'s opening balance has more pay than Medicare wages for {_quarters(found)}, and no pre-tax deduction that explains it. Please check it." for i, found in rows.items() if found]
+        return " ".join(said) or None
+
+    def tax_doubt(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
+        """Pay without federal income tax: left out, or really none."""
+        rows = {i: [q for q in o.quarters if quarter in (None, q.quarter) and d(q.gross) and not d(q.federal_tax)] for i, o in self._opened(employee_id)}
+        said = [f"{self.people[i].full_name}'s opening balance has pay and no federal income tax for {_quarters(found)}. Please check it." for i, found in rows.items() if found]
+        return " ".join(said) or None
+
+    def _opened(self, employee_id: int | None = None) -> list:
+        return [(i, o) for i, o in self.openings.items() if employee_id in (None, i) and i in self.people]
+
+    def fica_gap(self, employee_id: int | None = None, quarter: int | None = None) -> str | None:
+        """Whose old payroll's social security and Medicare wages are missing."""
+        return self._lacks([p for p in self.pays if p.unsaid and employee_id in (None, p.employee_id) and quarter in (None, p.quarter)])
+
+    def base_gap(self, quarter: int) -> str | None:
+        """The same of earlier quarters, when they decide how much of this one
+        is above the wage base."""
+        return self._lacks([p for p in self.pays if p.unsaid and p.quarter < quarter and self._may_pass(p.employee_id, quarter, ss_wage_base(self.year))])
+
+    def high_gap(self, quarter: int) -> str | None:
+        """And when they decide what is above $200,000."""
+        return self._lacks([p for p in self.pays if p.unsaid and p.quarter <= quarter and self._may_pass(p.employee_id, quarter, MEDICARE_ADDITIONAL_THRESHOLD)])
+
+    def _lacks(self, pays) -> str | None:
+        rows: dict = {}
+        for p in pays:
+            rows.setdefault(p.employee_id, []).append(p)
+        said = [f"{self.people[i].full_name}'s opening balance has no social security or Medicare wages for {_quarters(his)}." for i, his in rows.items()]
+        return " ".join(said) or None
+
+    def _may_pass(self, employee_id: int, quarter: int, limit) -> bool:
+        """Whether this person's wages can have come over a limit by the end
+        of a quarter with pay. By the wages these taxes count, not by box 1:
+        pay into a retirement plan is in them."""
+        his = [p for p in self.of(employee_id) if p.quarter <= quarter]
+        return sum((p.most for p in his), ZERO) > limit and any(p.quarter == quarter for p in his)
 
     # -- box 12 ----------------------------------------------------------------
 
-    def by_name(self, employee_id: int) -> dict[str, tuple[Decimal, list[str]]]:
-        """{letter: (amount, names)} of benefits that belong in box 12 going
-        by their name or by what they lower, and that have no letter."""
+    def by_name(self, employee_id: int) -> dict[str, tuple[Decimal, list[str], list[str]]]:
+        """{letter: (amount, the names it only goes by, the questions about
+        them)} of benefits that belong in box 12 going by their name or by
+        what they lower, and that have no letter. Those that somebody said a
+        letter for have no name here."""
         out: dict = {}
+        for code, named, own, amount in self._unlettered(employee_id):
+            guess = _letter(named, own)
+            if not guess:
+                continue
+            key = code and f"box12:{code.id}"
+            word = self.answers.get(key) if key else None
+            if word == "none":
+                continue
+            total, names, keys = out.get(word or guess, (ZERO, [], []))
+            if not word:
+                names = names + ([named.name] if named.name not in names else [])
+                keys = keys + ([key] if key and key not in keys else [])
+            out[word or guess] = total + amount, names, keys
+        return out
+
+    def _unlettered(self, employee_id: int) -> list[tuple]:
+        """(the benefit, its line, whether the employee paid it, amount)"""
         lines = [ln for s in self.stubs_of(employee_id) for ln in s.benefits]
         lines += list(self.openings[employee_id].benefits) if employee_id in self.openings else []
+        out = []
         for ln in lines:
             code = ln.benefit_code
-            named = ln if hasattr(ln, "code") else code
             for own, amount in ((True, d(ln.employee_amount)), (False, d(ln.employer_amount))):
-                if not amount or code and (code.w2_box12_employee if own else code.w2_box12_employer):
-                    continue
-                letter = _letter(named, own)
-                if letter:
-                    total, names = out.get(letter, (ZERO, []))
-                    out[letter] = total + amount, names + ([named.name] if named.name not in names else [])
+                if amount and not (code and (code.w2_box12_employee if own else code.w2_box12_employer)):
+                    out.append((code, ln if hasattr(ln, "code") else code, own, amount))
+        return out
+
+    @cached_property
+    def unlettered(self) -> dict[int, tuple[str, str]]:
+        """{benefit: (its name, the letter it seems to have)}, to be asked about."""
+        out: dict = {}
+        for i in self.people:
+            for code, named, own, _amount in self._unlettered(i):
+                if code and (letter := _letter(named, own)):
+                    out.setdefault(code.id, (named.name, letter))
         return out
 
     def old_deferral(self, employee_id: int) -> Decimal:
@@ -793,6 +959,26 @@ class Books:
         return found, local
 
 
+def _gross_missing(q) -> bool:
+    """A quarter of an opening balance with less gross pay than its other
+    fields can go with."""
+    taxes = (q.federal_tax, q.ss_tax, q.medicare_tax, q.employer_ss_tax, q.employer_medicare_tax)
+    return d(q.gross) < max(d(v) for v in (q.ss_wages, q.medicare_wages, q.futa_wages, q.pretax_deductions)) or not d(q.gross) and any(d(t) for t in taxes)
+
+
+def _own_pretax(opening) -> Decimal:
+    """What the old payroll took before income tax, by its benefits."""
+    return sum((d(b.employee_amount) for b in opening.benefits if b.benefit_code and b.benefit_code.category == "pretax" and b.benefit_code.reduces_federal), ZERO)
+
+
+def _state_sums(row) -> bool:
+    return any(d(v) for v in (row.withholding, row.other_employee, row.suta_wages))
+
+
+def _by_the_hour(employee) -> bool:
+    return employee is not None and employee.pay_type is not None and employee.pay_type.value == "hourly"
+
+
 def _quarters(rows) -> str:
     """ "January to June", "July to September" of rows with a quarter."""
     parts: list = []
@@ -805,6 +991,9 @@ def _quarters(rows) -> str:
 
 
 _HEALTH = re.compile(r"health|medical|dental|vision|insurance", re.I)
+# An IRA of the employee's own, and the programs of the states that are one:
+# no plan of the company, and nothing for box 12.
+_IRA = re.compile(r"\bira\b|cal ?savers|\b\w+ ?saves\b|secure ?(choice|savings)|ct ?savings|retire ?(path|ready)|ri ?savers", re.I)
 _PLAN = re.compile(r"\b(40[13]|457)\b|\b40[13]\(?k|\b40[13]k|retire|pension|\b(simple|sep|sarsep|ira)\b|deferral", re.I)
 
 
@@ -823,16 +1012,20 @@ def _letter(benefit, own: bool) -> str | None:
     lowers = benefit.category == "pretax" and benefit.reduces_federal and not benefit.reduces_fica
     if not lowers and not (roth and benefit.category != "pretax"):
         return None
+    # a SIMPLE or a SEP has its letter also when it is a Roth
+    if not re.search(r"40[13]|457", name):
+        if re.search(r"\bsimple\b", name, re.I):
+            return "S"
+        if re.search(r"\b(sar)?sep\b", name, re.I):
+            return "F"
+        if _IRA.search(name):
+            return "S" if lowers else None  # of all IRAs only the company's own lowers the wages
     if "403" in name:
         return "BB" if roth else "E"
     if "457" in name:
         return "EE" if roth else "G"
     if roth:
         return "AA"
-    if re.search(r"\bsimple\b", name, re.I):
-        return "S"
-    if re.search(r"\b(sar)?sep\b", name, re.I):
-        return "F"
     # nothing else lowers income tax wages alone, whatever it is called
     return "D" if plan or not re.search(r"\b(health|dental|vision|medical|cafeteria|care|fsa)\b", name, re.I) else None
 
@@ -844,6 +1037,13 @@ _BY_NAME = (
     ("4c", re.compile(r"401|403|457|retire|pension|profit.sharing|\b(simple|sep|ira)\b", re.I)),
     ("4b", re.compile(r"\blife\b", re.I)),
 )
+
+
+# What a letter of box 12 stands for, to choose from.
+LETTERS = {
+    "D": "A 401(k)", "AA": "A Roth 401(k)", "S": "A SIMPLE IRA of the company", "E": "A 403(b)", "BB": "A Roth 403(b)", "F": "A SEP that people pay into from their pay",
+    "G": "A 457(b)", "EE": "A Roth 457(b)", "W": "A health savings account (HSA)", "C": "Life insurance over $50,000 that the company pays",
+}  # fmt: skip
 
 
 def benefit_kind(benefit, code) -> tuple[str, bool]:

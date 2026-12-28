@@ -1390,3 +1390,288 @@ def test_while_the_year_runs_every_form_says_so(client, db_session, monkeypatch)
         words = " ".join(levels(form, "warn"))
         assert "is not over yet" in words and "December 31, 2026 is still a draft" in words, form.form
     assert "draft" not in " ".join(levels(payroll.form_941(db_session, YEAR, 3, CALM), "warn"))
+
+
+# -- an opening balance that contradicts itself -----------------------------------------
+
+
+OLD = dict(quarter=1, gross=15000, federal_tax=1500, pretax_deductions=600, ss_wages=15000, ss_tax=930, employer_ss_tax=930, medicare_wages=15000, medicare_tax="217.50", employer_medicare_tax="217.50", futa_wages=7000, net=0)
+OLD_STATE = dict(state="CA", wages=14400, withholding=450, suta_wages=7000, other_employee=150)
+
+
+def switched(client, db, without=(), state_without=()):
+    """60,000 a year in California, 200 a month into a 401(k); the first
+    quarter came from an old payroll, whose fields named here were left out."""
+    c = Company(client, db, "CA")
+    amy = c.hire("Amy", 60000, works="CA")
+    plan = c.benefit("K401", amy, 200, w2_box12_employee="D", name="401(k)")
+    row = {k: v for k, v in OLD.items() if k not in without} | {"states": [{k: v for k, v in OLD_STATE.items() if k not in state_without}]}
+    c._ok(client.put(f"/api/employees/{amy}/opening-ytd", json={"year": YEAR, "as_of": "2026-03-31", "quarters": [row], "benefits": [{"benefit_code_id": plan, "employee_amount": 600}]}))
+    for month in range(4, 13):
+        c.run(month, amy)
+    answers = {**CALM, ("quarter:1", "small_before"): "no"}
+    return payroll.form_941(db, YEAR, 1, answers), payroll.w2(db, YEAR, amy, answers), payroll.form_940(db, YEAR, answers), payroll.w3(db, YEAR, answers), payroll.holes(payroll.Books(db, YEAR, answers))
+
+
+def test_an_opening_balance_with_everything_is_sure(client, db_session):
+    f, w, n, total, holes = switched(client, db_session)
+    exact(f, "2", D(14400))
+    exact(f, "3", D(1500))
+    exact(f, "12", D(3795))
+    exact(w, "1", D(57600))
+    exact(w, "16", D(57600), "CA")
+    exact(n, "3", D(60000))
+    assert not holes and not levels(f, "stop") and not levels(w, "stop") and not levels(total, "stop")
+
+
+@pytest.mark.parametrize("without", [("gross",), ("pretax_deductions",)])
+def test_pay_that_cannot_be_right_is_no_figure(client, db_session, without):
+    f, w, n, total, holes = switched(client, db_session, without)
+    assert f.get("2").state == w.get("1").state == total.get("1").state == n.get("3").state == n.get("4").state == "ask"
+    assert all(levels(form, "stop") for form in (f, w, n))
+    assert any("Line 2 of the four Forms 941 and box 1 of the W-3 cannot be compared" in words for words in levels(total, "stop"))
+    assert len(holes) == 1 and "January to March" in holes[0][1]
+    exact(f, "5a.1", D(15000))  # what the old payroll did say stays
+    exact(f, "12", D(3795))
+    exact(n, "8", D(42))
+
+
+def test_pay_without_income_tax_is_to_be_checked(client, db_session):
+    f, w, _n, total, _holes = switched(client, db_session, ("federal_tax",))
+    assert (f.value("3"), f.get("3").state) == (D(0), "proposal") and "no federal income tax for January to March. Please check it." in f.get("3").note
+    assert {f.get(n).state for n in ("6", "10", "12", "16.1")} == {"proposal"} and "unless line 12" in f.get("16.month1").note
+    assert w.get("2").state == total.get("2").state == "proposal"
+    exact(f, "5e", D(2295))
+
+
+def test_state_tax_without_state_wages(client, db_session):
+    f, w, _n, total, holes = switched(client, db_session, state_without=("wages",))
+    assert w.get("16", "CA").state == total.get("16").state == "ask" and any("Box 16" in words for words in levels(w, "stop"))
+    assert [text for _i, text in holes] == ["Amy Example's opening balance has tax for CA and no CA wages for January to March."]
+    exact(f, "2", D(14400))
+
+
+def test_more_pay_than_medicare_wages_is_to_be_checked(client, db_session):
+    """A health plan before tax was left out: the Medicare wages tell."""
+    c = Company(client, db_session)
+    amy = c.hire("Amy", 60000)
+    c.opening(amy, "2026-03-31", full_quarter(1, 15000, 1500, futa=7000, fica=14400))
+    row = payroll.w2(db_session, YEAR, amy, CALM).get("1")
+    assert (row.value, row.state) == (D(15000), "proposal") and "more pay than Medicare wages" in row.note
+
+
+def test_the_wage_base_counts_pay_into_a_retirement_plan(client, db_session):
+    """204,000 a year with 1,700 a month in a 401(k). Box 1 is below 184,500,
+    the social security wages are not: the last quarter has 31,500 of them."""
+    c = Company(client, db_session)
+    amy = c.hire("Amy", 204000)
+    c.benefit("K401", amy, 1700, w2_box12_employee="D")
+    c.opening(amy, "2026-03-31", {"quarter": 1, "gross": 51000, "pretax_deductions": 5100, "federal_tax": 9000, "futa_wages": 7000, "net": 0})
+    for month in range(4, 13):
+        c.run(month, amy)
+    second, last = (payroll.form_941(db_session, YEAR, n, CALM) for n in (2, 4))
+    exact(second, "12", c.paid(TAXES, (4, 5, 6)))  # nothing of it can be over the base yet
+    assert last.get("5a.1").state == last.get("5a.2").state == "ask" and last.get("12").state == "proposal" and levels(last, "stop")
+    exact(last, "2", D(45900))
+    exact(last, "5c.1", D(51000))  # Medicare tax has no base
+
+
+def test_what_an_old_payroll_leaves_open_is_no_sure_zero(client, db_session):
+    c = Company(client, db_session)
+    rich, other = c.hire("Rich", 264000), c.hire("Olga", 264000)
+    c.opening(rich, "2026-03-31", {"quarter": 1, "gross": 66000, "federal_tax": 9000, "futa_wages": 7000, "net": 0})
+    c.opening(other, "2026-03-31", full_quarter(1, 66000, 9000, futa=7000))
+    for month in range(4, 13):
+        c.run(month, rich, other)
+    first, last = (payroll.form_941(db_session, YEAR, n, CALM) for n in (1, 4))
+    assert last.get("5d.1").state == last.get("5d.2").state == "ask" and "64,000.00" in last.get("5d.1").note  # Olga's, and Rich has as much
+    for line in ("5e", "12"):
+        assert last.get(line).state == first.get(line).state == "proposal"
+        assert last.get(line).note.startswith("May be too high or too low: Rich") and first.get(line).note.startswith("Too low: Rich")
+    assert first.get("5d.1").state == "blank"  # nobody can have come to 200,000 by then
+
+
+def test_the_sums_of_an_old_payroll_that_says_nothing_are_open(client, db_session):
+    c = Company(client, db_session)
+    amy = c.hire("Amy", 60000)
+    c.opening(amy, "2026-03-31", {"quarter": 1, "gross": 15000, "federal_tax": 1500, "net": 0})
+    f = payroll.form_941(db_session, YEAR, 1, CALM)
+    assert f.get("5a.1").state == f.get("5e").state == "ask" and f.get("5e").note.startswith("Too low") and f.get("5d.1").state == "blank"
+
+
+def test_a_940_with_no_wages_from_the_old_payroll_is_open_and_not_empty(client, db_session):
+    c = Company(client, db_session, "CA")
+    amy = c.hire("Amy", 60000, works="CA")
+    c.opening(amy, "2026-03-31", full_quarter(1, 15000, 900, states=[{"state": "CA", "wages": 15000, "withholding": 300}]))
+    f = payroll.form_940(db_session, YEAR, CALM)
+    assert {f.get(n).state for n in ("1a", "2", "7", "8", "9", "10", "11", "12", "13", "14", "15a", "17")} == {"ask"}
+    assert "no pay that counts for this tax" in f.get("7").note
+    exact(f, "3", D(15000))
+
+
+def test_pay_into_a_retirement_plan_counts_for_unemployment_tax(client, db_session):
+    c = Company(client, db_session)
+    amy = c.hire("Amy", 60000)
+    c.opening(amy, "2026-03-31", full_quarter(1, 8000, 500, pretax=2000, futa=6000, fica=8000))
+    f = payroll.form_940(db_session, YEAR, CALM)
+    assert (f.value("7"), f.get("7").state, f.get("8").state) == (D(6000), "proposal", "proposal") and levels(f, "stop")
+    assert not any("same either way" in (row.note or "") for row in f.lines)
+    c.opening(amy, "2026-03-31", full_quarter(1, 8000, 500, pretax=2000, futa=7000, fica=8000))
+    exact(payroll.form_940(db_session, YEAR, CALM), "7", D(7000))
+
+
+# -- overtime by the week, and by any name ------------------------------------------------
+
+
+class Hours(Company):
+    def day(self, who, on, hours, how="approve", week=None):
+        """Hours of one day, over eight as overtime, as California pays them."""
+        body = {"employee_id": who, "date": on, "hours_regular": min(hours, 8), "hours_overtime": max(0, hours - 8)} if week is None else {"employee_id": who, "date": on, "hours_overtime": hours}
+        made = self._ok(self.client.post("/api/time-entries", json=body))["id"]
+        if how:
+            self._ok(self.client.post(f"/api/time-entries/{made}/{how}", json={}))
+
+    def period(self, who, start, end):
+        made = self._ok(self.client.post("/api/payroll", json={"period_start": start, "period_end": end, "pay_date": end, "stubs": [{"employee_id": who, "use_time_entries": True}]}))["id"]
+        self._ok(self.client.post(f"/api/payroll/{made}/process"))
+
+
+def test_four_long_days_a_week_are_not_over_forty(client, db_session):
+    """Days that change from week to week: 40 hours in each week from Monday
+    to Sunday, and more in some seven days in a row."""
+    c = Hours(client, db_session, "CA")
+    who = c.hire("Rota", hourly=20, works="CA", pay_frequency="weekly")
+    for n in (7, 9, 10, 11):
+        c.day(who, f"2026-01-{n:02d}", 10)
+    c.day(who, "2026-01-08", 10, how="reject")  # and never happened
+    c.day(who, "2026-01-08", 10, how=None)  # nobody has approved it
+    c.period(who, "2026-01-05", "2026-01-11")
+    for n in (12, 13, 14, 16):
+        c.day(who, f"2026-01-{n}", 10)
+    c.period(who, "2026-01-12", "2026-01-18")
+    row = payroll.overtime(db_session, YEAR, CALM)[0]
+    assert row["amount"] == D(0) and "0.00 hours over 40 in a week among 16.00 hours" in row["unsure"][0] and "Monday to Sunday" in row["unsure"][1]
+    # the day the week starts on changes the sum here, so it is asked
+    asked = {q.key: q for q in payroll.questions(db_session, YEAR, CALM)}
+    assert asked["week_start"].suggested == "Monday" and asked["week_start"].owner
+    friday = {**CALM, ("company", "week_start"): "Friday"}  # January 9 to 15 are then one week, of 60 hours
+    row = payroll.overtime(db_session, YEAR, friday)[0]
+    assert row["amount"] == D(120) and not any("Monday to Sunday" in text for text in row["unsure"])
+
+
+def test_a_week_that_two_paychecks_share_counts_once(client, db_session):
+    c = Hours(client, db_session, "CA")
+    who = c.hire("Semi", hourly=20, works="CA", pay_frequency="semi_monthly")
+    for n, hours in ((6, 12), (7, 12), (12, 8), (13, 8), (14, 8), (15, 8)):
+        c.day(who, f"2026-01-{n:02d}", hours)
+    c.period(who, "2026-01-01", "2026-01-15")
+    c.day(who, "2026-01-16", 8)
+    c.day(who, "2026-01-17", 8, week="over forty")
+    c.period(who, "2026-01-16", "2026-01-31")
+    assert payroll.overtime(db_session, YEAR, CALM)[0]["amount"] == D(80)  # the Saturday, not the two long days
+
+
+@pytest.mark.parametrize("name", ["Time & a half", "OT1.5 pay", "O.T.", "OT2", "Time and 1/2", "1.5x", "Dbl time", "Extra hours at 1.5"])
+def test_overtime_by_its_other_names(client, db_session, name):
+    c = Company(client, db_session)
+    amy, item = c.hire("Amy", hourly=20), c.item(name)
+    c.run(1, {"employee_id": amy, "hours": 160, "earnings": [{"earnings_type_id": item, "amount": 150}]})
+    assert payroll.w2(db_session, YEAR, amy, CALM).get("12a.amount").key == "overtime_ok"
+
+
+def test_a_pay_item_nobody_understands_is_asked_about_once(client, db_session):
+    c = Company(client, db_session)
+    amy, ben, boss = c.hire("Amy", hourly=20), c.hire("Ben", hourly=20), c.hire("Bea", 90000)
+    storm, bonus = c.item("Storm work", calc_method="hours_multiplier", multiplier=1.5), c.item("Bonus")
+    c.run(1, {"employee_id": amy, "hours": 160, "earnings": [{"earnings_type_id": storm, "hours": 5}]}, {"employee_id": ben, "hours": 160, "earnings": [{"earnings_type_id": bonus, "amount": 90}]}, boss)
+    asked = [q for q in payroll.questions(db_session, YEAR, CALM) if q.key == "overtime_items"]
+    assert [v for v, _ in asked[0].choices] == ["none", str(storm)] and asked[0].owner and len(asked) == 1
+    row = payroll.w2(db_session, YEAR, amy, CALM).get("12a.amount")
+    assert (row.state, row.key) == ("ask", "overtime_items") or row.key == "overtime_ok" and row.value is None  # never a zero
+    assert payroll.w2(db_session, YEAR, ben, CALM).get("12a").state == "blank"
+    said = {**CALM, ("company", "overtime_items"): [str(storm)]}
+    assert payroll.w2(db_session, YEAR, amy, said).value("12a.amount") == D(50)
+    none = {**CALM, ("company", "overtime_items"): ["none"]}
+    assert payroll.w2(db_session, YEAR, amy, none).get("12a").state == "blank" and not payroll.overtime(db_session, YEAR, none)
+
+
+# -- box 12 by name ------------------------------------------------------------------------
+
+
+def after_tax(c, who, code, name):
+    return c.benefit(code, who, 150, name=name, kind="deduction", category="posttax", reduces_federal=False, reduces_state=False)
+
+
+def test_an_ira_of_the_employees_own_is_not_in_box_12(client, db_session):
+    c = Company(client, db_session, "CA")
+    amy, ben = c.hire("Amy", 60000, works="CA"), c.hire("Ben", 60000, works="CA")
+    for n, name in enumerate(("CalSavers Roth IRA", "OregonSaves", "Illinois Secure Choice Roth")):
+        after_tax(c, amy, f"I{n}", name)
+    mine = after_tax(c, ben, "R4", "Roth account")
+    c.run(1, amy, ben)
+    w = payroll.w2(db_session, YEAR, amy, CALM)
+    assert w.get("12a").state == w.get("13.2").state == "blank"
+    assert not [q for q in payroll.questions(db_session, YEAR, CALM) if q.key.startswith("box12") and not q.key.endswith(f":{mine}")]
+    # a Roth without a word about the plan is a question, and "none" is an answer to it
+    row = payroll.w2(db_session, YEAR, ben, CALM).get("12a.amount")
+    assert (row.value, row.state, row.key) == (D(150), "proposal", f"box12:{mine}")
+    q = next(q for q in payroll.questions(db_session, YEAR, CALM) if q.key == f"box12:{mine}")
+    assert q.suggested == "AA" and q.choices[-1][0] == "none"
+    for value, box, plan in (("none", "blank", "blank"), ("AA", "exact", "exact")):
+        said = {**CALM, ("company", q.key): value}
+        w = payroll.w2(db_session, YEAR, ben, said)
+        assert ((w.get("12a.amount") or w.get("12a")).state, w.get("13.2").state) == (box, plan)
+    exact(payroll.w3(db_session, YEAR, {**CALM, ("company", q.key): "AA"}), "12a", D(150))
+
+
+@pytest.mark.parametrize("name, category, letter", [("SIMPLE IRA", "pretax", "S"), ("Roth SIMPLE IRA", "posttax", "S"), ("SIMPLE 401(k)", "pretax", "D"), ("Roth 401(k)", "posttax", "AA"), ("Roth 403(b)", "posttax", "BB"), ("Roth IRA", "posttax", None)])
+def test_the_letter_of_a_name(name, category, letter):
+    from types import SimpleNamespace
+
+    from app.edition.tax.payroll_books import _letter
+
+    pre = category == "pretax"
+    assert _letter(SimpleNamespace(code="X", name=name, category=category, reduces_federal=pre, reduces_fica=False, employer_taxable=False), True) == letter
+
+
+# -- $100,000 ---------------------------------------------------------------------------------
+
+
+def test_the_100000_of_a_semiweekly_depositor_come_within_a_few_days(client, db_session):
+    """Pub. 15 (2026), section 11: $95,000 on a Monday and $10,000 on the
+    Wednesday are two periods. For who pays once a month they are one."""
+    c = Company(client, db_session)
+    amy = c.hire("Amy", 120000)
+    for day in (16, 30):
+        c.run(1, {"employee_id": amy, "gross_override": 200000, "supplemental": True}, day=day)
+
+    def of(schedule):
+        return payroll.form_941(db_session, YEAR, 1, {**CALM, **({("company", "deposit_schedule"): schedule} if schedule else {})})
+
+    f = of("semiweekly")
+    assert 50000 < min(tax for _day, tax in f.days) and max(tax for _day, tax in f.days) < 100000 < f.value("12")
+    exact(f, "16.3", "X")
+    assert f.get("16.3").note is None and not any("next business day" in words for words in levels(f, "warn"))
+    f = of("monthly")
+    exact(f, "16.3", "X")
+    assert "January 30, 2026" in f.get("16.3").note and any("It had to be paid the next business day." in words for words in levels(f, "warn"))
+    assert any("if you send the tax once a month" in words for words in levels(of(None), "warn"))
+    c.run(2, {"employee_id": amy, "gross_override": 450000, "supplemental": True}, day=4)
+    assert any("By February 4, 2026" in words for words in levels(of("semiweekly"), "warn"))
+
+
+def test_the_old_payrolls_tax_of_the_month_counts_too(client, db_session):
+    c = Company(client, db_session)
+    amy = c.hire("Amy", 120000)
+    c.opening(amy, "2026-03-15", full_quarter(1, 184500, 60000, futa=7000))
+    c.run(3, {"employee_id": amy, "gross_override": 150000, "supplemental": True})
+    old = 60000 + 2 * (D("11439.00") + D("2675.25"))
+    monthly = {**CALM, ("company", "deposit_schedule"): "monthly", ("month:1", "old_payroll_tax"): "10000", ("month:2", "old_payroll_tax"): "10000", ("month:3", "old_payroll_tax"): str(old - 20000)}
+    f = payroll.form_941(db_session, YEAR, 1, monthly)
+    assert c.paid(TAXES) < 100000 < c.paid(TAXES) + old - 20000
+    exact(f, "16.3", "X")
+    assert f.get("16.2").state == "blank" and "In March the tax, with that of your old payroll" in f.get("16.3").note and any("In March" in words for words in levels(f, "warn"))
+    c.run(4, {"employee_id": amy, "gross_override": 20000, "supplemental": True})
+    exact(payroll.form_941(db_session, YEAR, 2, monthly), "16.3", "X")  # and from then on
+    calm = {**monthly, ("month:1", "old_payroll_tax"): str(old - 20000), ("month:3", "old_payroll_tax"): "10000"}
+    exact(payroll.form_941(db_session, YEAR, 1, calm), "16.2", "X")
