@@ -115,7 +115,7 @@ def test_every_way_out_brings_the_key(way, form, client, seed_accounts, ai, monk
     assert server.seen and set(server.keys()) == {f"Bearer {SECRET}"}, server.seen
     posted = {p for m, p, _, _ in server.seen if m == "POST" and p != "/api/show"}
     if way != "models":
-        assert posted == ({"/v1/chat/completions"} if form == "openai" or way in ("insights", "a category", "a statement's shops") else {"/api/chat"})
+        assert posted == ({"/v1/chat/completions"} if form == "openai" or way == "insights" else {"/api/chat"})
 
 
 @pytest.mark.parametrize("form", ["openai", "ollama"])

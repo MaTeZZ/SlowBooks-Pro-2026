@@ -317,7 +317,7 @@ def send(method: str, url: str, headers: dict | None, body) -> httpx.Response:
     if tried:
         seconds = min(seconds, max(1.0, tried[1] - time.monotonic()))
     ips = resolve(here)
-    if method == "POST" and (_shows_a_picture(body) or _has_tools(body)) and _is_ollama(here):
+    if method == "POST" and _wants_room(body) and _is_ollama(here):
         answer = _connect(here, ips, "POST", f"{here.scheme}://{here.netloc}/api/chat", headers, to_ollama(body), seconds)
         return from_ollama(answer) if answer.status_code == 200 else answer
     return _connect(here, ips, method, url, headers, body, seconds)
@@ -345,12 +345,13 @@ def _connect(here, ips, method, url, headers, body, seconds, connect=5.0, key=No
 # -- pages, and talks with tools -----------------------------------------------
 # On a computer with less than 24 GB of graphics memory Ollama gives a request
 # 4096 tokens in all, and /v1 has no way to ask for more. A page with its words
-# and the answer needs more, and so do the tools of the question box; what does
-# not fit, Ollama drops without a word, and a model that never saw the page
-# makes one up. So these go to Ollama's own address, which takes the size and
+# and the answer needs more, and so do the tools of the question box and a chart
+# of 300 accounts to choose from. What does not fit, Ollama drops without a
+# word, and a model that never saw the page makes one up. So these go to Ollama's own address, which takes the size and
 # says when it is short.
 
 CONTEXT = 16384
+MANY_WORDS = 3000  # tokens of words that leave no room for an answer in 4096
 _known: dict = {}  # what a program said of itself or of a model: (until, answer)
 
 
@@ -367,6 +368,19 @@ def _learn(key: tuple, said):
 def _shows_a_picture(body) -> bool:
     messages = body.get("messages") if isinstance(body, dict) else None
     return any(isinstance(p, dict) and p.get("type") == "image_url" for m in messages or [] if isinstance(m.get("content"), list) for p in m["content"])
+
+
+def _wants_room(body) -> bool:
+    """A page, a talk with tools, a form to fill in, or many words: the
+    category of a purchase is asked for without a page, but with the whole
+    chart of accounts, and one that was cut off would never be chosen."""
+    if not isinstance(body, dict):
+        return False
+    if body.get("response_format") or _shows_a_picture(body) or _has_tools(body):
+        return True
+    said = [m.get("content") for m in body.get("messages") or [] if isinstance(m, dict)]
+    texts = [t for c in said for t in ([c] if isinstance(c, str) else [p.get("text") or "" for p in c or [] if isinstance(p, dict)])]
+    return sum(map(_tokens, texts)) > MANY_WORDS
 
 
 def _has_tools(body) -> bool:
