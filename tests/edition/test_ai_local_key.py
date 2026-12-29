@@ -66,12 +66,21 @@ def _page(kind):
         db.close()
 
 
+def _ideas(ask):
+    from app.edition import paper
+
+    with database.SessionLocal() as db:
+        ask(db, paper._spending(db))
+
+
 WAYS = {
     "insights": lambda client: client.post("/api/analytics/ai-insights?force=true"),
     "models": lambda client: client.get("/api/analytics/ai-models"),
     "the box": lambda client: client.post("/api/edition/ask", json={"question": "Who owes us money?"}),
     "a bill": lambda client: _page("bill"),
     "a statement": lambda client: _page("statement"),
+    "a category": lambda client: _ideas(lambda db, accounts: page_ai.suggest_category(db, "Harbor Fuel", None, accounts)),
+    "a statement's shops": lambda client: _ideas(lambda db, accounts: page_ai.suggest_categories(db, ["Harbor Fuel", "Blue Kettle Cafe"], accounts)),
 }
 
 
@@ -106,7 +115,7 @@ def test_every_way_out_brings_the_key(way, form, client, seed_accounts, ai, monk
     assert server.seen and set(server.keys()) == {f"Bearer {SECRET}"}, server.seen
     posted = {p for m, p, _, _ in server.seen if m == "POST" and p != "/api/show"}
     if way != "models":
-        assert posted == ({"/v1/chat/completions"} if form == "openai" or way == "insights" else {"/api/chat"})
+        assert posted == ({"/v1/chat/completions"} if form == "openai" or way in ("insights", "a category", "a statement's shops") else {"/api/chat"})
 
 
 @pytest.mark.parametrize("form", ["openai", "ollama"])
