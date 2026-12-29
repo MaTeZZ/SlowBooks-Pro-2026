@@ -594,6 +594,20 @@ def test_the_test_entry_is_the_boxs_own_and_reaches_no_books(client, ai):
     assert client.get("/api/invoices").json() == []
 
 
+@pytest.mark.parametrize("words", [
+    "The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 5120>= n_ctx: 4096). Try to load the model with a larger context length.",
+    "the request exceeds the available context size, try increasing it", "This model's maximum context length is 4096 tokens.",
+])  # fmt: skip
+def test_a_program_that_gives_it_too_little_room(words, ai):
+    """LM Studio starts a model with 4,096 tokens, whatever the model can hold."""
+
+    def answer(body):
+        return (400, {"error": {"message": words}}) if len(body.get("tools") or []) > 5 else good_model(body)
+
+    got = ai_local.test(ai(answer, version=None).url, "m")
+    assert got["ask"] and got["prepare"] is False and "set its context length to 16,384 or more in your AI program" in got["sentence"]
+
+
 def test_a_slow_test_entry_is_called_slow(ai, monkeypatch):
     def answer(body):
         if any(t["function"]["name"] == "propose_invoice" for t in body.get("tools") or []):

@@ -259,19 +259,25 @@ class _Trial:
         return bool(self.made) and not self.others and all("harbor" in made["customer"].lower() and lines(made) == _TRIAL_LINES for made in self.made)
 
 
-def shows_it_prepares(model: str) -> bool:
-    """One of the tasks of ai_local.test, at the address that is tried there:
-    an invented invoice with a list of lines, with the instructions and the
-    tools the box really uses."""
+# as LM Studio and llama.cpp say that the instructions and tools do not fit
+_NO_ROOM = re.compile(r"context (?:length|size|window)|n_ctx|n_keep|maximum context|too many tokens", re.I)
+
+
+def shows_it_prepares(model: str) -> str:
+    """"yes", "wrong" or "room" (the program gives the model too little of
+    it). One of the tasks of ai_local.test, at the address that is tried
+    there: an invented invoice with a list of lines, with the instructions
+    and the tools the box really uses."""
     spec, today, tools = ai_service.PROVIDERS["local"], date.today(), tools_for(True, True)
     instructions = INSTRUCTIONS.format(today=f"{today:%A}, {today}", year=today.replace(month=1, day=1)).replace(_CANNOT, PREPARE)
     line = _Line(spec, model, instructions, TRIAL, [], tools, None, ROOM)
-    trial = _Trial(line)
+    trial, room = _Trial(line), False
     try:
         ai_service.call_with_tools("local", "", model, TRIAL, tools, trial, max_calls=ROUNDS, client=line)
     except Exception as exc:  # whatever it answered, it was not the entry
         log.info("A model on this computer did not finish its test entry (%s)", type(exc).__name__)
-    return trial.right()
+        room = isinstance(exc, AIProviderError) and bool(_NO_ROOM.search(str(exc)))
+    return "yes" if trial.right() else "room" if room else "wrong"
 
 
 def _own_numbers(wish) -> list:

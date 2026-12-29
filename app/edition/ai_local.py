@@ -755,13 +755,13 @@ def test(url: str, model: str, scope: str = "computer", key: str = "") -> dict:
             said = ""  # many programs answer a model without tools with an error
         tools = bool(looked_up) and ("7316.40" in _amounts(said) or "7316.4" in _amounts(said))
         too_slow = not tools and time.monotonic() - started >= TRIAL_SECONDS
-    prepares, slow_there = False, False
+    showed, slow_there = "", False
     if reads and adds and honest and tools:
         with _try_out(here, PREPARING_SECONDS, key):
             asked[0] += 1
             begun = time.monotonic()
-            prepares = box.shows_it_prepares(model)
-            slow_there = not prepares and time.monotonic() - begun >= PREPARING_SECONDS
+            showed = box.shows_it_prepares(model)
+            slow_there = showed == "wrong" and time.monotonic() - begun >= PREPARING_SECONDS
     with _try_out(here, max(30.0, TRIAL_SECONDS - (time.monotonic() - started)), key):
         pages = False
         if _says_it_sees(here, model) is not False:
@@ -771,6 +771,7 @@ def test(url: str, model: str, scope: str = "computer", key: str = "") -> dict:
             except ai_service.AIProviderError:
                 pass  # so does a program whose model takes no picture
         _learn(("sees", here.base, model), pages)
+    prepares = showed == "yes"
     seconds = round((time.monotonic() - started) / asked[0], 1)
     insights = reads and honest
     good = {"insights": insights, "ask": insights and adds and tools, "prepare": prepares, "pages": pages}
@@ -778,7 +779,9 @@ def test(url: str, model: str, scope: str = "computer", key: str = "") -> dict:
         words = "This model is good enough for AI Insights, for questions about your books, and to prepare entries for your Inbox."
     elif good["ask"]:
         words = "This model is good enough for AI Insights and for questions about your books. " + (
-            "It is too slow on this computer to prepare entries." if slow_there else "It got a test invoice wrong, so it does not prepare entries. A larger one may."
+            "It is too slow on this computer to prepare entries." if slow_there
+            else f"To prepare entries it needs more room: set its context length to {CONTEXT:,} or more in your AI program, then try it again." if showed == "room"
+            else "It got a test invoice wrong, so it does not prepare entries. A larger one may."
         )
     elif insights:
         words = "This model is good enough for AI Insights, but not for questions about your books: it " + (

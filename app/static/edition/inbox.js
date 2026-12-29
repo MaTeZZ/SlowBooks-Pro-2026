@@ -230,7 +230,10 @@ const EditionInbox = {
         ${data.next ? `<p class="ed-more"><a class="btn btn-secondary" href="#/inbox?show=done&amp;before=${Number(data.next)}">Show older ones</a></p>` : ''}`;
     },
 
-    mount() { EditionInbox._sum(); },
+    mount() {
+        EditionInbox._sum();
+        EditionAsk._grow();
+    },
 
     toAssistant() {
         try { sessionStorage.setItem('settings_focus', 'settings-claude-code'); } catch (e) { /* it opens at its top */ }
