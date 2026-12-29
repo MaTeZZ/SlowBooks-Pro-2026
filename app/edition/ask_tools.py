@@ -306,7 +306,13 @@ def waiting_in_inbox(db, text=None, start_date=None, end_date=None) -> dict:
 def late_customers(db) -> dict:
     from app.edition import reminders
 
-    return reminders.summary(db)
+    said = reminders.summary(db)
+    for row in said["customers"] + said.get("late_without_a_reminder", []) + [o for c in said["customers"] for o in c.get("also_open", ())]:
+        try:
+            row["balance"] = float(str(row["balance"]).lstrip("$").replace(",", ""))
+        except ValueError:
+            pass  # in another currency: as it is written
+    return said
 
 
 _NAME = {"name": {"type": "string", "description": "A name, or a part of it."}}
@@ -315,7 +321,7 @@ PREPARING = {
     "items_and_prices": (items_and_prices, "Items and prices", "The products and services with their prices.", _NAME, []),
     "recurring_due": (recurring_due, "Recurring invoices", "The recurring invoices that are due, or will be by a day.", {"through": {"type": "string", "description": f"The last day (YYYY-MM-DD), at most {AHEAD} days ahead. Left out: today."}}, []),
     "waiting_in_inbox": (waiting_in_inbox, "What waits in the Inbox", "What waits in the Inbox for the person's yes, and papers (receipts, bills) without an entry yet. Each has a code.", {"text": {"type": "string", "description": "A word of the title, a category or an amount."}, "start_date": {"type": "string", "description": "First day (YYYY-MM-DD)."}, "end_date": {"type": "string", "description": "Last day (YYYY-MM-DD)."}}, []),
-    "late_customers": (late_customers, "Customers who are late", "The customers who are late, and whether a payment reminder is written for them. A reminder waits in the Inbox for the person: you cannot send one.", {}, []),
+    "late_customers": (late_customers, "Customers who are late", "The payment reminders written for customers who are late, and who is late without one and why. A reminder waits in the Inbox for the person: you cannot send one. When its answer has no customers but a reason, who_owes says who is late.", {}, []),
 }  # fmt: skip
 # What an AI on the person's own computer is given: more would not leave it
 # room to think (prepare.py says how much there is)

@@ -521,10 +521,13 @@ def card(request=None) -> dict | None:
 def summary(db) -> dict:
     """What the assistant may say of customers who are late."""
     now = current()
-    late = [{"customer": x.customer, "number": x.number, "balance": x.balance, "days_late": x.days} for x in now.letters]
+    late = [{"customer": x.customer, "number": x.number, "balance": x.balance, "days_late": x.days, **({"also_open": [dict(o) for o in x.others]} if x.others else {})} for x in now.letters]
     if now.off:
         return {"prepared": 0, "customers": [], "why": now.off["text"]}
-    return {"prepared": len(late), "customers": late, "why": None if late else "No customer needs a reminder now."}
+    said = {"prepared": len(late), "customers": late, "why": None if late else "No customer needs a reminder now."}
+    # late as well: without them "who is late?" would be answered too short
+    without = [{"customer": x["customer"], "number": x["number"], "balance": x["balance_text"], "days_late": x["days"], "why": x["why"]} for x in now.left]
+    return said | ({"late_without_a_reminder": without} if without else {})
 
 
 # -- what a person changes -----------------------------------------------------

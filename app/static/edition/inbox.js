@@ -69,7 +69,7 @@ const EditionInbox = {
             ${done ? '' : EditionDrop.html(data) + EditionAsk.html()}
             <nav class="ed-tabs" aria-label="Inbox">${tab('#/inbox', 'Waiting', !done)}${tab('#/inbox?show=done', 'Done', done)}</nav>
             ${App.isLocked() ? '<p class="hint hint--locked ed-note">You can look at the Inbox. An administrator or a bookkeeper decides what is in it.</p>' : ''}
-            <p id="ed-paused" class="note--caution ed-note" role="status"${data.paused ? '' : ' hidden'}>Automation is paused: no recurring ${T('invoice')} is prepared or sent by itself, and no assistant can add anything. What is here already can still be decided.</p>
+            <p id="ed-paused" class="note--caution ed-note" role="status"${data.paused ? '' : ' hidden'}>Automation is paused: no recurring ${T('invoice')} and no payment reminder is prepared or sent by itself, and no assistant can add anything. What is here already can still be decided.</p>
             ${done ? EditionInbox._doneHtml(data) : EditionInbox._openHtml(data)}`;
     },
 
@@ -375,13 +375,16 @@ const EditionInbox = {
         if (redraw) await EditionInbox._again(ref);
     },
 
+    // A date of Tax season stands among the items and is none: it has no ref.
+    _refOf(link) { return link.closest('[data-ref]')?.dataset.ref; },
+
     // The list drawn again, the keyboard on the item that took this one's
     // place, or on the heading when there is none. Only while the Inbox is
     // what is in view: another page, or a form over this one, is not touched.
     async _again(ref) {
         if (!$('#page-content .ed-tabs') || App.dialogOpen()) return;
         const links = () => $$('#page-content .ed-title');
-        const at = links().findIndex(a => a.closest('[data-ref]').dataset.ref === ref);
+        const at = links().findIndex(a => EditionInbox._refOf(a) === ref);
         if ($('#ed-open')) {
             try {
                 const data = await API.get('/edition/inbox?group=open');
@@ -391,7 +394,7 @@ const EditionInbox = {
             } catch (err) { toast(err.message, 'error'); return; }
         } else await App.navigate(location.hash);
         const now = links();
-        const to = now.find(a => a.closest('[data-ref]').dataset.ref === ref) || now[Math.min(Math.max(at, 0), now.length - 1)] || $('#page-content h2');
+        const to = now.find(a => EditionInbox._refOf(a) === ref) || now[Math.min(Math.max(at, 0), now.length - 1)] || $('#page-content h2');
         if (!to) return;
         if (to.tagName === 'H2') to.setAttribute('tabindex', '-1');
         focusFor(to, _byKeyboard());
