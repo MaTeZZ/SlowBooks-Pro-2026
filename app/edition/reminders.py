@@ -12,7 +12,8 @@ written down before the email goes. After a crash the app's own list of
 emails says what became of it; what cannot be known is never sent again.
 
 install() makes upstream's own runs respect all of this: what was left out
-here, and what went out from here, is passed over there too.
+here, and what went out from here, is passed over there too, and so is an
+invoice whose money may be in the bank's lines already (bank_money.py).
 """
 
 import functools
@@ -34,7 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
 from app import database
-from app.edition import cards, store
+from app.edition import bank_money, cards, store
 from app.models.audit import AuditLog
 from app.models.collections import InvoiceReminder
 from app.models.contacts import Customer
@@ -49,6 +50,7 @@ R, H = store.reminder_letters, store.reminder_holds
 GAP = 7  # days between two reminders to one receiver, until a person chooses
 MOST = 25  # letters in one press
 OTHERS = 10  # other open invoices named in one letter
+MONEY = 2  # payments that may be theirs, named beside one letter
 USED = ("sending", "sent", "unclear")  # its rule is not sent again for that invoice
 HOLDS = ("dispute", "later", "never")
 SUBJECT, BODY = 200, 5000  # characters a person may type
@@ -114,6 +116,7 @@ class Letter:
     error: str | None  # what came of the last try
     others: list
     hash: str
+    looks: list = field(default_factory=list)  # {hash, text}: where the money may be that is here already
 
 
 @dataclass
@@ -301,6 +304,17 @@ def _not_applied(db, customer_ids: set) -> dict:
     return out
 
 
+def _first_emails(db, gap: int, today: date) -> dict:
+    """{invoice id: the day it first went out by email}, of those of the last
+    `gap` days. That email said when it is to be paid: a reminder hours later
+    is one too many."""
+    first = sa.func.min(EmailLog.sent_at)
+    rows = db.query(EmailLog.entity_id, first).filter(EmailLog.entity_type == "invoice", EmailLog.status == "sent").group_by(EmailLog.entity_id)
+    since = datetime.now(timezone.utc) - timedelta(days=gap + 2)
+    found = {i: upstream._local_date(at) for i, at in rows.having(first >= since)}
+    return {i: day for i, day in found.items() if day is not None and day > today - timedelta(days=gap)}
+
+
 def _nth(n: int, last: bool) -> str:
     if last and n > 1:
         return "last"
@@ -365,6 +379,7 @@ def plan(db) -> Plan:
         theirs.setdefault(i, set()).update(s)
     every_rule = {r.id: r.days_from_due for r in upstream.list_rules(db)}
     with_stripe, recent = _with_stripe(db), _recent(db, who, kept.rows.values(), chosen.gap, today)
+    fresh, came = _first_emails(db, chosen.gap, today), bank_money.Waiting(db) if invoices else None
     for (i, rule), r in kept.rows.items():
         if r.state in USED:
             theirs.setdefault(i, set()).add(rule)
@@ -399,6 +414,8 @@ def plan(db) -> Plan:
         elif not reached:
             n = sum(every_rule.get(r, 0) > 0 for r in used)
             leave(inv, "used_up", f"{n} reminder{'' if n == 1 else 's'} went out. A call may help more.", mail)
+        elif inv.id in fresh:
+            leave(inv, "gap", f"They got this invoice by email on {cards.day(fresh[inv.id])}. A reminder can go from {cards.day(fresh[inv.id] + timedelta(days=chosen.gap))}.", mail)
         else:
             rule = min(reached, key=lambda r: r.days_from_due)
             groups.setdefault(mail.to.lower(), []).append(SimpleNamespace(
@@ -453,6 +470,8 @@ def plan(db) -> Plan:
             why.append("Did they get this invoice? It was never marked as sent." if not others else "Did they get these invoices? One was never marked as sent.")
         if free := sum((money.get(i, Decimal(0)) for i in {e.inv.customer_id for e in asked} | set(same)), Decimal(0)):
             why.append(f"{cards.money_text(free)} from them is not applied to an invoice yet.")
+        money_here = list({x.text: x for e in asked for x in came.asks(e.inv.id)}.values())
+        why += [x.text for x in money_here[:MONEY]]
         if how == "person" and (row.balance != _seen_as(balance, named) or row.days != days):
             why.append(f"You wrote this text on {cards.day(_date(row.at))}. What they owe, or how late it is, is not the same now. Read it again.")
         letter = Letter(
@@ -461,8 +480,9 @@ def plan(db) -> Plan:
             balance=balance, balance_text=upstream._money(inv.balance_due, inv, home), due_date=inv.due_date.isoformat(), days=days, nth=first.nth,
             to=first.mail.to, copies=first.mail.copies, subject=texts[0], body=texts[1], how=how, picked=not why, why=" ".join(why) or None,
             error=row.error if row is not None and row.state == "failed" else None, others=named, hash="",
+            looks=[{"hash": h, "text": "Open your bank page" if h.startswith("#/banking") else "Open it"} for h in dict.fromkeys(x.hash for x in money_here[:MONEY])],
         )  # fmt: skip
-        letter.hash = _hash(inv.id, rule.id, letter.to, letter.copies, test, letter.subject, letter.body, balance, named)
+        letter.hash = _hash(inv.id, rule.id, letter.to, letter.copies, test, letter.subject, letter.body, balance, named, [x.text for x in money_here])
         out.letters.append(letter)
         out.amount += sum((home_amount(e.inv.balance_due, e.inv.exchange_rate or 1) for e in asked), Decimal(0))
         out.work[inv.id] = SimpleNamespace(inv=inv, rule=rule, days=days, people=first.mail.people, given=given, words=words, home=home, ctx=ctx)
@@ -515,13 +535,14 @@ def card(request=None) -> dict | None:
     until = settings().quiet_until
     if not now.letters or (until and date.today().isoformat() < until):
         return None
-    return {"n": 1, "count": len(now.letters), "amount": _cents(now.amount), "oldest": max(x.days for x in now.letters)}
+    paid = sum(bool(x.looks) for x in now.letters)  # their money may be here already
+    return {"n": 1, "count": len(now.letters), "amount": _cents(now.amount), "oldest": max(x.days for x in now.letters), **({"maybe_paid": paid} if paid else {})}
 
 
 def summary(db) -> dict:
     """What the assistant may say of customers who are late."""
     now = current()
-    late = [{"customer": x.customer, "number": x.number, "balance": x.balance, "days_late": x.days, **({"also_open": [dict(o) for o in x.others]} if x.others else {})} for x in now.letters]
+    late = [{"customer": x.customer, "number": x.number, "balance": x.balance, "days_late": x.days, **({"not_ticked_because": x.why} if x.why else {}), **({"also_open": [dict(o) for o in x.others]} if x.others else {})} for x in now.letters]
     if now.off:
         return {"prepared": 0, "customers": [], "why": now.off["text"]}
     said = {"prepared": len(late), "customers": late, "why": None if late else "No customer needs a reminder now."}
@@ -1050,9 +1071,10 @@ def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
     with store.read() as c:
         kept = _kept(c)
         gap = GAP if c is None else _gap(store._get(c, "set.reminders_gap"))
+    if not sends:
+        return []
     ours = [r for r in kept.rows.values() if r.state in USED]
-    if not kept.holds and not ours:
-        return [None] * len(sends)
+    fresh, came = _first_emails(db, gap, today), bank_money.Waiting(db)
     from app.services.settings_service import get_all_settings
 
     went = _recent(db, _Who(get_all_settings(db)), ours, gap, today, theirs=False)
@@ -1065,6 +1087,10 @@ def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
             out.append("sent from the Inbox already")
         elif any(k in went for k in _mail(s["to"]).keys):
             out.append(f"reminded from the Inbox less than {gap} day{'' if gap == 1 else 's'} ago")
+        elif s["invoice"].id in fresh:
+            out.append(f"emailed for the first time less than {gap} day{'' if gap == 1 else 's'} ago")
+        elif money := came.asks(s["invoice"].id):
+            out.append(f"may be paid already: {money[0].short}")
         else:
             out.append(None)
     return out
@@ -1076,6 +1102,7 @@ def install() -> None:
     from app.edition import routes
 
     routes.MORE["reminders"] = card
+    routes.MORE["money"] = bank_money.card
     gone = set(_missing())
     if gone:
         log.error("Payment reminders: SlowBooks has changed %s", ", ".join(sorted(gone)))

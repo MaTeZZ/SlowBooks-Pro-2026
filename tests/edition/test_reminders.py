@@ -281,6 +281,8 @@ def test_the_days_between_are_the_persons_to_choose(books, smtp):
 def test_never_marked_as_sent_and_never_emailed(books, smtp):
     asked, mailed, sent = late(books, "Anna", 10, sent=False), late(books, "Ben", 10, sent=False), late(books, "Cleo", 10)
     assert books.post(f"/api/invoices/{mailed}/email", json={"recipient": "ben@x.test"}).status_code == 200
+    sql("UPDATE email_log SET sent_at = datetime('now', '-8 days')")  # that email was a contact of its own
+    days_pass(0)
     assert {i: (letter(books, i)["picked"], letter(books, i)["why"]) for i in (asked, mailed, sent)} == {
         asked: (False, "Did they get this invoice? It was never marked as sent."), mailed: (True, None), sent: (True, None),
     }  # fmt: skip

@@ -33,6 +33,7 @@ const EditionReminders = {
             <li class="ed-card ed-card--look" data-late data-ref="late">
                 <div class="ed-card__what"><a class="ed-title" href="${EditionReminders.AT}">${who}: ${formatCurrency(v.amount)}</a>
                     <div>${n === 1 ? 'A reminder is written and waits for you.' : 'A reminder for each is written and waits for you.'}</div>
+                    ${v.maybe_paid ? `<div class="ed-why">${n === 1 ? 'They may have paid already: look first.' : `${Number(v.maybe_paid)} of them may have paid already. Those are not ticked.`}</div>` : ''}
                     <div class="ed-meta">The oldest is ${EditionReminders._days(v.oldest)} late. Nothing is sent until you say so.</div></div>
                 <div class="ed-card__do"><button type="button" class="btn btn-secondary" data-write aria-label="Not now: payment reminders" onclick="EditionReminders.notNow(this)">Not now</button>
                     <a class="btn btn-primary" href="${EditionReminders.AT}" aria-label="Look at the payment reminders">Look</a></div></li></ul></section>`;
@@ -44,6 +45,45 @@ const EditionReminders = {
             toast(`Reminders are shown to you again on ${formatDate(until)}.`);
             await App.navigate(location.hash);
             EditionInbox.count();
+        });
+    },
+
+    // --------------------------------- money that came in, and whose it is
+
+    // Lines of the bank that fit an open invoice (app/edition/bank_money.py).
+    // One press makes the payment as a card and opens it: the yes is there.
+    moneyHtml(v) {
+        const into = x => `${formatCurrency(x.amount)} came into ${escapeHtml(x.bank)} on ${formatDate(x.date)}`;
+        const wrote = x => (x.words ? `<div class="ed-meta">The bank wrote: <q>${escapeHtml(x.words)}</q></div>` : '');
+        const offer = x => `<li class="ed-card ed-card--look" data-money="${Number(x.line)}">
+            <div class="ed-card__what"><span class="ed-title">A payment from ${escapeHtml(x.customer)}: ${formatCurrency(x.amount)}</span>
+                <div>${into(x)}. ${escapeHtml(Terms.text(x.why))}</div>${wrote(x)}</div>
+            <div class="ed-card__do"><a class="btn btn-secondary" href="${escapeHtml(x.hash)}" aria-label="Open the bank page for the payment from ${escapeHtml(x.customer)}">Bank page</a>
+                <button type="button" class="btn btn-primary" data-write aria-label="Prepare the payment from ${escapeHtml(x.customer)}, ${formatCurrency(x.amount)}" onclick="EditionReminders.receive(this)">Prepare it</button></div></li>`;
+        const ask = x => `<li class="ed-card ed-card--look" data-ask="${Number(x.line)}"><div class="ed-card__what"><span class="ed-title">Whose payment is this? ${formatCurrency(x.amount)}</span>
+                <div>${into(x)}. ${escapeHtml(Terms.text(x.why))}</div>${wrote(x)}</div>
+            <div class="ed-card__do"><a class="btn btn-primary" href="${escapeHtml(x.hash)}" aria-label="Look at ${formatCurrency(x.amount)} of ${formatDate(x.date)} on the bank page">Look</a></div></li>`;
+        const { offers = [], asks = [], more = 0 } = v;
+        return `<section class="ed-group" aria-labelledby="ed-h-money"><h3 id="ed-h-money">Money from ${T('customers')}</h3>
+            ${offers.length ? '<p class="ed-lead">This money is on your bank page and not in your books yet. "Prepare it" makes the payment for you to read. Nothing is entered until you say yes.</p>' : ''}
+            <ul class="ed-cards">${offers.map(offer).join('')}${asks.map(ask).join('')}</ul>
+            ${more ? `<p class="ed-meta">${Number(more)} more like ${asks.length === 1 ? 'this' : 'these'} on <a href="#/banking">your bank page</a>.</p>` : ''}</section>`;
+    },
+
+    receive(button) {
+        const line = Number(button.closest('[data-money]').dataset.money);
+        return Edition.working(button, async () => {
+            let made;
+            try {
+                made = await API.post(`/edition/reminders/money/${line}`, null, { readOnly: true });
+            } catch (err) {
+                if (err.status !== 409) throw err;
+                toast(err.message, 'error');
+                await App.navigate(location.hash);
+                return;
+            }
+            EditionInbox.count();
+            location.hash = `#/inbox/${encodeURIComponent(made.item)}`;
         });
     },
 
@@ -124,7 +164,7 @@ const EditionReminders = {
                 <span>${escapeHtml(x.balance_text)}</span></div>
             <div class="ed-meta">${T('Invoice')} ${escapeHtml(x.number)}${x.about ? ` of ${escapeHtml(x.about)}` : ''}, ${EditionReminders._days(x.days)} late. ${nth}. To ${escapeHtml(x.to)}${x.copies.length ? `, copy to ${escapeHtml(x.copies.join(', '))}` : ''}.
                 <a href="#/customers/${Number(x.customer_id)}">Change the address</a></div>
-            ${x.why ? `<div class="ed-why">${escapeHtml(Terms.text(x.why))}</div>` : ''}
+            ${x.why ? `<div class="ed-why">${escapeHtml(Terms.text(x.why))}${(x.looks || []).map(l => ` <a href="${escapeHtml(l.hash)}">${escapeHtml(l.text)}</a>`).join('')}</div>` : ''}
             ${x.error ? `<div class="ed-why">The last try did not go out. ${escapeHtml(x.error)}</div>` : ''}
             <div class="form-group"><label for="ed-letter-s${id}">Subject</label><input type="text" id="ed-letter-s${id}" data-write data-part="subject" maxlength="200" value="${escapeHtml(typed.subject)}" oninput="EditionReminders.typing(this)" onchange="EditionReminders.typed(this)"></div>
             <div class="form-group"><label for="ed-letter-b${id}">Text</label><textarea id="ed-letter-b${id}" data-write data-part="body" maxlength="5000" oninput="EditionReminders.typing(this)" onchange="EditionReminders.typed(this)">${escapeHtml(typed.body)}</textarea></div>
@@ -395,6 +435,7 @@ const EditionReminders = {
 };
 
 Edition.install('payment reminders', () => {
+    EditionInbox.MORE.money = EditionReminders.moneyHtml;
     EditionInbox.MORE.reminders = EditionReminders.cardHtml;
     App.routes['/payment-reminders'] = { page: 'inbox', label: 'Payment reminders',
         render: () => App.withDocument(() => EditionInbox.render(), () => EditionReminders.view()), mount: () => EditionInbox.mount() };

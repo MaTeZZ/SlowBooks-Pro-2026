@@ -5,6 +5,8 @@ import hashlib
 import json
 from urllib.parse import urlsplit
 
+from tests.edition.inbox_fake import item
+
 PLAIN = "Hello {name},\n\nOur records show Invoice {number} for {balance}, due on {due}, is still open. If you have already sent payment, thank you and please disregard this note. A copy is attached.\n\n{also}Thank you,\nHarbor Consulting"
 DAY = {40: "Nov 19, 2026", 19: "Dec 10, 2026", 5: "Dec 24, 2026"}
 
@@ -43,8 +45,22 @@ def left():
     ]
 
 
+def money():
+    """"Money from customers": a line that is clear, and two that are not."""
+    line = {"bank": "Checking", "hash": "#/banking/7"}
+    return {
+        "n": 2, "more": 3,
+        "offers": [line | {"line": 41, "customer": "Quarry <b>Tools</b>", "amount": "1250.00", "date": "2026-12-22", "words": "ACH CREDIT QUARRY <i>TOOLS</i> 0099", "why": "Invoice 1001 to Quarry <b>Tools</b> is open for just this amount."}],
+        "asks": [
+            line | {"line": 42, "amount": "500.00", "date": "2026-12-23", "words": "MOBILE DEPOSIT", "why": "Invoice 1004 to Miller and Invoice 1006 to Birch Cafe are open for this amount."},
+            line | {"line": 43, "amount": "90.00", "date": "2026-12-24", "words": "MILLER", "why": "Miller owes you $500.00, which is another amount."},
+        ],
+    }  # fmt: skip
+
+
 class Reminders:
-    def __init__(self, letters=None, left_out=None, **more):
+    def __init__(self, letters=None, left_out=None, money=None, **more):
+        self.money = money
         self.letters = usual() if letters is None else letters
         self.left = left() if left_out is None else left_out
         self.state = {"off": None, "gap": 7, "on": True, "kinder": False, "where_text": "", "most": 25} | more
@@ -54,6 +70,9 @@ class Reminders:
         return path == "/api/edition/reminders" or path.startswith("/api/edition/reminders/")
 
     def card(self):
+        return self._late() | ({"money": self.money} if self.money else {})
+
+    def _late(self):
         if not self.letters or self.state["off"] or self.quiet:
             return {}
         return {"reminders": {"n": 1, "count": len(self.letters), "amount": f"{sum(float(x['balance']) for x in self.letters):.2f}", "oldest": max(x["days"] for x in self.letters)}}
@@ -122,11 +141,25 @@ class Both:
 
     def handle(self, route):
         path = urlsplit(route.request.url).path
+        if "/reminders/money/" in path:
+            return self._receive(route, int(path.rsplit("/", 1)[1]))
         if self.reminders.answers(path):
             return self.reminders.handle(route)
         if path in ("/api/edition/inbox", "/api/edition/count"):
             return self._with_the_card(route, path)
         return self.inbox.handle(route)
+
+    def _receive(self, route, line):
+        """The payment as a card, and its line is said no more."""
+        self.reminders.calls.append(("POST", f"money/{line}", None))
+        money = self.reminders.money
+        if refused := self.reminders.refuses.get(("POST", "money")):
+            return route.fulfill(status=refused[0], json=refused[1])
+        (x,) = [o for o in money["offers"] if o["line"] == line]
+        money.update(offers=[], n=money["n"] - 1)
+        self.inbox.items.append(item("PAY234", f"Payment from {x['customer']}, $1,250.00", x["amount"], ["Invoice 1001 is paid."], origin="bank", kind="payment", tier="password", state="needs_you", proposer="anna",
+                                     note=x["words"], reason="Payments, voids and journal entries are approved one at a time, with your password."))  # fmt: skip
+        return route.fulfill(status=200, json={"item": "PAY234", "again": False})
 
     def _with_the_card(self, route, path):
         query = {"group": "done" if "group=done" in route.request.url else "open"}

@@ -48,7 +48,7 @@ proposals = sa.Table(
     sa.Column("id", sa.Integer, primary_key=True),
     # what a message calls it: an id comes round again after a restore
     sa.Column("ref", sa.String(12), nullable=False, unique=True),
-    sa.Column("origin", sa.String(12), nullable=False),  # ai | schedule | document
+    sa.Column("origin", sa.String(12), nullable=False),  # ai | schedule | document | bank
     sa.Column("proposer", sa.String(120)),  # the connection's label, or a username
     sa.Column("token_hash", sa.String(64)),
     sa.Column("kind", sa.String(30), nullable=False),
