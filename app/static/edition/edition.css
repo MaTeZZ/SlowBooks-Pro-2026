@@ -395,3 +395,45 @@
 }
 
 /* Month end */
+.mo { max-width: 900px; font-size: 12px; line-height: 1.5; }
+.mo > section { margin: 0 0 24px; }
+.mo h3 { margin-bottom: 6px; font-size: 13px; color: var(--qb-navy); }
+.mo h4 { margin: 16px 0 2px; font-size: 12px; color: var(--qb-navy); }
+.mo-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.mo-head h3 { margin: 0; }
+#mo-look { padding: 12px 16px; border: 1px solid var(--panel-border); background: var(--panel-bg); }
+#mo-look p { margin: 0 0 6px; font-size: 13px; line-height: 1.6; }
+#mo-look p a { font-weight: 700; white-space: nowrap; }
+#mo-look p.ed-meta { margin: 8px 0 0; font-size: 11px; }
+#mo-look .mo-paper { display: none; }
+.mo-info { margin-top: 10px; }
+#mo-check { margin: 10px 0 0; }
+#mo-check .ed-why { font-size: 12px; }
+.mo .ed-card__do { flex-wrap: wrap; justify-content: flex-end; }
+.mo .ed-card__do[hidden] { display: none; }
+.mo-why { flex: 1 0 100%; }
+#mo-left .ed-card { flex-wrap: wrap; }
+.mo-why .form-group, .mo-signing .form-group { max-width: 520px; margin: 0 0 8px; }
+.mo-why input[type="text"], .mo-signing textarea { width: 100%; }
+.mo-from { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.mo-from .form-group { margin: 0; }
+.mo-from input { max-width: 120px; }
+#mo-sign p { margin: 0 0 8px; }
+.mo-after { margin-top: 12px; }
+@media (max-width: 700px) {
+    /* the buttons under the words, and none off the edge */
+    .mo .ed-card__do .btn { flex: 1 1 auto; }
+    .mo #mo-h-look { font-size: 14px; }
+}
+/* on paper the month in short is all there is, on half a page */
+@media print {
+    body.prints-month { height: auto; overflow: visible; background: white; }
+    body.prints-month #app, body.prints-month #main-area, body.prints-month #content { display: block; height: auto; max-height: none; margin: 0; padding: 0; overflow: visible; }
+    body.prints-month #app > :not(#main-area), body.prints-month #sidebar, body.prints-month #toast-container,
+    body.prints-month #content > :not(#page-content), body.prints-month .page-header, body.prints-month #mo > :not(#mo-look), body.prints-month .mo-head .btn { display: none !important; }
+    body.prints-month #mo { max-width: none; }
+    body.prints-month #mo-look { border: 0; padding: 0; }
+    body.prints-month #mo-look .mo-paper { display: block; font-weight: 700; }
+    body.prints-month #content, body.prints-month #page-content, body.prints-month #mo-look { background: white; }
+    body.prints-month #mo-look, body.prints-month #mo-look * { color: black; text-decoration: none; }
+}
