@@ -352,6 +352,11 @@ class _Check:
         if over := self.books.over_limit(customer, money.amount):  # upstream makes it without asking
             self.say("look", "credit_limit", over)
 
+    def _schedule(self, step):
+        from app.edition import new_schedule
+
+        new_schedule.check(self, step)
+
     def said_no(self, rec) -> bool:
         """Whether a person has turned down the card of the schedule's next
         date, and it has not been made anew since (schedules._make_cards)."""
@@ -922,6 +927,8 @@ def undoable(step) -> bool:
     record_id = _record_of(step, rule) if rule and rule.undo and step.get("state") == "applied" else None
     if record_id is None:
         return False
+    if rule.kind == "schedule":
+        return why_keep(rule.kind, record_id, step["answer"]) is None
     if rule.kind in _USES:
         return why_keep(rule.kind, record_id) is None
     if why_keep(rule.kind, record_id, step["answer"]):
@@ -938,12 +945,14 @@ def undoable(step) -> bool:
 def what_it_says(kind: str, record_id: int) -> list | None:
     """What tells an entry from another one, for those a person can rewrite
     in place under the same id. Not what a payment or a late email changes."""
-    model = {"bill": Bill, "invoice": Invoice, "recurring": Invoice, "journal": Transaction}.get(kind)
+    model = {"bill": Bill, "invoice": Invoice, "recurring": Invoice, "journal": Transaction, "schedule": RecurringInvoice}.get(kind)
     db = database.SessionLocal()
     try:
         record = model and db.get(model, record_id)
         if record is None:
             return None
+        if model is RecurringInvoice:  # the number of a deleted one is used again
+            return [str(record.created_at), record.customer_id]
         if model is Transaction:
             return [record.date.isoformat(), record.description, *sorted([ln.account_id, str(ln.debit), str(ln.credit)] for ln in record.lines)]
         number, whose = (record.bill_number, record.vendor_id) if model is Bill else (record.invoice_number, record.customer_id)
@@ -957,6 +966,10 @@ def why_keep(kind: str, record_id: int, answer: dict | None = None) -> str | Non
     it lets a vendor with bills be taken off the list, says "void already" of
     an entry that was changed into a new one, and voids a bill whatever it
     has been made into. `answer` is what the step kept when it was made."""
+    if kind == "schedule":
+        from app.edition import new_schedule
+
+        return new_schedule.why_keep(record_id, (answer or {}).get("says"))
     says = (answer or {}).get("says")
     if says and says != what_it_says(kind, record_id):
         return "This entry was changed since, so it stays as it is now. Open it and void it there if it should go."

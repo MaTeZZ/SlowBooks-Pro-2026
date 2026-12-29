@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from app import database
 from app.edition import policy
 from app.edition.gatekeeper import _DATES, _REF_IN
+from app.edition.rhythm import OFTEN
 from app.models.accounts import Account, AccountType
 from app.models.bills import Bill, BillPayment
 from app.models.classes import TxnClass
@@ -104,7 +105,7 @@ _LABELS = {
     "tax_rate": "Tax rate", "is_1099_vendor": "Gets a 1099", "vendor_1099_type": "1099 type", "w9_on_file": "W-9 on file",
     "tax_id": "Tax ID", "coi_expires": "Insurance expires", "coi_carrier": "Insurance carrier", "coi_policy_number": "Insurance policy",
     "is_billable": "Billable", "is_taxable": "Taxable", "tax_exempt": "Tax exempt", "bill_with_parent": "Billed with the parent",
-    "occurrence": "Installment", "dated": "Invoice date", "recipient": "To", "cc": "Copy to", "bcc": "Blind copy to",
+    "frequency": "How often", "start_date": "First one", "end_date": "None after", "occurrence": "Installment", "dated": "Invoice date", "recipient": "To", "cc": "Copy to", "bcc": "Blind copy to",
     "check_number": "Check number", "no_online_payment": "No online payment", "fee_refunded": "The fee came back too",
     "force": "Add it even though the name is alike", "allow_over_credit_limit": "Go over the credit limit",
     "allow_duplicate_check_number": "Use this check number again",
@@ -119,7 +120,7 @@ _LISTS = ("lines", "allocations")
 _PRINTED = {"terms", "po_number", "notes", "ship_to_country", "fair_value_description"} | {k for k in _LABELS if k.startswith(("bill_", "ship_")) and not k.endswith("_id")}
 _NOUNS = {
     "expense": "Expense", "bill": "Bill", "vendor_credit": "Vendor credit", "invoice": "Invoice", "vendor": "Vendor", "customer": "Customer", "item": "Item",
-    "journal": "Journal entry", "payment": "Payment", "bill_payment": "Bill payment", "recurring": "Recurring invoice",
+    "journal": "Journal entry", "payment": "Payment", "bill_payment": "Bill payment", "recurring": "Recurring invoice", "schedule": "New recurring invoice",
     "invoice_email": "Email", "invoice_mark_sent": "Mark as sent", "void": "Void",
 }
 # what a void, an email or "mark as sent" is about
@@ -134,6 +135,7 @@ _FIELDS = {
     "bill": (("vendor_id", "vendor", 1), ("bill_number", _TEXT, 0), ("date", "date", 1), ("due_date", "date", 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
     "vendor_credit": (("vendor_id", "vendor", 1), ("ref_number", _TEXT, 0), ("date", "date", 1), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
     "invoice": (("customer_id", "customer", 1), ("date", "date", 1), ("due_date", "date", 0), ("po_number", _TEXT, 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
+    "schedule": (("customer_id", "customer", 1), ("frequency", "often", 1), ("start_date", "date", 1), ("end_date", "date", 0), ("terms", _TEXT, 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
     "vendor": (("name", _TEXT, 1), ("email", _TEXT, 0), ("phone", _TEXT, 0), ("address1", _TEXT, 0), ("address2", _TEXT, 0), ("city", _TEXT, 0), ("state", _TEXT, 0),
                ("zip", _TEXT, 0), ("terms", _TEXT, 0), ("default_expense_account_id", "account", 0), ("notes", "longtext", 0)),
     "customer": (("name", _TEXT, 1), ("email", _TEXT, 0), ("phone", _TEXT, 0), ("bill_address1", _TEXT, 0), ("bill_address2", _TEXT, 0), ("bill_city", _TEXT, 0),
@@ -149,6 +151,7 @@ _LINE_FIELDS = {
     "bill": (("account_id", "account", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0), ("amount", "money", 0)),
     "vendor_credit": (("account_id", "account", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0)),
     "invoice": (("item_id", "item", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0)),
+    "schedule": (("item_id", "item", 0), ("description", _TEXT, 0), ("quantity", _TEXT, 0), ("rate", "money", 0)),
     "journal": (("account_id", "account", 1), ("debit", "money", 0), ("credit", "money", 0), ("description", _TEXT, 0)),
     "payment": (("amount", "money", 1),),
     "bill_payment": (("amount", "money", 1),),
@@ -261,10 +264,10 @@ class Books:
 
     def parsed(self, step):
         """The body as upstream's own schema reads it."""
-        from app.schemas import bills, expenses, invoices, journal, payments, vendor_credits
+        from app.schemas import bills, expenses, invoices, journal, payments, recurring, vendor_credits
 
         schema = {
-            "expense": expenses.ExpenseCreate, "bill": bills.BillCreate, "vendor_credit": vendor_credits.VendorCreditCreate, "invoice": invoices.InvoiceCreate,
+            "expense": expenses.ExpenseCreate, "bill": bills.BillCreate, "vendor_credit": vendor_credits.VendorCreditCreate, "invoice": invoices.InvoiceCreate, "schedule": recurring.RecurringCreate,
             "payment": payments.PaymentCreate, "bill_payment": bills.BillPaymentCreate, "journal": journal.JournalEntryCreate,
         }[self.kind(step)]
         data = schema.model_validate(self._numbers(step["body"] or {}))
@@ -331,6 +334,8 @@ class Books:
                 return money_text(value)
             if key == "tax_rate":
                 return percent(value)
+            if key == "frequency":
+                return OFTEN.get(value, value).capitalize()
         except (ValueError, InvalidOperation, TypeError):
             pass
         return value if isinstance(value, str) else json.dumps(value)
@@ -578,6 +583,14 @@ class Books:
         out.notes.append("The schedule then moves on to its next date. Undoing this voids the invoice but does not move the schedule back.")
         return out
 
+    def _schedule(self, step) -> Money:
+        """A new recurring invoice posts nothing: `total` is what each of its
+        invoices comes to, as routes/recurring.create_recurring takes it and
+        recurring_service prices it."""
+        from app.edition import new_schedule
+
+        return Money(**new_schedule.priced(self, step))
+
     def occurrence(self, step) -> date | None:
         sent = dict(map(tuple, step["query"] or [])).get("occurrence") or (step["body"] or {}).get("occurrence")
         return date.fromisoformat(sent) if sent else None
@@ -711,6 +724,9 @@ class Books:
             return f"Mark {self.called(target)} as sent"
         if kind == "void":
             return f"Void {self.called(target)}" + (f": {who}" if who else "") + cost
+        if kind == "schedule":
+            total, often = self.priced(step).total, OFTEN.get(body.get("frequency"), "")
+            return f"{_NOUNS[kind]}: {who or 'nobody named'}{f', {money_text(total)}' if total else ''} {often}".rstrip()
         number = body.get("bill_number") or (body.get("ref_number") if kind == "vendor_credit" else None)
         what = _NOUNS[kind] + (f" {number}" if number else "")
         return f"{what}: {who or 'nobody named'}{cost}"
@@ -739,6 +755,10 @@ class Books:
             return [f"Sends {self.called(self.target(step))} by email to {to or 'nobody: there is no address'}{copy}"]
         if kind == "invoice_mark_sent":
             return [f"Marks {self.called(self.target(step))} as sent.{still}"]
+        if kind == "schedule":
+            from app.edition import new_schedule
+
+            return new_schedule.effect(self, step)
         moved: dict = {}
         for account, value in self.priced(step).lines:
             name = self.name(account) if account is not None else "An account that is not in the books"
@@ -880,7 +900,8 @@ class Books:
             if type_ == "percent":
                 type_, value = "text", None if value is None else percent(value)
             text = f"Line {line}, {label(key).lower()}" if line else label(key)
-            out.append({"key": f"{n}.body.{path}{key}", "label": text, "type": type_, "value": value, "required": bool(required)})
+            choices = {"choices": [[k, v.capitalize()] for k, v in OFTEN.items()]} if type_ == "often" else {}
+            out.append({"key": f"{n}.body.{path}{key}", "label": text, "type": type_, "value": value, "required": bool(required), **choices})
 
         for key, type_, required in _FIELDS.get(kind, ()):
             if kind == "expense" and "lines" in body and key in ("expense_account_id", "amount") and key not in body:
@@ -994,6 +1015,8 @@ def _taken(spec: dict, key: str, value):
         if not str(value).isdigit():
             raise BadField(f"Choose the {type_} from the list.")
         return int(value)
+    if type_ == "often" and value not in OFTEN:
+        raise BadField("Choose how often from the list.")
     if type_ == "date":
         try:
             return date.fromisoformat(str(value)).isoformat()

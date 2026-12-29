@@ -682,6 +682,10 @@ const EditionInbox = {
     _links(i) {
         const found = new Map();
         for (const s of i.steps) {
+            if (s.path === '/api/recurring') {
+                if (s.state === 'applied') found.set('#/recurring', `Open the recurring ${T('invoices')}`);
+                continue;
+            }
             const place = EditionInbox.RECORDS[s.path.split('/')[2]];
             if (!place) continue;
             const [table, page, word] = place;
@@ -887,6 +891,8 @@ const EditionInbox = {
             const there = list.some(([v]) => v === value);
             field = `<select ${attrs}><option value="">${f.required ? 'Select...' : 'None'}</option>${!there && value ? `<option value="${escapeHtml(value)}" selected>(as it is now)</option>` : ''}${list.map(([v, name]) =>
                 `<option value="${escapeHtml(v)}"${v === value ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`;
+        } else if (f.type === 'often') {
+            field = `<select ${attrs} data-no-search>${f.choices.map(([v, name]) => `<option value="${escapeHtml(v)}"${v === value ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>`;
         } else if (f.type === 'yesno') {
             // nothing was sent: the app then uses the company's own setting
             const choices = [...(value ? [] : [['', 'Your usual setting']]), ['true', 'Yes'], ['false', 'No']];

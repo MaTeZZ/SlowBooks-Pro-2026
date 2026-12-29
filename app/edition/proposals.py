@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, documents, names, paper, policy, replay, schedules, statements, store, wishes
+from app.edition import cards, checks, daily, documents, names, new_schedule, paper, policy, replay, schedules, statements, store, wishes
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -610,6 +610,8 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
         if item["document"]:
             await run_in_threadpool(_keep_the_paper, item["document"])
         done = await run_in_threadpool(get, ref)
+        if item["kind"] == "schedule":  # the first one can be due today
+            daily.wake()
         if done["state"] == "applied" and (vendor_id := _whom(done)):
             await run_in_threadpool(papers_learn, vendor_id)
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
@@ -809,6 +811,8 @@ def _conclude(c, row, actor) -> None:
         c.execute(sa.update(P).where(P.c.id == row.id).values(**values))
         store.note(c, values["state"], row.ref, actor, reason=values["reason"])
     schedules.concluded(c, row)
+    if row.kind == "schedule":
+        new_schedule.asks(c, row, actor)
 
 
 def settle() -> None:
@@ -1011,4 +1015,5 @@ def _after_undo(item: dict, actor: str, problem: str | None, in_use: dict) -> No
             c.execute(sa.update(P).where(P.c.id == item["id"]).values(reason=f"Not all of it could be undone. {problem or ''}".strip()))
         else:
             c.execute(sa.update(P).where(P.c.id == item["id"]).values(state="undone", reason=" ".join(in_use.values()) or None, open_hash=None))
+        new_schedule.gone(c, steps)
         store.note(c, "undone" if not left else "undo_stopped", item["ref"], actor, problem=problem)

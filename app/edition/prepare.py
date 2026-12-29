@@ -9,8 +9,10 @@ that is the person's yes.
 
 There is on purpose no tool that takes a recipient, a message to send or the
 figure of a total, and none for payroll, bank details, tax numbers, users,
-settings, voids, journal entries or a new account. An argument no tool has is
-refused, so that a model hears of it instead of believing that it counted.
+settings, voids, journal entries or a new account. The one for a recurring
+invoice makes one that asks each time, and has no argument for another. An
+argument no tool has is refused, so that a model hears of it instead of
+believing that it counted.
 """
 
 import json
@@ -23,7 +25,7 @@ from functools import partial
 import anyio
 
 from app import database
-from app.edition import ask_tools, cards, gatekeeper, masking, names, paper, policy, proposals, schedules
+from app.edition import ask_tools, cards, gatekeeper, masking, names, new_schedule, paper, policy, proposals, rhythm, schedules
 from app.edition.ask_tools import BadRequest
 from app.edition.gatekeeper import _TURNS_TEXT
 from app.models.bills import Bill, BillStatus
@@ -49,6 +51,15 @@ def _said(kind: str, text: str, **more) -> dict:
 _DATE = "YYYY-MM-DD. Left out: today."
 _PAPER = _said("string", "The code of the paper it is from (waiting_in_inbox).")
 _CATEGORY = _said("string", "The name of the category (expense account). Leave it out unless the person said it: PraxeumBooks takes the usual one.")
+
+_ITEM = {
+    "item": _said("string", "The item's name (items_and_prices), if there is one."),
+    "description": _said("string", "What the customer reads, in the person's own words."),
+    "quantity": _said("number", "How many."),
+    "rate": _said("number", "The price of one. Left out: the item's price."),
+}
+# as the model writes them: what the books call them
+HOW_OFTEN = {"every week": "weekly", "twice a month": "semimonthly", "every month": "monthly", "every 3 months": "quarterly", "every year": "yearly"}
 
 # name: (description, arguments, which are needed). The run is _<name> below.
 TOOLS = {
@@ -78,15 +89,24 @@ TOOLS = {
         "customer": _said("string", "Whom it is for, as the person wrote it."),
         "date": _said("string", _DATE),
         "due_date": _said("string", "YYYY-MM-DD, if the person gave one. Left out: the customer's terms."),
-        "lines": {"type": "array", "description": "What is sold, one line each.", "items": {"type": "object", "properties": {
-            "item": _said("string", "The item's name (items_and_prices), if there is one."),
-            "description": _said("string", "What the customer reads, in the person's own words."),
-            "quantity": _said("number", "How many."),
-            "rate": _said("number", "The price of one. Left out: the item's price."),
-        }, "required": ["description", "quantity"]}},
+        "lines": {"type": "array", "description": "What is sold, one line each.", "items": {"type": "object", "properties": _ITEM, "required": ["description", "quantity"]}},
         "email": _said("boolean", "true only when the person asked to send it: it then goes to the customer's address with the company's own text, once the person says yes."),
         "new_customer": _said("boolean", "true: add the customer, who is not in the books yet."),
     }, ["customer", "lines"]),
+    "propose_schedule": (
+        "Set up a new recurring invoice: the same invoice to a customer again and again (every month, weekly, from now on, for 6 months). "
+        "It asks the person each time an invoice is due and never sends one without asking: if they want that, say that they can change it under Recurring Invoices. "
+        "One call for each customer. It changes and stops none that is there.", {
+        "customer": _said("string", "Whom it is for, as the person wrote it."),
+        "how_often": _said("string", f"One of: {', '.join(HOW_OFTEN)}. There is nothing else: for every 2 weeks, every 2 months and the like, ask the person which of these they want."),
+        "first_date": _said("string", "The day of the first invoice, YYYY-MM-DD. Leave it out if the person did not say from when."),
+        "last_date": _said("string", "YYYY-MM-DD, if the person said until when."),
+        "times": _said("number", "How many invoices in all, if the person said so (for 6 months, every month: 6)."),
+        "lines": {"type": "array", "description": "What each invoice bills, one line each. Leave the description out if the person did not say what it is for.", "items": {"type": "object", "properties": _ITEM, "required": []}},
+        "amount_for_all": _said("number", "Only when the person gave one amount for all invoices together: that amount. Then give one line without a rate, and times or last_date. PraxeumBooks divides it."),
+        "due_in_days": _said("number", "In how many days each invoice is due, if the person said so; 0: on receipt."),
+        "new_customer": _said("boolean", "true: add the customer, who is not in the books yet."),
+    }, ["customer", "how_often", "lines"]),
     "propose_payment_received": ("Record money a customer paid: it is in the person's hands already. No money moves.", {
         "customer": _said("string", "Who paid, as the person wrote it."),
         "amount": _said("number", "What was paid, as the person gave it."),
@@ -118,9 +138,9 @@ TOOLS = {
     }, ["question"]),
 }  # fmt: skip
 PAYMENTS = {"propose_payment_received", "propose_bill_payment"}
-FOR_ONE = {"propose_expense", "propose_bill", "propose_invoice", *PAYMENTS}  # one call, one card
+FOR_ONE = {"propose_expense", "propose_bill", "propose_invoice", "propose_schedule", *PAYMENTS}  # one call, one card
 # What an AI on the person's own computer is given: a small model gets lost in more
-LOCAL = frozenset({*FOR_ONE - PAYMENTS, "prepare_recurring_invoices", "change_waiting_cards", "ask_the_person"})
+LOCAL = frozenset({*FOR_ONE - PAYMENTS - {"propose_schedule"}, "prepare_recurring_invoices", "change_waiting_cards", "ask_the_person"})
 
 
 def offered(may: bool, local: bool = False, ask: bool = True) -> dict:
@@ -199,7 +219,7 @@ def _one(key: str, takes: dict, value):
             raise BadRequest(f"{key} is true or false.")
         return said in ("true", "yes")
     if kind == "number":
-        return _number(key, value)
+        return _number(key, value) if key not in ("times", "due_in_days") else _whole(key, value)
     text = _text(key, value)
     return ask_tools._day(text, key).isoformat() if key == "date" or key.endswith("_date") or key == "through" else text
 
@@ -222,6 +242,14 @@ def _text(key: str, value) -> str:
     return text
 
 
+def _whole(key: str, value) -> int:
+    """How many: 0 is a number of days, and no number of invoices."""
+    plain = str(value).strip()
+    if isinstance(value, bool) or not re.fullmatch(r"\d{1,3}(\.0+)?", plain) or key == "times" and not int(float(plain)):
+        raise BadRequest(f"{key} is a whole number, such as {'6' if key == 'times' else '15'}.")
+    return int(float(plain))
+
+
 def _number(key: str, value) -> Decimal:
     wrong = f"{key} is a number above 0, such as 42.50."
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
@@ -233,7 +261,7 @@ def _number(key: str, value) -> Decimal:
         number = Decimal(plain)
     except InvalidOperation:
         raise BadRequest(wrong) from None
-    places = 2 if key == "amount" else 4
+    places = 2 if key.startswith("amount") else 4
     if not number.is_finite() or number <= 0 or number >= Decimal(10) ** 12:
         raise BadRequest(wrong)
     if number != number.quantize(Decimal(1).scaleb(-places)):
@@ -349,6 +377,29 @@ def _propose_bill(given: dict, who: dict, wish) -> dict:
     return _take(steps, who, wish, given.get("paper"), _guess(steps, found, given["vendor"], "vendor_id"))
 
 
+def _billed(db, given: list, place: str, guessed: dict) -> list:
+    """The lines of an invoice, or of each one of a recurring invoice."""
+    lines = []
+    for n, ln in enumerate(given):
+        text = ln.get("description")
+        item = names.find(db, "item", ln.get("item") or (text if ln.get("rate") is None else ""))
+        if ln.get("item") and item.how == "several":
+            raise BadRequest(f"Several items could be meant by {ln['item']}: {', '.join(item.others)}. Ask the person which one.")
+        if ln.get("item") and item.id is None and ln.get("rate") is None:
+            raise BadRequest(f"There is no item called {ln['item']}. Look with items_and_prices, or give a rate, or ask the person for the price.")
+        if ln.get("rate") is None and item.how == "several":
+            raise BadRequest(f"Several items could be meant by {text}: {', '.join(item.others)}. Name one as item, or ask the person.")
+        own = db.get(Item, item.id) if item.id else None
+        rate = ln.get("rate") or (own and own.rate) or None
+        if not rate:
+            raise BadRequest(f"There is no price for \"{text}\". Ask the person what one costs." if text else "There is no amount. Ask the person how much each invoice is.")
+        if own is not None and item.how == "guess":
+            guessed[f"{place}.lines.{n}.item_id"] = ln.get("item") or text
+        line = {"item_id": own.id if own else None, "description": text, "quantity": f"{(ln.get('quantity') or Decimal(1)).normalize():f}", "rate": f"{Decimal(str(rate)).normalize():f}"}
+        lines.append({k: v for k, v in line.items() if v is not None})
+    return lines
+
+
 def _propose_invoice(given: dict, who: dict, wish) -> dict:
     from app.services.contacts import send_addresses
 
@@ -360,27 +411,13 @@ def _propose_invoice(given: dict, who: dict, wish) -> dict:
         found = _party(db, "customer", given["customer"], given.get("new_customer", False))
         customer = db.get(Customer, found.id) if found.id else None
         steps = [] if customer else [_step("/api/customers", {"name": given["customer"]})]
-        at, lines = len(steps) + 1, []
-        for n, ln in enumerate(given["lines"]):
-            item = names.find(db, "item", ln.get("item") or (ln["description"] if ln.get("rate") is None else ""))
-            if ln.get("item") and item.how == "several":
-                raise BadRequest(f"Several items could be meant by {ln['item']}: {', '.join(item.others)}. Ask the person which one.")
-            if ln.get("item") and item.id is None and ln.get("rate") is None:
-                raise BadRequest(f"There is no item called {ln['item']}. Look with items_and_prices, or give a rate, or ask the person for the price.")
-            if ln.get("rate") is None and item.how == "several":
-                raise BadRequest(f"Several items could be meant by {ln['description']}: {', '.join(item.others)}. Name one as item, or ask the person.")
-            own = db.get(Item, item.id) if item.id else None
-            rate = ln.get("rate") or (own and own.rate) or None
-            if not rate:
-                raise BadRequest(f"There is no price for \"{ln['description']}\". Ask the person what one costs.")
-            if own is not None and item.how == "guess":
-                guessed[f"{at}.body.lines.{n}.item_id"] = ln.get("item") or ln["description"]
-            lines.append({"item_id": own.id if own else None, "description": ln["description"], "quantity": f"{ln['quantity'].normalize():f}", "rate": f"{Decimal(str(rate)).normalize():f}"})
+        at = len(steps) + 1
+        lines = _billed(db, given["lines"], f"{at}.body", guessed)
         steps.append(_step("/api/invoices", {
             "customer_id": customer.id if customer else "$1.id", "date": on, "due_date": given.get("due_date"),
             # the app's own form starts with the customer's terms, and its API with Net 30
             "terms": customer and (customer.terms or "").strip() or None,
-            "lines": [{k: v for k, v in ln.items() if v is not None} for ln in lines],
+            "lines": lines,
         }))  # fmt: skip
         if given.get("email"):
             to, copies = send_addresses(db, customer, "invoice")
@@ -393,6 +430,79 @@ def _propose_invoice(given: dict, who: dict, wish) -> dict:
         guessed[f"{at}.body.customer_id"] = given["customer"]
     told = _take(steps, who, wish, None, guessed)
     return {**told, "not_emailed": said} if said and "error" not in told else told
+
+
+def _propose_schedule(given: dict, who: dict, wish) -> dict:
+    often = _how_often(given["how_often"], wish)
+    _said_when(given, wish)
+    first = date.fromisoformat(given.get("first_date") or date.today().isoformat())
+    last = given.get("last_date") and date.fromisoformat(given["last_date"])
+    if last and last < first:
+        raise BadRequest("last_date is before first_date.")
+    if times := given.get("times"):
+        its_days = rhythm.days(first, often, most=times)
+        if last and len(rhythm.days(first, often, last)) != times:
+            raise BadRequest(f"times and last_date do not say the same: by {last} there are {len(rhythm.days(first, often, last))} invoices. Send one of them, as the person said it.")
+        last = its_days[-1]
+    guessed, lines = {}, given["lines"]
+    if whole := given.get("amount_for_all"):
+        lines = _shared(lines, whole, len(rhythm.days(first, often, last)) if last else 0)
+    with database.SessionLocal() as db:
+        found = _party(db, "customer", given["customer"], given.get("new_customer", False))
+        customer = db.get(Customer, found.id) if found.id else None
+        steps = [] if customer else [_step("/api/customers", {"name": given["customer"]})]
+        at, days = len(steps) + 1, given.get("due_in_days")
+        steps.append(_step("/api/recurring", {
+            "customer_id": customer.id if customer else "$1.id", "frequency": often, "start_date": first.isoformat(), "end_date": last and last.isoformat(),
+            "terms": (f"Net {days}" if days else "Due on Receipt") if days is not None else customer and (customer.terms or "").strip() or None,
+            "lines": _billed(db, lines, f"{at}.body", guessed),
+        }))  # fmt: skip
+    if found.how == "guess":
+        guessed[f"{at}.body.customer_id"] = given["customer"]
+    told = _take(steps, who, wish, None, guessed)
+    return {**told, "note": f"Nothing is billed yet. {new_schedule.ASKS} Tell the person this in your own words."}
+
+
+def _how_often(given: str, wish) -> str:
+    """What the books call it, or BadRequest: also when the person asked for
+    something there is not, and the model took the nearest by itself."""
+    there = ", ".join(HOW_OFTEN)
+    often = HOW_OFTEN.get(given.lower().strip()) or next((v for v in HOW_OFTEN.values() if v == given.lower().strip()), None)
+    if often is None:
+        raise BadRequest(f"PraxeumBooks has no recurring invoice for \"{given}\". There are: {there}. Ask the person which of these they want.")
+    said = rhythm.read(wish.words).often
+    if said and not wish.asked and all(f.often is None for f in said):
+        raise BadRequest(f"The person wrote \"{said[0].text}\", and PraxeumBooks has no recurring invoice for that. There are: {there}. Ask the person which of these they want.")
+    return often
+
+
+def _said_when(given: dict, wish) -> None:
+    """How often and from when are the person's to say. Asked once; what is
+    still missing then is a guess, and the card says so."""
+    if wish.asked:
+        return
+    from app.edition.said import Said
+
+    again = rhythm.read(wish.words)
+    missing = [] if again.often else ["how often (choices: Every month, Every week, Every 3 months, Every year)"]
+    if not (again.pattern or again.floors or again.now or Said(again.text.split("\n")).days):
+        missing.append("from when (choices: Today, and the 1st of next month)")
+    elif not given.get("first_date"):
+        raise BadRequest("first_date is needed: the day of the first invoice, by what the person wrote.")
+    if missing:
+        raise BadRequest(f"The person did not say {' and '.join(missing)}. Ask them that in one short question with ask_the_person, and prepare nothing before.")
+
+
+def _shared(lines: list, whole: Decimal, times: int) -> list:
+    """One amount for all of them, divided to the cent or not at all."""
+    if not times:
+        raise BadRequest("To divide amount_for_all, times or last_date is needed. If the person did not say how long, ask them.")
+    if len(lines) != 1 or lines[0].get("rate") is not None or (lines[0].get("quantity") or 1) != 1:
+        raise BadRequest("With amount_for_all give one line without a rate, and quantity 1.")
+    each = (whole / times).quantize(Decimal("0.01"))
+    if each * times != whole:
+        raise BadRequest(f"{cards.money_text(whole)} cannot be divided into {times} equal invoices to the cent. Ask the person what each one should be.")
+    return [{**lines[0], "rate": each}]
 
 
 def _propose_payment_received(given: dict, who: dict, wish) -> dict:

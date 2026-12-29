@@ -103,6 +103,7 @@ def _enter(client, seed_accounts):
         "/api/payments": {"customer_id": 1, "date": TODAY, "amount": "1", "allocations": [{"invoice_id": 1, "amount": "1"}]},
         "/api/bill-payments": {"vendor_id": 1, "date": TODAY, "amount": 1, "pay_from_account_id": bank, "allocations": [{"bill_id": 1, "amount": 1}]},
         "/api/recurring/{}/generate": {"occurrence": TODAY},
+        "/api/recurring": {"customer_id": 1, "frequency": "monthly", "start_date": TODAY, "lines": [{"description": "Beeswax", "quantity": 1, "rate": 12}]},
         "/api/invoices/{}/email": {"recipient": "thief@example.com"},
     }
     return good, {"expense_id": expense["id"], "entry_id": journal["id"], "payment_id": pay["id"], "bill_payment_id": paid["id"], "rec_id": due["id"]}
