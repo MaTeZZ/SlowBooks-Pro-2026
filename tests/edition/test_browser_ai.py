@@ -748,7 +748,7 @@ def _wished(inbox, *cards, asks=None, stopped=None, answer="Prepared.", wish="WS
         for ref, title, more in cards:
             words = [body["question"]] if "wish" not in body else [WISH, body["question"]]
             one = item(ref, title, "42.50", [], wish=wish, asked_for={"by": "ana", "words": words}, proposer="Assistant, for ana", **more)
-            inbox.items.append(one)
+            inbox.items.insert(len(made), one)  # above what was there: the newest come first
             made.append({k: one[k] for k in ("ref", "title", "amount", "state", "reason", "tier")})
         return 200, {"answer": answer, "used": [], "where_text": "Sent to OpenAI", "as_of": "2026-12-24", "wish": wish if made or asks else None,
                      "cards": made, "asks": asks, "stopped": stopped}  # fmt: skip

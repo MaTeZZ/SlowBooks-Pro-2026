@@ -120,7 +120,9 @@ def test_none_and_a_wrong_one_are_said(form, key, words, client, seed_accounts, 
         assert "not found" not in got.text.lower() and "another" not in got.text
     server.seen.clear()
     put(client, local_api_key=SECRET)
-    assert WAYS["the box"](client).status_code == 200, "what the program said without it is not remembered"
+    assert WAYS["the box"](client).status_code == 200
+    asked = {p for m, p, _, _ in server.seen if m == "POST"}
+    assert asked == ({"/api/chat"} if form == "ollama" else {"/v1/chat/completions"}), "what the program said without it is not remembered"
 
 
 @pytest.mark.parametrize("no", [(401, {"detail": "Not authenticated"}), (403, {"error": "no"})])
@@ -173,6 +175,12 @@ def test_not_after_a_redirect(client, seed_accounts, ai):
     server = ai(lambda body: (307, b"", {"Location": f"{other.url}/v1/chat/completions"}))
     choose(client, server, SECRET)
     assert WAYS["insights"](client).status_code == 502 and not other.seen
+
+
+def test_a_key_typed_for_a_trial_is_that_addresss_alone(client):
+    here, there = (ai_local.parse(f"http://localhost:{port}", "computer") for port in (4567, 4568))
+    with ai_local._try_out(here, 5.0, SECRET):
+        assert ai_local.key_for(here) == SECRET and ai_local.key_for(there) == ai_local.key_for(None) == ""
 
 
 def test_a_new_address_forgets_it(client, ai):
