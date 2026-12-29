@@ -666,7 +666,10 @@ def suggest_category(db, vendor: str | None, about: str | None, accounts: list) 
 
     cfg, listed = analytics._read_ai_config(db), {str(n): one for n, one in enumerate(accounts[:300], 1)}
     said = [clean(masking.hide(t), most) for t, most in ((vendor or "", 80), (about or "", 300))]
-    if not listed or not any(said) or not_now(cfg):
+    why = not_now(cfg)
+    if why == NOT_ALLOWED and cfg["provider"] == ai_local.KEY:
+        why = None  # it is asked for words, not for a page: a model that sees no pictures can do that, and nothing leaves the person's own computers
+    if not listed or not any(said) or why:
         return None
     schema = _obj({"account": _one_of("The number of the account in the list.", *listed, "none")})
     mark = secrets.token_hex(4)

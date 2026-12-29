@@ -23,6 +23,7 @@ const EditionDrop = {
         EditionDrop._papers.ended = 0;  // said once, not at each visit
         EditionDrop._count(data);
         EditionDrop._afterSignIn();
+        setTimeout(EditionDrop._leftInFolder, 0);  // once the page is there
         return `<section class="ed-drop" id="ed-drop" data-write aria-labelledby="ed-drop-h">
             <div class="ed-drop__row"><h3 id="ed-drop-h">Drop receipts, bills or statements here</h3>
                 <button type="button" class="btn btn-primary" onclick="$('#ed-files').click()">Choose files</button>
@@ -31,6 +32,7 @@ const EditionDrop = {
             <input type="file" id="ed-photo" accept="image/*" capture="environment" aria-label="A photo of a receipt or bill" hidden onchange="EditionDrop.chosen(this)">
             <p class="ed-meta">PDF, JPEG or PNG. ${EditionDrop._whereHtml()}</p>
             <div id="ed-drop-now">${EditionDrop._nowHtml()}</div>
+            <div id="ed-drop-left"></div>
             <span id="ed-drop-heard" class="visually-hidden" role="status"></span>
         </section>`;
     },
@@ -79,6 +81,17 @@ const EditionDrop = {
             ${_said.length ? `<ul class="ed-drop__said">${_said.map(s => `<li><strong>${escapeHtml(s.name)}</strong>: ${escapeHtml(s.text)}${s.ref
                 ? ` <a href="#/documents/${escapeHtml(s.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">Look at it</a>` : ''}</li>`).join('')}</ul>
                 <button type="button" class="btn btn-sm btn-secondary" onclick="EditionDrop.clear()">OK</button>` : ''}`;
+    },
+
+    // Files in the watched folder that could not be taken in: nobody looks for
+    // them in Settings.
+    async _leftInFolder() {
+        const r = await API.revalidate('/edition/folder').catch(() => ({}));
+        const box = $('#ed-drop-left');
+        const left = box && r.status === 200 && r.body && r.body.on ? r.body.problems || [] : [];
+        if (!left.length) return;
+        box.innerHTML = `<p class="ed-drop__line">${left.length === 1 ? 'One file in your folder was' : `${left.length} files in your folder were`} not taken in.</p>
+            <ul class="ed-drop__said">${left.map(p => `<li>${p.name ? `<strong>${escapeHtml(p.name)}</strong>: ` : ''}${escapeHtml(p.why)}</li>`).join('')}</ul>`;
     },
 
     // The line changes every second or two: a screen reader hears where it
@@ -257,11 +270,33 @@ const EditionPaper = {
                 <button type="button" class="btn btn-sm btn-secondary ed-paper__fold" aria-expanded="true" aria-controls="ed-paper-view" onclick="EditionPaper.fold(this)">Hide the paper</button>
                 ${total > 1 ? `${act('Page before', 'go(-1)', '&#8249;')}<span id="ed-paper-n" role="status"></span>${act('Next page', 'go(1)', '&#8250;')}` : ''}
                 ${total ? act('Smaller', 'size(-1)') + act('Larger', 'size(1)') + act('Turn', 'turn()') : ''}
+                ${EditionPaper._splits(doc) ? `<button type="button" class="btn btn-sm btn-secondary" data-write onclick="EditionPaper.split(this)">${total > 1 ? 'Each page is its own paper' : 'These are two papers'}</button>` : ''}
                 <a href="/api/edition/documents/${encodeURIComponent(doc.ref)}/file" target="_blank" title="${escapeHtml(doc.name)}">Open the file</a></div>
             <div id="ed-paper-view" class="ed-paper__view${total ? '' : ' ed-paper__view--none'}"${total ? ' tabindex="0" role="group"' : ''}>
                 ${total ? EditionPaper._sheet()
                     : `<p class="ed-note">${none}</p>`}</div>
         </section>`;
+    },
+
+    // Several receipts in one file, and PraxeumBooks could not take them
+    // apart by itself: one card would enter one of them, and the rest be lost.
+    _splits(doc) {
+        const total = (doc.page_list || []).length;
+        return !App.isLocked() && ['in_inbox', 'needs_you'].includes(doc.shown) && doc.kind !== 'statement' && (total > 1 || (total === 1 && doc.several));
+    },
+
+    async split(button) {
+        const doc = EditionPaper._doc;
+        const total = doc.page_list.length;
+        const say = total > 1 ? `Make ${total} papers of this file, one of each page? Each gets a card of its own.` : 'Cut this picture in two? Each part gets a card of its own.';
+        if (!await askConfirm(`${say} This card is put away, and the file stays under Documents.`)) return;
+        await Edition.working(button, async () => {
+            await API.post(`/edition/documents/${encodeURIComponent(doc.ref)}/split`, {});
+            toast('PraxeumBooks reads each of them now.');
+            closeModal();
+            if (location.hash.startsWith('#/documents')) await App.navigate(location.hash);
+            else await App.navigate('#/inbox');
+        });
     },
 
     _sheet() { return '<div class="ed-paper__sheet"><div class="ed-paper__page"><img alt="" draggable="false" onerror="EditionPaper.broken()"><span class="ed-paper__mark" hidden></span></div></div>'; },
@@ -504,6 +539,7 @@ const EditionDocuments = {
         if (d.shown === 'in_inbox') return say('caution', `It waits in your Inbox for your yes.${d.item ? ` <a href="#/inbox/${escapeHtml(d.item.ref)}">Look at the entry</a>` : ''}`);
         if (d.shown === 'reading') return say('plain', 'PraxeumBooks is reading it now.');
         if (d.shown === 'waiting') return say('plain', 'It waits to be read.');
+        if (d.shown === 'aside' && d.code === 'apart') return say('plain', escapeHtml(d.why));
         if (d.shown === 'aside') return say('plain', 'Kept here. Nothing was entered from it.');
         if (d.shown !== 'needs_you') return say('plain', escapeHtml(EditionDocuments.why(d)) + link);
         return say('caution', escapeHtml(EditionDocuments.why(d)));

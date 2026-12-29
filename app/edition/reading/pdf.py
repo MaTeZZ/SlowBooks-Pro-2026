@@ -7,6 +7,7 @@ told about.
 """
 
 import ctypes
+import io
 import re
 import unicodedata
 
@@ -49,6 +50,13 @@ class Pdf:
         scale = min(dpi / 72, SIDE / max(*page.get_size(), 1))
         im = page.render(scale=scale, grayscale=grey).to_pil()
         return im.rotate(turned, expand=True) if turned else im, scale
+
+    def some(self, pages: list[int]) -> bytes:
+        """These pages as a PDF of their own, just as they are."""
+        out, new = io.BytesIO(), pdfium.PdfDocument.new()
+        new.import_pages(self.doc, pages)
+        new.save(out)
+        return out.getvalue()
 
     def picture(self, i: int, width: int):
         page = self.doc[i]

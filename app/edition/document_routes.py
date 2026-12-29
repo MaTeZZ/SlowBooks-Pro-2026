@@ -146,6 +146,11 @@ def aside(ref: str, request: Request):
     return _do(documents.aside, ref, _approver(request))
 
 
+@router.post("/documents/{ref}/split")
+def split(ref: str, request: Request):
+    return _do(documents.split, ref, _approver(request))
+
+
 @router.post("/documents/{ref}/enter")
 def enter(ref: str, body: Kind, request: Request):
     return _do(documents.enter, ref, body.kind, _approver(request))

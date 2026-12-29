@@ -19,6 +19,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from statistics import median
 
+from app.edition.reading import words as printed
+
 MOST_PAGES, MOST_LINES, MOST_WORDS = 60, 2000, 120_000
 ZERO = Decimal(0)
 
@@ -281,6 +283,11 @@ def _rows(page) -> list[_Row]:
         return []
     k = 612 / max(min(page.width, page.height), 1)
     size = min(max(median(w.y1 - w.y0 for w in page.words) * k / 0.85, 5), 20)
+    if page.source != "text":
+        # A text reader's boxes are as high as the letters in them: the middle of
+        # "12/15" lies lower than that of the words beside it, and it is no line of its own.
+        lines = [[((w.y0 + w.y1) / 2 * k, (w.x0 * k, w.x1 * k, w.text)) for w in line.words] for line in printed.rows(page)]
+        return [_Row(page.n, min(y for y, _ in line), size, _cells([(text, x0, x1) for _, (x0, x1, text) in line], size), 1 / k, True) for line in lines]
     at = sorted(((w.y0 + w.y1) / 2 * k, w.x0 * k, w.x1 * k, w.text) for w in page.words)
     out, row, top = [], [], 0.0
     for y, x0, x1, text in at:

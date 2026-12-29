@@ -333,9 +333,14 @@ class _Booked:
         payers = payees_for(db, [t for _, t in waiting])
         self.waiting = [(ln.id, t.date, ln.debit, payers.get(t.id) or "") for ln, t in waiting]
         self.inbox = defaultdict(list)
-        P = store.proposals.c
-        for kind, amount, card in db.execute(sa.select(P.kind, P.amount, P.card).where(P.state.in_(store.OPEN), P.kind.in_(("expense", "bill", "bill_payment", "payment")), P.amount.isnot(None))):
-            self.inbox[kind == "payment", Decimal(amount)].append(json.loads(card or "{}"))
+        P, D = store.proposals.c, store.documents.c
+        # one that still lacks its category has no amount of its own yet, but its paper has
+        q = sa.select(P.kind, P.amount, P.card, D.cents, D.dated).join_from(store.proposals, store.documents, D.ref == P.document, isouter=True)
+        for kind, amount, card, cents, dated in db.execute(q.where(P.state.in_(store.OPEN), P.kind.in_(("expense", "bill", "bill_payment", "payment")))):
+            if amount is None and cents is None:
+                continue
+            card = json.loads(card or "{}")
+            self.inbox[kind == "payment", Decimal(amount) if amount is not None else Decimal(cents) / 100].append({**card, "date": card.get("date") or dated})
 
     def _begins(self, account) -> date | None:
         """The day of the balance this account's books start with: what comes
@@ -407,7 +412,7 @@ class _Booked:
             line.asked = ["sum"]
             return f"{len(near)} customer payments, together {money_text(sum(near))}, wait in Undeposited Funds. Is this a deposit of some of them?"
         for card in self.inbox[coming, amount] if "inbox" not in line.denied else ():
-            if card.get("date") and abs((date.fromisoformat(card["date"]) - line.date).days) <= UNCLEARED:
+            if not card.get("date") or abs((date.fromisoformat(card["date"]) - line.date).days) <= UNCLEARED:  # without a day it may be of any
                 line.asked = ["inbox"]
                 return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment?"
         return None

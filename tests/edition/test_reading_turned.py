@@ -335,5 +335,5 @@ def test_a_page_that_is_missing_and_a_list_of_bills(real):
     one = item(real, read(real, pdf([*BILL[:2], DAY, *BILL[3:], "Page 1 of 2"])))
     assert one["reason"] == "The paper says that it has 2 pages, and this file has 1. Something may be missing."
     two = item(real, read(real, pdf(["ZETA SUPPLY", "ACCOUNT SUMMARY", "Document no: 99012", DAY, "77120   $160.94", "77188   $78.48", "Total due   $239.42", "Payable within 30 days"])))
-    assert "There seems to be more than one receipt or bill on this paper. This enters one of them." in [c["text"] for c in two["checks"]]
+    assert "This enters one of them. Press \"These are two papers\" above the paper" in str([c["text"] for c in two["checks"]])
     assert fuel and known  # fixtures
