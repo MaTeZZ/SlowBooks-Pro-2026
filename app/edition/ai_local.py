@@ -317,8 +317,11 @@ def send(method: str, url: str, headers: dict | None, body) -> httpx.Response:
     if tried:
         seconds = min(seconds, max(1.0, tried[1] - time.monotonic()))
     ips = resolve(here)
-    if method == "POST" and (_shows_a_picture(body) or _has_tools(body)) and _is_ollama(here):
-        answer = _connect(here, ips, "POST", f"{here.scheme}://{here.netloc}/api/chat", headers, to_ollama(body), seconds)
+    if method == "POST" and isinstance(body, dict) and body.get("messages") and _is_ollama(here):
+        asked = to_ollama(body)
+        if _thinks(here, body["model"]):
+            asked["think"] = False
+        answer = _connect(here, ips, "POST", f"{here.scheme}://{here.netloc}/api/chat", headers, asked, seconds)
         return from_ollama(answer) if answer.status_code == 200 else answer
     return _connect(here, ips, method, url, headers, body, seconds)
 
@@ -388,6 +391,16 @@ def _ask_program(here: Address, method: str, path: str, body=None) -> dict:
 
 def _is_ollama(here: Address) -> bool:
     return bool(_remembered(("ollama", here.base), lambda: isinstance(_ask_program(here, "GET", "/api/version").get("version"), str) or None))
+
+
+def _thinks(here: Address, model: str) -> bool:
+    """Whether it thinks aloud first, which takes minutes on a computer
+    without a graphics card. Ollama refuses "think" for a model that cannot."""
+    def ask():
+        can = _ask_program(here, "POST", "/api/show", {"model": model}).get("capabilities")
+        return isinstance(can, list) and "thinking" in can
+
+    return bool(_remembered(("thinks", here.base, model), ask))
 
 
 def _tokens(text: str) -> int:
