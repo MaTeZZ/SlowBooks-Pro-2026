@@ -51,6 +51,8 @@ _A_QUESTION = re.compile(r"\s*(?:how|what|when|who|whom|whose|why|which|where|di
 _ANOTHER_KIND = {
     "invoice": (re.compile(r"\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This is an invoice, which asks for money that is still owed to you."),
     "expense": (re.compile(r"\b(?:unpaid|not (?:yet )?paid|(?:still )?to (?:be )?pa(?:y|id)|owe[sd]?|received|income|sold|earned|deposit(?:ed)?|due)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you spent already."),
+    "payment": (re.compile(r"\b(?:we|i|we've|i've)\s+(?:have\s+|just\s+)?paid\b|\b(?:spent|bought|purchased?)\b|^\s*(?:please\s+)?(?:invoice|charge|pay)\b", re.I), "This is money a customer paid you."),
+    "bill_payment": (re.compile(r"\b(?:paid|pays?|gave|sent)\s+(?:us|me)\b|\b(?:received|earned|sold|income)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you paid out."),
     "bill": (re.compile(r"(?<!un)(?<!not )(?<!yet )(?<!be )\b(?:paid|bought|spent|received|income|sold|earned|deposit(?:ed)?)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is a bill you still owe."),
 }
 _NOT_SURE = re.compile(r"\b(?:about|around|roughly|approximately|approx|maybe|perhaps|probably|not sure|i think|i guess|or so|more or less|ish|something like|twice|double|half of|split)\b|~", re.I)
@@ -385,6 +387,7 @@ class _Compare:
         if not self.paper:
             self.dates()
             self.numbers()
+            self.pays()
             self.account()
         self.read_by_the_customer()
         self.emailed()
@@ -420,8 +423,8 @@ class _Compare:
         for line in self.lines:
             line["given"] = []
             for key, value in line["money"].items():
-                if "allocations" in key and value == whole:
-                    continue  # the whole of it, which was looked at
+                if "allocations" in key and (value == whole or value == self._owed(key)):
+                    continue  # the whole of it, which was looked at, or all that is owed there
                 if given := self._given(value):
                     line["given"].append((value, False))
                     line["figure"] = f = next((f for f in given if f.marked), given[0])
@@ -437,6 +440,31 @@ class _Compare:
             else:
                 text = "You did not say how many. 1 is a guess." if qty == 1 else f"You did not say {_plain(qty)}. Check how many it is."
                 self.say("not_said", text, f"{line['at']}quantity")
+
+    def _paid_there(self, n: int):
+        """The bill or the invoice of one allocation, and the field it is in."""
+        key, model = ("bill_id", cards.Bill) if self.kind == "bill_payment" else ("invoice_id", cards.Invoice)
+        return self.books.get(model, self.body["allocations"][n].get(key)), f"body.allocations.{n}.{key}"
+
+    def _owed(self, key: str) -> Decimal | None:
+        doc, _ = self._paid_there(int(key.split(".")[2]))
+        return _number(getattr(doc, "balance_due", None))
+
+    def pays(self) -> None:
+        """Which bill or invoice a payment settles, where there are several."""
+        if name_of_list(self.body) != "allocations":
+            return
+        for n in range(len(self.body["allocations"])):
+            doc, key = self._paid_there(n)
+            if doc is None or not getattr(doc, "id", None):
+                continue
+            number = str(doc.bill_number if self.kind == "bill_payment" else doc.invoice_number)
+            if self._stands_there(number):
+                continue
+            model, status = type(doc), type(doc.status)
+            mine = model.vendor_id == doc.vendor_id if self.kind == "bill_payment" else model.customer_id == doc.customer_id
+            if self.db.query(model.id).filter(mine, model.balance_due > 0, model.id != doc.id, model.status.notin_((status("void"), status("draft")))).first():
+                self.say("not_said", f"You did not say which {'bill' if self.kind == 'bill_payment' else 'invoice'}. Check that it pays {_quote(self.books.name(doc))}.", key)
 
     def _its_price(self, line: dict, key: str, value: Decimal) -> bool:
         return key.endswith("rate") and line["item"] is not None and value > 0 and _number(line["item"].rate) == value

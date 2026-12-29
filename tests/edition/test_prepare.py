@@ -121,7 +121,7 @@ def test_the_wishes_come_true(any_helper, box):  # noqa: F811
         assert ask.CHECK not in said["answer"]
     # nothing about preparing was kept from a model's question
     names = json.dumps(any_helper.asked[0]["tools"])
-    assert all(f'"{name}"' in names for name in prepare.TOOLS)
+    assert all((f'"{name}"' in names) == (any_helper.provider != "local" or name in prepare.LOCAL) for name in prepare.TOOLS)
 
 
 @pytest.mark.parametrize("both_at_once", [True, False])
@@ -209,6 +209,119 @@ def test_an_email_goes_to_the_address_on_file(helper, box):  # noqa: F811
     card = the(box("Invoice Miller 2 jars of honey and email it")["cards"][0])
     assert [s["template"].rsplit("/", 1)[1] for s in card["steps"]] == ["invoices", "email", "send"]
     assert card["steps"][1]["body"] == {"recipient": "ap@miller.test"} and card["tier"] == "single"
+
+
+# -- payments ------------------------------------------------------------------
+
+GOT, PAID = "propose_payment_received", "propose_bill_payment"
+
+
+def owes(shop, customer, *amounts):  # noqa: F811
+    """Its open invoices: {amount: (id, number)}."""
+    made = [shop.post("/api/invoices", customer_id=customer, date=ago(20), lines=[{"description": "Work", "quantity": 1, "rate": a}]) for a in amounts]
+    return {float(m["total"]): (m["id"], m["invoice_number"]) for m in made}
+
+
+def test_money_received_and_a_bill_paid(helper, box):  # noqa: F811
+    s = box.shop
+    there = owes(s, s.miller, 500, 200, 90)
+    bill = s.client.get(f"/api/bills/{s.rent}").json()
+    say = [
+        # (the words, the call, what it settles, the looks)
+        ("Miller paid $500", GOT, {"customer": "Miller", "amount": 500}, {500: "500.00"}, ["not_said"]),
+        (f"Miller paid $200 for invoice {there[200][1]}, check 881", GOT, {"customer": "Miller", "amount": 200, "invoices": [there[200][1]], "check_number": 881}, {200: "200.00"}, []),
+        ("Miller paid $790", GOT, {"customer": "Miller", "amount": 790}, {500: "500.00", 200: "200.00", 90: "90.00"}, ["not_said"] * 3),
+        (f"Miller paid $250 for invoices {there[200][1]} and {there[90][1]}", GOT, {"customer": "Miller", "amount": 250, "invoices": [there[200][1], there[90][1]]}, {200: "200.00", 90: "50.00"}, ["not_said"]),
+        ("Miller paid $200 into Savings", GOT, {"customer": "Miller", "amount": 200, "account": "Savings"}, {200: "200.00"}, ["not_said"]),
+        ("Jones paid $75", GOT, {"customer": "Jones", "amount": 75}, {}, []),
+    ]
+    for words, tool, args, settled, looks in say:
+        clean()
+        helper.asked = []
+        helper.plays([(tool, args)], DONE)
+        card = box(words)["cards"][0]
+        step = the(card)["steps"][0]
+        assert {a["invoice_id"]: a["amount"] for a in step["body"].get("allocations") or []} == {there[k][0]: v for k, v in settled.items()}, words
+        assert [c["code"] for c in the(card)["checks"] if c["level"] == "look" and c["code"] in proposals.CARRIED] == looks, (words, the(card)["checks"])
+        assert (card["state"], card["tier"]) == ("needs_you", "password"), "always one at a time, with the password"
+        assert not [c for c in the(card)["checks"] if c["level"] == "stop"], the(card)["checks"]
+    assert step["body"]["customer_id"] == s.jones and any("credit for the customer" in n for n in the(card)["card"]["notes"])
+    clean()
+    helper.asked = []
+    helper.plays([(PAID, {"vendor": "Elm", "amount": 1800, "bills": ["r-11"], "check_number": "1204"})], DONE)
+    card = the(box("I paid Elm bill R-11, $1,800, with check 1204")["cards"][0])
+    body = card["steps"][0]["body"]
+    assert body["allocations"] == [{"bill_id": bill["id"], "amount": "1800.00"}] and body["method"] == "check" and body["check_number"] == "1204"
+    assert not [c for c in card["checks"] if c["level"] == "look" and c["code"] in proposals.CARRIED] and any("does not send any money" in n for n in card["card"]["notes"])
+
+
+def test_a_payment_approved_settles_the_invoice(helper, box):  # noqa: F811
+    s = box.shop
+    owed, _ = owes(s, s.miller, 500)[500]
+    helper.plays([(GOT, {"customer": "Miller", "amount": 500})], DONE)
+    ref = box("Miller paid $500")["cards"][0]["ref"]
+    at = f"/api/edition/proposals/{ref}"
+    seen = s.client.get(at).json()["content_hash"]
+    assert s.client.post(f"{at}/approve", json={"content_hash": seen}).status_code == 403
+    assert s.client.post(f"{at}/approve", json={"content_hash": seen, "password": PASSWORD}).json()["state"] == "applied"
+    assert float(s.client.get(f"/api/invoices/{owed}").json()["balance_due"]) == 0
+
+
+def test_payments_that_a_person_has_to_sort_out(helper, box):  # noqa: F811
+    s = box.shop
+    there = owes(s, s.miller, 500, 200)
+    paid = owes(s, s.jones, 60)[60]
+    s.post("/api/payments", customer_id=s.jones, date=ago(1), amount=60, allocations=[{"invoice_id": paid[0], "amount": 60}])
+    eur = s.customer("Zeta Farm")
+    s.client.put("/api/settings", json={"multi_currency_enabled": "true"})
+    foreign = s.post("/api/invoices", customer_id=eur, date=ago(3), currency="EUR", exchange_rate="1.1", lines=[{"description": "Work", "quantity": 1, "rate": 40}])
+    wrong = [
+        (GOT, {"customer": "Miller", "amount": 300}, "several open invoices"),
+        (GOT, {"customer": "Miller", "amount": 500, "invoices": ["99999"]}, "no open invoice 99999"),
+        (GOT, {"customer": "Miller", "amount": 60, "invoices": [paid[1]]}, "no open invoice"),  # another customer's, and paid
+        (GOT, {"customer": "Nobody", "amount": 60}, "no customer called"),
+        (GOT, {"customer": "Zeta Farm", "amount": 40}, f"Invoice {foreign['invoice_number']} is in EUR"),
+        (GOT, {"customer": "Miller", "amount": 500, "account": "Fuel"}, "no bank account called Fuel"),
+        (GOT, {"customer": "Miller", "amount": 500, "send_receipt": True}, "no argument send_receipt"),
+        (PAID, {"vendor": "Shell", "amount": 42.5}, "use propose_expense"),
+        (PAID, {"vendor": "Elm", "amount": 1800, "bills": ["R-99"]}, "no open bill R-99"),
+        (PAID, {"vendor": "Elm", "amount": 1800, "pay_to": "IBAN DE00"}, "no argument pay_to"),
+    ]  # fmt: skip
+    helper.plays([(t, a) for t, a, _ in wrong], DONE)
+    assert box("Miller paid something")["cards"] == []
+    for (_, args, words), told in zip(wrong, helper.answers):
+        assert words in told.get("error", ""), (args, told)
+    assert str(there[500][1]) in helper.answers[0]["error"], "the open ones are named"
+
+
+def test_the_invoice_of_a_customer_billed_through_another(helper, box):  # noqa: F811
+    s = box.shop
+    flat = s.customer("Flat 3", parent_customer_id=s.jones, bill_with_parent=True)
+    owed, _ = owes(s, flat, 130)[130]
+    helper.plays([(GOT, {"customer": "Jones Bakery", "amount": 130})], DONE)
+    made = box("Jones Bakery paid $130")["cards"]
+    assert made, helper.answers
+    card = the(made[0])
+    assert card["steps"][0]["body"]["allocations"] == [{"invoice_id": owed, "amount": "130.00"}] and not [c for c in card["checks"] if c["level"] == "stop"]
+
+
+def test_a_payment_that_is_none(helper, box):  # noqa: F811
+    s = box.shop
+    owes(s, s.miller, 500)
+    for words, tool, args in (
+        ("Invoice Miller $500", GOT, {"customer": "Miller", "amount": 500}),
+        ("We paid Miller $500", GOT, {"customer": "Miller", "amount": 500}),
+        ("Elm paid us $1,800", PAID, {"vendor": "Elm", "amount": 1800}),
+        ("Refund Miller $500", GOT, {"customer": "Miller", "amount": 500}),
+        ("Miller paid $500", PAID, {"vendor": "Elm", "amount": 500}),
+        ("Miller paid $500", GOT, {"customer": "Miller", "amount": 50}),
+        ("Miller paid $500", GOT, {"customer": "Miller", "amount": 500, "check_number": "9"}),
+    ):
+        clean()
+        helper.asked = []
+        helper.plays([(tool, args)], DONE)
+        card = box(words)["cards"][0]
+        assert set(codes(card)) & {"mixed", "not_said", "not_named"}, (words, args, the(card)["checks"])
 
 
 # -- one that goes wrong -------------------------------------------------------

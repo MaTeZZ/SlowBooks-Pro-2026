@@ -26,7 +26,9 @@ from app import database
 from app.edition import ask_tools, cards, gatekeeper, masking, names, paper, policy, proposals, schedules
 from app.edition.ask_tools import BadRequest
 from app.edition.gatekeeper import _TURNS_TEXT
+from app.models.bills import Bill, BillStatus
 from app.models.contacts import Customer, Vendor
+from app.models.invoices import Invoice, InvoiceStatus
 from app.models.items import Item
 
 log = logging.getLogger("praxeumbooks.edition")
@@ -85,6 +87,22 @@ TOOLS = {
         "email": _said("boolean", "true only when the person asked to send it: it then goes to the customer's address with the company's own text, once the person says yes."),
         "new_customer": _said("boolean", "true: add the customer, who is not in the books yet."),
     }, ["customer", "lines"]),
+    "propose_payment_received": ("Record money a customer paid: it is in the person's hands already. No money moves.", {
+        "customer": _said("string", "Who paid, as the person wrote it."),
+        "amount": _said("number", "What was paid, as the person gave it."),
+        "date": _said("string", _DATE),
+        "invoices": {"type": "array", "description": "The numbers of the invoices it pays, if the person named them.", "items": {"type": "string"}},
+        "account": _said("string", "The account it went into. Leave it out unless the person said it."),
+        "check_number": _said("string", "The customer's check number, if the person gave it."),
+    }, ["customer", "amount"]),
+    "propose_bill_payment": ("Record that the person paid a vendor's bill that is in the books. No money moves. Money spent without a bill is propose_expense.", {
+        "vendor": _said("string", "Who was paid, as the person wrote it."),
+        "amount": _said("number", "What was paid, as the person gave it."),
+        "date": _said("string", _DATE),
+        "bills": {"type": "array", "description": "The vendor's numbers of the bills it pays, if the person named them.", "items": {"type": "string"}},
+        "account": _said("string", "The account that paid. Leave it out unless the person said it."),
+        "check_number": _said("string", "The check's number, if the person gave it."),
+    }, ["vendor", "amount"]),
     "prepare_recurring_invoices": ("Prepare the invoices of the recurring schedules that are due.", {
         "through": _said("string", f"The last day (YYYY-MM-DD), at most {ask_tools.AHEAD} days ahead. Left out: today."),
     }, []),
@@ -99,9 +117,10 @@ TOOLS = {
         "choices": {"type": "array", "description": f"The answers to choose from, at most {CHOICES}, if they are known.", "items": {"type": "string"}},
     }, ["question"]),
 }  # fmt: skip
-FOR_ONE = {"propose_expense", "propose_bill", "propose_invoice"}  # one call, one card
+PAYMENTS = {"propose_payment_received", "propose_bill_payment"}
+FOR_ONE = {"propose_expense", "propose_bill", "propose_invoice", *PAYMENTS}  # one call, one card
 # What an AI on the person's own computer is given: a small model gets lost in more
-LOCAL = frozenset({*FOR_ONE, "prepare_recurring_invoices", "change_waiting_cards", "ask_the_person"})
+LOCAL = frozenset({*FOR_ONE - PAYMENTS, "prepare_recurring_invoices", "change_waiting_cards", "ask_the_person"})
 
 
 def offered(may: bool, local: bool = False, ask: bool = True) -> dict:
@@ -156,7 +175,7 @@ def check(takes: dict, needs: list, given: dict, where: str = "") -> dict:
     return out
 
 
-_LONGEST = {"memo": 300, "description": 300, "question": QUESTION, "reference": 60, "bill_number": 60}
+_LONGEST = {"memo": 300, "description": 300, "question": QUESTION, "reference": 60, "bill_number": 60, "check_number": 60, "invoices": 60, "bills": 60}
 
 
 def _one(key: str, takes: dict, value):
@@ -186,7 +205,7 @@ def _one(key: str, takes: dict, value):
 
 
 def _text(key: str, value) -> str:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and key in ("bill_number", "reference", "cards"):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and key in ("bill_number", "reference", "cards", "check_number", "invoices", "bills"):
         value = str(value)
     if not isinstance(value, str):
         raise BadRequest(f"{key} is a text.")
@@ -232,7 +251,7 @@ def _party(db, kind: str, text: str, new: bool) -> names.Found:
     if found.how == "several":
         raise BadRequest(f"Several {kind}s could be meant: {', '.join(found.others)}. Ask the person which one, unless their words say it.")
     if found.how == "none" and kind == "customer":
-        raise BadRequest(f"There is no customer called {text}. Search with list_customers. If the person wants a new one, send new_customer true, or ask them.")
+        raise BadRequest(f"There is no customer called {text}. If the person wants a new one, send new_customer true, or ask them.")
     return found
 
 
@@ -316,7 +335,7 @@ def _propose_bill(given: dict, who: dict, wish) -> dict:
     with database.SessionLocal() as db:
         found = _party(db, "vendor", given["vendor"], given.get("new_vendor", False))
         if found.how == "none":
-            raise BadRequest(f"There is no vendor called {given['vendor']}. Search with list_vendors. If the person wants a new one, send new_vendor true, or ask them.")
+            raise BadRequest(f"There is no vendor called {given['vendor']}. If the person wants a new one, send new_vendor true, or ask them.")
         vendor = db.get(Vendor, found.id) if found.id else None
         steps = [] if vendor else [_step("/api/vendors", {"name": given["vendor"]})]
         line = {
@@ -374,6 +393,82 @@ def _propose_invoice(given: dict, who: dict, wish) -> dict:
         guessed[f"{at}.body.customer_id"] = given["customer"]
     told = _take(steps, who, wish, None, guessed)
     return {**told, "not_emailed": said} if said and "error" not in told else told
+
+
+def _propose_payment_received(given: dict, who: dict, wish) -> dict:
+    with database.SessionLocal() as db:
+        found = _party(db, "customer", given["customer"], False)
+        name = found.name
+        parts = _settles(db, _open_ones(db, Invoice, found.id), given["amount"], given.get("invoices"), "invoice", name)
+        body = {"customer_id": found.id, "deposit_to_account_id": _named(db, "bank", given["account"], "bank account").id if given.get("account") else None}
+    return _paid("/api/payments", body, parts, given, found, "customer", who, wish)
+
+
+def _propose_bill_payment(given: dict, who: dict, wish) -> dict:
+    with database.SessionLocal() as db:
+        found = _party(db, "vendor", given["vendor"], False)
+        there = _open_ones(db, Bill, found.id) if found.id else []
+        if not there:
+            raise BadRequest(f"There is no open bill of {found.name or given['vendor']}. What was paid without a bill is an expense: use propose_expense. If the person named a bill, tell them that it is not in the books, or is paid already.")
+        parts = _settles(db, there, given["amount"], given.get("bills"), "bill", found.name)
+        body = {"vendor_id": found.id, "pay_from_account_id": _named(db, "bank", given["account"], "bank account or card").id if given.get("account") else None}
+    return _paid("/api/bill-payments", body, parts, given, found, "vendor", who, wish)
+
+
+def _paid(path: str, body: dict, parts: list, given: dict, found: names.Found, party: str, who: dict, wish) -> dict:
+    check = given.get("check_number")
+    steps = [_step(path, body | {
+        "date": given.get("date") or date.today().isoformat(), "amount": f"{given['amount']:.2f}",
+        "method": "check" if check else None, "check_number": check, "allocations": parts,
+    })]  # fmt: skip
+    return _take(steps, who, wish, None, _guess(steps, found, given[party], f"{party}_id"))
+
+
+def _open_ones(db, model, party_id: int) -> list:
+    """What is still owed, the oldest first; a customer's with those of the
+    ones that are billed through them."""
+    mine, ids = model.vendor_id if model is Bill else model.customer_id, [party_id]
+    if model is Invoice:
+        ids += [i for (i,) in db.query(Customer.id).filter(Customer.parent_customer_id == party_id, Customer.bill_with_parent.is_(True))]
+    shut = (BillStatus.VOID, BillStatus.DRAFT) if model is Bill else (InvoiceStatus.VOID, InvoiceStatus.DRAFT)
+    return db.query(model).filter(mine.in_(ids), model.balance_due > 0, model.status.notin_(shut)).order_by(model.due_date, model.date, model.id).all()
+
+
+def _settles(db, there: list, amount: Decimal, numbers: list | None, noun: str, name: str) -> list:
+    """Which of them it pays, and how much of each: the ones named; else the
+    one, or all, that come to just this amount; else the only one there is.
+    Several and none of this: a person has to say. wishes.compare points out
+    what the person did not say themselves."""
+    from app.services.currency import home_currency
+
+    def number(doc) -> str:
+        return str(doc.bill_number if noun == "bill" else doc.invoice_number)
+
+    def owes(doc) -> Decimal:
+        return Decimal(str(doc.balance_due)).quantize(Decimal("0.01"))
+
+    listed = "; ".join(f"{number(doc)}, {cards.money_text(owes(doc))}" for doc in there[:10])
+    if numbers:
+        chosen = []
+        for wanted in dict.fromkeys(numbers):
+            fits = [doc for doc in there if names.words_of(number(doc)) == names.words_of(wanted)]
+            if len(fits) != 1:
+                raise BadRequest(f"{name} has no open {noun} {wanted}. Open are: {listed or 'none'}.")
+            chosen += [doc for doc in fits if doc not in chosen]
+    elif exact := [doc for doc in there if owes(doc) == amount]:
+        chosen = exact[:1]
+    elif len(there) < 2 or sum(map(owes, there)) == amount:
+        chosen = there
+    else:
+        raise BadRequest(f"{name} has several open {noun}s, and none is just {cards.money_text(amount)}: {listed}. Ask the person which one it pays, and send its number.")
+    home, parts, left = home_currency(db), [], amount
+    for doc in chosen:
+        if (getattr(doc, "currency", None) or home) != home:
+            raise BadRequest(f"{noun.capitalize()} {number(doc)} is in {doc.currency}. The person records a payment in another currency themselves, under {'Pay Bills' if noun == 'bill' else 'Payments'}.")
+        if (part := min(left, owes(doc))) > 0:
+            parts.append({f"{noun}_id": doc.id, "amount": f"{part:.2f}"})
+            left -= part
+    return parts
 
 
 def _prepare_recurring_invoices(given: dict, who: dict, wish) -> dict:
