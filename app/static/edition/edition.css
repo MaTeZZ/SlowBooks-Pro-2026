@@ -147,7 +147,9 @@
 .ed-ai-books .ed-mode { padding: 3px 0; }
 .ed-ai-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; }
 .ed-ai-row select { min-width: 200px; max-width: 100%; }
+.ed-ai-row[hidden] { display: none; }
 #ed-ai-url { flex: 1 1 200px; max-width: 320px; }
+.ed-ai-row .pw-eye-wrap { flex: 0 1 260px; }
 #ed-ai-limit { width: 90px; }
 .ed-ai-command { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 4px; }
 .ed-ai-command code { padding: 2px 6px; border: 1px solid var(--panel-border); background: var(--gray-50); overflow-wrap: anywhere; }
@@ -173,7 +175,18 @@
 /* The question box on the Inbox, and its answers */
 .ed-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; font-size: 12px; }
 .ed-ask label { font-weight: 700; }
-.ed-ask input { flex: 1 1 240px; min-width: 0; padding: 5px 8px; font-size: 12px; }
+.ed-ask input, .ed-ask textarea { flex: 1 1 240px; min-width: 0; padding: 5px 8px; font: inherit; font-weight: 400; }
+.ed-ask textarea { height: 28px; min-height: 28px; max-height: 160px; line-height: 16px; resize: none; }
+.ed-ask__why { margin: -4px 0 10px; }
+/* the question it asks back, and the cards it prepared */
+.ed-ask--back { margin: 4px 0 8px; }
+.ed-choices { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.ed-choices .btn { max-width: 100%; height: auto; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.ed-prepared { margin: 6px 0 8px; }
+.ed-prepared h4 { margin: 0 0 4px; font-size: 12px; font-weight: 700; }
+.ed-answer .ed-prepared ul { margin: 0 0 8px; list-style: none; }
+.ed-prepared li { padding: 2px 0; }
+.ed-prepared li a { font-weight: 700; }
 .ed-answer {
     margin: 0 0 8px;
     padding: 8px 12px;

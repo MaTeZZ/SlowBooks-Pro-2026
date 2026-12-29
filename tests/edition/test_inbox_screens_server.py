@@ -64,6 +64,20 @@ def test_what_has_no_way_back_is_never_called_undone(client, seed_accounts):
     assert proposals.get(ref)["state"] == "applied"
 
 
+def test_the_screens_tests_play_the_servers_own_part(client, seed_accounts):
+    """The browser tests run on stand-ins: what those say has the same names."""
+    from tests.edition.ai_fake import AI
+    from tests.edition.inbox_fake import item
+
+    real, fake = client.get("/api/edition/ai").json(), AI("local", "m").state()
+    assert set(real) == set(fake) and set(real["local"]) == set(fake["local"])
+    ref, _ = _saved(_journal(seed_accounts))
+    listed = next(i for i in client.get("/api/edition/inbox").json()["items"] if i["ref"] == ref)
+    whole = client.get(f"/api/edition/proposals/{ref}").json()
+    played = item(ref, "x", "5.00", [])
+    assert set(listed) <= set(played) and set(whole) == set(played), set(whole) ^ set(played)
+
+
 # -- what the other parts add (routes.MORE) ------------------------------------
 
 

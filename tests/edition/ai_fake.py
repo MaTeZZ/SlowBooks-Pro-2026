@@ -19,7 +19,9 @@ class AI:
         self.assistant_photos, self.assistant, self.page_cost = False, "", "A page costs about 2 cents."
         self.config = {"provider": provider, "model": model, "cloudflare_account_id": "", "worker_url": "", "endpoint_url": "",
                        "has_api_key": bool(provider and provider != "local"), "api_key_provider": provider if provider != "local" else "openai"}
-        self.local = {"url": "", "scope": "computer", "server": False, "allowed": True}
+        self.local = {"url": "", "scope": "computer", "server": False, "allowed": True, "key": False}
+        self.locked = {}  # {address: the key its program asks for}
+        self.prepares = provider != "local"
         self.why = "No AI is connected yet."
         self.found = [{"name": "Ollama", "url": "http://127.0.0.1:11434", "models": ["qwen3:14b", "qwen3:32b"], "version": "0.12.3"},
                       {"name": "LM Studio", "url": "http://127.0.0.1:1234", "models": ["gemma-3-12b"], "version": None}]
@@ -50,7 +52,9 @@ class AI:
         why = "All AI is turned off." if self.off else self.why
         if ready and self.books == "client" and not self.consent and provider != "local":
             ready, why = False, "These are a client's books. Note the client's yes first."
-        return {"off": self.off, "books": self.books, "consent": self.consent, "provider": provider, "model": model, "label": label, "restored": self.restored,
+        prepares = ready and (provider != "local" or self.prepares)
+        quiet = "" if prepares else why if not ready else "This AI answers questions, but it has not shown that it can prepare entries. An administrator can try it under Settings, Connections, AI."
+        return {"prepares": prepares, "prepares_why": quiet, "off": self.off, "books": self.books, "consent": self.consent, "provider": provider, "model": model, "label": label, "restored": self.restored,
                 "where": where, "where_text": text, "month": {"spent": self.spent, "limit": f"{float(self.limit):.2f}", "requests": 14, "estimated": False},
                 "ready": ready, "pages": self.pages, "assistant_photos": self.assistant_photos, "assistant": self.assistant, "page_cost": self.page_cost, "why": "" if ready else why, "providers": [*KEYED, LOCAL], "local": self.local, "admin": True}
 
@@ -62,6 +66,13 @@ class AI:
         status, said = self._refused(req.method, path) or self._answer(req.method, path, body)
         route.fulfill(status=status, json=said)
 
+    def _wants(self, url, typed):
+        """What a program that asks for a key says to another one, or None."""
+        wanted, sent = self.locked.get(url), typed or (self.local["key"] if url == self.local["url"] else "")
+        if not wanted or sent == wanted:
+            return None
+        return {"models": [], "wants_key": True, "sentence": "This AI did not accept the key." if sent else "This AI wants a key. Type it here."}
+
     def _refused(self, method, path):
         no = self.refuse.get(f"{method} {path}")
         return no and (no[0], {"detail": no[1]})
@@ -69,22 +80,32 @@ class AI:
     def _answer(self, method, path, body):
         if path == "/edition/ai":
             if method == "PUT":
+                if body.get("local_url") not in (None, self.local["url"]):
+                    self.local["key"] = False
                 for key, value in body.items():
-                    if key == "local_on_server":
+                    if key == "local_api_key":
+                        self.local["key"] = value or False
+                    elif key == "local_on_server":
                         self.local["allowed"] = value
                     elif key.startswith("local_"):
                         self.local[key.removeprefix("local_")] = value
                     else:
                         setattr(self, {"month_limit": "limit"}.get(key, key), value)
                 self.restored = self.restored and self.off
-            return 200, self.state()
+            state = self.state()
+            return 200, state | {"local": self.local | {"key": bool(self.local["key"])}}
         if path == "/edition/ai/claude-code":
             return 200, self.code
         if path == "/edition/ai/local/find":
-            return 200, self.found
+            return 200, [{**f, "models": [], **self._wants(f["url"], "")} if self._wants(f["url"], "") else f for f in self.found]
         if path == "/edition/ai/local/look":
-            return self.look
+            mine = next((f["models"] for f in self.found if f["url"] == body["url"]), None)
+            return (200, no) if (no := self._wants(body["url"], body.get("local_api_key"))) else self.look if mine is None else (200, {"models": mine})
         if path == "/edition/ai/local/test":
+            if no := self._wants(body["url"], body.get("local_api_key")):
+                return 200, no
+            if body["url"] == self.local["url"] and body["model"] == self.config["model"]:
+                self.prepares = bool(self.test[1].get("prepare"))
             return self.test
         if path == "/edition/ask":
             return self.answer(body)

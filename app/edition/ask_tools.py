@@ -21,14 +21,16 @@ report's page asks.
 import functools
 import json
 import logging
+import re
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app import cash_reading, database
-from app.edition import masking
+from app.edition import masking, names
 from app.services import ai_tools
 
 log = logging.getLogger("praxeumbooks.edition")
@@ -190,8 +192,139 @@ OWN = {
 }  # fmt: skip
 
 
-def offered() -> dict:
-    """The tools as call_with_tools takes them."""
+# -- for preparing entries: only for those who decide in the Inbox -------------
+
+AHEAD = 62  # days a recurring invoice can be prepared before it is due
+LAST = 3
+
+
+def earlier_entries(db, name) -> dict:
+    """The last three entries that show how the person enters this: by whom
+    it is for, else by its memo, else by its category."""
+    from app.edition import paper
+    from app.models.bills import Bill, BillStatus
+    from app.models.invoices import Invoice, InvoiceStatus
+    from app.models.transactions import Transaction, TransactionLine
+    from app.services.voids import voided_transaction_ids
+
+    def account(a):
+        return names.shown_account(a)
+
+    vendor, customer, found, rows = names.find(db, "vendor", name), names.find(db, "customer", name), None, []
+    T, spent = Transaction, sa.select(Transaction).where(Transaction.source_type.in_(("expense", "bank_entry", "cc_charge")))
+    if vendor.id:
+        found = vendor.name
+        q = spent.where(sa.or_(sa.and_(T.source_type == "expense", T.source_id == vendor.id), T.vendor_id == vendor.id))
+        for b in db.scalars(sa.select(Bill).where(Bill.vendor_id == vendor.id, Bill.status != BillStatus.VOID).order_by(Bill.date.desc(), Bill.id.desc()).limit(LAST)):
+            rows.append({"kind": "bill", "date": b.date, "amount": float(b.total), "number": b.bill_number, "category": ", ".join(dict.fromkeys(account(ln.account) for ln in b.lines if ln.account))})
+    elif customer.id:
+        found, q = customer.name, None
+        for i in db.scalars(sa.select(Invoice).where(Invoice.customer_id == customer.id, Invoice.status.notin_((InvoiceStatus.VOID, InvoiceStatus.DRAFT))).order_by(Invoice.date.desc(), Invoice.id.desc()).limit(LAST)):
+            lines = [{"item": ln.item.name if ln.item else None, "description": ln.description, "quantity": float(ln.quantity), "rate": float(ln.rate)} for ln in i.lines[:10]]
+            rows.append({"kind": "invoice", "date": i.date, "amount": float(i.total), "number": i.invoice_number, "lines": lines})
+    else:
+        q = spent.where(T.description.icontains(str(name), autoescape=True))
+        if not db.scalar(q.limit(1)) and (kind := names.find(db, "account", name)).id:
+            found, q = kind.name, spent.where(T.id.in_(sa.select(TransactionLine.transaction_id).where(TransactionLine.account_id == kind.id, TransactionLine.debit > 0)))
+    entries = db.scalars(q.order_by(T.date.desc(), T.id.desc()).limit(20)).all() if q is not None else []
+    void = voided_transaction_ids(db, [t.id for t in entries])
+    for t in [t for t in entries if t.id not in void][:LAST]:
+        spent_on = [ln for ln in t.lines if ln.debit > 0 and not ln.account.bank_kind]
+        source = next((ln.account for ln in t.lines if ln.credit > 0 and ln.account.bank_kind), None)
+        rows.append({
+            "kind": "expense", "date": t.date, "payee": (t.description or "").removeprefix("Expense: "), "amount": float(sum(ln.debit for ln in spent_on)),
+            "category": ", ".join(dict.fromkeys(account(ln.account) for ln in spent_on)), "paid_from": source and account(source),
+        })
+    rows = sorted(rows, key=lambda r: r["date"], reverse=True)[:LAST]
+    out = {"of": found or name, "entries": [{**r, "date": r["date"].isoformat()} for r in rows]}
+    if not rows and (others := vendor.others + customer.others):
+        out["hint"] = f"Several could be meant: {', '.join(others[:names.MOST])}."
+    if vendor.id and (usual := paper.category(db, _vendor(db, vendor.id), None, Decimal(0))):
+        out["usual_category"] = account(_account(db, usual))
+    return out
+
+
+def _vendor(db, i):
+    from app.models.contacts import Vendor
+
+    return db.get(Vendor, i)
+
+
+def _account(db, i):
+    from app.models.accounts import Account
+
+    return db.get(Account, i)
+
+
+def items_and_prices(db, name=None) -> dict:
+    from app.models.items import Item
+
+    q = sa.select(Item).where(Item.is_active.isnot(False)).order_by(Item.name)
+    if name:
+        q = q.where(sa.or_(Item.name.icontains(name, autoescape=True), Item.description.icontains(name, autoescape=True), Item.code.icontains(name, autoescape=True)))
+    rows = db.scalars(q.limit(ROWS + 1)).all()
+    return {"items": [{"item": i.name, "price": float(i.rate or 0), "description": i.description} for i in rows], "note": "A price of 0: none is set, so the person has to give one."}
+
+
+def recurring_due(db, through=None) -> dict:
+    from app.edition import schedules
+
+    rows = schedules.ahead(through_day(through))
+    return {"through": through_day(through).isoformat(), "due": [
+        {"customer": r["customer"], "date": r["occurrence"], "amount": float(r["amount"]), "how_often": r["frequency"], **({"not_prepared_because": r["why"]} if r["why"] else {})} for r in rows
+    ]}  # fmt: skip
+
+
+def through_day(through) -> date:
+    today = _today()
+    until = _day(through, "through") if through else today
+    if until > today + timedelta(days=AHEAD):
+        raise BadRequest(f"through can be at most {AHEAD} days from today: {(today + timedelta(days=AHEAD)).isoformat()}.")
+    return max(until, today)
+
+
+def waiting_in_inbox(db, text=None, start_date=None, end_date=None) -> dict:
+    """What waits for the person's yes, and the papers without an entry yet."""
+    from app.edition import documents, proposals, store
+
+    rows = []
+    for item in proposals.listed(store.OPEN, 500):
+        if item["kind"] == "statement":  # a bank statement is for the person alone
+            continue
+        card = item["card"]
+        category = next((r["value"] for r in card.get("rows") or [] if re.search(r"(?i)\b(category|account)$", r["label"]) and "paid" not in r["label"].lower()), None)
+        rows.append({"code": item["ref"], "title": card.get("title"), "date": card.get("date"), "amount": item["amount"] and float(item["amount"]), "category": category, "why_it_waits": item["reason"] or "Ready for a yes"})
+    for d in documents.for_assistants():
+        if d["item"] is None:
+            rows.append({"code": d["ref"], "title": f"Paper: {d['vendor'] or d['name']}", "date": d["date"], "amount": d["amount"] and float(d["amount"]), "why_it_waits": d["why"] or "It is being read"})
+    words = names.words_of(text)
+    rows = [r for r in rows if all(any(w in part for part in names.words_of(f"{r['title']} {r.get('category')} {r['amount']} {r['code']}")) for w in words)]
+    rows = [r for r in rows if (not start_date or (r["date"] or "") >= start_date) and (not end_date or r["date"] and r["date"] <= end_date)]
+    return {"waiting": [{k: v for k, v in r.items() if v is not None} for r in rows], "count": len(rows)}
+
+
+def late_customers(db) -> dict:
+    from app.edition import reminders
+
+    return reminders.summary(db)
+
+
+_NAME = {"name": {"type": "string", "description": "A name, or a part of it."}}
+PREPARING = {
+    "earlier_entries": (earlier_entries, "Earlier entries", "The last 3 entries for a vendor, customer, memo or category: date, amount, category, the account that paid, an invoice's lines. Look here before you prepare something like it.", {"name": {"type": "string", "description": "The vendor, customer, a word of the memo, or the category."}}, ["name"]),
+    "items_and_prices": (items_and_prices, "Items and prices", "The products and services with their prices.", _NAME, []),
+    "recurring_due": (recurring_due, "Recurring invoices", "The recurring invoices that are due, or will be by a day.", {"through": {"type": "string", "description": f"The last day (YYYY-MM-DD), at most {AHEAD} days ahead. Left out: today."}}, []),
+    "waiting_in_inbox": (waiting_in_inbox, "What waits in the Inbox", "What waits in the Inbox for the person's yes, and papers (receipts, bills) without an entry yet. Each has a code.", {"text": {"type": "string", "description": "A word of the title, a category or an amount."}, "start_date": {"type": "string", "description": "First day (YYYY-MM-DD)."}, "end_date": {"type": "string", "description": "Last day (YYYY-MM-DD)."}}, []),
+    "late_customers": (late_customers, "Customers who are late", "The customers who are late, and whether a payment reminder is written for them. A reminder waits in the Inbox for the person: you cannot send one.", {}, []),
+}  # fmt: skip
+# What an AI on the person's own computer is given: more would not leave it
+# room to think (prepare.py says how much there is)
+FEW = ("profit_and_loss", "who_owes", "search_invoices", "search_bills", "search_transactions", "earlier_entries", "items_and_prices", "recurring_due", "waiting_in_inbox")
+
+
+def offered(may: bool = False, local: bool = False) -> dict:
+    """The tools as call_with_tools takes them. `may`: also those for
+    preparing entries. `local`: only the few that a small AI has room for."""
     out = {}
     for name, words in KEPT.items():
         if name not in ai_tools.TOOLS:
@@ -202,7 +335,9 @@ def offered() -> dict:
         out[name] = {"name": name, "description": words, "parameters": shape}
     for name, (_, words, takes, needs) in OWN.items():
         out[name] = {"name": name, "description": words, "parameters": {"type": "object", "properties": takes, "required": needs}}
-    return out
+    for name, (_, _said, words, takes, needs) in PREPARING.items() if may else ():
+        out[name] = {"name": name, "description": words, "parameters": {"type": "object", "properties": takes, "required": needs}}
+    return {k: v for k, v in out.items() if k in FEW} if may and local else out
 
 
 # -- one look-up ---------------------------------------------------------------
@@ -212,19 +347,21 @@ class BadRequest(ValueError):
     """What is wrong with a request, in words for the model."""
 
 
-def look_up(name, given: dict) -> tuple[dict, str | None]:
+def look_up(name, given: dict, may: bool = False, local: bool = False, most: int = CHARACTERS) -> tuple[dict, str | None]:
     """(the answer for the model, the look-up in words or None). Never raises."""
     try:
-        tool = offered().get(name)
+        there = offered(may, local)
+        tool = there.get(name)
         if tool is None:
-            raise BadRequest(f"There is no tool named {str(name)[:60]}. There are: {', '.join(offered())}.")
+            raise BadRequest(f"There is no tool named {str(name)[:60]}. There are: {', '.join(there)}.")
         args = check(tool["parameters"], given)
         with _reading() as db:
-            found = OWN[name][0](db, **args) if name in OWN else _upstreams(db, name, args)
+            own = OWN.get(name) or PREPARING.get(name)
+            found = own[0](db, **args) if own else _upstreams(db, name, args)
         if "error" in found:
             return {"error": "This could not be looked up."}, None
         found = json.loads(json.dumps(found, default=str))
-        return _fit(masking.hide(found)), _words(name, args)
+        return _fit(masking.hide(found), most), _words(name, args)
     except BadRequest as exc:
         return {"error": str(exc)}, None
     except Exception as exc:
@@ -311,7 +448,7 @@ def _one(key: str, takes: dict, value):
     value = value.strip()
     if "enum" in takes and value not in takes["enum"]:
         raise BadRequest(f"{key} is one of: {', '.join(takes['enum'])}.")
-    if key.endswith("date"):
+    if key.endswith("date") or key == "through":
         return _day(value, key).isoformat()
     if len(value) > 100 or "\x00" in value:
         raise BadRequest(f"{key} is too long.")
@@ -329,10 +466,10 @@ def _day(value: str, key: str = "The date") -> date:
 
 
 def _words(name: str, args: dict) -> str:
-    words = WORDS[name]
+    words = WORDS.get(name) or PREPARING[name][1]
     if who := args.get("who"):
         words = "What customers owe" if who == "customers" else "What is owed to vendors"
-    about = next((args[k] for k in ("customer_name", "vendor_name", "name_filter", "description") if args.get(k)), None)
+    about = next((args[k] for k in ("customer_name", "vendor_name", "name_filter", "description", "name", "text") if args.get(k)), None)
     if about:
         words += f', "{about[:60]}"'
     if status := args.get("status") or args.get("account_type"):

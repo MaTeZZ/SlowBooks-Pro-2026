@@ -335,10 +335,10 @@ class _Check:
             self.say("ok", "later", f"Due {day(on)}. The one of {day(rec.next_due)} comes first.")
         elif on > rec.next_due:
             self.say("stop", "not_next", f"An earlier installment comes first: the one of {day(rec.next_due)}.")
-        elif on > date.today():
-            self.say("look", "early", f"This installment is not due until {day(on)}.")
-        else:
+        elif on <= date.today():
             self.say("ok", "due", f"This is the schedule's next installment, due {day(on)}.")
+        if on is not None and on > date.today() and not any(c["level"] == "stop" for c in self.found):  # also one that waits behind another
+            self.say("look", "early", f"This installment is not due until {day(on)}.")
         if less := negative_sale_sentence(rec.lines, rec.tax_rate or 0, money.total):
             self.say("stop", "negative", str(less))
         elif money.total == 0:

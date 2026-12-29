@@ -17,6 +17,7 @@ import logging
 import re
 import uuid
 import weakref
+from difflib import SequenceMatcher
 from decimal import Decimal, InvalidOperation
 from functools import partial
 from itertools import groupby
@@ -25,7 +26,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, documents, paper, policy, replay, schedules, statements, store
+from app.edition import cards, checks, documents, names, paper, policy, replay, schedules, statements, store, wishes
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -40,6 +41,9 @@ ONE_AT_A_TIME = {
     "single": "This kind of item is approved one at a time.",
     "password": "Payments, voids and journal entries are approved one at a time, with your password.",
 }
+# Checks that nobody can work out again: they are about the request, the
+# person's words or what was looked up, and none of that is in the books.
+CARRIED = {"asked", "not_said", "from_books", "mixed", "not_named", "namesake", "guessed", "wrote", "account_guess", "ai_changed"}
 _STARTED = store.now()
 _ALREADY_VOID = re.compile(r"already (been )?void(ed)?\.?$")
 SEARCH_TABLES = ("transactions", "bills", "invoices", "payments", "bill_payments", "vendors", "customers", "items", "bank_transactions")
@@ -170,9 +174,11 @@ def _stops(found: list) -> set:
 # -- made ----------------------------------------------------------------------
 
 
-def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, tier=None, document=None) -> tuple[str, bool]:
+def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, tier=None, document=None, wish=None, extra=()) -> tuple[str, bool]:
     """(its ref, whether it was there already). `document` is the paper it
-    was made from, whoever read it: the entry is then compared with it."""
+    was made from, whoever read it: the entry is then compared with it.
+    `wish` is the request in the question box it was prepared for, and
+    `extra` the checks against that, kept with it in the same write."""
     rules = [policy.rule(s["method"], s["template"]) for s in steps]
     tier = tier or policy.strictest(rules)
     with store.read() as c:
@@ -180,11 +186,12 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
         there = c and c.execute(sa.select(P.c.ref).where(same)).first()
         if there:
             return there[0], True
-        if c is not None and token_hash:
-            waiting = sa.select(sa.func.count()).where(P.c.token_hash == token_hash, P.c.state.in_(WAITING))
-            if c.execute(waiting).scalar() >= MAX_OPEN:
-                raise Refused(f"The Inbox already has {MAX_OPEN} items from this connection. Ask the person to go through them first.", 429)
+        if c is not None and (token_hash or wish):
+            theirs = P.c.token_hash == token_hash if token_hash else P.c.wish.isnot(None)
+            if c.execute(sa.select(sa.func.count()).where(theirs, P.c.state.in_(WAITING))).scalar() >= MAX_OPEN:
+                raise Refused(f"The Inbox already has {MAX_OPEN} items from {'this connection' if token_hash else 'the assistant'}. Ask the person to go through them first.", 429)
     steps, card, found = in_order(steps, origin, document)
+    found = [*extra, *found]  # whose figure it is comes before whose category
     content = hash_of(steps)
     state, reason = judge(tier, found)
     ref = store.new_ref()
@@ -193,7 +200,7 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     try:
         with store.write() as c:
             if document:  # here, where nobody else can add one in between
-                if token_hash:
+                if token_hash or wish:
                     documents.refuse_for_assistant(c, document)
                 elif live := documents._live(c, document):  # two people said what it is at the same moment
                     return c.execute(sa.select(P.c.ref).where(P.c.document == document, P.c.state == live).order_by(P.c.id.desc())).scalar(), True
@@ -201,7 +208,7 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
                 sa.insert(P).values(
                     ref=ref, origin=origin, proposer=proposer, token_hash=token_hash, kind=kind, tier=tier,
                     state=state, reason=reason, note=note, card=json.dumps(card), checks=json.dumps(found),
-                    amount=card.get("amount"), content_hash=content, open_hash=_open_hash(content, document), subject=subject, document=document, made_at=store.now(),
+                    amount=card.get("amount"), content_hash=content, open_hash=_open_hash(content, document), subject=subject, document=document, wish=wish, made_at=store.now(),
                 )
             )
             _put_steps(c, made.inserted_primary_key[0], steps)
@@ -247,7 +254,7 @@ def _step(row) -> dict:
 
 def _item(row, steps) -> dict:
     return {
-        **{k: getattr(row, k) for k in ("id", "ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "document", "batch", "made_at", "decided_at", "decided_by")},
+        **{k: getattr(row, k) for k in ("id", "ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "document", "batch", "wish", "made_at", "decided_at", "decided_by")},
         "card": _load(row.card, {}), "checks": _load(row.checks, []), "steps": steps,
     }
 
@@ -291,10 +298,9 @@ def look_again(ref: str) -> dict:
         return item
     if item["kind"] == "statement":
         return statements.look_again(item)
-    asked = [c for c in item["checks"] if c["code"] == "asked"]  # of the request itself, which is not kept
-    item = _with_what_is_known_since(_with_vendor_added_since(item))
+    item = _with_what_is_known_since(_with_party_added_since(item))
     card, found = looked_at(item["steps"], item["origin"], item["document"])
-    found += asked
+    found = _together(_carried(item, item["steps"], card), found)
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
         state, reason = "needs_you", store.RESTORED
@@ -311,22 +317,82 @@ def look_again(ref: str) -> dict:
     return item
 
 
-def _with_vendor_added_since(item: dict) -> dict:
-    """Several papers of one new vendor: the yes to the first adds them, and
-    the others are then for that vendor, not for a second one of that name.
-    The checks for what was entered before need the vendor too."""
-    new = next((s for s in item["steps"] if s["template"] == "/api/vendors"), None)
-    if not item["document"] or new is None or ["force", "true"] in new["query"] or any(s["state"] not in ("waiting", "failed") for s in item["steps"]):
+def _together(carried: list, found: list) -> list:
+    """Kept in the order save() gave them: "asked" is the last."""
+    return [c for c in carried if c["code"] != "asked"] + found + [c for c in carried if c["code"] == "asked"]
+
+
+def _carried(item: dict, steps: list, card: dict, person: bool = False) -> list:
+    """The checks of `item` that stay with it when its steps are now these.
+    A person's change answers the ones about the fields they changed, and no
+    others: whoever corrects a memo has not said where $777.00 is from."""
+    old, places = item["steps"], _places(item["steps"], steps)
+    out = []
+    for check in item["checks"]:
+        if check["code"] not in CARRIED:
+            continue
+        key = check.get("field")
+        if not key:
+            out.append(check)
+            continue
+        n, _, path = key.partition(".")
+        at = places.get(int(n))
+        if at is None:  # the step that added them is gone: it is about whom the entry names
+            main = next((k for k, s in enumerate(steps, 1) if policy.of_step(s["method"], s["template"]).kind not in ("vendor", "customer", "item")), 1)
+            if person:
+                continue
+            check = {**check, "field": f"{main}.body.{'customer_id' if old[int(n) - 1]['template'] == '/api/customers' else 'vendor_id'}"}
+        else:
+            # a payee's name and a vendor from the list say the same thing: who it was
+            same = ("body.vendor_id", "body.payee") if path in ("body.vendor_id", "body.payee") else (path,)
+            if person and any(_value(old[int(n) - 1], p) != _value(steps[at - 1], p) for p in same):
+                continue
+            check = {**check, "field": f"{at}.{path}"}
+        if check.get("party") and check.get("amount") and card.get("party") and card["party"] != check["party"]:
+            check = {**check, "party": card["party"], "text": wishes.mixed_text(check["amount"], card["party"])}
+        out.append(check)
+    return out
+
+
+def _places(old: list, new: list) -> dict:
+    """{a step's number: its number now}, when one that adds a vendor or a
+    customer came or went. They keep their order otherwise."""
+    blocks = SequenceMatcher(None, [s["template"] for s in old], [s["template"] for s in new], autojunk=False).get_matching_blocks()
+    return {b.a + k + 1: b.b + k + 1 for b in blocks for k in range(b.size)}
+
+
+def _value(step: dict, path: str):
+    """What a field of a step holds, 42.5 and "42.50" being one."""
+    where, _, rest = path.partition(".")
+    found = step["body"] if where == "body" else dict(map(tuple, step["query"] or []))
+    for part in rest.split("."):
+        if isinstance(found, list):
+            found = found[int(part)] if part.isdigit() and int(part) < len(found) else None
+        else:
+            found = found.get(part) if isinstance(found, dict) else None
+    number = None if isinstance(found, bool) else money(found)
+    return str(found or "").strip() if number is None or not number.is_finite() else number
+
+
+def _with_party_added_since(item: dict) -> dict:
+    """Several papers of one new vendor, or several cards of one request: the
+    yes to the first adds them, and the others are then for that vendor or
+    customer, not for a second one of that name. The checks for what was
+    entered before need them too."""
+    new = next((s for s in item["steps"] if s["template"] in ("/api/vendors", "/api/customers")), None)
+    if not (item["document"] or item["wish"]) or new is None or len(item["steps"]) < 2 or ["force", "true"] in new["query"] or any(s["state"] not in ("waiting", "failed") for s in item["steps"]):
         return item
+    kind = new["template"].removeprefix("/api/").removesuffix("s")
     db = database.SessionLocal()
     try:
-        there = paper.named(db, str(new["body"].get("name") or ""))
+        name = str(new["body"].get("name") or "")
+        there = paper.named(db, name) if kind == "vendor" else names.the_same(db, kind, name)
     finally:
         db.close()
     if there is None:
         return item
     try:
-        return change(item["ref"], seen_hash(item), paper.with_known_vendor(item["steps"], there), "system")
+        return change(item["ref"], seen_hash(item), names.with_known(item["steps"], kind, there), "system")
     except Refused:  # it was changed a moment ago, or another item says just that
         return get(item["ref"])
 
@@ -400,9 +466,11 @@ def _look_at_papers_again(vendor_id: int | None) -> None:
             pass
 
 
-def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: dict | None = None) -> dict:
+def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: dict | None = None, extra=None) -> dict:
     """The person's own correction. What was approved before no longer is.
-    `typed` is what they filled in, which counts for more than a reading."""
+    `typed` is what they filled in, which counts for more than a reading.
+    `extra` marks a change that is not a person's: the assistant's, with what
+    the card then says of it. "system" is the app itself."""
     item = get(ref)
     _same(item, content_hash)
     if item["state"] not in WAITING:
@@ -414,16 +482,20 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
     steps = [old if old["state"] == "applied" else {**s, "id": old["id"], "position": old["position"]} for s, old in zip(steps, item["steps"])] + steps[len(item["steps"]) :]
     begun, tier = sum(s["state"] == "applied" for s in item["steps"]), item["tier"]
     before, after = (policy.strictest([policy.rule(s["method"], s["template"]) for s in some]) for some in (item["steps"], steps))
-    if item["origin"] == "document" and tier == before:
+    if (item["origin"] == "document" or item["wish"]) and tier == before:
         tier = after  # the vendor is known by now, or is a new one after all
     if item["document"] and typed:
         with store.write() as c:
             documents.person_said(c, item["document"], typed, paper.total_of(steps))
     if begun:  # still one that stopped halfway: undo takes back what is done, a yes does the rest
         card, found = looked_at(steps, item["origin"], item["document"])
+        found = _together(_carried(item, steps, card, person=extra is None and actor != "system"), found)
         state, reason = "failed", f"Done as far as step {begun} of {len(steps)}. The rest has not been done yet."
     else:
         steps, card, found = in_order([{k: v for k, v in s.items() if k != "position"} for s in steps], item["origin"], item["document"])
+        kept = _carried(item, steps, card, person=extra is None and actor != "system")
+        again = {c["field"] for c in extra or ()}
+        found = [*(extra or ()), *_together([c for c in kept if c["code"] != "ai_changed" or c["field"] not in again], found)]
         state, reason = judge(tier, found)
     content = hash_of(steps)
     try:

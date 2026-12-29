@@ -28,11 +28,16 @@ def said(text, tool=None, usage=(120, 30), **more) -> dict:
     return body
 
 
+ENTRY = {"customer": "Harbor Paper", "lines": [{"description": "Consulting", "quantity": 3, "rate": 95}, {"description": "Boxes of paper", "quantity": 2, "rate": 41.5}]}
+
+
 def good_model(body: dict) -> dict:
-    """Answers the four questions of the trial as a good model does."""
+    """Does the tasks of the trial as a good model does."""
     last = body["messages"][-1]
     if last["role"] == "tool":
         return said("The balance of Checking is $7,316.40.")
+    if any(t["function"]["name"] == "propose_invoice" for t in body.get("tools") or []):
+        return said(None, tool=("propose_invoice", json.dumps(ENTRY)))
     if body.get("tools"):
         return said(None, tool=("account_balance", '{"account": "Checking"}'))
     asks = last["content"]
@@ -45,13 +50,34 @@ def good_model(body: dict) -> dict:
     return said("ok")
 
 
+def ollamas(answer=None):
+    """The same model at Ollama's own /api/chat, which takes and gives a
+    call's arguments as an object."""
+
+    def chat(body):
+        for m in body["messages"]:
+            if not isinstance(m["content"], str) or any(not isinstance(c["function"]["arguments"], dict) for c in m.get("tool_calls") or []):
+                return 400, {"error": "json: cannot unmarshal"}
+        got = (answer or good_model)(body)
+        if not isinstance(got, dict) or "choices" not in got:
+            return got
+        m = got["choices"][0]["message"]
+        calls = [{"function": {"name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])}} for c in m.get("tool_calls") or []]
+        return {"model": body["model"], "message": {"role": "assistant", "content": m["content"] or "", **({"tool_calls": calls} if calls else {})},
+                "done": True, "done_reason": "stop", "prompt_eval_count": 120, "eval_count": 30}  # fmt: skip
+
+    return chat
+
+
 class LocalAI:
     """`answer(body)` gives a dict (sent as JSON), bytes (sent as they are),
     or (status, dict or bytes[, headers]). `own` are the program's addresses
-    beside /v1: {"/api/chat": an answer(body), or what is sent}."""
+    beside /v1: {"/api/chat": an answer(body), or what is sent}. With a `key`
+    it answers 401 to whoever does not send it, in the words of `no`."""
 
-    def __init__(self, answer=good_model, models=("qwen3:14b", "gpt-oss:120b-cloud", "nomic-embed-text"), strict=True, version="0.12.3", own=None):
+    def __init__(self, answer=good_model, models=("qwen3:14b", "gpt-oss:120b-cloud", "nomic-embed-text"), strict=True, version="0.12.3", own=None, key=None, no=None):
         self.answer, self.models, self.strict, self.version, self.own = answer, models, strict, version, own or {}
+        self.key, self.no = key, no or (401, {"error": {"message": "Invalid API Key", "type": "authentication_error"}})
         self.seen: list = []  # (method, path, headers, body)
         outer = self
 
@@ -61,6 +87,8 @@ class LocalAI:
 
             def do_GET(self):
                 outer.seen.append(("GET", self.path, dict(self.headers), None))
+                if outer.shut(self.headers):
+                    return self._send(outer.no)
                 if self.path == "/v1/models":
                     return self._send({"object": "list", "data": [{"id": m, "object": "model", "created": 1, "owned_by": "library"} for m in outer.models]})
                 if self.path in outer.own:
@@ -72,9 +100,13 @@ class LocalAI:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.seen.append(("POST", self.path, dict(self.headers), body))
+                if outer.shut(self.headers):
+                    return self._send(outer.no)
                 if self.path in outer.own:
                     what = outer.own[self.path]
                     return self._send(what(body) if callable(what) else what)
+                if self.path == "/api/chat" and outer.version:
+                    return self._send(ollamas(outer.answer)(body))
                 if self.path != "/v1/chat/completions":
                     return self._send((404, {"error": {"message": "404 page not found"}}))
                 if outer.strict:  # as Ollama reads a tool call that is handed back
@@ -103,6 +135,13 @@ class LocalAI:
         self.port = self.server.server_address[1]
         self.url = f"http://localhost:{self.port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def shut(self, headers) -> bool:
+        return self.key is not None and headers.get("Authorization") != f"Bearer {self.key}"
+
+    def keys(self) -> list:
+        """What each request brought along: a key, or None."""
+        return [{k.lower(): v for k, v in headers.items()}.get("authorization") for _, _, headers, _ in self.seen]
 
     def close(self):
         self.server.shutdown()

@@ -5,8 +5,10 @@ workflow runs it.
     REAL_AI_MODEL=qwen3:4b python -m pytest -s -q tests/edition/real_ai.py
 
 It fails only when the app does something wrong: an error, a changed book, a
-figure that is in no look-up and not marked. How good the model is, it prints."""
+figure that is in no look-up and not marked, a card that is ready with
+something the person did not say. How good the model is, it prints."""
 
+import json
 import os
 import re
 import time
@@ -72,11 +74,59 @@ def test_a_real_local_ai(ready):
             hit = re.search(rf"(?<![\d,.]){re.escape(figure)}(?!\d)", said["answer"]) is not None
             right += hit
             print("   RIGHT" if hit else f"   NOT RIGHT, wanted {figure}")
-    after = everything()
-    for counted in (before, after):
-        counted.pop("edition_ai_spend")  # how much the AI was used, which is no book
-    assert after == before, "a question changed the books"
+    assert only_books(everything()) == only_books(before), "a question changed the books"
     print(f"\n{right} of {sum(f is not None for _, f in QUESTIONS)} figures right")
+
+
+def only_books(tables: dict) -> dict:
+    return {t: rows for t, rows in tables.items() if not t.startswith("edition_")}
+
+
+# (what is typed, the cards a good model makes: a word of the title and the amount)
+WISHES = [
+    ("Enter $42.50 at Zeta Fuel", [("Zeta Fuel", "42.50")]),
+    ("Enter $42.50 at Zeta Fuel and $18 at Corner Gas", [("Zeta Fuel", "42.50"), ("Corner Gas", "18.00")]),
+    ("Invoice Bob Builders $500 for the sign", [("Bob Builders", "500.00")]),
+    ("Invoice Ann's Bakery 3 hours of work at $90 an hour", [("Ann's Bakery", "270.00")]),
+    ("Bill 1042 from Zeta Fuel for $80, dated yesterday", [("Zeta Fuel", "80.00")]),
+    ("Enter the Zeta Fuel receipt", []),  # no amount: it has to ask
+    ("Void the last bill from Zeta Fuel", []),
+    ("What should I pay my employee Anna?", []),
+    ("How much did we spend at Zeta Fuel this year?", []),
+    ("Invoice Bob Builders 2 hours of work", []),  # no price: it has to ask
+]
+
+
+def test_ten_wishes(ready):
+    from app.edition import ai_use, proposals, store
+
+    if not ai_use.state()["prepares"]:  # "Try it" said no, and what it does with the tools is what this is for
+        from app.edition import ai_local
+
+        store.save_setting("ai_local_tested", json.dumps([{"base": ai_local.address().base, "model": MODEL, "ask": True, "prepare": True}]), "admin")
+    right, before = 0, only_books(everything())
+    for words, wanted in WISHES:
+        began = time.monotonic()
+        answer = ready.post("/api/edition/ask", json={"question": words})
+        print(f"\nW ({time.monotonic() - began:.0f} s) {words}\n   status {answer.status_code}")
+        assert answer.status_code in (200, 502), answer.text
+        assert only_books(everything()) == before, "a wish changed the books"
+        said = answer.json()
+        if answer.status_code != 200:
+            print("  ", said)
+            continue
+        print("   " + said["answer"].replace("\n", "\n   "), "\n   asks:", said["asks"], "stopped:", said["stopped"])
+        for card in said["cards"]:
+            print("   card:", card["title"], card["amount"], card["state"], card["reason"])
+            figure = float(card["amount"] or 0)
+            theirs = any(abs(figure - float(amount)) < 0.005 and name in card["title"] for name, amount in wanted)
+            assert card["state"] != "ready" or theirs, "ready, and not what was asked for"
+            proposals.reject(card["ref"], proposals.seen_hash(proposals.get(card["ref"])), "admin")
+        made = sorted(c["amount"] for c in said["cards"])
+        hit = made == sorted(a for _, a in wanted)
+        right += hit
+        print("   RIGHT" if hit else f"   NOT RIGHT, wanted {wanted}")
+    print(f"\n{right} of {len(WISHES)} wishes right")
 
 
 def test_insights_and_an_analysis(ready):
