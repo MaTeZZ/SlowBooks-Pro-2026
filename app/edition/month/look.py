@@ -24,7 +24,7 @@ BASIS = {
     "cash": "Counted when money comes in or goes out, not by the date of an invoice or bill.",
 }
 # a void of these is a part of another one, or of an edit
-_NOT_COUNTED = ("payment_apply_void", "qbo_cogs_void", "wip_reversal_void", "job_cost_reversal_void")
+_NOT_COUNTED = tuple(f"{kind}_void" for kind in ("payment_apply", "qbo_cogs", "wip_reversal", "job_cost_reversal"))
 
 
 def _d(value) -> Decimal:

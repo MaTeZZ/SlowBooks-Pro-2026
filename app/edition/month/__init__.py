@@ -142,4 +142,4 @@ def payroll_accounts(db) -> set[int]:
     return set(db.scalars(keep))
 
 
-PAYROLL = ("payroll", "payroll_void", "pto", "pto_void")
+PAYROLL = tuple(kind + end for kind in ("payroll", "pto") for end in ("", "_void"))
