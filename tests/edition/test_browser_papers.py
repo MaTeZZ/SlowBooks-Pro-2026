@@ -900,7 +900,7 @@ def test_a_category_is_an_account_as_it_is_written(open_inbox, monkeypatch):
 
 # -- the dialog, moved and resized by the person (upstream's dialog_frame.js) ------
 
-PLACES = """() => { const r = s => { const b = document.querySelector(s).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; };
+BOXES = """() => { const r = s => { const b = document.querySelector(s).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; };
     return { modal: r('#modal'), paper: r('.ed-paper'), view: r('#ed-paper-view'), entry: r('#ed-item'), fold: document.querySelector('.ed-paper__fold').checkVisibility() }; }"""
 
 
@@ -916,30 +916,30 @@ def _drag(page, start, by):
 def test_a_paper_and_its_entry_follow_the_dialogs_size(open_inbox):
     page = open_inbox(Papers(), width=1400, height=900)
     _look(page, "SHELL2")
-    usual = page.evaluate(PLACES)
+    usual = page.evaluate(BOXES)
     assert usual["paper"]["right"] <= usual["entry"]["left"] and not usual["fold"]
     # as large as the window: still side by side, and both wider
     page.click("#modal-fill-btn")
     page.evaluate(SETTLE)
-    filled = page.evaluate(PLACES)
+    filled = page.evaluate(BOXES)
     assert filled["paper"]["right"] <= filled["entry"]["left"] and filled["view"]["width"] > usual["view"]["width"]
     assert filled["view"]["bottom"] <= 900, "the whole page of the paper is in the window"
     page.click("#modal-fill-btn")
     # narrow: the paper above the entry, as in a narrow window
-    m = page.evaluate(PLACES)["modal"]
+    m = page.evaluate(BOXES)["modal"]
     _drag(page, (m["right"] + 4, m["top"] + m["height"] / 2), (-(m["width"] - 520), 0))
-    narrow = page.evaluate(PLACES)
+    narrow = page.evaluate(BOXES)
     assert narrow["modal"]["width"] < 540 and narrow["fold"]
     assert narrow["paper"]["bottom"] <= narrow["entry"]["top"] and narrow["entry"]["right"] <= narrow["modal"]["right"]
     page.click(".ed-paper__fold")
     assert page.is_hidden("#ed-paper-view")
     page.click(".ed-paper__fold")
     # low and wide: the paper keeps within the dialog's height
-    m = page.evaluate(PLACES)["modal"]
+    m = page.evaluate(BOXES)["modal"]
     _drag(page, (m["right"] + 4, m["top"] + m["height"] / 2), (480, 0))
-    m = page.evaluate(PLACES)["modal"]
+    m = page.evaluate(BOXES)["modal"]
     _drag(page, (m["left"] + m["width"] / 2, m["bottom"] + 4), (0, -(m["height"] - 440)))
-    low = page.evaluate(PLACES)
+    low = page.evaluate(BOXES)
     assert not low["fold"] and low["view"]["height"] < low["modal"]["height"], low
     assert low["view"]["bottom"] <= low["modal"]["bottom"]
     # and what was typed is still there after all that
