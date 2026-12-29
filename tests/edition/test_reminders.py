@@ -248,6 +248,15 @@ def test_upstreams_own_reminders_count_too(books, smtp):
     assert {x["invoice_id"]: x["code"] for x in now["left"]} == {a: "used_up", b: "used_up", c: "used_up"}, "the firmest text was theirs"
 
 
+def test_one_of_upstreams_today_is_enough_for_all_their_invoices(books, smtp):
+    who = customer(books, "Miller")
+    young, old = invoice(books, who, 5), invoice(books, who, 20)
+    assert books.post(f"/api/collections/invoices/{young}/remind").status_code == 200
+    assert seen(books)["letters"] == [] and "They got a reminder" in why_left(books, old)
+    days_pass(7)
+    assert letter(books, old)["nth"] == "1st"
+
+
 def test_never_a_softer_text_after_a_firmer_one(books):
     i = late(books, "Miller", 19)
     books.post(f"/api/collections/invoices/{i}/remind")  # "Final reminder"
@@ -790,15 +799,18 @@ def test_a_kill_and_whoever_comes_next(books, smtp, point, state, mails, first):
 
 
 def test_a_later_failure_of_another_reminder_says_nothing_about_this_one(books, smtp):
+    smtp.mode = "refuse"
+    yes(books, letter(books, late(books, "Anna", 5)))
+    refused, smtp.mode = sql("SELECT error_message FROM email_log")[0][0], "ok"  # one that says for certain that nobody has it
     i = late(books, "Miller", 5)
     _killed_at("after the mail", [(i, letter(books, i)["hash"])])
     # the firmer one, by hand, before anything was settled, and refused
     row = sql("SELECT coalesce(max(id), 0) FROM email_log")[0][0] + 1
-    sql("INSERT INTO email_log (id, entity_type, entity_id, recipient, status, error_message, sent_at) VALUES (:r, 'reminder', :i, 'm@x.test', 'failed', '550 no', '2026-12-29 10:00:00.000000')", r=row, i=i)
+    sql("INSERT INTO email_log (id, entity_type, entity_id, recipient, status, error_message, sent_at) VALUES (:r, 'reminder', :i, 'm@x.test', 'failed', :e, '2026-12-29 10:00:00.000000')", r=row, i=i, e=refused)
     sql("INSERT INTO invoice_reminders (invoice_id, rule_id, customer_id, recipient, status, trigger, days_from_due, balance_due, email_log_id, sent_at) "
         "SELECT id, 3, customer_id, 'm@x.test', 'failed', 'manual', 5, 100, :r, '2026-12-29 10:00:00.000000' FROM invoices WHERE id = :i", r=row, i=i)  # fmt: skip
     seen(books)
-    assert letters_kept() == [(i, 2, "unclear")]
+    assert letters_kept()[-1] == (i, 2, "unclear")
 
 
 def test_a_backup_made_in_the_middle_of_a_sending(books, smtp):
@@ -807,6 +819,9 @@ def test_a_backup_made_in_the_middle_of_a_sending(books, smtp):
     _killed_at("claimed", [(i, letter(books, i)["hash"])])
     sql("INSERT INTO settings (key, value) VALUES ('sign_in_restore_mark', 'm1')")
     assert reminders.current().letters == [] and letters_kept() == [(i, 2, "unclear")]
+    days_pass(8)  # upstream has no row of it, and is told by ours
+    with database.SessionLocal() as db:
+        assert upstream.run_reminders(db, "run")["sent"] == 0 and smtp.mail == []
 
 
 # -- upstream's own runs ---------------------------------------------------------

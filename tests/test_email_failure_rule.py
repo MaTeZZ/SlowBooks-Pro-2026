@@ -1074,6 +1074,7 @@ def test_only_two_callers_ask_the_reader_for_the_reply():
         _LOG_ROUTE: 1,
         "app/services/activity.py": 0,
         "app/edition/checks.py": 0,
+        "app/edition/reminders.py": 0,
     }
     # Test Email's answer is made in email_errors, by the one function that
     # calls with_reply, and the settings route is its one caller

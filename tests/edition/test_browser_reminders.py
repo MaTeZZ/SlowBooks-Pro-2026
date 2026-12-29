@@ -80,6 +80,26 @@ def test_only_the_ticked_ones_go_and_what_came_of_it_is_said(look):
     assert page.evaluate("document.activeElement.id") == "ed-letters-said"
 
 
+def test_the_list_behind_follows_what_was_sent(look):
+    """Closed, the Inbox says what is still waiting."""
+    page, reminders = look()
+    page.uncheck(BOX.format(1) + "[data-tick]")
+    page.click(SEND)
+    _said(page)
+    page.locator("#ed-letters .ed-actions").get_by_text("Close").click()
+    page.wait_for_selector("text=2 customers are late: $3,250.00")
+    page.click("[data-late] .btn-primary")
+    page.wait_for_selector(SEND)
+    for n in (1, 3):
+        page.check(BOX.format(n) + "[data-tick]")
+    page.click(SEND)
+    page.wait_for_selector("text=Nobody needs a reminder now.")
+    assert _said(page) == "Sent: 2."
+    page.keyboard.press("Escape")
+    page.wait_for_selector("[data-late]", state="detached")
+    assert "Nothing is waiting for you" in page.text_content("#ed-open") and page.get_attribute(LINK, "aria-label") is None
+
+
 def test_nothing_ticked_sends_nothing(look):
     page, _ = look()
     for n in (1, 2):

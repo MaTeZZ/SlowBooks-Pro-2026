@@ -30,7 +30,7 @@ const EditionReminders = {
         const n = Number(v.count);
         const who = n === 1 ? `1 ${T('customer')} is late` : `${n} ${T('customers')} are late`;
         return `<section class="ed-group" aria-labelledby="ed-h-late"><h3 id="ed-h-late">Late ${T('customers')}</h3><ul class="ed-cards">
-            <li class="ed-card ed-card--look" data-late>
+            <li class="ed-card ed-card--look" data-late data-ref="late">
                 <div class="ed-card__what"><a class="ed-title" href="${EditionReminders.AT}">${who}: ${formatCurrency(v.amount)}</a>
                     <div>${n === 1 ? 'A reminder is written and waits for you.' : 'A reminder for each is written and waits for you.'}</div>
                     <div class="ed-meta">The oldest is ${EditionReminders._days(v.oldest)} late. Nothing is sent until you say so.</div></div>
@@ -210,6 +210,7 @@ const EditionReminders = {
     },
 
     typing(el) {
+        if (!el.isConnected) return;  // drawn anew under the person's hands: what was typed is known
         const id = EditionReminders._of(el);
         const x = EditionReminders._letter(id);
         const now = EditionReminders._typed.get(id) || { subject: x.subject, body: x.body };
@@ -219,6 +220,7 @@ const EditionReminders = {
 
     // left with the Tab key or the pointer: kept
     typed(el) {
+        if (!el.isConnected) return true;
         EditionReminders.typing(el);
         return EditionReminders._save(EditionReminders._of(el));
     },
