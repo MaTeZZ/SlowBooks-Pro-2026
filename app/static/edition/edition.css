@@ -40,6 +40,20 @@
 .edition-once p { margin: 8px 0 0; }
 .edition-once p code { display: block; margin-top: 4px; word-break: normal; }
 #claude-code-may, #claude-code-may + .btn { margin: 2px 0; }
+/* Interoperability: one amount from two files (edition.js, EditionQuickBooks) */
+.ed-twice {
+    box-sizing: border-box;
+    max-width: calc(100vw - 74px);  /* on a phone the cards of this page are wider than the screen */
+    margin: 0 0 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--qb-gold);
+    border-left-width: 4px;
+    border-radius: 4px;
+    background: rgba(224, 158, 36, 0.08);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
 /* a schedule's choice, on the lists of schedules */
 [data-schedule] { text-align: left; }
 .ed-connection { margin: 0 0 8px; }
