@@ -5,6 +5,7 @@ import json
 from datetime import date, timedelta
 
 import pytest
+import sqlalchemy as sa
 
 from app import database
 from app.edition import ask_tools
@@ -108,7 +109,7 @@ def test_what_the_stock_itself_is_worth_anew_is_no_sale(books):  # noqa: F811
 
 def test_a_search_says_what_is_void_and_foreign_and_adds_up_the_rest(books):  # noqa: F811
     told = look("search_invoices", **YEAR)
-    assert told["totals"] == {"total": 920.0, "balance_due": 420.0, "currency": "USD", "not_counted": "void"}
+    assert told["totals"] == {"total": 920.0, "balance_due": 420.0, "currency": "USD", "not_counted": "void and draft"}
     euros = next(r for r in told["results"] if r["total"] == 100.0)
     assert euros["currency"] == "EUR" and euros["due_date"]
     bills = look("search_bills", vendor_name="zeta")
@@ -194,8 +195,9 @@ def test_an_income_accounts_balance_since_the_books_began_is_not_given(books):  
 
 def test_what_is_wrong_with_the_tools_not_offered(books):  # noqa: F811
     """When one of these fails, upstream has put that tool right: offer it."""
-    assert upstreams("get_pl_summary")["net_income"] == 1713.0, "with last year's"
-    assert upstreams("get_balance_sheet")["accounting_equation_balanced"] is False, "of books that balance"
+    # right since 2.34.0, but totals alone: ours name the accounts
+    assert upstreams("get_pl_summary")["net_income"] == 713.0 and upstreams("get_balance_sheet")["accounting_equation_balanced"] is True
+    assert not any(isinstance(v, list) for name in ("get_pl_summary", "get_balance_sheet") for v in upstreams(name).values())
     assert upstreams("get_sales_by_customer", **YEAR)["total"] == 7900.0, "with a void invoice of 7,000"
     assert upstreams("get_tax_summary", **YEAR)["expenses_by_account"] == {"6000 Advertising & Marketing": 130.0}, "not 157"
     assert "30" in upstreams("get_aging_report")["ar_aging"], "1 to 30 days late"
@@ -272,3 +274,22 @@ def test_a_tool_that_writes_cannot(books, monkeypatch):  # noqa: F811
     assert ask_tools.look_up("list_vendors", {}) == ({"error": "This could not be looked up."}, None)
     assert "Mallory" not in [v["name"] for v in books.get("/api/vendors")]
     books.post("/api/vendors", name="After")  # the connection writes again for the app
+
+
+def test_the_cash_basis_is_read_and_still_nothing_is_written(books, db_session):  # noqa: F811
+    """Upstream keeps a copy of the cash basis in a temporary table while it is
+    read (app/cash_reading.py). That one table is let through, before and
+    after it nothing."""
+    from sqlalchemy.exc import OperationalError
+
+    books.client.put("/api/settings", json={"report_basis": "cash"})
+    db_session.commit()
+    with ask_tools._reading() as db:
+        for _ in range(2):
+            assert ask_tools.profit_and_loss(db, **YEAR)["basis"] == "cash"
+            with pytest.raises(OperationalError, match="readonly"):
+                db.execute(sa.text("UPDATE vendors SET name = 'Mallory'"))
+            db.rollback()
+    assert not [v for v in books.get("/api/vendors") if v["name"] == "Mallory"]
+    # for the app itself the reading is upstream's own, untouched
+    assert books.client.get("/api/reports/profit-loss", params=YEAR).json()["basis"] == "cash"

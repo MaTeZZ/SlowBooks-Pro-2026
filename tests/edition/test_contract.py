@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 from app import edition
 from app.database import Base
-from app.edition import gatekeeper, policy, proposals, store
+from app.edition import gatekeeper, policy, reads, proposals, store
 from app.main import app
 from tests.edition.test_bad_ai import PASSWORD, REAL_CHECKS, TODAY, WRITES, ai, world  # noqa: F401
 
@@ -117,7 +117,7 @@ def test_what_may_be_proposed_exists_and_asks_nothing_new():
         route = _route(method, key)
         schema = _schema(route)
         whole = [schema, *schema.get("$defs", {}).values(), *schema.get("anyOf", [])]
-        needed = set().union(*(s.get("required", ()) for s in whole if s.get("title", "").endswith(("Create", "Request")) and "Line" not in s.get("title", "") and "Allocation" not in s.get("title", "")))
+        needed = set().union(*(s.get("required", ()) for s in whole if s.get("title", "").endswith(("Create", "Request")) and "Line" not in s.get("title", "") and "Allocation" not in s.get("title", "") and "Application" not in s.get("title", "")))
         assert needed == MUST.get(key, set()), key
         assert not [q for q in route.dependant.query_params if q.field_info.is_required()], key
         assert not route.dependant.header_params, key
@@ -126,15 +126,26 @@ def test_what_may_be_proposed_exists_and_asks_nothing_new():
     # the questions that are the person's to answer are asked by these names
     assert policy.ANSWERS_IN_BODY <= fields and policy.ANSWERS_IN_QUERY <= queries
     unknown = {n for n in fields | queries if re.search(r"override|allow|force|confirm|skip|ignore|anyway", n)}
-    assert unknown - policy.ANSWERS_IN_BODY - policy.ANSWERS_IN_QUERY == {"allows_negative_price"}, "a new question: whose is the answer?"
+    assert unknown - policy.ANSWERS_IN_BODY - policy.ANSWERS_IN_QUERY == {"allows_negative_price", "allows_fractional_quantity"}, "a new question: whose is the answer?"
 
 
 def test_what_may_not_be_read_exists():
     templates = {t for _, methods, t, _ in gatekeeper._table(app) if "GET" in methods}
     for under in policy.NOT_READ_UNDER:
-        assert any(t == under or t.startswith(under + "/") for t in templates), under
+        assert any(re.match(re.escape(under) + "(/|-|$)", t) for t in templates), under
     for ending in policy.NOT_READ_ENDING:
         assert any(t.endswith(ending) for t in templates), ending
+
+
+def test_somebody_has_looked_at_every_read():
+    """A read that came with an update is refused to an AI until it is put in
+    reads.LOOKED_AT or in policy.NOT_READ_UNDER; this names it."""
+    ours = {policy.bare(t) for _, methods, t, _ in gatekeeper._table(app) if "GET" in methods and t.startswith("/api/") and t != "/api/mcp"}
+    signs_in = {t for t in ours if t.startswith("/api/auth/oidc/")}  # a browser's way to another company's sign-in page
+    new = {t for t in ours if t not in reads.LOOKED_AT and not policy.refused(t)} - signs_in
+    assert not new, "may an AI connection read these?"
+    assert not {t for t in reads.LOOKED_AT if t not in ours}, "gone from the app"
+    assert not {t for t in reads.LOOKED_AT if not policy.may_read(t)}, "in both lists"
 
 
 def test_the_gates_check_is_the_apps_check(world, ai):  # noqa: F811

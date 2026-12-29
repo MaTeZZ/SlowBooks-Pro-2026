@@ -350,7 +350,7 @@ const EditionInbox = {
             if (!able.length) { toast('This cannot be undone here. Open the entry to change or void it.', 'error'); return; }
             const mailed = able.some(i => i.steps.some(s => s.path.endsWith('/email') && s.state === 'applied'));
             const what = able.length === 1 ? able[0].title : `${able.length} items`;
-            if (!confirm(`Undo ${what}? The entries are voided and stay on record.${mailed ? ' The email that went out cannot be called back.' : ''}`)) return;
+            if (!await askConfirm(`Undo ${what}? The entries are voided and stay on record.${mailed ? ' The email that went out cannot be called back.' : ''}`, { danger: true })) return;
             asked = true;
             let left = 0;
             let why = '';

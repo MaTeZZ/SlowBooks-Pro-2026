@@ -153,7 +153,7 @@ const EditionSchedules = {
 
     // Asked, then sent. True when it was skipped. The Inbox uses it too.
     async skipOne(id, occurrence, button) {
-        if (!confirm(`Skip the ${T('invoice')} of ${formatDate(occurrence)}? It is not made, and the schedule goes on to its next date.`)) return false;
+        if (!await askConfirm(`Skip the ${T('invoice')} of ${formatDate(occurrence)}? It is not made, and the schedule goes on to its next date.`)) return false;
         button.disabled = true;
         try {
             await API.post(`/edition/schedules/${Number(id)}/skip`, { occurrence });

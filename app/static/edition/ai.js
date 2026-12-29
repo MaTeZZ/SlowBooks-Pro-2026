@@ -338,8 +338,8 @@ const EditionAIPage = {
         await Edition.working(button, () => EditionAIPage.save({ consent: { who: who.value.trim(), date: $('#ed-ai-when').value || todayISO() } }, 'Noted'));
     },
 
-    takenBack() {
-        if (confirm('Take back the client\'s yes? AI that sends the books to another company stops at once.')) return EditionAIPage.save({ consent: null }, 'Taken back');
+    async takenBack() {
+        if (await askConfirm('Take back the client\'s yes? AI that sends the books to another company stops at once.')) return EditionAIPage.save({ consent: null }, 'Taken back');
         return null;
     },
 

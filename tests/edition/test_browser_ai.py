@@ -5,6 +5,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.app_questions import on_question  # noqa: E402
 from tests.edition.ai_fake import AI  # noqa: E402
 from tests.edition.inbox_fake import Inbox  # noqa: E402
 from tests.test_browser_ui import API, _open  # noqa: E402
@@ -27,7 +28,7 @@ def open_page_fixture(browser, monkeypatch):
         pages.append(page)
         page.errors = []
         page.on("pageerror", lambda e: page.errors.append(str(e)))
-        page.on("dialog", lambda d: d.accept())
+        on_question(page, lambda d: d.accept())
         inbox = Inbox()
         inbox.connections = {str(t["id"]): "read" for t in tokens}
         page.route("**/api/edition/**", inbox.handle)

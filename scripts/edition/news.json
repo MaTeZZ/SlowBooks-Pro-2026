@@ -1,11 +1,12 @@
 {
-  "number": 3,
-  "title": "Tax season: the 2026 forms, for your accountant or for yourself",
+  "number": 4,
+  "title": "SlowBooks Pro 2.34.0 is in: drafts, refunds, returned checks and one balance wherever you read it",
   "items": [
-    "The new Tax season page asks who files your 1099, W-2, 941 and 940 forms, and then shows only what is left for you to do. PraxeumBooks files nothing: you or your accountant do.",
-    "If your accountant files: a short list of what is missing, a few questions, and one tax pack with the figures, the payments behind them and what is still open.",
-    "If you file yourself: the due dates, and each form line by line to hold beside the government's own, with a Copy button on every value. A figure that is not certain says so.",
-    "Vendors who may need a 1099 and are not marked for one are listed. After you have filed a form, the page tells you when the books change.",
-    "The Inbox reminds you two weeks before a date. No AI can read any of this."
+    "Once this version has opened your company, the version before it cannot open it any more. The first time, every stored balance is checked against the payments behind it, and Books Check lists anything that was put right.",
+    "Invoices that read \"Draft\" now read \"Open\". They were always in your books, and nothing about them changed. Save As Draft is new: such an invoice stays out of your books until you post it.",
+    "A payment has Refund and Returned Check, for money you give back and for a check the bank sent back.",
+    "A form can be moved by its title bar, made larger or smaller, or fill the window. An Inbox item follows, with its paper beside it or above it.",
+    "The Inbox now also stops, before your yes, at an invoice that is still a draft, one that Stripe sent, and a part of an item that is only sold whole.",
+    "What is new in this version is closed to your AI assistant unless we looked at it first. Refunds, returned checks, Stripe, LedgerSync and timesheets stay with you."
   ]
 }

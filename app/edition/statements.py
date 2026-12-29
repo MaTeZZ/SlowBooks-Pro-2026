@@ -38,7 +38,7 @@ from app.models.bank_rules import BankRule
 from app.models.banking import BankAccount, BankTransaction
 from app.models.bills import Bill, BillStatus
 from app.models.contacts import Customer, Vendor
-from app.models.invoices import Invoice, InvoiceStatus
+from app.models.invoices import INVOICE_OPEN, Invoice
 from app.models.transactions import Transaction, TransactionLine
 from app.services import bank_csv_import, bank_dedupe, bank_matching, bank_rules_engine
 from app.services.voids import voided_transaction_ids
@@ -328,7 +328,7 @@ class _Booked:
         self.elsewhere = [tuple(r) for r in elsewhere]
         self.names: dict = {}  # what _history found, by name and way
         self.bills = _by_amount(db.query(Bill).filter(Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL)), Bill.balance_due > 0).order_by(Bill.id))
-        self.invoices = _by_amount(db.query(Invoice).filter(Invoice.status.notin_((InvoiceStatus.PAID, InvoiceStatus.VOID)), Invoice.balance_due > 0).order_by(Invoice.id))
+        self.invoices = _by_amount(db.query(Invoice).filter(Invoice.status.in_(INVOICE_OPEN), Invoice.balance_due > 0).order_by(Invoice.id))
         waiting = waiting_items(db)  # in Undeposited Funds
         payers = payees_for(db, [t for _, t in waiting])
         self.waiting = [(ln.id, t.date, ln.debit, payers.get(t.id) or "") for ln, t in waiting]

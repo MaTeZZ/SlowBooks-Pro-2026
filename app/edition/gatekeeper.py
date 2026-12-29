@@ -19,6 +19,7 @@ from fastapi.dependencies.utils import request_body_to_args, request_params_to_a
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import iter_route_contexts
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import URL
 from starlette.responses import JSONResponse
 
 from app.edition import ai_use, masking, policy, store
@@ -325,9 +326,9 @@ def _in_step(n: int, bad: JSONResponse) -> JSONResponse:
 class _ShapeOf:
     """What upstream's own 422 answer needs of a request."""
 
-    def __init__(self, app, method, path):
-        self.app, self.method = app, method
-        self.scope = {"type": "http", "path": path, "method": method, "headers": [], "query_string": b""}
+    def __init__(self, app, method, path, endpoint):
+        self.app, self.method, self.url = app, method, URL(path=path)
+        self.scope = {"type": "http", "path": path, "method": method, "headers": [], "query_string": b"", "endpoint": endpoint}
         self.headers, self.state = {}, type("S", (), {})()
 
 
@@ -365,6 +366,8 @@ async def check_step(app, method, path, query, body, request=None, before: int =
     if isinstance(body, dict) and not person:
         asked += [k for k in body if k in policy.ANSWERS_IN_BODY and body[k]]
         body = {k: v for k, v in body.items() if k not in policy.ANSWERS_IN_BODY}
+    if isinstance(body, dict):
+        wrong += [said for k, (fine, said) in policy.NOT_IN_AN_ITEM.items() if body.get(k) and body[k] not in fine]
     shape = _stand_ins(body, before, wrong)
     if wrong:
         return None, refuse(wrong[0], 422)
@@ -389,7 +392,7 @@ async def check_step(app, method, path, query, body, request=None, before: int =
         return None, refuse("This takes no body.", 422)
     if errors:
         answer = app.exception_handlers[RequestValidationError]
-        shown = request or _ShapeOf(app, method, plain_path)
+        shown = request or _ShapeOf(app, method, plain_path, route.endpoint)
         return None, await answer(shown, RequestValidationError(errors, body=shape))
     # the app also takes "2026-12-25T00:00:00" and 1765324800; the card and the checks read a day
     sent = [*query, *(body.items() if isinstance(body, dict) else ())]

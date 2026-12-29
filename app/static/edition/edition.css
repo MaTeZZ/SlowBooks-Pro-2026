@@ -230,6 +230,14 @@
 .ed-paper__mark[hidden] { display: none; }
 .ed-more-fields { margin-top: 6px; }
 .ed-more-fields > summary { margin-bottom: 6px; cursor: pointer; color: var(--text-link); }
+/* a dialog the person made smaller (documents.js, fit) */
+.ed-beside--one { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.ed-beside--one .ed-paper { position: static; }
+.ed-beside--one .ed-paper__fold { display: inline-flex; }
+.ed-beside--one .ed-paper__view { height: calc(42vh / var(--ui-scale)); }
+@media screen {
+    .modal--own-height:not(.modal--fill) .ed-beside:not(.ed-beside--one) .ed-paper__view { height: max(180px, calc(var(--dialog-height) - 120px)); }
+}
 @media (max-width: 900px) {
     .ed-beside { grid-template-columns: minmax(0, 1fr); gap: 10px; }
     .ed-paper { position: static; }

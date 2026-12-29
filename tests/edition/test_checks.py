@@ -669,7 +669,7 @@ def test_an_email_goes_to_one_known_address(client, known, db_session):
     assert mail()["no_email"]["level"] == "stop" and mail()["no_address"]["field"] == "1.body.recipient"
     client.post(f"/api/invoices/{inv['id']}/void")
     assert mail()["void"]["level"] == "stop"
-    assert found(step(f"/api/invoices/{inv['id']}/send"))["not_draft"]["level"] == "stop"
+    assert found(step(f"/api/invoices/{inv['id']}/send"))["not_open"]["level"] == "stop"
 
 
 # -- voids ---------------------------------------------------------------------

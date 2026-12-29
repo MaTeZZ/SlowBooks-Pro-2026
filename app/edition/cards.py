@@ -13,6 +13,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from itertools import zip_longest
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -24,6 +26,7 @@ from app.models.accounts import Account, AccountType
 from app.models.bills import Bill, BillPayment
 from app.models.classes import TxnClass
 from app.models.contacts import Contact, Customer, Vendor
+from app.models.cost_categories import CostCategory
 from app.models.cost_codes import CostCode
 from app.models.credit_memos import CreditMemo, CreditMemoStatus
 from app.models.invoices import Invoice
@@ -91,7 +94,7 @@ _LABELS = {
     "expense_account_id": "Category", "paid_from_account_id": "Paid from", "pay_from_account_id": "Paid from",
     "deposit_to_account_id": "Deposit to", "discount_account_id": "Discount account",
     "default_expense_account_id": "Usual category", "income_account_id": "Income account", "asset_account_id": "Inventory account",
-    "class_id": "Class", "job_id": "Job", "cost_code_id": "Cost code", "payment_term_id": "Terms", "contact_id": "Attention",
+    "class_id": "Class", "job_id": "Job", "cost_code_id": "Cost code", "cost_category_id": "Cost category", "is_category_markup": "Is the category's markup", "payment_term_id": "Terms", "contact_id": "Attention",
     "equipment_id": "Equipment", "po_id": "Purchase order", "parent_customer_id": "Belongs under", "invoice_id": "Invoice", "bill_id": "Bill",
     "address1": "Address", "address2": "Address, second line", "bill_address1": "Billing address",
     "bill_address2": "Billing address, second line", "bill_city": "Billing city", "bill_state": "Billing state", "bill_zip": "Billing ZIP",
@@ -108,7 +111,7 @@ _LABELS = {
 }
 MODELS = {
     "vendor_id": Vendor, "customer_id": Customer, "parent_customer_id": Customer, "item_id": Item, "invoice_id": Invoice, "bill_id": Bill,
-    "class_id": TxnClass, "job_id": Job, "cost_code_id": CostCode, "payment_term_id": PaymentTerm, "contact_id": Contact,
+    "class_id": TxnClass, "job_id": Job, "cost_code_id": CostCode, "cost_category_id": CostCategory, "payment_term_id": PaymentTerm, "contact_id": Contact,
     "equipment_id": Equipment, "po_id": PurchaseOrder,
 } | {k: Account for k in _LABELS if k.endswith("account_id")}
 _MONEY = {"amount", "debit", "credit", "discount", "retainage_held", "credit_limit", "fair_value_amount"}
@@ -502,20 +505,25 @@ class Books:
         out.notes.append("It waits as a credit with this vendor until you use it on one of their bills.")
         return out
 
-    def _sale(self, lines, tax, total) -> list:
-        """An invoice's postings, as invoices/helpers builds them."""
+    def _sale(self, lines, tax, total, categories=()) -> list:
+        """An invoice's postings, as invoices/helpers builds them. A line in a
+        cost category can post to that category's accounts."""
+        from app.services.cost_categories import line_parts
+
         plain = self.control("4000", "Service Income", AccountType.INCOME)
         out = [(self.control("1100", "Accounts Receivable"), total)]
-        for ln in lines:
+        for ln, said in zip_longest(lines, categories):
             item = self.get(Item, ln.item_id)
             amount = _q(Decimal(str(ln.quantity)) * Decimal(str(ln.rate)))
-            out.append((self.get(Account, item.income_account_id) or plain if item is not None else plain, -amount))
+            usual = self.get(Account, item.income_account_id) or plain if item is not None else plain
+            parts = line_parts(SimpleNamespace(**said, billed_costs=getattr(ln, "billed_costs", None)), amount) if said else [(None, amount)]
+            out += [(self.db.get(Account, i) if i else usual, -part) for i, part in parts]
         if tax > 0:
             out.append((self.control("2200", "Sales Tax Payable", AccountType.LIABILITY), -tax))
         return out
 
     def _sale_notes(self, lines) -> list:
-        out = ["The invoice gets its number when you approve it.", "It counts in your books at once, even while it shows as a draft: draft only means it has not been sent."]
+        out = ["The invoice gets its number when you approve it.", "It counts in your books at once. It shows as Open until it is sent."]
         stock = sorted({i.name for ln in lines if (i := self.get(Item, ln.item_id)) is not None and i.track_inventory})
         if stock:
             out.append(f"{' and '.join(stock)} also {'leaves' if len(stock) == 1 else 'leave'} your inventory, at cost.")
@@ -523,6 +531,7 @@ class Books:
 
     def _invoice(self, step) -> Money:
         from app.routes.invoices.helpers import _due_date_from_terms, resolve_line_taxable
+        from app.services.cost_categories import settle_lines
         from app.services.settings_service import default_sales_tax_rate
         from app.services.tax_exemption import settle_tax_exempt
 
@@ -537,7 +546,7 @@ class Books:
         if default:
             data.tax_rate = default_sales_tax_rate(self.db)
         _subtotal, tax, total = compute_line_totals(data.lines, data.tax_rate)
-        out = self._document(self._sale(data.lines, tax, total), total, data)
+        out = self._document(self._sale(data.lines, tax, total, settle_lines(self.db, data.lines)), total, data)
         out.notes += self._sale_notes(data.lines)
         if default and tax:
             out.notes.append(f"The company's sales tax of {percent(data.tax_rate)} was added ({money_text(tax)}): no tax was stated.")
@@ -550,6 +559,7 @@ class Books:
     def _recurring(self, step) -> Money:
         """As recurring_service prices an installment: from the schedule's
         lines and the customer's tax treatment today."""
+        from app.services.cost_categories import item_fields
         from app.services.tax_exemption import default_tax_exempt
 
         rec = self.target(step)
@@ -560,9 +570,11 @@ class Books:
         for priced, own in zip(lines, rec.lines):
             priced.item_id = own.item_id
         _subtotal, tax, total = compute_line_totals(lines, rec.tax_rate or 0)
+        categories = item_fields(self.db, lines)
         if step.get("state") == "applied" and (made := self.get(Invoice, f"${step['position']}.invoice_ids.0")):
             lines, tax, total = made.lines, made.tax_amount, made.total  # the schedule can have changed since
-        out = Money(self._sale(lines, tax, total), total, self._sale_notes(lines), total=total)
+            categories = [{k: getattr(ln, k) for k in ("post_account_id", "markup_account_id", "is_category_markup")} for ln in lines]
+        out = Money(self._sale(lines, tax, total, categories), total, self._sale_notes(lines), total=total)
         out.notes.append("The schedule then moves on to its next date. Undoing this voids the invoice but does not move the schedule back.")
         return out
 

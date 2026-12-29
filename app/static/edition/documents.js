@@ -359,6 +359,13 @@ const EditionPaper = {
         button.textContent = view.hidden ? 'Show the paper' : 'Hide the paper';
     },
 
+    // The dialog can be made narrower than the window (dialog_frame.js, which
+    // says so as a resize): the paper then lies above the entry as well.
+    fit() {
+        const box = $('.ed-beside');
+        if (box) box.classList.toggle('ed-beside--one', box.clientWidth > 0 && box.clientWidth < 620);
+    },
+
     // from the entry up to the paper, where one lies above the other
     show() {
         if ($('#ed-paper-view').hidden) EditionPaper.fold($('.ed-paper__fold'));
@@ -405,6 +412,8 @@ const EditionPaper = {
         return found[EditionPaper.NAMES[String(field.key).split('.').pop()]] || ((doc && doc.marks) || {})[field.key] || null;
     },
 };
+
+window.addEventListener('resize', EditionPaper.fit);
 
 /* One paper by itself, and the page that finds any of them. */
 const EditionDocuments = {
@@ -526,7 +535,7 @@ const EditionDocuments = {
 
     async remove(button) {
         const d = EditionDocuments._open;
-        if (!confirm(`Delete ${d.name} for good? It cannot be brought back.`)) return;
+        if (!await askConfirm(`Delete ${d.name} for good? It cannot be brought back.`, { danger: true })) return;
         await Edition.working(button, async () => {
             await API.del(`/edition/documents/${encodeURIComponent(d.ref)}`);
             toast(`Deleted: ${d.name}`);

@@ -179,7 +179,7 @@ const EditionAI = {
     },
 
     async disconnect(id) {
-        if (!confirm('Disconnect Claude Code? Its token stops working at once.')) return;
+        if (!await askConfirm('Disconnect Claude Code? Its token stops working at once.', { danger: true })) return;
         try {
             await API.put(`/tokens/${id}`, { is_active: false });
             $('#claude-code-reveal').hidden = true;
@@ -202,7 +202,7 @@ Edition.install('Settings, AI assistant', () => Edition.afterRender(SettingsPage
     for (const p of root.querySelectorAll('.hint-list-lead')) {
         if (!p.innerHTML.includes('sbplive')) continue;
         p.innerHTML = p.innerHTML.replace(/A bookkeeper token is\s+what <code>sbplive[\s\S]*?only reports\./,
-            'Make a read-only one for a program that only reports.');
+            'Make a read-only one for a program that only reports. A program with any other token enters things into your books by itself, limited to a pack or not. To have an assistant ask you first, connect it under Connections, AI.');
     }
 }));
 // The page asks for its connection's state here; ours is the one it shows.

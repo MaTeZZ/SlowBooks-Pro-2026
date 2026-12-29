@@ -4,6 +4,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.app_questions import on_question  # noqa: E402
 from tests.edition.inbox_fake import item, step  # noqa: E402
 from tests.edition.documents_fake import ACCOUNTS, LINES, Papers, paper, statement, statement_item  # noqa: E402
 from tests.edition.test_browser_inbox import SETTLE, browser_fixture, open_inbox_fixture  # noqa: E402,F401
@@ -212,7 +213,7 @@ def test_a_line_can_be_taken_out_and_one_added(show):
     inbox = Papers()
     page = show(inbox)
     asked = []
-    page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+    on_question(page, lambda d: (asked.append(d.message), d.accept()))
     page.click('[data-line="5"] .ed-line')
     page.click('button:text-is("Correct this line")')
     page.click('button:text-is("This line is not on the page")')
@@ -304,7 +305,7 @@ def test_another_months_reconciliation_is_not_opened_without_a_word(show, monkey
     monkeypatch.setitem(API, "/api/banking/reconciliations/9/transactions", {"id": 9, "statement_date": open_[0], "statement_balance": open_[1]})
     page = show(inbox)
     asked, put = [], []
-    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if yes else d.dismiss()))
+    on_question(page, lambda d: (asked.append(d.message), d.accept() if yes else d.dismiss()))
     page.route("**/api/banking/reconciliations", lambda r: r.fulfill(status=409, json={"detail": {"message": "One is open", "existing_id": 9}}))
     page.route("**/api/banking/reconciliations/9", lambda r: (put.append(r.request.post_data_json), r.fulfill(status=200, json={"id": 9})))
     page.evaluate("() => { BankingPage.showReconcileView = id => { window.shown = id; }; }")
@@ -433,6 +434,7 @@ def test_a_done_statement_can_be_reconciled(show):
     sent = []
     page.route("**/api/banking/reconciliations", lambda route: (sent.append(route.request.post_data_json), route.fulfill(status=409, json={"detail": {"message": "One is open.", "existing_id": 77}})))
     page.evaluate("() => { BankingPage.showReconcileView = id => { window.shown = id; }; BankingPage.renderRegister = async () => ''; BankingPage.mountRegister = () => {}; }")
+    on_question(page, lambda q: q.dismiss())  # the open one stays as it is
     page.click('button:text-is("Reconcile this statement")')
     page.wait_for_function("() => window.shown === 77")
     assert sent == [{"account_id": 1, "statement_date": "2026-09-30", "statement_balance": "3715.69"}]

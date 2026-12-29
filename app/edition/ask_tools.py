@@ -1,12 +1,11 @@
 """What the question box's AI may look up: reading only.
 
 Nine are upstream's (app/services/ai_tools.py), with what their answers leave
-out put in. Seven of upstream's are not offered, because in a sample company
-their figures were not the reports' (tests/edition/test_ask_tools.py):
+out put in. Two of upstream's are not offered because ours say more: the
+totals of get_pl_summary and get_balance_sheet are the reports' since 2.34.0,
+and ours name the accounts too. Five are not, because in a sample company their
+figures were not the reports' (tests/edition/test_ask_tools.py):
 
-    get_pl_summary            everything since the books began, called "current"
-    get_balance_sheet         leaves the net income out of equity, then says that
-                              the books do not balance
     get_sales_by_customer     counts void invoices and the sales tax, leaves out
                               credit memos, adds euros to dollars
     get_tax_summary           expenses from bills alone, tax on credit memos left in
@@ -19,6 +18,7 @@ In their place are the app's own reports, asked for by the function each
 report's page asks.
 """
 
+import functools
 import json
 import logging
 from contextlib import contextmanager
@@ -27,7 +27,7 @@ from datetime import date
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from app import database
+from app import cash_reading, database
 from app.edition import masking
 from app.services import ai_tools
 
@@ -39,7 +39,7 @@ TEXT = 300  # of one description
 MOST = 5000  # rows read for a total
 
 KEPT = {
-    "search_invoices": "Invoices: number, customer, date, due date, total (sales tax included), what is still owed, status (draft and sent: nothing is paid yet), and totals of all that match.",
+    "search_invoices": "Invoices: number, customer, date, due date, total (sales tax included), what is still owed, status (open and sent: nothing is paid yet; draft: saved, but not in the books, so nothing is owed on it), and totals of all that match, without the void ones and the drafts.",
     "search_bills": "Bills from vendors: number, date, due date, total, what is still owed, status, and totals of all that match. What was paid straight from the bank or a card is not here: see search_transactions.",
     "search_payments": "Payments received from customers, with totals of all that match.",
     "search_bill_payments": "Payments made on vendors' bills, with totals of all that match.",
@@ -56,7 +56,7 @@ _PERIOD = {
 _DAY = {"date": {"type": "string", "description": "The day (YYYY-MM-DD). Left out: today."}}
 # {upstream's tool: (the model, its amounts, what is not counted)}
 _DOCUMENTS = {
-    "search_invoices": ("invoices.Invoice", ("total", "balance_due"), ("void",)),
+    "search_invoices": ("invoices.Invoice", ("total", "balance_due"), ("void", "draft")),
     "search_bills": ("bills.Bill", ("total", "balance_due"), ("void", "draft")),
     "search_payments": ("payments.Payment", ("amount",), ("void",)),
     "search_bill_payments": ("bills.BillPayment", ("amount",), ("void",)),
@@ -240,6 +240,7 @@ def _reading():
         bind = own.get_bind()  # it follows the company
     c = bind.connect() if isinstance(bind, sa.Engine) else bind
     lite = c.connection.dbapi_connection if c.dialect.name == "sqlite" else None
+    c.info[_ONLY_READS] = True
     try:
         if lite is None:
             c.execution_options(postgresql_readonly=True)
@@ -250,8 +251,35 @@ def _reading():
     finally:
         if lite is not None:
             lite.execute("PRAGMA query_only=OFF")
+        c.info.pop(_ONLY_READS, None)
         if c is not bind:
             c.close()
+
+
+_ONLY_READS = "edition_only_reads"
+
+
+def install() -> None:
+    """Upstream keeps a copy of the cash basis in a temporary table while a
+    report is made, and a session that writes nothing cannot make one."""
+    keep = cash_reading._kept
+    if hasattr(keep, "__wrapped__"):
+        return
+
+    @functools.wraps(keep)
+    def kept(conn, cursor):
+        if not conn.info.get(_ONLY_READS):
+            return keep(conn, cursor)
+        if conn.dialect.name != "sqlite":
+            return cash_reading.LEDGER  # worked out at each question, which is slower
+        lite = cursor.connection
+        lite.execute("PRAGMA query_only=OFF")  # for that table alone
+        try:
+            return keep(conn, cursor)
+        finally:
+            lite.execute("PRAGMA query_only=ON")
+
+    cash_reading._kept = kept
 
 
 def check(shape: dict, given: dict) -> dict:

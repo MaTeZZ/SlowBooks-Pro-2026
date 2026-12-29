@@ -1,12 +1,21 @@
 """What an AI connection may propose, and what it may not read.
 
-A write that is not in PROPOSABLE is refused, so a route that comes with an
-upstream update stays closed to AI until someone has looked at it. The keys
-are upstream's own route templates with the parameter names left out.
+A write that is not in PROPOSABLE is refused, and so is a read that is not in
+reads.LOOKED_AT: a route that comes with an upstream update stays closed to AI
+until someone has looked at it. The keys are upstream's own route templates
+with the parameter names left out.
+
+Looked at in 2.34.0 and left out of PROPOSABLE on purpose: refunds and returned
+checks (money leaves the bank, and the bank's own paper is the proof), posting
+or deleting a draft (an item in the Inbox is the draft), everything of Stripe
+and LedgerSync (another company's service), leases, cost categories, brokerages,
+timesheets, automatic emails, the sandbox, and the notice on Books Check.
 """
 
 import re
 from dataclasses import dataclass
+
+from app.edition.reads import LOOKED_AT
 
 
 @dataclass(frozen=True)
@@ -65,8 +74,20 @@ ANSWERS_IN_BODY = {
     "bank_feed_rule",
 }
 
+# Fields an item cannot have, and what the assistant is told instead.
+NOT_IN_AN_ITEM = {
+    "status": (
+        ("open",),
+        "An item in the Inbox is not in the books until a person says yes, so it needs no draft. Leave status out.",
+    ),
+    "ledger_applications": (
+        (),
+        "The Inbox cannot check money that is applied to a journal entry. The person can do that on the payment's own page. Leave ledger_applications out.",
+    ),
+}
+
 # Reads refused to an AI whatever its role and grants. By template: a prefix
-# (it and everything under it), or an ending.
+# (it, and what goes on from it with "/" or "-"), or an ending.
 NOT_READ_UNDER = (
     "/api/backups",
     "/api/tax-forms",
@@ -90,6 +111,14 @@ NOT_READ_UNDER = (
     "/api/edition/documents",
     "/api/edition/folder",
     "/api/edition/tax",  # payroll figures and tax numbers
+    "/api/brokerage",  # what each agent earns, and other people's money in trust
+    "/api/reports/brokerage",
+    "/api/time-entries/weekly",  # the employees' own timesheets
+    "/api/time-entries/hours-report",
+    "/api/ledgersync",  # names and balances at the bank, its statements and checks
+    "/api/stripe-invoicing",  # the address of Stripe's page is the way to pay
+    "/api/payments/payment-link",
+    "/api/csv/templates",  # a file with nothing in it
 )
 # but for these two: the list is cut down for it, and a page comes with its
 # bank and tax numbers covered (document_routes.py)
@@ -119,6 +148,14 @@ def may_read(template: str | None) -> bool:
         return True  # no such route: the app says so
     if bare(template) in _READ_AFTER_ALL:
         return True
-    if template.endswith(NOT_READ_ENDING):
+    if refused(template):
         return False
-    return not any(template == p or template.startswith(p + "/") for p in NOT_READ_UNDER)
+    # what is not the API answers in pages, which masking.py refuses
+    return not template.startswith("/api/") or bare(template) in LOOKED_AT
+
+
+def refused(template: str) -> bool:
+    """Whether it is one of those above."""
+    return template.endswith(NOT_READ_ENDING) or any(
+        template.startswith(p) and template[len(p):][:1] in ("", "/", "-") for p in NOT_READ_UNDER
+    )

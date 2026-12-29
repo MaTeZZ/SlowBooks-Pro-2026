@@ -40,6 +40,7 @@ from app.models.purchase_orders import PurchaseOrder
 from app.models.recurring import RecurringInvoice, RecurringInvoiceLine
 from app.models.transactions import Transaction, TransactionLine
 from app.models.vendor_credits import VendorCredit, VendorCreditStatus
+from app.services.draft_invoices import draft_message, is_draft
 from app.services.possible_duplicates import payee_words, similar_payees
 from app.services.voids import voided_transaction_ids
 
@@ -212,6 +213,7 @@ class _Check:
         from app.routes.invoices.helpers import refuse_due_before_date
 
         data, money = self.books.parsed(step), self.books.money(step)
+        self.whole(data.lines)
         if money.total <= 0:
             self.say("stop", "zero", "This bill comes to $0.00. Give the amount the vendor charged.")
         if data.due_date:
@@ -225,6 +227,7 @@ class _Check:
         data, money = self.books.parsed(step), self.books.money(step)
         if money.total <= 0:
             self.say("stop", "zero", "This credit comes to $0.00. Give the amount the vendor owes you.")
+        self.whole(data.lines)
         self.short(self.refuses("stock", lambda: warn_or_refuse_oversell(self.db, data.lines, action="credit")))
         name, number = self.books.party_name(self.books.party(step)), plain_number(data.ref_number)
         for old in self.db.query(VendorCredit).filter(VendorCredit.vendor_id.in_(self.vendors(step)), VendorCredit.status != VendorCreditStatus.VOID).order_by(VendorCredit.id):
@@ -285,6 +288,7 @@ class _Check:
             self.refuses("due", refuse_due_before_date, data.date, data.due_date, step=step, field="body.due_date")
         # what an invoice this item voids first took is there again
         old = self.freed(step, Invoice)
+        self.whole(data.lines)
         self.short(self.refuses("stock", warn_or_refuse_oversell, self.db, data.lines, [ln for inv in old for ln in inv.lines]))
         self.refuses("billed", partial(check_links, self.db, customer_id=books.id(data.customer_id), lines=data.lines, currency_is_home=not money.currency, invoice_id=old[0].id if old else None))
         self.asked(step)
@@ -293,6 +297,13 @@ class _Check:
         self.same_document(step, Invoice, Invoice.total, Invoice.status != InvoiceStatus.VOID, data.customer_id, data.date, money.total, "invoices")
         if not any(c["code"] == "credit_limit" for c in self.found) and books.get(Customer, data.customer_id).credit_limit:
             self.say("ok", "credit_limit", "The customer stays within their credit limit.")
+
+    def whole(self, lines) -> None:
+        """An item, or the company, can refuse a fraction of a piece."""
+        from app.services.whole_quantities import fractional_line_sentence
+
+        if said := fractional_line_sentence(self.db, lines):
+            self.say("stop", "whole", str(said))
 
     def short(self, warnings):
         for text in warnings or ():
@@ -305,10 +316,13 @@ class _Check:
             self.say("look", "same_amount", f"This customer already has {'a ' if model is Payment else ''}{what} for {money_text(amount)}, dated {day(same.date)}.", links=[_link(what[0].upper() + what[1:], page, same.id)])
 
     def _recurring(self, step):
+        from app.edition import schedules
         from app.routes.invoices.helpers import negative_sale_sentence, warn_or_refuse_oversell
 
         rec, money, on = self.books.target(step), self.books.money(step), self.books.occurrence(step)
         customer = self.db.get(Customer, rec.customer_id)
+        if rec.lease_id is not None:
+            self.say("stop", "lease", schedules.OF_A_LEASE)
         if rec.end_date and rec.next_due > rec.end_date:
             self.say("stop", "ended", f"This schedule ended on {day(rec.end_date)}.")
         elif not rec.is_active:
@@ -382,6 +396,7 @@ class _Check:
         from app.services import early_pay_discounts as early
         from app.services.bill_holds import refuse_if_draft, refuse_if_held
         from app.services.dimensions import require_dimensions
+        from app.services.stripe_invoicing import held, refuse_payment
 
         def number(doc):
             return doc.bill_number if model is Bill else doc.invoice_number
@@ -410,6 +425,10 @@ class _Check:
                 self.say("stop", "not_theirs", f"{name} belongs to another {party}.")
             elif doc.status in (BillStatus.VOID, InvoiceStatus.VOID):
                 self.say("stop", "void", f"{name} is void.")
+            elif model is Invoice and doc.id and is_draft(doc):
+                self.say("stop", "draft", str(draft_message(self.db, doc)))
+            elif model is Invoice and doc.id and (sent := held(self.db, doc.id)) and not sent.paid_outside:
+                self.refuses("stripe", refuse_payment, self.db, doc)
             elif owed[i] <= 0:
                 self.say("stop", "paid", f"{name} is paid already.")
             elif a.amount <= 0 or applied[i] > owed[i]:
@@ -490,13 +509,18 @@ class _Check:
     def _invoice_email(self, step):
         from app.services.contacts import send_addresses
         from app.services.email_service import _get_smtp_settings, email_test_address, parse_addresses
+        from app.services.stripe_invoicing import refuse_if_held
 
         db, books, invoice = self.db, self.books, self.books.target(step)
         name, body, who = books.name(invoice), step["body"] or {}, books.party_of(invoice)
         if invoice.status == InvoiceStatus.VOID:
             self.say("stop", "void", f"{name} is void, so it is not sent.")
+        elif invoice.id and is_draft(invoice):
+            self.say("stop", "draft", f"{name} is a draft. Post it on its own page first.")
         elif invoice.id and invoice.status == InvoiceStatus.PAID:
             self.say("look", "paid", f"{name} is paid already.")
+        if invoice.id:
+            self.refuses("stripe", refuse_if_held, db, invoice, "emailed")
         to, copies = books.email_to(step)
         kept, bad = parse_addresses(to)
         if not to:
@@ -547,8 +571,10 @@ class _Check:
 
     def _invoice_mark_sent(self, step):
         invoice = self.books.target(step)
-        if invoice.id and invoice.status != InvoiceStatus.DRAFT:
-            self.say("stop", "not_draft", f"{self.books.name(invoice)} is {invoice.status.value}, so there is nothing to mark.")
+        if invoice.id and is_draft(invoice):
+            self.say("stop", "draft", f"{self.books.name(invoice)} is a draft. Post it on its own page first.")
+        elif invoice.id and invoice.status != InvoiceStatus.OPEN:
+            self.say("stop", "not_open", f"{self.books.name(invoice)} is {invoice.status.value}, so there is nothing to mark.")
 
     def _void(self, step):
         record = self.books.target(step)
@@ -830,7 +856,8 @@ def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
     address), before anyone has said yes to it. `back` is what was paid on it
     with payments that are void by then."""
     from app.routes import journal
-    from app.services import job_cost_billing, qbo_documents
+    from app.routes import bills
+    from app.services import customer_refunds, job_cost_billing, qbo_documents, returned_checks, stripe_invoicing
     from app.services.bank_posting import assert_not_reconciled
     from app.services.undeposited_funds import refuse_void_if_deposited
 
@@ -841,7 +868,7 @@ def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
                     return "There is no such expense in your books."
                 if voided_transaction_ids(db, [record.id]):
                     return "This expense is void already."
-                if billed := job_cost_billing.expense_void_blocker(db, record):
+                if billed := job_cost_billing.paid_void_blocker(db, record):
                     return str(billed)
             else:
                 journal.assert_voidable_kind(record)
@@ -856,10 +883,16 @@ def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
             name = f"Invoice {record.invoice_number}" if isinstance(record, Invoice) else f"Bill {record.bill_number}"
             if record.status in (InvoiceStatus.VOID, BillStatus.VOID):
                 return f"{name} is void already."
+            if isinstance(record, Invoice) and is_draft(record):
+                return f"{name} is a draft, so it is not in your books. Delete it on its own page."
             if (record.amount_paid or ZERO) > back:
                 return f"{name} has money applied to it. Void the payment first."
             if isinstance(record, Invoice) and record.pay_application_id is not None:
                 return f"{name} was made by a pay application. Void that instead."
+            if isinstance(record, Invoice) and stripe_invoicing.held(db, record.id):
+                return f"{name} was sent by Stripe, which has to void it first. Void it on its own page."
+            if isinstance(record, Bill):
+                bills._refuse_a_closings_bill(db, record, "voided")
             if isinstance(record, Bill) and (billed := job_cost_billing.bill_void_blocker(db, record)):
                 return str(billed)
         elif record.is_voided:
@@ -870,6 +903,8 @@ def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
         else:
             if db.query(PayApplication.id).filter(PayApplication.deposit_payment_id == record.id, PayApplication.status == "approved").first():
                 return "This payment is used by a pay application. Void that instead."
+            customer_refunds.refuse_if_refunded(db, customer_refunds.PAYMENT_REFUND, record.id, "voided")
+            returned_checks.refuse_if_returned(db, record.id, "voided")
             refuse_void_if_deposited(db, record, qbo_documents.money_in_posting(db, record))
     except Exception as exc:
         if (why := trouble(exc)) is None:

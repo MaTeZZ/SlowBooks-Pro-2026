@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.app_questions import on_question  # noqa: E402
 from tests.test_browser_ui import _open  # noqa: E402
 from tests.test_theme_contrast import browser_fixture  # noqa: E402,F401  (the fixture)
 
@@ -42,7 +43,7 @@ def _settings(browser, tokens, may, made):
 
     page.route("**/api/tokens**", answer)
     page.route("**/api/edition/connections**", answer)
-    page.on("dialog", lambda d: d.accept())
+    on_question(page, lambda d: d.accept())
     page.evaluate("location.hash = '#/settings'")
     page.wait_for_selector("#settings-claude-code", state="attached")
     _open_group(page)

@@ -7,6 +7,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from app.edition.layer import EditionLayer
 from app.main import _role_allows, app
+from tests import test_no_native_dialogs as native
 
 
 def test_h1_the_layer_is_the_innermost_one():
@@ -28,3 +29,14 @@ def test_h4_the_page_loads_the_editions_scripts():
     at = [page.index(f'src="/static/{name}"') for name in ("js/app.js", "edition/edition.js", "edition/schedules.js", "edition/inbox.js", "js/bootstrap.js")]
     assert at == sorted(at)
     assert 'href="/static/edition/edition.css"' in page
+
+
+def test_our_scripts_ask_in_the_apps_own_box(monkeypatch):
+    """As upstream's do since 2.34.0: the browser's own dialogs are headed
+    with an address in the desktop app, and one asked without `await` goes
+    ahead whatever the answer."""
+    ours = sorted((native.ROOT / "app/static/edition").glob("*.js"))
+    assert ours
+    monkeypatch.setattr(native, "JS_FILES", [*native.JS_FILES, *ours])
+    native.test_no_native_dialog_in_the_apps_scripts_or_pages()
+    native.test_every_question_is_waited_for()

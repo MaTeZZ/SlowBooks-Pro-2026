@@ -4,6 +4,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.app_questions import on_question  # noqa: E402
 from tests.edition.inbox_fake import Inbox, item, step  # noqa: E402
 from tests.test_browser_ui import API, _open  # noqa: E402
 from tests.test_theme_contrast import PAGE_SWEEP, _theme, below_threshold, browser_fixture  # noqa: E402,F401
@@ -234,7 +235,7 @@ def test_undo_is_offered_only_for_what_can_be_taken_back(open_inbox):
     assert "Done: Email invoice 2013" in toasts.inner_text() and "Done: Void expense" in toasts.inner_text()
     assert toasts.get_by_role("button").count() == 0
     # of several, the ones that can be are
-    page.on("dialog", lambda d: d.accept())
+    on_question(page, lambda d: d.accept())
     page.click("#ed-yes")
     _gone(page, "SHELL5")
     toasts.get_by_role("button", name="Undo").click()
@@ -245,7 +246,7 @@ def test_undo_is_offered_only_for_what_can_be_taken_back(open_inbox):
 def test_undo_in_the_message_does_not_touch_a_form_opened_since(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
-    page.on("dialog", lambda d: d.accept())
+    on_question(page, lambda d: d.accept())
     _card(page, "SHELL2").get_by_role("button").click()
     _gone(page, "SHELL2")
     page.evaluate("App.navigate('#/vendors').then(() => openModal('New', '<form><input id=\"mine\" value=\"typed\"></form>'))")
@@ -301,7 +302,7 @@ def test_not_this(open_inbox):
 def test_not_this_says_that_a_schedule_waits_and_offers_to_skip(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
-    page.on("dialog", lambda d: d.accept())
+    on_question(page, lambda d: d.accept())
     _look(page, "ANDER4").get_by_role("button", name="Not this").click()
     _gone(page, "ANDER4")
     toasts = page.locator("#toast-container")
@@ -464,7 +465,7 @@ def test_a_schedules_invoice_can_be_skipped(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
     asked = []
-    page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+    on_question(page, lambda d: (asked.append(d.message), d.accept()))
     _look(page, "ANDER4").get_by_role("button", name="Skip this one").click()
     page.wait_for_selector("#modal-overlay.hidden", state="attached")
     assert "Skip the invoice of Dec 31, 2026?" in asked[0]
@@ -502,7 +503,7 @@ def test_done_can_be_undone(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox, "#/inbox?show=done")
     asked = []
-    page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+    on_question(page, lambda d: (asked.append(d.message), d.accept()))
     assert page.locator(".ed-card").count() == 2
     assert _card(page, "NOTTH9").get_by_role("button").count() == 0
     _card(page, "DONEA8").get_by_role("button", name="Undo Expense: Astoria Hardware, $84.20").click()
@@ -522,11 +523,12 @@ def test_an_undo_says_that_an_email_cannot_be_called_back(open_inbox):
     inbox = Inbox([done])
     page = open_inbox(inbox, "#/inbox?show=done")
     asked = []
-    page.on("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    on_question(page, lambda d: (asked.append(d.message), d.dismiss()))
     page.click(".ed-title")
     page.wait_for_selector("#ed-item")
     assert page.locator('#ed-item a[href="#/invoices/9"]').inner_text() == "Open the invoice"
     page.locator("#ed-item").get_by_role("button", name="Undo").click()
+    page.wait_for_function("() => window.__openQuestions === 0 && !document.querySelector('.choice-overlay')")
     page.evaluate(SETTLE)
     assert asked[0].endswith("The email that went out cannot be called back.")
     assert inbox.calls == [], "asked, answered no: nothing sent"

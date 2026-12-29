@@ -179,7 +179,7 @@ def test_the_notes_say_what_is_not_obvious(books, db_session):
     line = {"description": "Work", "quantity": 1, "rate": "100"}
     sale = notes("/api/invoices", {"customer_id": books["acme"], "date": DAY, "lines": [line]})
     assert "gets its number when you approve" in sale
-    assert "counts in your books at once, even while it shows as a draft" in sale
+    assert "counts in your books at once. It shows as Open until it is sent." in sale
     assert "sales tax of 8.25% was added ($8.25)" in sale
     assert "due Jan 9, 2027 (Net 30)" in sale
     assert "tax" not in notes("/api/invoices", {"customer_id": books["acme"], "date": DAY, "tax_rate": "0", "lines": [line]})

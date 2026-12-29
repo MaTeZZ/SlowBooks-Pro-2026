@@ -39,6 +39,10 @@ A_DAY = 10  # emails that go out by themselves in one company
 OLDEST = 7  # days; what is due longer waits for a person
 MOST = 25  # installments of one schedule looked at together
 LEFT_BEHIND = 10  # minutes
+OF_A_LEASE = (
+    "This schedule bills a lease, and what it comes to follows the lease from month to month. "
+    "Press Generate on the Recurring Invoices page when it is due."
+)
 NOT_EMAILED = "The invoice is made, but not emailed."
 PAUSED = "All automation is paused. To start it again, open the Inbox and untick \"Pause all automation\"."
 
@@ -279,6 +283,8 @@ def choose(recurring_id: int, wanted: dict, actor: str) -> dict:
         raise proposals.Refused("Give one address here. The others are copies.", 422)
     with database.SessionLocal() as db:
         rec = _schedule(db, recurring_id)
+        if rec.lease_id is not None and rule.mode != "press":
+            raise proposals.Refused(OF_A_LEASE)
         _drop_own(db, rule, rec)
         if rule.mode == "auto":
             if not rule.max_amount:
@@ -670,7 +676,7 @@ def _emailed(db, key: str, invoice_id: int, number, state: str, error: str | Non
         with store.write() as c:
             c.execute(sa.update(L).where(L.c.key == key).values(state="sent", detail=None, finished_at=store.now()))
             store.note(c, "sent_by_itself", None, actor, key=key, invoice_id=invoice_id, number=number)
-        if db.get(Invoice, invoice_id, populate_existing=True).status == InvoiceStatus.DRAFT:
+        if db.get(Invoice, invoice_id, populate_existing=True).status == InvoiceStatus.OPEN:
             mark_invoice_sent(invoice_id, db)
         if refused := note_for_last_send(db, "invoice", invoice_id):  # a copy; shown with the schedule
             _write_down(key, detail=refused)
@@ -749,14 +755,14 @@ def _made_elsewhere(only: int | None = None) -> None:
         known = {i for (i,) in c.execute(sa.select(L.c.invoice_id).where(L.c.invoice_id.is_not(None)))}
     for rule in chosen:
         with database.SessionLocal() as db:
-            drafts = db.query(Invoice).filter(Invoice.recurring_invoice_id == rule.recurring_id, Invoice.status == InvoiceStatus.DRAFT)
+            unsent = db.query(Invoice).filter(Invoice.recurring_invoice_id == rule.recurring_id, Invoice.status == InvoiceStatus.OPEN)
             new = [
                 {
                     # by its own number: its date need not be the installment's
                     "key": f"recurring:{rule.recurring_id}:invoice-{i.id}", "occurrence": i.date.isoformat(),
                     "invoice_id": i.id, "recipient": mail_for(db, rule, i).to, "amount": str(i.total), "started_at": made,
                 }
-                for i in drafts
+                for i in unsent
                 if i.id not in known and i.created_at and (made := _utc(i.created_at)) >= rule.set_at
             ]
         for row in new:
@@ -798,7 +804,7 @@ def _offer_unsent() -> None:
             log_rows = db.query(EmailLog.recipient, EmailLog.subject).filter_by(entity_type="invoice", entity_id=row.invoice_id, status="sent")
             real = [_set_of(to) for to, subject in log_rows if not (subject or "").startswith("[Test mode, for ")]
             # with no address to compare with, or once a person marked it as sent, any other counts
-            sent = any(real) if not theirs or (not gone and invoice.status != InvoiceStatus.DRAFT) else any(to & theirs for to in real)
+            sent = any(real) if not theirs or (not gone and invoice.status != InvoiceStatus.OPEN) else any(to & theirs for to in real)
             if not gone and not sent and row.origin == "auto":
                 rule = SimpleNamespace(recipient=row.recipient, cc=copies.get(row.recurring_id))
                 mail = mail_for(db, rule, invoice)

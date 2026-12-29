@@ -5,6 +5,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.app_questions import on_question, questions_answered  # noqa: E402
 from tests.edition.inbox_fake import Inbox  # noqa: E402
 from tests.test_browser_ui import _open  # noqa: E402
 from tests.test_theme_contrast import browser_fixture  # noqa: E402,F401  (the fixture)
@@ -203,9 +204,10 @@ def test_skip_this_one(open_page):
     fake = Inbox()
     page = open_page("#/recurring", fake)
     asked = []
-    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if len(asked) > 1 else d.dismiss()))
+    on_question(page, lambda d: (asked.append(d.message), d.accept() if len(asked) > 1 else d.dismiss()))
     skip = _dialog(page, 3).get_by_role("button", name="Skip this one")
     skip.click()
+    questions_answered(page)
     assert fake.calls == []
     skip.click()
     page.wait_for_selector("#modal-overlay.hidden", state="attached")

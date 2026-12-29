@@ -282,9 +282,9 @@ const EditionStatements = {
         return EditionStatements._change([{ n: l.n, ...change }], null, `[data-line="${l.n}"] .ed-line`);
     },
 
-    remove() {
+    async remove() {
         const l = EditionStatements._line(EditionStatements._open);
-        if (!confirm(`Take ${l.payee || 'this line'}, ${formatCurrency(l.amount)}, out of this list?`)) return null;
+        if (!await askConfirm(`Take ${l.payee || 'this line'}, ${formatCurrency(l.amount)}, out of this list?`)) return null;
         return EditionStatements._change([], null, '#ed-st-lines summary', { remove: [l.n] });
     },
 
@@ -413,7 +413,7 @@ const EditionStatements = {
         const open = await API.get(`/banking/reconciliations/${Number(id)}/transactions`);
         if (open.statement_date === now.statement_date && Number(open.statement_balance) === Number(now.statement_balance)) return;
         const at = (day, balance) => `${formatDate(day)} with ${formatCurrency(balance)}`;
-        if (!confirm(`You are still reconciling ${account.name || 'this account'} up to ${at(open.statement_date, open.statement_balance)}.\n\nUse this statement's day and balance instead: ${at(now.statement_date, now.statement_balance)}? Cancel opens the other one as it is.`)) return;
+        if (!await askConfirm(`You are still reconciling ${account.name || 'this account'} up to ${at(open.statement_date, open.statement_balance)}.\n\nUse this statement's day and balance instead: ${at(now.statement_date, now.statement_balance)}? Cancel opens the other one as it is.`)) return;
         await API.put(`/banking/reconciliations/${Number(id)}`, { statement_date: now.statement_date, statement_balance: now.statement_balance });
     },
 

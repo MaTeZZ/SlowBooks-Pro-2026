@@ -301,8 +301,9 @@ def test_what_is_wrong_with_upstreams(shop):
         assert ai_actions._run_top_customers(db, *this)["total"] == 7900.0, "a void invoice of 7,000, euros as dollars"
         assert ai_actions._run_recent_payments(db, *this)["count"] == 4, "a voided one, and nothing says so"
         assert ai_actions._run_sales_tax(db, *this)["expenses_by_account"] == {"6000 Advertising & Marketing": 130.0}, "of 157"
-    assert theirs["pl_summary"]["net_income"] == 1140 + 713, "not last year's 1,140"
-    assert theirs["balance_sheet"]["accounting_equation_balanced"] is False, "of books that balance"
+    # right since 2.34.0, but totals alone: ours name the accounts
+    assert theirs["pl_summary"]["net_income"] == 1140 and "expenses" not in theirs["pl_summary"]
+    assert theirs["balance_sheet"]["accounting_equation_balanced"] is True and "assets" not in theirs["balance_sheet"]
     assert theirs["unpaid_invoices"]["total_outstanding"] == 400.0, "not 220 then, nor 420 now: euros as dollars"
     assert theirs["unpaid_bills"]["total_outstanding"] == 50.0
     assert theirs["ar_aging"]["total_outstanding"] == 320.0, "today's"
@@ -316,18 +317,18 @@ UPSTREAMS = {
     "_run_balance_sheet": "ec425a1ffe46",
     "_run_cash_position": "eac20c4837dc",
     "_run_expenses_by_category": "59487fbaed91",
-    "_run_pl_summary": "c9a8916362d2",
+    "_run_pl_summary": "f4895aa035ed",
     "_run_recent_payments": "a3ef9e56e331",
     "_run_sales_tax": "26c9adcb7215",
     "_run_top_customers": "6b352104a6fe",
     "_run_unpaid_bills": "0daf570e320f",
-    "_run_unpaid_invoices": "23256f980b4a",
+    "_run_unpaid_invoices": "7423812ef341",
     "get_aging_report": "1409acb39952",
-    "get_balance_sheet": "c57ade4e8c4b",
+    "get_balance_sheet": "65e7e465a84e",
     "get_expenses_by_category": "b660b075580a",
-    "get_pl_summary": "542e0c988762",
-    "get_sales_by_customer": "0f8f3e1ddcbe",
-    "get_tax_summary": "dd7eeeded631",
+    "get_pl_summary": "d756f27e22af",
+    "get_sales_by_customer": "c1c0f7034631",
+    "get_tax_summary": "e4d597144a42",
     "list_accounts": "20d47801c368",
     "search_bills": "65edbee994ae",
     "search_invoices": "c73628491cde",

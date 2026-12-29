@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.app_questions import on_question  # noqa: E402
 from tests.edition.ai_fake import AI  # noqa: E402
 from tests.edition.inbox_fake import item  # noqa: E402
 from tests.edition.documents_fake import RECEIPT, Papers, bill_item, bill_paper, field, paper, receipt_item, receipt_paper  # noqa: E402
@@ -372,7 +373,7 @@ def test_yes_and_next_goes_through_the_papers(open_inbox):
 def test_the_one_before_can_be_undone_from_the_next(open_inbox):
     inbox = Papers()
     page = open_inbox(inbox)
-    page.on("dialog", lambda d: d.accept())
+    on_question(page, lambda d: d.accept())
     _look(page, "SHELL2")
     page.evaluate(SEEN)
     page.click("#ed-item [type=submit]")
@@ -628,7 +629,7 @@ def test_deleting_a_paper_asks_and_is_the_administrators(open_inbox):
     inbox = Papers()
     page = open_inbox(inbox)
     asked = []
-    page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+    on_question(page, lambda d: (asked.append(d.message), d.accept()))
     _look(page, "PQUOTE", "#ed-doc", "#/documents/")
     page.evaluate("App.setRole('bookkeeper')")
     page.evaluate(SETTLE)
@@ -895,3 +896,51 @@ def test_a_category_is_an_account_as_it_is_written(open_inbox, monkeypatch):
     page.click("#ed-item [type=submit]")
     page.wait_for_function("() => document.getElementById('toast-container').textContent.includes('Changed.')")
     assert inbox.calls[0][2]["fields"] == {"1.body.expense_account_id": 5}
+
+
+# -- the dialog, moved and resized by the person (upstream's dialog_frame.js) ------
+
+PLACES = """() => { const r = s => { const b = document.querySelector(s).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; };
+    return { modal: r('#modal'), paper: r('.ed-paper'), view: r('#ed-paper-view'), entry: r('#ed-item'), fold: document.querySelector('.ed-paper__fold').checkVisibility() }; }"""
+
+
+def _drag(page, start, by):
+    page.mouse.move(*start)
+    page.mouse.down()
+    page.mouse.move(start[0] + by[0] / 2, start[1] + by[1] / 2)
+    page.mouse.move(start[0] + by[0], start[1] + by[1])
+    page.mouse.up()
+    page.evaluate(SETTLE)
+
+
+def test_a_paper_and_its_entry_follow_the_dialogs_size(open_inbox):
+    page = open_inbox(Papers(), width=1400, height=900)
+    _look(page, "SHELL2")
+    usual = page.evaluate(PLACES)
+    assert usual["paper"]["right"] <= usual["entry"]["left"] and not usual["fold"]
+    # as large as the window: still side by side, and both wider
+    page.click("#modal-fill-btn")
+    page.evaluate(SETTLE)
+    filled = page.evaluate(PLACES)
+    assert filled["paper"]["right"] <= filled["entry"]["left"] and filled["view"]["width"] > usual["view"]["width"]
+    assert filled["view"]["bottom"] <= 900, "the whole page of the paper is in the window"
+    page.click("#modal-fill-btn")
+    # narrow: the paper above the entry, as in a narrow window
+    m = page.evaluate(PLACES)["modal"]
+    _drag(page, (m["right"] + 4, m["top"] + m["height"] / 2), (-(m["width"] - 520), 0))
+    narrow = page.evaluate(PLACES)
+    assert narrow["modal"]["width"] < 540 and narrow["fold"]
+    assert narrow["paper"]["bottom"] <= narrow["entry"]["top"] and narrow["entry"]["right"] <= narrow["modal"]["right"]
+    page.click(".ed-paper__fold")
+    assert page.is_hidden("#ed-paper-view")
+    page.click(".ed-paper__fold")
+    # low and wide: the paper keeps within the dialog's height
+    m = page.evaluate(PLACES)["modal"]
+    _drag(page, (m["right"] + 4, m["top"] + m["height"] / 2), (480, 0))
+    m = page.evaluate(PLACES)["modal"]
+    _drag(page, (m["left"] + m["width"] / 2, m["bottom"] + 4), (0, -(m["height"] - 440)))
+    low = page.evaluate(PLACES)
+    assert not low["fold"] and low["view"]["height"] < low["modal"]["height"], low
+    assert low["view"]["bottom"] <= low["modal"]["bottom"]
+    # and what was typed is still there after all that
+    assert page.input_value('#ed-item input[type="date"]')

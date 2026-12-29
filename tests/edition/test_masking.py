@@ -31,6 +31,17 @@ def planted(client, seed_accounts):
     # changed once, so the change log holds the old and the new number
     first = client.get("/api/vendors").json()[0]
     assert client.put(f"/api/vendors/{first['id']}", json={"tax_id": EIN.replace("-", "")}).status_code == 200
+    # what came with 2.34.0: the account in one list, refunds, leases, cost
+    # categories, and a schedule's own words on the page of automatic emails
+    line = {"description": f"Honey, wire to routing {ROUTING}", "quantity": 1, "rate": 100}
+    make("/api/invoices", {"customer_id": 1, "date": "2026-12-10", "notes": f"SSN {SSN}", "lines": [line]})
+    paid = make("/api/payments", {"customer_id": 1, "date": "2026-12-11", "amount": "150", "reference": f"acct # {ACCOUNT}", "allocations": [{"invoice_id": 1, "amount": "100"}]})
+    bank = next(a["id"] for a in client.get("/api/accounts").json() if a["account_number"] == "1000")
+    back = {"date": "2026-12-12", "amount": "20", "account_id": bank, "reference": f"account number {ACCOUNT}, EIN {EIN}"}
+    make(f"/api/payments/{paid['id']}/refund", back)
+    make("/api/cost-categories", {"name": f"EIN {EIN}"})
+    assert client.put("/api/settings", json={"company_type": "real_estate", "feature_property_management": "true"}).status_code == 200
+    make("/api/leases", {"customer_id": 1, "start_date": "2026-01-01", "monthly_rent": "1000", "notes": f"deposit in account {ACCOUNT}, SSN {SSN}"})
     settings = {"company_tax_id": EIN, "ach_bank_routing": ROUTING, "ach_company_id": ACH_ID, "ach_immediate_origin": ACH_ID}
     assert client.put("/api/settings", json=settings).status_code == 200
     return client
@@ -73,6 +84,14 @@ def test_the_numbers_were_there_to_be_hidden(planted, unauthed_client):
         assert SSN in vendors and EIN.replace("-", "") in vendors
         settings = ask.get("/api/settings", headers=who).json()
         assert (settings["ach_bank_routing"], settings["ach_company_id"], settings["ach_immediate_origin"]) == (ROUTING, ACH_ID, ACH_ID)
+
+
+def test_the_new_lists_hold_the_numbers_and_hide_them(planted, unauthed_client):
+    ai, plain = _token(planted, role="readonly"), _token(planted, label="receipt-service", role="readonly")
+    for path, number in (("/api/customers/1/account-history", ACCOUNT), ("/api/leases/1", SSN), ("/api/cost-categories", EIN), ("/api/payments/1", ACCOUNT)):
+        theirs, mine = (unauthed_client.get(path, headers=h) for h in (plain, ai))
+        assert number in theirs.text, f"{path} holds nothing to hide"
+        assert mine.status_code == 200 and number not in mine.text and "hidden from AI" in mine.text, path
 
 
 def test_the_rest_of_an_answer_is_untouched(planted, unauthed_client):
