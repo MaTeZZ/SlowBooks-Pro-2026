@@ -11,7 +11,12 @@ const EditionMonth = {
     _busy: false,
 
     read: month => API.get(`/edition/month/${encodeURIComponent(month)}`),
-    _url(what = '') { return `/edition/month/${EditionMonth._month}${what}`; },
+    // each address whole: a test looks for a caller of every route
+    _get: {
+        _papers: () => API.get(`/edition/month/${EditionMonth._month}/papers`),
+        _unusual: () => API.get(`/edition/month/${EditionMonth._month}/unusual`),
+        _check: () => API.get(`/edition/month/${EditionMonth._month}/books-check`),
+    },
 
     // The last month that is over.
     last(today = new Date()) {
@@ -66,15 +71,15 @@ const EditionMonth = {
     async _fill() {
         const month = EditionMonth._month;
         const here = () => $('#mo') && EditionMonth._month === month;
-        const get = async (what, name) => {
+        const get = async name => {
             let found;
-            try { found = await API.get(EditionMonth._url(what)); } catch (err) { found = { error: err.message }; }
+            try { found = await EditionMonth._get[name](); } catch (err) { found = { error: err.message }; }
             if (here()) EditionMonth[name] = found;
             return here();
         };
-        const lists = await Promise.all([get('/papers', '_papers'), get('/unusual', '_unusual')]);
+        const lists = await Promise.all([get('_papers'), get('_unusual')]);
         if (lists.every(Boolean)) EditionMonth._draw('odd');
-        if (here() && await get('/books-check', '_check')) EditionMonth._drawCheck();
+        if (here() && await get('_check')) EditionMonth._drawCheck();
     },
 
     // Sentences come with the app's own words; a company may have others.
@@ -341,7 +346,7 @@ const EditionMonth = {
         const note = $('#mo-sign-note').value.trim() || null;
         return EditionMonth._doing(e.target.querySelector('button'), async () => {
             try {
-                await API.post(EditionMonth._url('/sign'), { seen, note }, { readOnly: true });
+                await API.post(`/edition/month/${EditionMonth._month}/sign`, { seen, note }, { readOnly: true });
             } catch (err) {
                 if (err.status === 409) {  // shown as it is now, with what was typed
                     await EditionMonth._again('#mo-h-sign');
@@ -387,7 +392,7 @@ const EditionMonth = {
 
     // ------------------------------------------------------------ together
 
-    _mark(body) { return API.put(EditionMonth._url('/marks'), body, { readOnly: true }); },
+    _mark(body) { return API.put(`/edition/month/${EditionMonth._month}/marks`, body, { readOnly: true }); },
 
     // One thing at a time for this page; what goes wrong is said.
     async _doing(button, work) {
@@ -420,7 +425,7 @@ const EditionMonth = {
     // The two lists, and the line about receipts with them.
     async _lists(to) {
         const month = EditionMonth._month;
-        const [papers, odd] = await Promise.all([API.get(EditionMonth._url('/papers')), API.get(EditionMonth._url('/unusual'))]);
+        const [papers, odd] = await Promise.all([EditionMonth._get._papers(), EditionMonth._get._unusual()]);
         if (EditionMonth._month !== month || !$('#mo')) return;
         const open = [...$$('#mo-odd details[open] > summary')].map(s => s.textContent.replace(/\d+/, ''));
         Object.assign(EditionMonth, { _papers: papers, _unusual: odd });
