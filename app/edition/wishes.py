@@ -50,7 +50,7 @@ _ANOTHER_THING = re.compile(
 )
 _A_QUESTION = re.compile(r"\s*(?:how|what|when|who|whom|whose|why|which|where|did|does|do|is|are|was|were|has|have|should|(?:(?:please|can you|could you|would you)\s+)?(?:check|tell|show|look|find|list|search|compare|explain|remind))\b", re.I)
 # where a day stands among the words about a recurring invoice
-_ITS_END = re.compile(r"(?:\b(?:until|till|through|thru|to|ending|ends?|last one|last invoice)(?:\s+on)?(?:\s+the)?|[-\u2013\u2014])\s*$", re.I)
+_ITS_END = re.compile(r"(?:\b(?:until|till|through|thru|to|ending|ends?|stop(?:s|ping)?|last one|last invoice)(?:\s+on)?(?:\s+the)?|[-\u2013\u2014])\s*$", re.I)
 _ITS_DUE = re.compile(r"\b(?:due|payable|pay(?:ment)?)(?:\s+(?:by|on|within|in))?(?:\s+the)?\s*$", re.I)
 _ON_RECEIPT = re.compile(r"\b(?:due|payable|pay(?:ment)?)\s+(?:up)?on\s+receipt\b|\bdue\s+(?:immediately|at once|right away)\b", re.I)
 # {kind: words that speak of another one, and what this one is}
@@ -73,6 +73,7 @@ _BRAND = re.compile(r"\b(?:visa|master ?card|amex|american express|discover)\b(?
 _CORRECTED = re.compile(r"\b(?:but|only|actually|instead|rather|minus|less|off|back|no)\b", re.I)
 _CASH = re.compile(r"\bcash\b(?! ?back)", re.I)
 _SEND = re.compile(r"\b(?:e-?mail(?:ed)?|mail(?:ed)?|send|sent|forward)\b", re.I)
+_A_DAYS_NAME = re.compile(r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.I)
 _BETWEEN = frozenset("for of at on in the a an and to with from by per x each hour hours hr hrs h".split())
 _PAY_THIS_WAY = re.compile(r"(?i)\b(?:iban|swift|bic|routing|aba|wire|bank|account|zelle|paypal|venmo|cash ?app|pay to|send (?:the )?(?:money|payment))\b|https?:|www\.|@|\d[\d -]{6,}\d")
 # what stands before a name without being part of it
@@ -521,11 +522,13 @@ class _Compare:
 
     def asks_for_this(self) -> None:
         first = self.said.texts[0]
-        if self.kind == "invoice" and (many := rhythm.again_and_again(self.said.whole)):
+        # "Miller $500 every month, and Jones $300 for the sign": Jones's is one
+        near = [p.text for p in self.said.pieces if self._is_party(p.words)] if self._others(self.said.words) else []
+        if self.kind == "invoice" and (many := rhythm.again_and_again("\n".join(near) or self.said.whole)):
             self.say("mixed", f"You wrote \"{_quote(many)}\". This is one invoice, and no more. One that comes again and again is set up under Recurring Invoices.", self._first_key())
         elif self.again and self.again.changes:
             self.say("mixed", f"You wrote \"{_quote(self.again.changes[0].text)}\". This is a new recurring invoice, and it changes none that you have. Those are under Recurring Invoices.", self._first_key())
-        elif other := _ANOTHER_THING.search(self.said.whole):
+        elif other := _ANOTHER_THING.search(rhythm.read([self.said.whole]).text if self.kind == "invoice" else self.said.whole):
             self.say("mixed", f"You wrote \"{_quote(other[0])}\". This is a new entry. Check that it is what you want.", self._first_key())
         elif _A_QUESTION.match(first):
             self.say("mixed", "You asked a question. Check that you want this entered.", self._first_key())
@@ -664,7 +667,7 @@ class _Compare:
                 continue  # a second visit to the same shop
             if not self.sells and self._bills_somebody(p):
                 continue  # "and invoice Miller 3 hours at $95": the invoice's own card
-            elsewhere = _AT_SOMEBODY.search(p.text) if not self.sells else re.search(r"\bto\s+[^\W\d_]|(?:^ +|[^\n.:!?] +)[A-Z][a-z]", p.text)
+            elsewhere = _AT_SOMEBODY.search(p.text) if not self.sells else re.search(r"\bto\s+[^\W\d_]|(?:^ +|[^\n.:!?] +)[A-Z][a-z]", _A_DAYS_NAME.sub("", p.text))  # "and $600 in June" is nobody else's
             if not elsewhere:
                 return p.text
         return None
@@ -872,6 +875,8 @@ class _Compare:
         self.starts(self._here(self._latest(days["start"])))
         self.ends(self._here(self._latest(days["end"])))
         self.due_in(self._here(days["due"]))
+        if self.again.but:
+            self.say("mixed", f"You wrote \"{_quote(self.again.but[0].text)}\". Every invoice of this is the same, and none is left out.", self._first_key())
         if self.again.alone:
             self.say("mixed", f"You wrote \"{_quote(self.again.alone[0].text)}\". {new_schedule.ASKS}")
 

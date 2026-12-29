@@ -52,7 +52,7 @@ _PATTERNS = (
     ("edge", re.compile(rf"\b(?:at\s+|on\s+|by\s+)?(?:the\s+)?(?P<edge>beginning|start|end|close)\s+{_OF_MONTH}", re.I)),
     ("times", re.compile(rf"\b(?P<n>once|twice|{_N}\s+times|\d+\s?x)\s+(?:a|per|every|each|in\s+a)\s+(?P<unit>{_UNIT})\b", re.I)),
     ("month", re.compile(rf"\b(?:every|each)\s+(?P<month>{_MONTH})(?:\s+(?:the\s+)?(?P<nth>\d\d?)(?:st|nd|rd|th)?\b)?", re.I)),
-    ("every", re.compile(rf"\b(?:every|each)\s+(?:single\s+)?(?:(?P<n>{_N})\s+)?(?P<unit>{_UNIT}|{_WEEKDAY})s?\b(?!\s+(?:of|after)\b)", re.I)),
+    ("every", re.compile(rf"\b(?:every|each)\s+(?:single\s+)?(?:(?P<n>{_N})\s+)?(?P<unit>{_UNIT}|{_WEEKDAY})s?\b(?!\s+of\b)", re.I)),
     ("odd", re.compile(r"\b(?:every|each)\s+(?:business|working|week)\s?days?\b|\b(?:every|each)\s+(?:\w+\s+)?(?:hours?|minutes?|fortnights?)\b|\bhalf[ -]yearly\b|\bevery\s+half\s+(?:a\s+)?year\b", re.I)),
     ("again", re.compile(r"\b(?P<unit>day|week|month|quarter|year)\s+(?:to|by|after|on)\s+(?P=unit)\b", re.I)),
     ("adverb", re.compile(r"\b(?P<word>(?:semi|bi)-?\s?(?:weekly|monthly|annual(?:ly)?|yearly)|half-?yearly|daily|weekly|fortnightly|monthly|quarterly|yearly|annual(?:ly)?)\b", re.I)),
@@ -81,9 +81,10 @@ _ALONE = re.compile(
     re.I,
 )
 _AGAIN = re.compile(r"\b(?:from now on|going forward|recurring|repeating|repeats?|recurs?|standing\s+(?:invoice|order|bill)|on a schedule|schedule|ongoing|regular(?:ly)?|again and again|each time|subscription)\b", re.I)
+_BUT = re.compile(r"\b(?:except(?:ing)?(?: for| in)?|excluding|but not|other than|apart from|skipping|leaving out)\b(?:\s+[^\W\d_]+)?|\b(?:first|last|second)\s+(?:\w+\s+){0,3}(?:is\s+|are\s+)?(?:for\s+)?free\b|\bfree\s+(?:first|for|in)\b|\bhalf\s+price\b", re.I)
 _BEGINS = re.compile(r"\b(?:starting|starts?|beginning|begins?|commencing|effective)\b(?:\s+(?:on|from|with)\b)?", re.I)
 # words about one that is there already
-_CHANGES = re.compile(r"(?:(?<![^\n.;,!?])\s*|\b(?:please|you|and|then|to|also)\s+)(?:stop|pause|resume|raise|increase|lower|reduce|decrease|change|switch|update|adjust|skip|cancel|extend|end\s+(?:the|his|her|their|our|that|this))\b|\b(?:no longer|not any ?more|instead)\b", re.I)
+_CHANGES = re.compile(r"(?:(?<![^\n.;,!?])\s*|\b(?:please|you|and|then|to|also)\s+)(?:stop(?!\s+(?:after|on|in|at|when|by|with)\b)|pause|resume|raise|increase|lower|reduce|decrease|change|switch|update|adjust|skip|cancel|extend|end\s+(?:the|his|her|their|our|that|this))\b|\b(?:no longer|not any ?more|instead)\b", re.I)
 
 
 @dataclass
@@ -119,6 +120,7 @@ class Rhythm:
     again: list = field(default_factory=list)
     in_all: list = field(default_factory=list)
     changes: list = field(default_factory=list)
+    but: list = field(default_factory=list)  # "except December": no two of its invoices differ
 
 
 def _count(word: str) -> int | None:
@@ -161,7 +163,7 @@ def read(texts: list) -> Rhythm:
 
 def _read(text: str, at: int) -> tuple[dict, str]:
     left = text
-    out = {name: [] for name in ("often", "pattern", "runs", "no_end", "floors", "now", "alone", "again", "in_all", "changes")}
+    out = {name: [] for name in ("often", "pattern", "runs", "no_end", "floors", "now", "alone", "again", "in_all", "changes", "but")}
 
     def take(name: str, m, keep: bool = False, **more) -> None:
         nonlocal left
@@ -201,6 +203,10 @@ def _read(text: str, at: int) -> tuple[dict, str]:
         take("now", m)
     for m in each(_CHANGES):
         take("changes", m, keep=True)
+    for m in each(_BUT):
+        take("but", m, keep=True)
+    if any(f.strong for f in out["often"]):  # "the monthly retainer every quarter", and Weekly Planet every month
+        out["often"] = [f for f in out["often"] if f.strong]
     # "500 starting January 1": no 500 of something
     left = _BEGINS.sub(lambda m: " " * len(m[0]), left)
     return out, left

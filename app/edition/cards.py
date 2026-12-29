@@ -105,7 +105,7 @@ _LABELS = {
     "tax_rate": "Tax rate", "is_1099_vendor": "Gets a 1099", "vendor_1099_type": "1099 type", "w9_on_file": "W-9 on file",
     "tax_id": "Tax ID", "coi_expires": "Insurance expires", "coi_carrier": "Insurance carrier", "coi_policy_number": "Insurance policy",
     "is_billable": "Billable", "is_taxable": "Taxable", "tax_exempt": "Tax exempt", "bill_with_parent": "Billed with the parent",
-    "frequency": "How often", "start_date": "First one", "end_date": "None after", "occurrence": "Installment", "dated": "Invoice date", "recipient": "To", "cc": "Copy to", "bcc": "Blind copy to",
+    "frequency": "How often", "start_date": "First invoice", "end_date": "No invoice after", "occurrence": "Installment", "dated": "Invoice date", "recipient": "To", "cc": "Copy to", "bcc": "Blind copy to",
     "check_number": "Check number", "no_online_payment": "No online payment", "fee_refunded": "The fee came back too",
     "force": "Add it even though the name is alike", "allow_over_credit_limit": "Go over the credit limit",
     "allow_duplicate_check_number": "Use this check number again",

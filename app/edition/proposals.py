@@ -610,7 +610,7 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
         if item["document"]:
             await run_in_threadpool(_keep_the_paper, item["document"])
         done = await run_in_threadpool(get, ref)
-        if item["kind"] == "schedule":  # the first one can be due today
+        if any(s["template"] == "/api/recurring" for s in item["steps"]):  # the first one can be due today
             daily.wake()
         if done["state"] == "applied" and (vendor_id := _whom(done)):
             await run_in_threadpool(papers_learn, vendor_id)
@@ -811,8 +811,7 @@ def _conclude(c, row, actor) -> None:
         c.execute(sa.update(P).where(P.c.id == row.id).values(**values))
         store.note(c, values["state"], row.ref, actor, reason=values["reason"])
     schedules.concluded(c, row)
-    if row.kind == "schedule":
-        new_schedule.asks(c, row, actor)
+    new_schedule.asks(c, row, actor)
 
 
 def settle() -> None:

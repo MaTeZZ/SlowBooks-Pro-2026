@@ -76,9 +76,16 @@ THEIRS = [
     ("Invoice Miller $500 on the 1st of every month through June", "miller", MONTH, JAN1, "2027-06-30"),
     ("Invoice Miller $500 every week for 3 months from January 1", "miller", WEEK, JAN1, "2027-03-26"),
     ("Invoice Miller $500 every month for a year from January 1", "miller", MONTH, JAN1, "2027-12-01"),
+    ("Invoice Miller $500 every month from January 1, stop after 6 invoices", "miller", MONTH, JAN1, "2027-06-01"),
+    ("Invoice Miller $500 every month from January 1 and stop on June 30", "miller", MONTH, JAN1, "2027-06-30"),
+    ("Invoice Miller $500 on January 1 and every month after that", "miller", MONTH, JAN1, None),
+    ("I want to bill Miller $500 every single month from now on until I say stop", "miller", MONTH, TODAY_, None),
+    ("charge miller five hundred dollars four times a year from january 1", "miller", QUARTER, JAN1, None),
     # in total: the same divided
     ("Invoice Miller $3,000 in total over 6 months, on the 1st of every month", "miller", MONTH, JAN1, "2027-06-01"),
     ("Invoice Miller 12 monthly payments of $500, $6000 in total, from January 1", "miller", MONTH, JAN1, "2027-12-01"),
+    # words of a rhythm that say something else
+    ("Invoice Miller $500 for the monthly retainer every quarter from January 1", "miller", QUARTER, JAN1, None, ("The monthly retainer", "1", "500")),
     # two customers
     ("Invoice Miller and Jones $500 each on the 1st of every month", "jones", MONTH, JAN1, None),
     ("Invoice Miller $500 and Jones $300 on the 1st of every month", "miller", MONTH, JAN1, None),
@@ -135,6 +142,12 @@ NOT_THEIRS = [
     ("Invoice Miller $500 on the 1st of every month, 10% off", "miller", MONTH, JAN1, None, [], "You also wrote \"10% off\""),
     ("Invoice Miller 6 hours of consulting at $95 every month from January 1", "miller", MONTH, JAN1, None, [CONSULTING], "You did not say 10."),
     ("Invoice Miller for 6 months, consulting at $95 every month from January 1", "miller", MONTH, JAN1, "2027-06-01", [("Consulting", "6", "95", "consulting")], "You did not say 6."),
+    ("Invoice Miller $500 every month, and $600 from June on, starting January 1", "miller", MONTH, JAN1, None, [], "You also wrote"),
+    ("Invoice Miller $500 every month except December from January 1", "miller", MONTH, JAN1, None, [], "You wrote \"except December\". Every invoice of this is the same, and none is left out."),
+    ("Invoice Miller $500 every month from January 1, the first month free", "miller", MONTH, JAN1, None, [], "and none is left out"),
+    ("Invoice Miller $500 every month from January 1 and raise it by 3% each year", "miller", MONTH, JAN1, None, [], "which is not on this card"),
+    ("Invoice Miller about $500 every month from January 1", "miller", MONTH, JAN1, None, [], "You wrote \"about\". Check the amount."),
+    ("Invoice Miller $500 now and then", "miller", MONTH, TODAY_, None, [], "You did not say how often."),
     # whom
     ("Invoice Miller $500 on the 1st of every month", "jones", MONTH, JAN1, None, [], "You did not name Jones Bakery."),
     ("Invoice Miller $500 and Jones $300 on the 1st of every month", "jones", MONTH, JAN1, None, [], "belongs to Jones Bakery"),
@@ -272,6 +285,11 @@ def test_from_when_is_asked(helper, box):  # noqa: F811
     helper.plays([wants(first_date=first.isoformat())], DONE)
     then = box("The 1st of next month", wish=said["wish"])
     assert looks(then["cards"][0]) == [], "the answer is theirs"
+    # a question and a card in one breath: the card waits for the answer
+    clean()
+    helper.asked = []
+    helper.plays([(BACK, {"question": "From when?"}), wants(first_date=DAY)])
+    assert box("Invoice Miller $500 every month")["cards"] == []
     # a model that asks nothing, or goes on without an answer: said on the card
     clean()
     helper.asked = []
@@ -339,6 +357,12 @@ def test_claude_code_gets_the_same_rule(world, ai, monkeypatch):  # noqa: F811
     say_yes(world, item["ref"])
     made = max(r.id for r in there())
     assert rules()[made].mode == "ask"
+    # behind another entry of the same item, which is then named after that one
+    invoice = {"customer_id": 1, "date": DAY, "lines": [{"description": "Set up", "quantity": 1, "rate": 40}]}
+    both = send("POST", "/api/edition/proposals", json={"steps": [{"path": "/api/invoices", "body": invoice}, {"path": "/api/recurring", "body": body | {"frequency": "yearly"}}]})
+    assert proposals.get(both.json()["item"])["kind"] == "invoice" and proposals.get(both.json()["item"])["tier"] == "single"
+    say_yes(world, both.json()["item"])
+    assert rules()[max(r.id for r in there())].mode == "ask"
     # the choice itself is no AI's, nor any other change to a schedule
     for method, path, sent in (
         ("PUT", f"/api/edition/schedules/{made}", {"mode": "auto", "max_amount": "900"}), ("PUT", f"/api/edition/schedules/{made}", {"mode": "ask"}),
@@ -444,6 +468,10 @@ def test_one_invoice_for_every_month_is_said(helper, box):  # noqa: F811
         helper.plays([("propose_invoice", {"customer": "Miller", "lines": [one("Invoice", 1, None, 500)]})], DONE)
         shown = box(words)["cards"][0]
         assert shown["state"] == "needs_you" and any("This is one invoice, and no more." in t for t in looks(shown)), words
+    clean()
+    helper.asked = []
+    helper.plays([wants(first_date=DAY), ("propose_invoice", {"customer": "Jones", "lines": [one("The sign", 1, None, 300)]})], DONE)
+    assert [c["state"] for c in box("Invoice Miller $500 every month from today, and Jones $300 for the sign")["cards"]] == ["needs_you", "ready"]
     # and nothing of it where one is meant
     for words in ("Invoice Miller $500 for the monthly retainer", "Invoice Miller $500 for the annual maintenance"):
         clean()
@@ -532,3 +560,22 @@ def test_a_closed_period_and_a_schedule_no_book_can_hold(helper, box):  # noqa: 
     assert any("is in a closed period" in t for t in looks(shown))
     say_yes(s.client, shown["ref"], 409)
     assert there() == []
+
+
+def test_the_number_of_a_deleted_one_is_used_again(helper, box):  # noqa: F811
+    """SQLite gives the number of the last schedule, once deleted, to the
+    next one: neither its choice nor the undo of its card is for that one."""
+    s = box.shop
+    old = s.recurring(s.miller, DAY, 90)
+    with store.write() as c:
+        c.execute(sa.insert(store.schedule_rules).values(recurring_id=old, mode="auto", max_amount="900", set_by="admin", set_at="2026-01-01T00:00:00+00:00"))
+    assert s.client.delete(f"/api/recurring/{old}").status_code == 200
+    helper.plays([wants(first_date=DAY)], DONE)
+    ref = box("Invoice Miller $500 every month from today")["cards"][0]["ref"]
+    say_yes(s.client, ref)
+    assert [r.id for r in there()] == [old] and rules()[old].mode == "ask" and rules()[old].max_amount is None
+    # the other way round: the card's schedule deleted on its page, and a new one made there
+    assert s.client.delete(f"/api/recurring/{old}").status_code == 200
+    assert s.recurring(s.jones, DAY, 70) == old
+    s.client.post(f"/api/edition/proposals/{ref}/undo")
+    assert [r.customer_id for r in there()] == [s.jones], "not the one this card made"

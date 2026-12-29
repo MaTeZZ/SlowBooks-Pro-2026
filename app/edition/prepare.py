@@ -471,15 +471,21 @@ def _how_often(given: str, wish) -> str:
     if often is None:
         raise BadRequest(f"PraxeumBooks has no recurring invoice for \"{given}\". There are: {there}. Ask the person which of these they want.")
     said = rhythm.read(wish.words).often
-    if said and not wish.asked and all(f.often is None for f in said):
+    if said and not _answered(wish) and all(f.often is None for f in said):
         raise BadRequest(f"The person wrote \"{said[0].text}\", and PraxeumBooks has no recurring invoice for that. There are: {there}. Ask the person which of these they want.")
     return often
+
+
+def _answered(wish) -> bool:
+    """Whether the one question was asked and answered. While it is on its
+    way, a card made with a guess would only be made again with the answer."""
+    return bool(wish.asked) and wish.question is None
 
 
 def _said_when(given: dict, wish) -> None:
     """How often and from when are the person's to say. Asked once; what is
     still missing then is a guess, and the card says so."""
-    if wish.asked:
+    if _answered(wish):
         return
     from app.edition.said import Said
 

@@ -62,15 +62,19 @@ def priced(books, step) -> dict:
         notes.append("It does not say what it is for: your customer reads the amount alone.")
     if data.frequency not in ("daily", "weekly") and data.start_date.day > 28:
         notes.append(f"In a month without a day {data.start_date.day} it is the last day of that month.")
-    notes.append(f"The first one is due {day(due_date_for(db, data.start_date, data.terms))} ({data.terms}).")
+    notes.append(f"The first one is to be paid by {day(due_date_for(db, data.start_date, data.terms))} ({data.terms}).")
     notes += [_mail(books, customer), ASKS]
     return {"total": Decimal(total), "notes": notes}
 
 
 def _mail(books, customer) -> str:
+    """As schedules.mail_for will find it when the first one is due."""
     from app.services.contacts import send_addresses
+    from app.services.email_service import _get_smtp_settings
 
     to = send_addresses(books.db, customer, "invoice")[0] if customer is not None else ""
+    if to and not _get_smtp_settings(books.db).get("smtp_host"):
+        return "Email is not set up yet (Settings, Email), so its invoices are made and not emailed."
     if to:
         return f"Your yes to an invoice also emails it to {to}."
     return f"There is no email address for {books.party_name(customer)}, so its invoices are made and not emailed."
@@ -86,7 +90,10 @@ def effect(books, step) -> list:
     out = [f"Prepares an invoice of {money_text(money.total)} for {books.party_name(books.party(step))} {rhythm.OFTEN[data.frequency]}, from {day(data.start_date)} on"]
     if data.end_date:
         on = rhythm.days(data.start_date, data.frequency, data.end_date)
-        out.append(f"{_many(len(on))} in all, {money_text(money.total * len(on))} together, the last one on {day(on[-1])}")
+        if len(on) < rhythm.MOST:
+            out.append(f"{_many(len(on))} in all, {money_text(money.total * len(on))} together, the last one on {day(on[-1])}")
+        else:
+            out.append(f"It ends on {day(data.end_date)}")
     if words := [str(w) for w in books.for_the_customer({k: v for k, v in (step["body"] or {}).items() if k != "terms"}) if w]:
         out.append(f"Your customer reads: {'; '.join(words)}")
     out.append("No invoice is made and nothing is sent by this yes")
