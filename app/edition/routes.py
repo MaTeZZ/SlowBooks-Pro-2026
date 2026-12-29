@@ -357,6 +357,7 @@ async def change(ref: str, body: Change, request: Request):
                 steps = paper.with_new_vendor(steps, new)
             elif known not in (None, ""):
                 steps = paper.with_known_vendor(steps, known)
+            steps = cards.with_new_vendors_category(steps)
         except cards.BadField as exc:
             raise HTTPException(422, str(exc)) from None
         checked = []

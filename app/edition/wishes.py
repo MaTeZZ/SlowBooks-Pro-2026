@@ -304,7 +304,7 @@ def _canon(value: Decimal) -> str:
 
 
 def _check(step, code: str, text: str, key: str | None = None, **more) -> dict:
-    out = {"level": "look", "code": code, "text": text}
+    out = {"level": "look", "code": code, "text": cards.one_stop(text)}
     if key:
         out["field"] = f"{step['position']}.{key}"
     return out | more
@@ -633,16 +633,16 @@ class _Compare:
             if p is self.piece or not left or self._others(p.words):
                 continue
             if _LESS_OR_MORE.search(p.text) or any(f.kind == "percent" for f in left):
-                return p.text
+                return p.quoted
             if self._is_party(p.words):
                 if self.kind == "invoice":
-                    return p.text
+                    return p.quoted
                 continue  # a second visit to the same shop
             if not self.sells and self._bills_somebody(p):
                 continue  # "and invoice Miller 3 hours at $95": the invoice's own card
             elsewhere = _AT_SOMEBODY.search(p.text) if not self.sells else re.search(r"\bto\s+[^\W\d_]|(?:^ +|[^\n.:!?] +)[A-Z][a-z]", p.text)
             if not elsewhere:
-                return p.text
+                return p.quoted
         return None
 
     def _bills_somebody(self, piece) -> bool:

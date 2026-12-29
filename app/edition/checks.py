@@ -70,7 +70,7 @@ class _Check:
         self._earlier: dict = {}
 
     def say(self, level, code, text, step=None, field=None, links=None):
-        out = {"level": level, "code": code, "text": text}
+        out = {"level": level, "code": code, "text": cards.one_stop(text)}
         key = step and field and f"{step['position']}.{field}"
         if key and key in {f["key"] for f in self.books.fields(step)}:
             out["field"] = key
@@ -732,8 +732,11 @@ class _Check:
         times = {1: "entry", 2: "2 entries", 3: "3 entries"}.get(len(before))
         for place, account_id in money.costs:
             account = books.name(books.get(Account, account_id))
+            chosen = vendor is None and isinstance(party, Vendor) and self.paper and str(self.paper.said.get("default_expense_account_id")) == str(account_id)
             if vendor is not None and vendor.default_expense_account_id == account_id:
                 self.say("ok", "category", f"{account}, the usual category for {name}.")
+            elif chosen and party.default_expense_account_id == account_id:
+                self.say("ok", "category", f"{account}, which you chose as the usual category for {name}.")
             elif rule is not None and rule.account_id == account_id:
                 self.say("ok", "category", f"{account}, as in your bank rule \"{rule.name}\".")
             elif before and all(account_id in used for used in before):

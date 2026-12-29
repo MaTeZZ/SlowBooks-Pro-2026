@@ -305,6 +305,11 @@ def paid_from(db, paper: Paper, vendor) -> tuple[int | None, str | None]:
     return (usual[0][0] if usual else None), None
 
 
+def card_digits(paper: Paper | None) -> list[str]:
+    """The same for a paper that may be gone, or was paid in another way."""
+    return _card_digits(paper) if paper is not None and KINDS.get(paper.kind or paper.facts.kind) != "bill" else []
+
+
 def _card_digits(paper: Paper) -> list[str]:
     """The last digits of the cards and accounts the paper names, the surest first."""
     from app.edition.reading import fields
@@ -460,7 +465,7 @@ class _Compare:
         self.body = self.step["body"] or {}
 
     def say(self, level, code, text, field=None, links=None):
-        out = {"level": level, "code": code, "text": text}
+        out = {"level": level, "code": code, "text": cards.one_stop(text)}
         if field:
             out["field"] = f"{self.step['position']}.{field}" if field.startswith("body.") else field
         if links:

@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, documents, names, paper, policy, replay, schedules, statements, store, wishes
+from app.edition import bank_lines, cards, checks, documents, names, paper, policy, replay, schedules, statements, store, wishes
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -418,17 +418,19 @@ def _with_what_is_known_since(item: dict) -> dict:
 _digits_seen: dict = {}  # {company: the bank accounts' last digits that waiting items were looked at with}
 
 
-def papers_learn(vendor_id: int | None = None) -> None:
+def papers_learn(vendor_id: int | None = None, document: str | None = None) -> None:
     try:
-        _look_at_papers_again(vendor_id)
+        _look_at_papers_again(vendor_id, document)
     except Exception:  # each is looked at again when it is opened
         log.exception("The waiting papers could not be looked at again")
 
 
-def _look_at_papers_again(vendor_id: int | None) -> None:
+def _look_at_papers_again(vendor_id: int | None, document: str | None) -> None:
     """The list shows items as they were last looked at. After a yes, those of
-    the same vendor that lack something; without one, those that name the last
-    digits of an account that was added on the Banking page since."""
+    the same vendor that lack something, and those of anybody paid with the
+    card on the paper `document`: it is known by now which account it belongs
+    to. Without a yes, those that name the last digits of an account that was
+    added on the Banking page since."""
     from app.models.banking import BankAccount
     from app.models.contacts import Vendor
     from app.services import served_companies
@@ -437,7 +439,7 @@ def _look_at_papers_again(vendor_id: int | None) -> None:
     company, db = served_companies.current_file() or "", database.SessionLocal()
     try:
         q = sa.select(P.c.ref, P.c.checks, T.c.template, T.c.body).join(T, T.c.proposal_id == P.c.id).where(P.c.document.isnot(None), P.c.origin == "document", P.c.state.in_(("ready", "needs_you")))
-        if vendor_id is None:
+        if vendor_id is None and document is None:
             digits = {d for (d,) in db.query(BankAccount.last_four).filter(BankAccount.is_active.is_(True), BankAccount.account_id.isnot(None)) if d}
             added = digits - _digits_seen.get(company, set())
             _digits_seen[company] = digits
@@ -445,16 +447,20 @@ def _look_at_papers_again(vendor_id: int | None) -> None:
                 return
             theirs = lambda row: any(d in c["text"] for c in _load(row.checks, []) for d in added)  # noqa: E731
         else:
-            vendor = db.get(Vendor, vendor_id)
+            vendor = db.get(Vendor, vendor_id) if vendor_id else None
             words = vendor and payee_words(vendor.name)
+            cards_on_it = paper.card_digits(documents.of(document))
 
             def theirs(row):
                 body = _load(row.body, None) or {}
+                unsure = [c["text"] for c in _load(row.checks, []) if c["code"] in ("paid_from", "needs") and c["level"] != "ok"]
+                if any(re.search(rf"(?<!\d){d}(?!\d)", text) for d in cards_on_it for text in unsure):
+                    return True
                 if row.template == "/api/vendors":
                     return bool(words) and payee_words(str(body.get("name") or "")) == words
                 lines = body.get("lines") or [body]
                 blank = not (lines[0].get("account_id") or body.get("expense_account_id")) or any(c["code"] == "paid_from" and c["level"] != "ok" for c in _load(row.checks, []))
-                return blank and str(body.get("vendor_id")) == str(vendor_id)
+                return blank and vendor_id is not None and str(body.get("vendor_id")) == str(vendor_id)
     finally:
         db.close()
     with store.read() as c:
@@ -610,8 +616,9 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
         if item["document"]:
             await run_in_threadpool(_keep_the_paper, item["document"])
         done = await run_in_threadpool(get, ref)
-        if done["state"] == "applied" and (vendor_id := _whom(done)):
-            await run_in_threadpool(papers_learn, vendor_id)
+        await run_in_threadpool(_find_on_the_bank_page, done)
+        if done["state"] == "applied" and ((vendor_id := _whom(done)) or done["document"]):
+            await run_in_threadpool(papers_learn, vendor_id, done["document"])
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
         return done
 
@@ -628,6 +635,14 @@ def _keep_the_paper(document: str) -> None:
         documents.link(document)
     except Exception:  # the entry is in the books: the queue attaches it later
         log.exception("Paper %s could not be attached", document)
+
+
+def _find_on_the_bank_page(item: dict) -> None:
+    """A line of the bank that came before the entry. A statement's lines are
+    matched by its own steps."""
+    if item["kind"] != "statement":
+        done = [s for s in item["steps"] if s["state"] == "applied" and s["save_id"]]
+        bank_lines.match_later(item["ref"], {i for s in done for t, i in s["records"] or written_under(s["save_id"]) if t == "transactions"})
 
 
 def _say_it_whole(ref: str) -> None:
@@ -855,6 +870,7 @@ def settle() -> None:
             item = c.execute(sa.select(P).where(P.c.id == row.proposal_id)).first()
             _conclude(c, item, "system")
         _say_it_whole(item.ref)
+        _find_on_the_bank_page(get(item.ref))
     for row in lost:
         with store.write() as c:
             _conclude(c, c.execute(sa.select(P).where(P.c.id == row.id)).first(), "system")
@@ -916,6 +932,7 @@ def resolve(ref: str, went_through: bool, actor: str) -> dict:
         store.note(c, "resolved", ref, actor, went_through=went_through)
         _conclude(c, c.execute(sa.select(P).where(P.c.id == item["id"])).first(), actor)
     _say_it_whole(ref)
+    _find_on_the_bank_page(get(ref))
     return get(ref)
 
 

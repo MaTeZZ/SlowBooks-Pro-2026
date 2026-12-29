@@ -67,6 +67,11 @@ def day(value) -> str:
     return f"{value:%b} {value.day}, {value.year}"
 
 
+def one_stop(text: str) -> str:
+    """A name can end in a full stop, and so does the sentence it ends."""
+    return re.sub(r"(?<!\.)\.\.(?!\.)", ".", text)
+
+
 def percent(rate) -> str:
     return f"{(Decimal(str(rate)) * 100).normalize():f}%"
 
@@ -941,7 +946,7 @@ def _card(books: Books) -> dict:
         "lines": lines,
         "rows": rows,
         "fields": fields,
-        "notes": list(dict.fromkeys(notes)),
+        "notes": list(dict.fromkeys(map(one_stop, notes))),
     }
     if several:
         card["steps"] = [{"position": s["position"], "title": books.title(s)} for s in books.steps]
@@ -972,6 +977,23 @@ def with_fields(steps, fields: dict) -> list:
             holder.pop(path[-1], None)  # left empty: the app's own default
         else:
             holder[path[-1]] = value
+    return out
+
+
+def with_new_vendors_category(steps: list) -> list:
+    """The usual category of a vendor who is added here is the category of
+    what they are added for, when nothing says another one."""
+    usual = {f"${n}.id": s["body"].get("default_expense_account_id") for n, s in enumerate(steps, 1) if s["template"] == "/api/vendors" and s["body"]}
+    out = []
+    for s in steps:
+        body, account = s["body"], usual.get((s["body"] or {}).get("vendor_id")) if s.get("state") != "applied" else None
+        lines = (body or {}).get("lines")
+        if account and s["template"] == "/api/expenses" and not lines and not body.get("expense_account_id"):
+            s = {**s, "body": {**body, "expense_account_id": account}}
+        elif account and s["template"] in ("/api/bills", "/api/vendor-credits") and isinstance(lines, list):
+            own = ("account_id", "item_id", "cost_code_id")
+            s = {**s, "body": {**body, "lines": [{**ln, "account_id": account} if isinstance(ln, dict) and not any(ln.get(k) for k in own) else ln for ln in lines]}}
+        out.append(s)
     return out
 
 
