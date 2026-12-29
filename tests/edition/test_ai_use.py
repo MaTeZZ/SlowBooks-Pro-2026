@@ -717,3 +717,35 @@ def test_a_picture_is_not_counted_by_its_letters(client, far):
     [(_, _, _, into, _, requests, unknown)] = spend_rows()
     assert requests == unknown == 2 and 2 * 6000 <= into < 2 * 6200, into
     assert ai_use._weight("word " * 1000) == 5000, "words are counted by their letters"
+
+
+def test_who_may_prepare_entries(client, far, local):
+    """An AI company's may; one of the person's own once it has shown that it
+    can, at the address and with the model in use."""
+    def now():
+        return ai_use.state()["prepares"], ai_use.state()["prepares_why"]
+
+    use(client)
+    assert now() == (True, "")
+    store.save_setting("ai_off", "1", "t")
+    assert now() == (False, ai_use.OFF)
+    store.save_setting("ai_off", "0", "t")
+    use(client, "local", "m-2")
+    base = ai_local.address().base
+    good = {"base": base, "model": "m-2", "ask": True, "prepare": True, "at": "2026-12-29"}
+    for kept in (None, "junk", "null", json.dumps(good | {"prepare": False}), json.dumps(good | {"model": "m-1"}), json.dumps(good | {"base": "http://127.0.0.1:1/v1"}), json.dumps(good | {"prepare": "yes"})):
+        store.save_setting("ai_local_tested", kept, "t")
+        assert now() == (False, ai_use.CANNOT_PREPARE), kept
+        assert ai_use.state()["ready"], "it answers questions all the same"
+    store.save_setting("ai_local_tested", json.dumps(good), "t")
+    assert now() == (True, "")
+
+
+def test_what_closes_the_box_and_what_closes_the_connection(client, far, local):
+    use(client)
+    store.save_setting("ai_books", "client", "t")
+    assert ai_use.closed_to_ours() == ai_use.closed_to_assistants() == ai_use.NO_CONSENT
+    use(client, "local")
+    assert ai_use.closed_to_ours() is None and ai_use.closed_to_assistants() == ai_use.NO_CONSENT
+    store.save_setting("ai_off", "1", "t")
+    assert ai_use.closed_to_ours() == ai_use.OFF

@@ -173,6 +173,8 @@ def test_a_second_try_makes_no_copy(helper, box):  # noqa: F811
     again = box("Enter $42.50 at Shell")
     assert [c["ref"] for c in again["cards"]] == [c["ref"] for c in first["cards"]] and len(first["cards"]) == 1
     assert helper.answers[0]["again"] is True and "already there" in helper.answers[0]["message"]
+    with store.read() as c:
+        assert c.execute(sa.select(store.wishes.c.ref)).scalars().all() == [first["wish"]], "and no second wish without a card"
 
 
 def test_a_card_approved_enters_what_it_says(helper, box):  # noqa: F811
@@ -551,12 +553,21 @@ def test_waiting_cards_are_changed(waiting, helper, box, monkeypatch):  # noqa: 
     assert left == ["The assistant changed the class from nothing to Retail."]
 
 
+def test_the_gate_is_asked_before_these_two_as_well(waiting, helper, box, monkeypatch):  # noqa: F811
+    """Neither goes through gatekeeper.take, so they ask what it refuses by."""
+    box.shop.recurring(box.shop.miller, TODAY.isoformat(), 100)
+    before = proposals.get(waiting[0])
+    monkeypatch.setattr(gatekeeper, "closed", lambda ours=False: gatekeeper.refuse(gatekeeper.PAUSED) if ours else None)
+    helper.plays([("change_waiting_cards", {"cards": waiting, "category": "Van"}), (REC, {})], "No.")
+    assert box("Put them on Van and prepare the recurring ones")["cards"] == []
+    assert [a["error"] for a in helper.answers] == [gatekeeper.PAUSED] * 2 and proposals.get(waiting[0]) == before
+
+
 def test_changed_twice_says_what_it_was(waiting, helper, box):  # noqa: F811
     helper.plays([("change_waiting_cards", {"cards": [waiting[0].lower()], "category": "Van"})], [("change_waiting_cards", {"cards": [waiting[0]], "category": "Office Supplies"})], DONE)
     box("Put it on Van, no, on office supplies")
-    if "error" not in helper.told:
-        found = [c["text"] for c in proposals.get(waiting[0])["checks"] if c["code"] == "ai_changed"]
-        assert len(found) == 1 and found[0].startswith("The assistant changed the category from Fuel to ")
+    found = [c["text"] for c in proposals.get(waiting[0])["checks"] if c["code"] == "ai_changed"]
+    assert found == ["The assistant changed the category from Fuel to Office Supplies."]
 
 
 def test_a_card_somebody_began_is_left_alone(waiting, helper, box):  # noqa: F811

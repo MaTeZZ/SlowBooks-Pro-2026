@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
 import sqlalchemy as sa
+from sqlalchemy.orm import selectinload
 
 from app.models.accounts import Account, AccountType
 from app.models.classes import TxnClass
@@ -108,7 +109,7 @@ class Found:
 def every(db, kind: str) -> list:
     """[(id, name, [every name it goes by])] of what is in use."""
     if kind == "customer":
-        rows = db.scalars(sa.select(Customer).where(Customer.is_active.isnot(False)).order_by(Customer.id))
+        rows = db.scalars(sa.select(Customer).options(selectinload(Customer.parent)).where(Customer.is_active.isnot(False)).order_by(Customer.id))
         return [(r.id, r.full_name, [r.full_name, r.name, *([r.company] if r.company else [])]) for r in rows]
     if kind == "vendor":
         rows = db.execute(sa.select(Vendor.id, Vendor.name, Vendor.company).where(Vendor.is_active.isnot(False)).order_by(Vendor.id))
@@ -120,7 +121,7 @@ def every(db, kind: str) -> list:
         rows = db.execute(sa.select(TxnClass.id, TxnClass.name).where(TxnClass.is_archived.isnot(True)).order_by(TxnClass.id))
         return [(r.id, r.name, [r.name]) for r in rows]
     if kind == "job":
-        rows = db.scalars(sa.select(Job).where(Job.is_active.isnot(False)).order_by(Job.id))
+        rows = db.scalars(sa.select(Job).options(selectinload(Job.customer)).where(Job.is_active.isnot(False)).order_by(Job.id))
         return [(r.id, r.name, [r.name, *([f"{r.customer.name}: {r.name}"] if r.customer else [])]) for r in rows]
     bank = kind == "bank"
     q = sa.select(Account).where(Account.is_active.isnot(False), Account.bank_kind.isnot(None) if bank else Account.bank_kind.is_(None))

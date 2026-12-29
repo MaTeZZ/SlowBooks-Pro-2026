@@ -86,6 +86,9 @@ THEIR_OWN = [
     ("Invoice Miller and Jones 2 jars of honey each", "invoice", "miller", [HONEY], {}),
     ("Invoice Miller $500 for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}),
     ("Invoice Miller for a jar of honey", "invoice", "miller", [("honey", "Jar of honey", "1", "9")], {}),
+    ("Bill 1042 from Elm, $1,800, and bill 77 from Shell, $50", "bill", "elm", ["1800"], {"bill_number": "1042"}),
+    ("Invoice Miller 1/2 hour of consulting", "invoice", "miller", [("consulting", "Consulting", "0.5", "150")], {}),
+    ("Invoice Miller 2 1/2 hours of consulting", "invoice", "miller", [("consulting", "Consulting", "2.5", "150")], {}),
     ("Invoice Miller half an hour of consulting", "invoice", "miller", [("consulting", "Consulting", "0.5", "150")], {}),
     ("Invoice Miller 2 and a half hours of consulting", "invoice", "miller", [("consulting", "Consulting", "2.5", "150")], {}),
 ]  # fmt: skip
@@ -105,7 +108,30 @@ def test_what_the_person_said_is_theirs(cards):
     assert wrong == {}
 
 
+# as people write, too
+THEIR_OWN += [
+    ("I bought gas at Shell for $42.50 this morning", "expense", "shell", ["42.50"], {}),
+    ("Please enter: Shell - $42.50 - today", "expense", "shell", ["42.50"], {}),
+    ("Receipts: Shell 42.50, Costco 18.20, Elm 30", "expense", "costco", ["18.20"], {}),
+    ("Add an expense of 42.50 dollars, Shell, from Checking", "expense", "shell", ["42.50"], {}),
+    ("- Shell: $42.50\n- Costco: $18", "expense", "shell", ["42.50"], {}),
+    ("Shell $42.50 (fuel for the van)", "expense", "shell", ["42.50"], {}),
+    ("Bill Miller for 3 hours of consulting", "invoice", "miller", [CONSULTING], {}),
+    ("Can you invoice Miller for 3 hours of consulting?", "invoice", "miller", [CONSULTING], {}),
+    ("Invoice Miller: 3 hours of consulting at my rate of $150", "invoice", "miller", [CONSULTING], {}),
+    ("Invoice Miller $1,200 for the website and $300 for hosting", "invoice", "miller", [(None, "The website", "1", "1200"), (None, "Hosting", "1", "300")], {}),
+    ("Got a bill from Elm Street Rentals, 1800 dollars, number R-12", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
+    ("Elm Street Rentals sent us invoice R-12 for $1,800", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
+]
+
+
 NOT_THEIRS = [
+    ("Invoice Miller for website design, $1200, and Jones for a logo", "invoice", "miller", [(None, "A logo", "1", "1200")], {}, "mixed"),
+    ("Enter $42.50. Shell is next to Costco", "expense", "costco", ["42.50"], {}, "mixed"),
+    ("Total was $60.50: Shell 42.50, tax included, Costco 18", "expense", "costco", ["60.50"], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting less the $100 he paid", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Send Jones the invoice of Miller, 3 hours of consulting", "invoice", "jones", [CONSULTING], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting", "invoice", "miller", [("consulting", "Consulting for Jones", "3", "150")], {}, "wrote"),
     # a figure nobody gave
     ("Enter the Shell receipt", "expense", "shell", ["777"], {}, "not_said"),
     ("Enter $42.50 at Shell", "expense", "shell", ["42.05"], {}, "not_said"),
@@ -140,7 +166,22 @@ NOT_THEIRS = [
     ("Shell gave $42.50 back, a refund", "expense", "shell", ["42.50"], {}, "mixed"),
     ("Change it: Shell was $42.50, not $24.50, please correct it", "expense", "shell", ["42.50"], {}, "mixed"),
     ("Don't enter the $42.50 at Shell", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting. No, forget it", "invoice", "miller", [CONSULTING], {}, "mixed"),
     ("Did we pay Shell $42.50?", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Miller paid $500 for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "mixed"),
+    ("Paid Elm's bill 77, $1,800", "bill", "elm", ["1800"], {"bill_number": "77"}, "mixed"),
+    ("We owe Shell $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Got $42.50 back from Shell", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Pay Shell his wages, $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Check whether we paid Shell $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
+    # one figure for two lines, or a part of what was meant
+    ("Invoice Miller 3 hours of consulting at $150", "invoice", "miller", [CONSULTING, CONSULTING], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting", "invoice", "miller", [CONSULTING, CONSULTING], {}, "mixed"),
+    ("Enter 3 x $42.50 at Shell", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("2 tickets at Shell, $42.50 each", "expense", "shell", ["42.50"], {}, "not_said"),
+    ("About $42.50 at Shell", "expense", "shell", ["42.50"], {}, "not_said"),
+    ("Enter $1.200 at Shell", "expense", "shell", ["1.20"], {}, "not_said"),
+    ("Enter $1.200 at Shell", "expense", "shell", ["1200"], {}, "not_said"),
     # a day nobody gave
     ("Enter $42.50 at Shell", "expense", "shell", ["42.50"], {"date": ago(1)}, "not_said"),
     ("Enter $42.50 at Shell yesterday", "expense", "shell", ["42.50"], {}, "not_said"),
@@ -150,7 +191,9 @@ NOT_THEIRS = [
     ("Shell $42.50 two days ago, Costco $18 yesterday", "expense", "shell", ["42.50"], {"date": ago(1)}, "not_said"),
     ("Bill R-12 from Elm, $1,800", "bill", "elm", ["1800"], {"bill_number": "R-12", "due_date": (TODAY + timedelta(days=9)).isoformat()}, "not_said"),
     ("Bill R-12 from Elm, $1,800, due in 15 days", "bill", "elm", ["1800"], {"bill_number": "R-12"}, "not_said"),
-    # a number nobody gave
+    ("Dec 3, Shell $42.50; Dec 5, Costco $18", "expense", "shell", ["42.50"], {"date": f"{TODAY.year}-12-05"}, "not_said"),
+    # a number nobody gave, or another card's
+    ("Bill 1042 from Elm, $1,800, and bill 77 from Shell, $50", "bill", "elm", ["1800"], {"bill_number": "77"}, "not_said"),
     ("Bill from Elm, $1,800", "bill", "elm", ["1800"], {"bill_number": "INV-90417"}, "not_said"),
     ("Bill from Elm, $1,800", "bill", "elm", ["1800"], {"bill_number": "1800"}, "not_said"),
     ("Bill from Elm, $1,800", "bill", "elm", ["1800"], {"bill_number": "none"}, "not_said"),
@@ -199,6 +242,8 @@ def test_the_sentences(cards):
     assert says("Enter $42.50 at Shell", c.expense("costco", "42.50")) == "You did not name Costco."
     assert says("Invoice Miler 3 hours of consulting", c.invoice("miller", CONSULTING)) == "You wrote Miler. This is for Miller & Sons."
     assert says("Enter $42.50 at Shell", c.expense("shell", "42.50", paid_from_account_id=c.shop.account["1010"])) == "You did not say what paid for this. Savings is a guess."
+    assert says("Invoice Miller 3 hours of consulting at $120", c.invoice("miller", CONSULTING)) == "You also wrote \"$120\", which is not on this card. Check that $150.00 belongs to Miller & Sons."
+    assert says("Invoice Miller 3 hours of consulting, 10% off", c.invoice("miller", CONSULTING)) == "You also wrote \"10% off\", which is not on this card."
     assert says("Shell 50 gas", c.expense("shell", "50")) == "You wrote \"50 gas\". Check that $50.00 is right."
 
 

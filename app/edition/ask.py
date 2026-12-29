@@ -269,6 +269,9 @@ class Lookups:
         key = json.dumps([tool, given], sort_keys=True, default=str)
         if key in self.seen:
             return self.seen[key]
+        if self.wish is not None and tool not in self.line.tools and tool != "ask_the_person":  # which says itself that it was used
+            told = self.seen[key] = {"error": f"There is no tool named {str(tool)[:60]}. There are: {', '.join(self.line.tools)}."}
+            return told
         if self.wish is not None and tool in prepare.TOOLS:
             told = self.seen[key] = prepare.run(tool, given, self.who, self.wish)
             self.size += len(ask_tools.as_text(told))

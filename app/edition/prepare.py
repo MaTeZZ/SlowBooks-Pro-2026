@@ -389,12 +389,12 @@ def _prepare_recurring_invoices(given: dict, who: dict, wish) -> dict:
                 wish.has(r["ref"])
             continue
         new = wish.start()
+        again = True
         try:
-            ref, _ = schedules.make_one(r["recurring_id"], r["occurrence"], who["actor"], wish.ref)
-        except Exception:
-            if new:
+            ref, again = schedules.make_one(r["recurring_id"], r["occurrence"], who["actor"], wish.ref)
+        finally:
+            if new and again:
                 wish.forget()
-            raise
         wish.has(ref)
         made.append(row | {"code": ref, "reason": proposals.get(ref)["reason"] or "Ready for the person's yes"})
     if not due:

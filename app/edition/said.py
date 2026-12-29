@@ -38,7 +38,7 @@ _SMALL = {w: n for n, w in enumerate("zero one two three four five six seven eig
 _TENS = {w: 10 * n for n, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
 _WORDY = "|".join([*_SMALL, *_TENS, "hundred", "thousand"])
 _SPELLED = re.compile(rf"\b(?:{_WORDY})(?:(?:[ -]| and )(?:{_WORDY}))*\b(?P<money>\s(?:dollars?|bucks?)\b)?(?P<half>\sand a half\b)?", re.I)
-_HALF = re.compile(r"\b(?:(?P<whole>\d+)\s(?:and a half|1/2)|(?P<one>an? \w+ and a half)|half an?|half)\b", re.I)
+_HALF = re.compile(r"\b(?:(?P<whole>\d+)\s(?:and a half|1/2)|(?P<one>an? \w+ and a half)|(?P<part>[123])/(?P<of>[248])|half an?|half)\b", re.I)
 _DOZEN = re.compile(r"\ba dozen\b", re.I)
 _ONE = re.compile(r"\ban?\b(?!\s+(?:bit|lot|few|couple|bunch|little|good|number|total|rate|discount)\b)", re.I)
 # "$150 an hour", "150/h": a price for one, which says nothing of how many
@@ -60,7 +60,7 @@ _YEAR = r"(?:,?\s+(?P<year>20\d\d))?(?!\d)"
 _WEEK = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _DAYS = (
     ("iso", re.compile(r"(?<![\d-])(?P<year>20\d\d)-(?P<m>\d\d?)-(?P<d>\d\d?)(?![\d-])")),
-    ("us", re.compile(r"(?<![\d$€£.,/-])(?P<m>\d\d?)/(?P<d>\d\d?)(?:/(?P<year>20\d\d|\d\d))?(?![\d/])")),
+    ("us", re.compile(r"(?<![\d$€£.,/-])(?P<m>\d\d?)/(?P<d>\d\d?)(?:/(?P<year>20\d\d|\d\d))?(?![\d/])(?!\s*(?:hours?|hrs?|h|days?|an? hour|of)\b)", re.I)),
     ("dots", re.compile(r"(?<![\d$€£.,])(?P<d>\d\d?)\.(?P<m>\d\d?)\.(?P<year>20\d\d|\d\d)?(?![\d])")),
     ("named", re.compile(rf"\b{_MONTH}\s+(?:the\s+)?(?P<d>\d\d?){_TH}?(?![\d]|[.,]\d){_YEAR}", re.I)),
     ("named", re.compile(rf"(?<![\d$€£.,/-])(?P<d>\d\d?)(?:{_TH}|\.)?\s+(?:of\s+)?{_MONTH}{_YEAR}", re.I)),
@@ -230,7 +230,8 @@ class Said:
 
     def _halves(self) -> None:
         for m in _HALF.finditer(self._left):
-            value = Decimal(m["whole"]) + Decimal("0.5") if m["whole"] else Decimal("1.5") if m["one"] else Decimal("0.5")
+            part = Decimal(m["part"]) / Decimal(m["of"]) if m["part"] else Decimal("0.5")
+            value = Decimal(m["whole"]) + part if m["whole"] else Decimal("1.5") if m["one"] else part
             self._add(*m.span(), "quantity", {value})
         for m in _DOZEN.finditer(self._left):
             self._add(*m.span(), "quantity", {Decimal(12)})
@@ -325,38 +326,41 @@ class Said:
     # -- what stands together
 
     def _cut(self) -> list[Piece]:
-        spans, a = [], 0
+        spans, cuts, a = [], [], 0
         for m in _CUT.finditer(self.whole):
             inside = any(s < m.end() and m.start() < e for s, e in self._kept_whole)
             # ", $9 each" is the price of what stands before it
             inside = inside or any(f.each and f.a >= m.end() and not self.whole[m.end() : f.a].strip() for f in self.figures)
             inside = inside or any(f.a < m.end() and m.start() < f.b for f in [*self.figures, *self.days])
-            if not inside:
+            if inside:
+                continue
+            strong = 1 if m[0] == "," else 2 if m[0][0].isalpha() or m[0] in "&+" else 3
+            if self.whole[a : m.start()].strip():
                 spans.append((a, m.start()))
-                a = m.end()
-        spans.append((a, len(self.whole)))
+                cuts.append(strong)
+            elif cuts:  # ", and" is one cut
+                cuts[-1] = max(cuts[-1], strong)
+            a = m.end()
+        if self.whole[a:].strip():
+            spans.append((a, len(self.whole)))
         counted = [f for f in self.figures if f.kind in ("money", "plain", "quantity", "percent")]
-        cut, first = [], len(self.texts[0]) if self.texts else 0
-        for s, e in spans:
-            text = self.whole[s:e]
-            if not text.strip():
+        holds = [any(s <= f.a < e for f in counted) for s, e in spans]
+        parts = {n: [spans[n]] for n, there in enumerate(holds) if there}
+        for n, span in enumerate(spans):
+            if holds[n]:
                 continue
-            holds = any(s <= f.a < e for f in counted)
-            # an answer without a figure ("Miller Supply") belongs to no piece more than to another
-            text_at = self._text_at(s)
-            alone = s > first and not any(text_at[0] <= f.a < text_at[1] for f in counted)
-            cut.append(((s, e), holds, alone))
+            s, e = self._text_at(span[0])
+            if s and not any(s <= f.a < e for f in counted):
+                continue  # an answer without a figure ("Miller Supply") belongs to no piece more than to another
+            # what has no figure goes with the nearer one; as near to both, with both
+            before = next((k for k in range(n - 1, -1, -1) if holds[k]), None)
+            after = next((k for k in range(n + 1, len(spans)) if holds[k]), None)
+            far = {k: max(cuts[min(k, n) : max(k, n)]) for k in (before, after) if k is not None}
+            for k, strong in far.items():
+                if strong == min(far.values()):
+                    parts[k].append(span)
         out = []
-        for n, (span, holds, _alone) in enumerate(cut):
-            if not holds:
-                continue
-            mine = [span]
-            for step in (-1, 1):  # what has no figure goes with the figures on both sides of it
-                k = n + step
-                while 0 <= k < len(cut) and not cut[k][1]:
-                    if not cut[k][2]:
-                        mine.append(cut[k][0])
-                    k += step
+        for mine in parts.values():
             piece = Piece()
             for s, e in sorted(mine):
                 piece.text += self.whole[s:e] + "\n"

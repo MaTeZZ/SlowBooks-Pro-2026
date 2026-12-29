@@ -256,12 +256,13 @@ async def take(app, body, *, proposer, token_hash=None, document=None, wish=None
             return proposals.save(steps, origin="ai", proposer=proposer, token_hash=token_hash, note=note, document=document)
         extra = wish.checks(steps, document, guessed)
         new = wish.start()
+        again = True
         try:
-            return proposals.save(steps, origin="ai", proposer=proposer, note=note, document=document, wish=wish.ref, extra=extra)
-        except proposals.Refused:
-            if new:  # a wish without a card is no wish
+            ref, again = proposals.save(steps, origin="ai", proposer=proposer, note=note, document=document, wish=wish.ref, extra=extra)
+            return ref, again
+        finally:
+            if new and again:  # refused, or there already: a wish without a card is no wish
                 wish.forget()
-            raise
 
     try:
         ref, again = await run_in_threadpool(keep)

@@ -40,11 +40,20 @@ _COUNTS = ("money", "plain", "quantity", "percent")
 # Words that ask for something else than a new entry. The box has no tool for
 # them, so a card beside them may be a model making do.
 _ANOTHER_THING = re.compile(
-    r"\b(?:void(?:ed)?|cancel(?:led)?|delete|remove|undo|reverse|refund(?:ed|s)?|return(?:ed|s)?|(?:money|got (?:it )?|gave (?:it )?) ?back|reimburse(?:d|ment)?|credit(?:ed)? (?:memo|note|me|us|him|her|them)"
+    r"\b(?:void(?:ed)?|cancel(?:led)?|delete|remove|undo|reverse|refund(?:ed|s)?|return(?:ed|s)?|(?:money|got|get|gave|give|sent)\b[^;\n]{0,25}\bback|reimburse(?:d|ment)?|credit(?:ed)? (?:memo|note|me|us|him|her|them)"
+    r"|estimate|quote|transfer(?:red)?|payroll|pay ?che(?:ck|que)|wages?|salary|payslip|journal|reconcile|write[ -]?off|loan|opening balance"
+    r"|forget (?:it|that|this|about)|ignore|never ?mind|scratch that|not ours|by mistake"
     r"|correct|fix|edit|instead of|wrong|(?:do not|don['\u2019]?t|never) (?:enter|invoice|bill|pay|record|add|charge|book|make|prepare|send)|already (?:entered|paid|invoiced|billed|sent))\b",
     re.I,
 )
-_A_QUESTION = re.compile(r"\s*(?:how|what|when|who|whom|whose|why|which|where|did|does|do|is|are|was|were|has|have|should)\b", re.I)
+_A_QUESTION = re.compile(r"\s*(?:how|what|when|who|whom|whose|why|which|where|did|does|do|is|are|was|were|has|have|should|(?:(?:please|can you|could you|would you)\s+)?(?:check|tell|show|look|find|list|search|compare|explain|remind))\b", re.I)
+# {kind: words that speak of another one, and what this one is}
+_ANOTHER_KIND = {
+    "invoice": (re.compile(r"\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This is an invoice, which asks for money that is still owed to you."),
+    "expense": (re.compile(r"\b(?:unpaid|not (?:yet )?paid|(?:still )?to (?:be )?pa(?:y|id)|owe[sd]?|received|income|sold|earned|deposit(?:ed)?|due)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you spent already."),
+    "bill": (re.compile(r"(?<!un)(?<!not )(?<!yet )(?<!be )\b(?:paid|bought|spent|received|income|sold|earned|deposit(?:ed)?)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is a bill you still owe."),
+}
+_NOT_SURE = re.compile(r"\b(?:about|around|roughly|approximately|approx|maybe|perhaps|probably|not sure|i think|i guess|or so|more or less|ish|something like|twice|double|half of|split)\b|~", re.I)
 _LESS_OR_MORE = re.compile(r"\b(?:off|discount|less|minus|deduct|deposit|down ?payment|already paid|tip|tax|shipping|plus|extra|on top|total|altogether|in all|only)\b", re.I)
 _TO_EACH = re.compile(r"\b(?:each|both|apiece|every one|twice)\b", re.I)
 _AT_SOMEBODY = re.compile(r"\b(?:at|to|from|with)\s+[^\W\d_]", re.I)
@@ -369,6 +378,8 @@ class _Compare:
         self.whom()
         if not self.paper and not any(c["code"] == "not_named" for c in self.found):
             self.places()
+        if not self.paper:
+            self.another_kind()
         self.which_items()
         if not self.paper:
             self.dates()
@@ -412,7 +423,9 @@ class _Compare:
                     continue  # the whole of it, which was looked at
                 if given := self._given(value):
                     line["given"].append((value, False))
-                    line["figure"] = next((f for f in given if f.marked), given[0])
+                    line["figure"] = f = next((f for f in given if f.marked), given[0])
+                    if len(f.values) > 1 or f.each and self.kind != "invoice":  # "1.200", and "$9 each"
+                        self.say("not_said", f"You wrote \"{_quote(self._around(f, 1))}\". Check that {shown(value)} is right.", key)
                 elif not self._its_price(line, key, value):
                     self.say("not_said" if _canon(value) not in self.known else "from_books", self._whose(value), key)
             qty = line["qty"]
@@ -446,8 +459,8 @@ class _Compare:
                 return f"You wrote \"{_quote(self._around(f))}\". Check that {shown(value)} is right."
         return f"Nobody gave {shown(value)}. Check it."
 
-    def _around(self, f) -> str:
-        after = re.match(r"\s*[^\W\d_]*", self.said.whole[f.b :])
+    def _around(self, f, more: int = 0) -> str:
+        after = re.match(rf"(?:[ /]*[^\W\d_]+){{0,{1 + more}}}", self.said.whole[f.b :])
         before = re.search(r"[^\W\d_]*[ #]*$", self.said.whole[: f.a]) if f.kind == "number" else None
         return f"{before[0] if before else ''}{self.said.whole[f.a : f.b]}{after[0]}"
 
@@ -457,8 +470,16 @@ class _Compare:
         first = self.said.texts[0]
         if other := _ANOTHER_THING.search(self.said.whole):
             self.say("mixed", f"You wrote \"{_quote(other[0])}\". This is a new entry. Check that it is what you want.", self._first_key())
-        elif first.rstrip().endswith("?") and _A_QUESTION.match(first):
+        elif _A_QUESTION.match(first):
             self.say("mixed", "You asked a question. Check that you want this entered.", self._first_key())
+
+    def another_kind(self) -> None:
+        """"Miller paid $500" is no invoice to Miller."""
+        text = self.piece.text if self.piece else self.said.whole
+        if (found := _ANOTHER_KIND.get(self.kind)) and (word := found[0].search(text)):
+            self.say("mixed", f"You wrote \"{_quote(word[0])}\". {found[1]} Check that it is what you want.", self._first_key())
+        elif word := _NOT_SURE.search(text):
+            self.say("not_said", f"You wrote \"{word[0]}\". Check the amount.", self._first_key())
 
     def _first_key(self) -> str:
         return next((k for line in self.lines for k in line["money"]), "body.amount")
@@ -485,7 +506,7 @@ class _Compare:
             has = {"money": money, "quantity": many, "plain": money | many}.get(f.kind, set())
             if f.kind not in _COUNTS or f.values & has and not f.foreign:
                 continue
-            if self.kind != "invoice" and (f.kind == "quantity" or marked and not f.marked and f.kind != "percent"):
+            if self.kind != "invoice" and f.kind != "percent" and not re.search(r"(?i)\dx\b|\bx\d|\btimes\b|\d x\b", self._around(f)) and (f.kind == "quantity" or marked and not f.marked):
                 continue
             out.append(f)
         return out
@@ -518,6 +539,8 @@ class _Compare:
         if not left and len(lines) < 2 and not others and len(items) < 2:
             return
         apart = [line for line in lines if not self._in_one_piece(line, lines, used, others)]
+        if len(lines) > 1:
+            apart += [line for n, line in enumerate(lines) if line not in apart and self._used_before(line, lines[:n])]
         for line in apart:
             key = next((k for k, v in line["money"].items() if (v, False) in line["given"]), None) or next(iter(line["money"]), "body.amount")
             amount = shown(line["money"][key]) if key in line["money"] else "it"
@@ -547,9 +570,18 @@ class _Compare:
         if not line["given"] and line["item"] is None and not line["text"]:
             return True  # its figure is not the person's, which was said
         fine = [p for p in self.said.pieces if self._fits(p, line, lines, others) and not self._not_used(p.figures, used)]
+        line["piece"] = fine[0] if fine else None
         if fine and self.piece is None:
             self.piece = fine[0]
         return bool(fine)
+
+    def _used_before(self, line, earlier: list) -> bool:
+        """The same figures of the same piece, on a second line."""
+        for value, quantity in line["given"]:
+            there = sum(f in line["piece"].figures for f in self._given(value, quantity)) if line.get("piece") else 1
+            if sum((value, quantity) in e["given"] and e.get("piece") is line.get("piece") for e in earlier) >= there:
+                return True
+        return False
 
     def _beside(self, line, used):
         """A figure that stands where this line's does, and is left out."""
@@ -582,8 +614,8 @@ class _Compare:
         new = next((s for s in self.books.steps if self.books.kind(s) == ("customer" if self.sells else "vendor") and s is not self.step), None)
         if self.kind == "journal" or not self.name:
             return
-        if self.paper and not self.sells and new is None:
-            return  # paper.compare's
+        if self.paper and not self.sells:
+            return  # paper.compare's, a new vendor's too
         noun = "customer_id" if self.sells else "vendor_id" if self.body.get("vendor_id") is not None else "payee"
         step, key = (new, "body.name") if new is not None else (self.step, f"body.{noun}")
         self._named(step, key, self._called(), self.name, self.who, getattr(self.party, "id", None))
@@ -669,6 +701,8 @@ class _Compare:
             if not fine:
                 wrote = f"You wrote \"{_quote(fits[0].text)}\". Check that {day(on)} is right." if fits else f"Nobody gave {day(on)}. Check the date."
                 self.say("not_said", wrote, "body.date")
+        if self.piece and any(d.due for d in self.piece.days):
+            due = [d for d in self.piece.days if d.due]
         given = self.body.get("due_date")
         if given:
             if not any(d.fits(date.fromisoformat(given)) or self._after(d, on, given) for d in due or plain):
@@ -682,7 +716,7 @@ class _Compare:
         them all, or behind them all, can be of every one."""
         near = [d for d in self.piece.days if not d.due] if self.piece else []
         if near:
-            return near, True
+            return near, len(near) == 1
         at = [f.a for f in self.said.figures if f.kind in _COUNTS] or [0]
         if self.piece:
             plain = [d for d in plain if not min(at) < d.a < max(at)]
@@ -705,6 +739,8 @@ class _Compare:
             return False
         where = r"(?<![\w$€£])" + r"[\W_]{0,2}".join(map(re.escape, parts)) + r"(?![\w%]|[.,]\d)"
         taken = [f for f in self.said.figures if f.kind in ("money", "quantity", "percent")] + self.said.days
+        if self.piece and not re.search(where, self.piece.text.casefold()):
+            return False  # it is another card's
         return any(not any(f.a < m.end() and m.start() < f.b for f in taken) for m in re.finditer(where, self.said.whole.casefold()))
 
     def account(self) -> None:
