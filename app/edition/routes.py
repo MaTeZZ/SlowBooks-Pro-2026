@@ -17,7 +17,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, daily, documents, gatekeeper, paper, proposals, replay, store
+from app.edition import cards, daily, documents, gatekeeper, paper, proposals, replay, store, wishes
 from app.edition.bodies import StrictModel
 
 router = APIRouter(prefix="/api/edition", tags=["edition"], include_in_schema=False)
@@ -64,10 +64,11 @@ def _approver(request: Request, admin: bool = False) -> str:
 # -- reading -------------------------------------------------------------------
 
 
-def _short(item: dict) -> dict:
-    keep = ("ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "document", "batch", "made_at", "decided_at", "decided_by")
-    card = item["card"]
-    return {**{k: item[k] for k in keep}, "content_hash": proposals.seen_hash(item), **{k: card.get(k) for k in ("title", "party", "date", "lines")}}
+def _short(item: dict, asked: dict | None = None) -> dict:
+    """`asked`: wishes.asked_for() of a whole list, so that it is read once."""
+    keep = ("ref", "origin", "proposer", "kind", "tier", "state", "reason", "note", "amount", "content_hash", "subject", "document", "batch", "wish", "made_at", "decided_at", "decided_by")
+    card, asked = item["card"], wishes.asked_for([item["wish"]]) if asked is None else asked
+    return {**{k: item[k] for k in keep}, "content_hash": proposals.seen_hash(item), "asked_for": asked.get(item["wish"]), **{k: card.get(k) for k in ("title", "party", "date", "lines")}}
 
 
 @router.get("/count")
@@ -142,11 +143,12 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
     last = rows[-1]["id"] if group == "done" and len(rows) == 100 else None
     if _is_a_token(request):  # a bank statement is for the person alone
         rows = [r for r in rows if r["kind"] != "statement"]
+    asked = {} if _is_a_token(request) else wishes.asked_for(r["wish"] for r in rows)
     # a paper that is no entry yet can be a pay stub dropped by mistake: only
     # for those who decide on it, as on the Documents page
     decides = not _is_a_token(request) and request.session.get("role") in ("admin", "bookkeeper")
     return {
-        "items": [_short(r) for r in rows],
+        "items": [_short(r, asked) for r in rows],
         "documents": documents.without_an_item() if group in ("open", "needs_you") and decides else [],
         "reminders": _due_forms(request) if group in ("open", "needs_you") else [],
         "more": _more(request) if group in ("open", "needs_you") else {},
@@ -165,7 +167,7 @@ def one(ref: str, request: Request):
         raise _refused(exc) from None
     if item["kind"] == "statement" and _is_a_token(request):
         raise HTTPException(403, "A bank statement is for a person signed in to PraxeumBooks alone.")
-    out = _short(item)
+    out = _short(item, {} if _is_a_token(request) else None)
     out.update(card=item["card"], checks=item["checks"])
     out["steps"] = [{k: s[k] for k in ("position", "method", "path", "query", "body", "state", "records", "error")} for s in item["steps"]]
     out["history"] = _history(ref)

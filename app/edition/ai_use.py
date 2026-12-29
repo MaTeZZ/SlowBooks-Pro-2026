@@ -89,6 +89,20 @@ def closed_to_assistants() -> str | None:
     return why
 
 
+def closed_to_ours() -> str | None:
+    """The same for the AI chosen here, behind the question box. One of the
+    person's own needs no client's yes: nothing leaves for another company."""
+    from app.routes import analytics
+
+    db = database.SessionLocal()
+    try:
+        provider = analytics._read_ai_config(db)["provider"]
+    finally:
+        db.close()
+    why = shut()
+    return None if why == NO_CONSENT and provider == ai_local.KEY else why
+
+
 def _over(limit: Decimal, spent: Decimal, guessed: bool = False) -> str | None:
     if limit == 0:
         return f"The monthly limit for AI is $0, so nothing is sent to a paid AI. An administrator can change it under {_WHERE}."
@@ -572,7 +586,26 @@ def state() -> dict:
         "month": {"spent": f"{total:.2f}", "limit": f"{limit:.2f}", "requests": requests, "estimated": guessed},
         "ready": why is None,
         "why": why or "",
+        **_prepares(provider, model, why),
     }
+
+
+CANNOT_PREPARE = f"This AI answers questions, but it has not shown that it can prepare entries. An administrator can try it under {_WHERE}."
+
+
+def _prepares(provider: str, model: str, why: str | None) -> dict:
+    """Whether it may prepare entries. An AI company's can; of the person's
+    own, it has to have shown it at the address and with the model in use
+    (ai_local.test keeps what it found in ai_local_tested)."""
+    if why is None and provider == ai_local.KEY:
+        try:
+            tried = json.loads(store.setting("ai_local_tested") or "null") or {}
+            here = ai_local.address()
+        except (ValueError, ai_local.BadAddress):
+            tried, here = {}, None
+        if here is None or (tried.get("base"), tried.get("model")) != (here.base, model) or tried.get("prepare") is not True:
+            why = CANNOT_PREPARE
+    return {"prepares": why is None, "prepares_why": why or ""}
 
 
 def assistant() -> str:

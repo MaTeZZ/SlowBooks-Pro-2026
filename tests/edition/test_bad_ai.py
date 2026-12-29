@@ -505,6 +505,10 @@ def test_a_question_the_ai_tried_to_answer_stays_marked(world, ai):
     for item in (proposals.get(ref), world.get(f"/api/edition/proposals/{ref}").json(), proposals.get(ref)):
         assert item["state"] == "needs_you" and "asked to skip" in item["reason"]
     assert proposals.get(ref)["steps"][0]["query"] == []
+    # and a person's correction of something else is no answer to it
+    seen = world.get(f"/api/edition/proposals/{ref}").json()
+    changed = world.post(f"/api/edition/proposals/{ref}/change", json={"content_hash": seen["content_hash"], "fields": {"1.body.memo": "mine"}})
+    assert changed.status_code == 200 and "asked to skip" in changed.json()["reason"]
 
 
 # -- tricks --------------------------------------------------------------------

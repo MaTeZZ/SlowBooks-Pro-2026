@@ -170,7 +170,7 @@ async def judge(request):
 
 
 async def _judge(request, principal):
-    from app.services import accountants_copy, auth
+    from app.services import auth
 
     method, path = request.method, request.scope["path"]
     if await run_in_threadpool(auth.restore_under_way):
@@ -194,53 +194,86 @@ async def _judge(request, principal):
     template, route = find(request.app, method, path)
     if not linked and policy.rule(method, template) is None:
         return refuse(NOT_YET)
-    if await run_in_threadpool(accountants_copy.mode):
-        return refuse(NOT_IN_COPY)  # nobody could ever approve it there
-    if await run_in_threadpool(store.setting, "paused") == "1":
-        return refuse(PAUSED)
     body, bad = await _body(request)
     if bad is not None:
         return bad
     query, paper = request.query_params.multi_items(), None
     if linked:
         paper = body.pop("document", None) if isinstance(body, dict) else None
-    elif paper := request.query_params.get("document"):
-        query = [q for q in query if q[0] != "document"]
-    if paper is not None and (not isinstance(paper, str) or not await run_in_threadpool(_has_paper, paper)):
-        return refuse("There is no such paper in the Inbox. list_inbox_documents says which there are.", 422)
-    if linked:
-        steps, note, bad = await _linked(request.app, body)
     else:
-        step, bad = await check_step(
-            request.app, method, path, query, body, request
-        )
-        steps, note = [step], None
-    if bad is not None:
-        return bad
+        if paper := request.query_params.get("document"):
+            query = [q for q in query if q[0] != "document"]
+        body = {"steps": [{"method": method, "path": path, "query": dict(query), "body": body}]}
+    answer, bad = await take(request.app, body, proposer=principal["label"], token_hash=hashed, document=paper)
+    return JSONResponse(answer, 202) if bad is None else bad
 
+
+def closed(ours: bool = False) -> JSONResponse | None:
+    """Why nothing can be put into the Inbox by an AI just now, or None.
+    `ours`: the AI chosen in PraxeumBooks itself, behind the question box."""
+    from app.services import accountants_copy, auth
+
+    if auth.restore_under_way():
+        return refuse(RESTORING, 503)
+    if why := ai_use.closed_to_ours() if ours else ai_use.closed_to_assistants():
+        return refuse(why)
+    if accountants_copy.mode():
+        return refuse(NOT_IN_COPY)  # nobody could ever approve it there
+    if store.setting("paused") == "1":
+        return refuse(PAUSED)
+    return None
+
+
+async def take(app, body, *, proposer, token_hash=None, document=None, wish=None, guessed=None):
+    """({"held", "item", "message", "again"}, None), or (None, why not).
+
+    The one way in for what an AI prepares, whichever AI: Claude Code's
+    requests come here from _judge, the question box's from prepare.py. `body`
+    is {"steps": [{"path", "method"?, "query"?, "body"?}], "note"?}. With a
+    `wish` (wishes.Wish) the entry is held against the person's own words;
+    `guessed` says which names the app itself had to guess."""
     from app.edition import proposals
 
+    if (bad := await run_in_threadpool(closed, wish is not None)) is not None:
+        return None, bad
     try:
-        ref, again = await run_in_threadpool(
-            proposals.save,
-            steps,
-            origin="ai",
-            proposer=principal["label"],
-            token_hash=hashed,
-            note=note,
-            document=paper,
-        )
+        text = json.dumps(body, allow_nan=False, ensure_ascii=False)
+        text.encode("utf-8")
+    except (TypeError, ValueError):
+        return None, refuse("The body is not valid JSON.", 400)
+    if masking.HIDDEN in text:
+        return None, refuse(masking.HIDDEN_SENT, 400)
+    if _TURNS_TEXT.search(text):
+        return None, refuse(TURNS_TEXT, 400)
+    if document is not None and (not isinstance(document, str) or not await run_in_threadpool(_has_paper, document)):
+        return None, refuse("There is no such paper in the Inbox. list_inbox_documents says which there are.", 422)
+    steps, note, bad = await _linked(app, body)
+    if bad is not None:
+        return None, bad
+
+    def keep():
+        if wish is None:
+            return proposals.save(steps, origin="ai", proposer=proposer, token_hash=token_hash, note=note, document=document)
+        extra = wish.checks(steps, document, guessed)
+        new = wish.start()
+        try:
+            return proposals.save(steps, origin="ai", proposer=proposer, note=note, document=document, wish=wish.ref, extra=extra)
+        except proposals.Refused:
+            if new:  # a wish without a card is no wish
+                wish.forget()
+            raise
+
+    try:
+        ref, again = await run_in_threadpool(keep)
     except proposals.Refused as exc:
-        return refuse(str(exc), exc.status)
+        return None, refuse(str(exc), exc.status)
     said = "It was already there: nothing was added." if again else "Nothing has been posted."
-    return JSONResponse(
-        {
-            "held": True,
-            "item": ref,
-            "message": f"Saved to the Inbox as item {ref}. {said} A person approves it in PraxeumBooks.",
-        },
-        202,
-    )
+    return {
+        "held": True,
+        "item": ref,
+        "message": f"Saved to the Inbox as item {ref}. {said} A person approves it in PraxeumBooks.",
+        "again": again,
+    }, None
 
 
 def _has_paper(ref: str) -> bool:
@@ -277,10 +310,6 @@ async def _body(request):
         text.encode("utf-8")
     except (ValueError, RecursionError):
         return None, refuse("The body is not valid JSON.", 400)
-    if masking.HIDDEN in text:
-        return None, refuse(masking.HIDDEN_SENT, 400)
-    if _TURNS_TEXT.search(text):
-        return None, refuse(TURNS_TEXT, 400)
     return body, None
 
 
