@@ -926,13 +926,14 @@ def test_a_name_an_update_took_away_stops_this_part_alone(books, monkeypatch):
 ROUTES = [
     ("GET", "", None), ("PUT", "/1", {"plain": True}), ("POST", "/1/hold", {"kind": "never"}), ("DELETE", "/1/hold", None), ("POST", "/not-now", None), ("POST", "/kinder", None),
     ("POST", "/send", {"letters": [{"invoice_id": 1, "hash": "0" * 64}]}), ("PUT", "/kinder", {"rule_id": 2, "subject": "x", "body": "y"}), ("PUT", "/settings", {"on": False}),
+    ("POST", "/money/1", None),
 ]  # fmt: skip
 
 
 def test_only_who_decides(books, smtp, monkeypatch):
     late(books, "Miller", 10)
     there = {(m, r[2].removeprefix(AT)) for r in gatekeeper._table(app) if str(r[2]).startswith(AT) for m in r[1] if m != "HEAD"}
-    assert there == {(m, p.replace("/1", "/{invoice_id}")) for m, p, _ in ROUTES}, "every route is in the list above"
+    assert there == {(m, p.replace("/money/1", "/money/{line_id}").replace("/1", "/{invoice_id}")) for m, p, _ in ROUTES}, "every route is in the list above"
     assert all(policy.refused(AT + p) for _, p, _ in ROUTES)
     other = TestClient(app)
     for label in ("AI assistant (Claude Code)", "robot"):
