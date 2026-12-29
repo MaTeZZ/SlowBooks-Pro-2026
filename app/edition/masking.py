@@ -36,7 +36,9 @@ AI_LABEL = AI_TOKEN_PREFIX
 _SECRET_FIELD = re.compile(
     r"(^|_)(ssn|itin|ein|tax_id|routing_number|fractional_routing|iban|"
     # direct deposit's own: the two ids are usually 1 and the company's EIN
-    r"bank_routing|ach_company_id|ach_immediate_origin)(_|$)",
+    r"bank_routing|ach_company_id|ach_immediate_origin|"
+    # the key of an AI on the person's own computer (ai_local.KEY_SETTING)
+    r"local_api_key)(_|$)",
     re.I,
 )
 _BANK_NUMBER = re.compile(r"^\s*\d[\d -]{6,}\d\s*$")

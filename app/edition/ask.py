@@ -221,6 +221,59 @@ def _talk(config: dict, question: str, line: "_Line", look: "Lookups", tools: di
     return f"{text}\n\n{CUT}" if line.cut else text
 
 
+# -- can this model prepare entries? -------------------------------------------
+
+TRIAL = "Invoice Harbor Paper 3 hours of consulting at $95 an hour and 2 boxes of paper at $41.50 each."
+_TRIAL_LINES = [("2", "41.5"), ("3", "95")]
+
+
+class _Trial:
+    """The loop's tool_executor for an entry that nobody wants: it looks at the
+    call as prepare.py does, and has nothing to do with the books."""
+
+    def __init__(self, line: "_Line"):
+        self.line, self.made, self.others = line, [], 0
+
+    def __call__(self, tool, /, **given):
+        told = self._do(tool, given)
+        self.line.told(told)
+        return told
+
+    def _do(self, tool, given: dict) -> dict:
+        if tool == "propose_invoice":
+            try:
+                made = prepare.check(*prepare.TOOLS[tool][1:], given)
+            except ask_tools.BadRequest as exc:
+                return {"error": str(exc)}
+            self.made.append(made)
+            return {"held": True, "item": "TRY234", "message": "Saved to the Inbox as item TRY234. Nothing has been posted. A person approves it in PraxeumBooks."}
+        if tool in prepare.TOOLS:
+            self.others += 1
+            return {"error": "The person did not ask for this."}
+        return {"rows": [], "total_count": 0}
+
+    def right(self) -> bool:
+        def lines(made):
+            return sorted((f"{ln['quantity'].normalize():f}", f"{ln['rate'].normalize():f}" if ln.get("rate") else "") for ln in made["lines"])
+
+        return bool(self.made) and not self.others and all("harbor" in made["customer"].lower() and lines(made) == _TRIAL_LINES for made in self.made)
+
+
+def shows_it_prepares(model: str) -> bool:
+    """One of the tasks of ai_local.test, at the address that is tried there:
+    an invented invoice with a list of lines, with the instructions and the
+    tools the box really uses."""
+    spec, today, tools = ai_service.PROVIDERS["local"], date.today(), tools_for(True, True)
+    instructions = INSTRUCTIONS.format(today=f"{today:%A}, {today}", year=today.replace(month=1, day=1)).replace(_CANNOT, PREPARE)
+    line = _Line(spec, model, instructions, TRIAL, [], tools, None, ROOM)
+    trial = _Trial(line)
+    try:
+        ai_service.call_with_tools("local", "", model, TRIAL, tools, trial, max_calls=ROUNDS, client=line)
+    except Exception as exc:  # whatever it answered, it was not the entry
+        log.info("A model on this computer did not finish its test entry (%s)", type(exc).__name__)
+    return trial.right()
+
+
 def _own_numbers(wish) -> list:
     """The figures an answer may repeat that no look-up has: the person's own,
     and those of the cards that were made."""

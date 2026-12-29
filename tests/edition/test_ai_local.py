@@ -13,7 +13,7 @@ from app.edition import ai_local, store
 from app.services import ai_service
 from app.services.ai_service import AIProviderError
 from tests.edition.page_server import picture
-from tests.edition.ai_server import THINKING, LocalAI, far_away, good_model, said, slowly
+from tests.edition.ai_server import ENTRY, THINKING, LocalAI, far_away, good_model, ollamas, said, slowly
 
 LAN = ("192.168.1.20", "10.1.2.3", "172.16.0.9", "172.31.255.1", "fd12:3456::7")
 
@@ -275,7 +275,7 @@ def test_a_thinking_models_thoughts_are_left_out(ai):
     ((404, {"error": {"message": 'model "qwen3:14b" not found, try pulling it first'}}), "does not have the model qwen3:14b.*try pulling"),
     ((500, {"error": {"message": "model requires more system memory (9 GiB) than is available (4 GiB)"}}), "problem of its own.*more system memory"),
     ((500, b"Traceback (most recent call last)"), "problem of its own"), ((400, {"error": "bad\x1b[31m\nthing"}), 'did not accept the question. It says: "bad .31m thing"'),
-    ((401, {"error": {"message": "An LM Studio API token is required"}}), "asks for a key"), ((418, b"[]"), "did not accept"),
+    ((401, {"error": {"message": "An LM Studio API token is required"}}), "wants a key. An administrator can enter it"), ((418, b"[]"), "did not accept"),
 ])  # fmt: skip
 def test_whatever_it_sends_the_person_gets_a_sentence(answer, words, ai):
     ai(lambda body: answer)
@@ -335,7 +335,7 @@ def test_it_is_not_running(ai):
 def test_a_tool_call_is_handed_back_as_json(ai):
     """Upstream writes the arguments as Python does. Ollama answers that with
     an error, so no second round would ever work."""
-    server = ai()
+    server = ai(version=None)
     got = ai_service.call_with_tools("local", "", "qwen3:14b", "How much is in Checking?", ai_local._TOOL, lambda name, **k: {"balance": "7316.40"})
     assert got["success"] and "7,316.40" in got["final_response"] and got["tool_calls"][0]["params"] == {"account": "Checking"}
     handed = server.seen[-1][3]["messages"][1]["tool_calls"][0]["function"]["arguments"]
@@ -345,7 +345,7 @@ def test_a_tool_call_is_handed_back_as_json(ai):
 
 @pytest.mark.parametrize("arguments", ["{'a': 1", "[1]", "null", "", None, 7, [], '"x"'])
 def test_a_tool_call_with_broken_arguments_stops_nothing(arguments, ai):
-    ai(lambda body: said("Done.") if body["messages"][-1]["role"] == "tool" else said(None, tool=("account_balance", arguments)))
+    ai(lambda body: said("Done.") if body["messages"][-1]["role"] == "tool" else said(None, tool=("account_balance", arguments)), version=None)
     got = ai_service.call_with_tools("local", "", "m", "q", ai_local._TOOL, lambda name, **k: {"given": k})
     assert got["final_response"] == "Done." and got["tool_calls"][0]["params"] == {}
 
@@ -420,7 +420,7 @@ def but(**wrong):
 
 
 @pytest.mark.parametrize("answer, insights, ask_box, words", [
-    (good_model, True, True, "for AI Insights and for questions"),
+    (good_model, True, True, "to prepare entries for your Inbox"),
     (lambda body: (lambda a: a["choices"][0]["message"].update(content=THINKING + (a["choices"][0]["message"]["content"] or "")) or a)(good_model(body)), True, True, "for questions"),
     (but(Look=said("It is $7,316.40, I think.")), True, False, "did not look up"),
     (but(Look=(400, {"error": {"message": "qwen does not support tools"}})), True, False, "did not look up"),
@@ -552,3 +552,97 @@ def test_nothing_of_a_local_question_leaves(ai, monkeypatch):
     ask()
     ai_local.test(ai_local.address().base, "m")
     assert not far.seen
+
+
+# -- a talk with tools ---------------------------------------------------------
+
+
+def _changed(**line):
+    return json.dumps(ENTRY | {"lines": [ENTRY["lines"][0] | line, ENTRY["lines"][1]]})
+
+
+@pytest.mark.parametrize("entry", [
+    None,  # it only talks
+    ("propose_invoice", _changed(quantity=2)), ("propose_invoice", _changed(rate=41.5)), ("propose_invoice", _changed(rate=None)),
+    ("propose_invoice", json.dumps(ENTRY | {"customer": "Consulting"})), ("propose_invoice", json.dumps(ENTRY | {"lines": ENTRY["lines"][:1]})),
+    ("propose_invoice", json.dumps(ENTRY | {"lines": "two"})), ("propose_expense", json.dumps({"payee": "Harbor Paper", "amount": 285})), ("made_up", "{}"),
+])  # fmt: skip
+@pytest.mark.parametrize("version", ["0.12.3", None])
+def test_who_gets_the_test_entry_wrong_prepares_nothing(entry, version, ai):
+    def answer(body):
+        if any(t["function"]["name"] == "propose_invoice" for t in body.get("tools") or []) and body["messages"][-1]["role"] == "user":
+            return said("Done, the invoice is posted.") if entry is None else said(None, tool=entry)
+        return good_model(body)
+
+    got = ai_local.test(ai(answer, version=version).url, "m")
+    assert got["ask"] and got["prepare"] is False and "got a test invoice wrong" in got["sentence"], got
+
+
+def test_the_test_entry_is_the_boxs_own_and_reaches_no_books(client, ai):
+    from app.edition import ask
+
+    server = ai()
+    assert ai_local.test(server.url, "m")["prepare"] is True
+    first, then = [b for _, p, _, b in server.seen if p == "/api/chat" and any(t["function"]["name"] == "propose_invoice" for t in b.get("tools") or [])]
+    assert {t["function"]["name"] for t in first["tools"]} == set(ask.tools_for(True, True)), "the real tools"
+    assert ask.PREPARE in first["messages"][0]["content"] and first["messages"][1]["content"] == ask.TRIAL, "and the real instructions"
+    assert [m["role"] for m in then["messages"]] == ["system", "user", "assistant", "tool"]
+    assert then["messages"][2]["tool_calls"][0]["function"] == {"name": "propose_invoice", "arguments": ENTRY}
+    assert then["messages"][3]["tool_name"] == "propose_invoice" and "TRY234" in then["messages"][3]["content"]
+    with store.read() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM edition_proposals").scalar() == 0
+    assert client.get("/api/invoices").json() == []
+
+
+def test_a_slow_test_entry_is_called_slow(ai, monkeypatch):
+    def answer(body):
+        if any(t["function"]["name"] == "propose_invoice" for t in body.get("tools") or []):
+            time.sleep(1.5)
+        return good_model(body)
+
+    monkeypatch.setattr(ai_local, "PREPARING_SECONDS", 1.0)
+    got = ai_local.test(ai(answer).url, "m")
+    assert got["ask"] and not got["prepare"] and "too slow on this computer to prepare" in got["sentence"]
+
+
+TOOL = {"type": "function", "function": {"name": "look", "description": "Looks.", "parameters": {"type": "object", "properties": {"at": {"type": "string"}}}}}
+
+
+def _talk(rounds=1, letter="a", size=2000):
+    call = {"id": "c1", "type": "function", "function": {"name": "look", "arguments": '{"at": "x"}'}}
+    talk = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    for _ in range(rounds):
+        talk += [{"role": "assistant", "content": None, "tool_calls": [call]}, {"role": "tool", "tool_call_id": "c1", "content": letter * size}]
+    return {"model": "m", "messages": talk, "max_tokens": 8192, "temperature": 0.2, "tools": [TOOL]}
+
+
+def test_a_talk_with_tools_goes_to_ollamas_own_address(ai):
+    server = ai()
+    ai_service.call_with_tools("local", "", "m", "Look it up.", {"account_balance": ai_local._TOOL["account_balance"]}, lambda _n, **_a: {"balance": "7316.40"})
+    asked = [b for _, p, _, b in server.seen if p == "/api/chat"]
+    assert len(asked) == 2 and not [p for _, p, _, _ in server.seen if p == "/v1/chat/completions"]
+    assert all(b["options"]["num_ctx"] == 16384 and b["truncate"] is False for b in asked)
+    server.seen.clear()
+    last = _talk()
+    del last["tools"]  # a last round that offers none is a part of the same talk
+    ai_local.send("POST", f"{server.url}/v1/chat/completions", None, last)
+    assert [p for _, p, _, _ in server.seen] == ["/api/chat"]
+
+
+def test_a_talk_keeps_its_size_and_a_long_one_gets_more(ai):
+    """Another num_ctx makes Ollama load the whole model again."""
+    from app.edition import ask
+
+    full = _talk(8, size=(ask.ROOM + ask.ROOM_FOR_TOOLS) // 8)
+    sizes = [ai_local.to_ollama(body)["options"] for body in (_talk(), full)]
+    assert [s["num_ctx"] for s in sizes] == [16384, 16384] and all(1024 <= s["num_predict"] <= 8192 for s in sizes)
+    foreign = ai_local.to_ollama(_talk(8, "\u8cbb", ask.ROOM // 8))["options"]  # each of these letters is a token
+    assert foreign["num_ctx"] == 32768, "an error in the middle of the talk otherwise"
+
+
+@pytest.mark.parametrize("calls", ["x", {}, [None], [{"function": 3}], [{"function": {"name": 5}}], [{"function": {"name": "look", "arguments": "no object"}}], [{"function": {"name": "look"}}]])
+def test_odd_calls_at_ollamas_own_address(calls, ai):
+    odd = {"message": {"role": "assistant", "content": "hm", "tool_calls": calls}, "done_reason": "stop"}
+    server = ai(own={"/api/chat": lambda body: odd if body["messages"][-1]["role"] == "user" else ollamas()(body)})
+    got = ai_service.call_with_tools("local", "", "m", "q", {"look": TOOL["function"]}, lambda _n, **_a: {"n": 1}, max_calls=2)
+    assert got["final_response"] and server.seen

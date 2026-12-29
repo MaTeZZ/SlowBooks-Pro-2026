@@ -527,7 +527,7 @@ def put(client, **body):
 
 def test_the_page_reads_and_saves(client, local):
     seen = client.get("/api/edition/ai").json()
-    assert seen["admin"] and seen["local"] == {"url": local.url, "scope": "computer", "server": False, "allowed": True}
+    assert seen["admin"] and seen["local"] == {"url": local.url, "scope": "computer", "server": False, "allowed": True, "key": False}
     assert [p["key"] for p in seen["providers"]][-1] == "local"
     got = put(client, off=True, books="client", consent={"who": " Pat Doe ", "date": "2026-12-01"}, month_limit="40", local_url="HTTP://127.0.0.1:1234/v1", local_scope="network")
     assert got.status_code == 200, got.text
@@ -594,7 +594,7 @@ def test_find_and_try_from_the_page(client, monkeypatch):
         found = client.get("/api/edition/ai/local/find").json()
         assert found == [{"name": "LM Studio", "url": server.url, "models": ["qwen3:14b"], "version": None}]
         tried = client.post("/api/edition/ai/local/test", json={"url": found[0]["url"], "model": "qwen3:14b"}).json()
-        assert tried["ask"] and tried["insights"] and set(tried) == {"insights", "ask", "pages", "seconds", "sentence"}
+        assert tried["ask"] and tried["insights"] and set(tried) == {"insights", "ask", "prepare", "pages", "seconds", "sentence"}
         assert client.post("/api/edition/ai/local/test", json={"url": "http://169.254.169.254", "model": "m"}).status_code == 422
         assert server.answer is good_model
         put(client, off=True)
@@ -733,12 +733,30 @@ def test_who_may_prepare_entries(client, far, local):
     use(client, "local", "m-2")
     base = ai_local.address().base
     good = {"base": base, "model": "m-2", "ask": True, "prepare": True, "at": "2026-12-29"}
-    for kept in (None, "junk", "null", json.dumps(good | {"prepare": False}), json.dumps(good | {"model": "m-1"}), json.dumps(good | {"base": "http://127.0.0.1:1/v1"}), json.dumps(good | {"prepare": "yes"})):
+    bad = (good | {"prepare": False}, good | {"model": "m-1"}, good | {"base": "http://127.0.0.1:1/v1"}, good | {"prepare": "yes"})
+    for kept in (None, "junk", "null", "7", "[3, null]", json.dumps(good), *(json.dumps([one]) for one in bad)):
         store.save_setting("ai_local_tested", kept, "t")
         assert now() == (False, ai_use.CANNOT_PREPARE), kept
         assert ai_use.state()["ready"], "it answers questions all the same"
-    store.save_setting("ai_local_tested", json.dumps(good), "t")
+    store.save_setting("ai_local_tested", json.dumps([*bad[1:3], good]), "t")
     assert now() == (True, "")
+
+
+def test_what_a_model_showed_is_kept_for_it_alone(client, local, monkeypatch):
+    use(client, "local", "m-2")
+
+    def tries(model, prepares):
+        monkeypatch.setattr(ai_local, "test", lambda *a: {"insights": True, "ask": True, "prepare": prepares, "sentence": "x"})
+        assert client.post("/api/edition/ai/local/test", json={"url": local.url, "model": model, "scope": "computer"}).status_code == 200
+        return client.get("/api/edition/ai").json()["prepares"]
+
+    assert tries("m-1", True) is False
+    assert tries("m-2", True) is True
+    assert tries("m-1", False) is True, "another one that fails does not take the one in use its word"
+    assert tries("m-2", False) is False, "the newest trial of a model counts"
+    for n in range(20):
+        tries(f"other-{n}", True)
+    assert len(json.loads(store.setting("ai_local_tested"))) == 8
 
 
 def test_what_closes_the_box_and_what_closes_the_connection(client, far, local):

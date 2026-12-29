@@ -32,17 +32,20 @@ class Choices(StrictModel):
     local_url: str | None = Field(None, max_length=300)  # "" or null forgets it
     local_scope: Literal["computer", "network"] | None = None
     local_on_server: bool | None = None
+    local_api_key: str | None = Field(None, max_length=4096)  # for the address in use, or the one given with it; "" or null takes it away
 
 
 class Place(StrictModel):
     url: str = Field(..., min_length=1, max_length=300)
     scope: Literal["computer", "network"] = "network"
+    local_api_key: str = Field("", max_length=4096)  # typed for this address, and not saved by a look
 
 
 class Trial(StrictModel):
     url: str = Field(..., min_length=1, max_length=300)
     model: str = Field(..., min_length=1, max_length=200)
     scope: Literal["computer", "network"] | None = None  # none: as saved
+    local_api_key: str = Field("", max_length=4096)
 
 
 @router.get("")
@@ -57,9 +60,17 @@ def show(request: Request):
             "scope": local["ai_local_scope"] or "computer",
             "server": ai_local.on_server(),
             "allowed": ai_local.allowed_here(),
+            "key": admin and bool(ai_local.saved_key(_saved_place())),  # whether there is one, never more
         },
         "admin": admin,
     }
+
+
+def _saved_place():
+    try:
+        return ai_local.address()
+    except ai_local.BadAddress:
+        return None
 
 
 @router.put("")
@@ -93,6 +104,7 @@ def choose(body: Choices, request: Request):
         new["ai_month_limit"] = "" if body.month_limit is None else str(body.month_limit)
     if "local_on_server" in given:
         new["ai_local_on_server"] = "1" if body.local_on_server else "0"
+    place, key = _saved_place(), None
     if given & {"local_url", "local_scope"}:
         saved = store.settings("ai_local_url", "ai_local_scope")
         url = body.local_url if "local_url" in given else saved["ai_local_url"]
@@ -103,10 +115,24 @@ def choose(body: Choices, request: Request):
                 ai_local.resolve(here, allowed=body.local_on_server if "local_on_server" in given else None)
             except ai_local.BadAddress as exc:
                 raise HTTPException(422, str(exc)) from None
-            url = here.base.removesuffix("/v1")
+            url = here.place
+        else:
+            here = None
+        if here is None or place is None or here.place != place.place:
+            key = ""  # a key is its own address's, and does not go along to another
+        place = here
         new.update(ai_local_url=(url or "").strip(), ai_local_scope=scope)
-    for key, value in new.items():
-        store.save_setting(key, value, actor)
+    if "local_api_key" in given:
+        try:
+            key = ai_local.read_key(body.local_api_key)
+        except ai_local.BadAddress as exc:
+            raise HTTPException(422, str(exc)) from None
+        if key and place is None:
+            raise HTTPException(422, "Find your AI program first: a key belongs to one address.")
+    if key is not None and (key or store.setting(ai_local.KEY_SETTING)):
+        ai_local.keep_key(key, place, actor)
+    for name, value in new.items():
+        store.save_setting(name, value, actor)
     from app.routes import analytics
 
     analytics._clear_ai_cache()  # an analysis kept from before is not shown under the new choice
@@ -127,22 +153,30 @@ def find(request: Request):
 def look(body: Place, request: Request):
     """The models at an address that is not in use: nothing is saved."""
     _approver(request, admin=True)
-    ai_local.note_own_port(request)
-    try:
-        return {"models": ai_local.look(body.url, body.scope)}
-    except ai_local.BadAddress as exc:
-        raise HTTPException(422, str(exc)) from None
-    except ai_service.AIProviderError as exc:
-        raise HTTPException(502, str(exc)) from None
+    return _at_the_program(request, body.url, body.scope, body.local_api_key, lambda: {"models": ai_local.look(body.url, body.scope, body.local_api_key)})
 
 
 @router.post("/local/test")
 def test(body: Trial, request: Request):
-    _approver(request, admin=True)
+    actor = _approver(request, admin=True)
+    model, scope = body.model.strip(), body.scope or store.setting("ai_local_scope") or "computer"
+
+    def tried():
+        got = ai_local.test(body.url, model, scope, body.local_api_key)
+        ai_local.keep_trial(body.url, scope, model, got, actor)
+        return got
+
+    return _at_the_program(request, body.url, scope, body.local_api_key, tried)
+
+
+def _at_the_program(request: Request, url: str, scope: str, key: str, ask) -> dict:
     ai_local.note_own_port(request)
     try:
-        return ai_local.test(body.url, body.model.strip(), body.scope or store.setting("ai_local_scope") or "computer")
+        return ask()
     except ai_local.BadAddress as exc:
         raise HTTPException(422, str(exc)) from None
     except ai_service.AIProviderError as exc:
+        if getattr(exc, "status", None) in (401, 403):  # no failure: the page asks for the key
+            sent = bool(key.strip()) or bool(ai_local.saved_key(ai_local.parse(url, scope)))
+            return {"models": [], "wants_key": True, "sentence": ai_local.key_words(sent)}
         raise HTTPException(502, str(exc)) from None

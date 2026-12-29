@@ -323,7 +323,8 @@ class Client:
         if not 200 <= answer.status_code < 300:
             status = answer.status_code
             again = status in (402, 408, 409, 425, 429) or status >= 500
-            raise _sentence(_said_no(provider, name, model, answer, _secrets(url, headers)), "busy" if again else "off", status)
+            key = ai_local.key_for(ai_local.address()) if provider == ai_local.KEY else ""
+            raise _sentence(_said_no(provider, name, model, answer, [*_secrets(url, headers), *([key] if key else [])]), "busy" if again else "off", status)
         try:
             got = answer.json()
         except (ValueError, RecursionError):
@@ -404,7 +405,7 @@ def _said_no(provider: str, name: str, model: str, answer: httpx.Response, secre
     if 300 <= code < 400:
         return f"{name} pointed to another address, and that is not followed. Check the address under {_WHERE}."
     if code in (401, 403) and provider == ai_local.KEY:
-        return f"{name} asks for a key. Turn that off in its settings.{words}"
+        return f"{ai_local.BAD_KEY if secrets else ai_local.ASKS_KEY} An administrator can enter it under {_WHERE}.{words}"
     if code in (401, 403):
         return f"{name} did not accept the key. Check it under {_WHERE}.{words}"
     if code == 404:
@@ -596,14 +597,13 @@ CANNOT_PREPARE = f"This AI answers questions, but it has not shown that it can p
 def _prepares(provider: str, model: str, why: str | None) -> dict:
     """Whether it may prepare entries. An AI company's can; of the person's
     own, it has to have shown it at the address and with the model in use
-    (ai_local.test keeps what it found in ai_local_tested)."""
+    (ai_local.keep_trial)."""
     if why is None and provider == ai_local.KEY:
         try:
-            tried = json.loads(store.setting("ai_local_tested") or "null") or {}
             here = ai_local.address()
-        except (ValueError, ai_local.BadAddress):
-            tried, here = {}, None
-        if here is None or (tried.get("base"), tried.get("model")) != (here.base, model) or tried.get("prepare") is not True:
+        except ai_local.BadAddress:
+            here = None
+        if here is None or ai_local.trial_of(here, model).get("prepare") is not True:
             why = CANNOT_PREPARE
     return {"prepares": why is None, "prepares_why": why or ""}
 

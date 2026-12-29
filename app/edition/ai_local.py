@@ -6,6 +6,10 @@ the internet. That rule stays as it is. This provider has its own: one address,
 chosen by an administrator, looked up once for each request and connected to as
 looked up, so that a name cannot mean one thing when it is checked and another
 when it is used.
+
+Some of these programs, or a proxy in front of one, ask for a key. It belongs
+to the one address it was typed for, and _connect() alone puts it on a request:
+no other address, port or provider ever gets it.
 """
 
 import base64
@@ -27,7 +31,7 @@ import httpx
 from PIL import Image
 
 from app.edition import store
-from app.services import ai_service, support_diagnostics
+from app.services import ai_service, crypto, support_diagnostics
 
 KEY = "local"
 LABEL = "AI on this computer or network"
@@ -50,6 +54,8 @@ ON_LAN = "That address is on another computer. Choose \"on my network\" to use i
 OURS = "That is the address of PraxeumBooks itself. The AI program has an address of its own."
 SERVER_OFF = "PraxeumBooks runs on a server here, so this means an AI on the server or its network. An administrator turns that on first."
 IN_THE_CLOUD = "This model does not run on your computer: the program sends it on to its maker's servers. Choose another model."
+ASKS_KEY, BAD_KEY = "This AI wants a key.", "This AI did not accept the key."
+ODD_KEY = "That key has a character no key can have, such as a line break. Copy it again."
 BLIND = "This AI model cannot look at pictures. An administrator can choose another under Settings, Connections, AI."
 
 
@@ -76,8 +82,13 @@ class Address:
         return host if self.port == {"http": 80, "https": 443}[self.scheme] else f"{host}:{self.port}"
 
     @property
+    def place(self) -> str:
+        """What a key belongs to."""
+        return f"{self.scheme}://{self.netloc}"
+
+    @property
     def base(self) -> str:
-        return f"{self.scheme}://{self.netloc}/v1"
+        return f"{self.place}/v1"
 
 
 # -- the address rule ----------------------------------------------------------
@@ -189,13 +200,14 @@ def resolve(address: Address, allowed: bool | None = None) -> list:
 
 # -- the address in use --------------------------------------------------------
 
-# (the address, when to give up) while an administrator tries one not saved yet
+# (the address, when to give up, the key typed for it) while an administrator
+# tries one that may not be saved yet
 _trying: ContextVar = ContextVar("edition_ai_local_trying", default=None)
 
 
 @contextmanager
-def _try_out(address: Address, seconds: float):
-    token = _trying.set((address, time.monotonic() + seconds))
+def _try_out(address: Address, seconds: float, key: str = ""):
+    token = _trying.set((address, time.monotonic() + seconds, key))
     try:
         yield
     finally:
@@ -208,6 +220,46 @@ def address() -> Address | None:
         return tried[0]
     url = store.setting("ai_local_url")
     return parse(url, store.setting("ai_local_scope") or "computer") if url else None
+
+
+# -- the key, for a program that asks for one ----------------------------------
+
+KEY_SETTING = "ai_local_api_key"  # JSON {"for": the address, "key": as crypto keeps it}
+
+
+def read_key(typed: str | None) -> str:
+    """The key without the blanks around it, or BadAddress for one that no
+    request could carry."""
+    key = (typed or "").strip()
+    if not re.fullmatch(r"[\x20-\x7e]{0,4096}", key):
+        raise BadAddress(ODD_KEY)
+    return key
+
+
+def keep_key(key: str, here: Address | None, actor: str) -> None:
+    """For this address; "" takes it away. What was typed is in no note."""
+    with store.write() as c:
+        store._set(c, f"set.{KEY_SETTING}", json.dumps({"for": here.place, "key": crypto.encrypt_value(key)}) if key else None)
+        store.note(c, "setting", None, actor, key=KEY_SETTING, value=f"saved for {here.place}" if key else "removed")
+    _known.clear()  # what a program said of itself without it
+
+
+def saved_key(here: Address | None) -> str:
+    """The key saved for this very address, or ""."""
+    try:
+        kept = json.loads(store.setting(KEY_SETTING) or "null") or {}
+        return crypto.decrypt_value(kept["key"]) if here is not None and kept.get("for") == here.place else ""
+    except Exception:
+        return ""  # kept under a master key this computer does not have: it is asked for again
+
+
+def key_for(here: Address | None) -> str:
+    """What goes along to this address: the key typed while it is tried, else
+    the saved one if it is this address's."""
+    tried = _trying.get()
+    if tried and tried[2]:
+        return tried[2] if here is not None and here.place == tried[0].place else ""
+    return saved_key(here)
 
 
 def is_ours(url: str) -> bool:
@@ -265,15 +317,20 @@ def send(method: str, url: str, headers: dict | None, body) -> httpx.Response:
     if tried:
         seconds = min(seconds, max(1.0, tried[1] - time.monotonic()))
     ips = resolve(here)
-    if method == "POST" and _shows_a_picture(body) and _is_ollama(here):
+    if method == "POST" and (_shows_a_picture(body) or _has_tools(body)) and _is_ollama(here):
         answer = _connect(here, ips, "POST", f"{here.scheme}://{here.netloc}/api/chat", headers, to_ollama(body), seconds)
         return from_ollama(answer) if answer.status_code == 200 else answer
     return _connect(here, ips, method, url, headers, body, seconds)
 
 
-def _connect(here, ips, method, url, headers, body, seconds, connect=5.0):
+def _connect(here, ips, method, url, headers, body, seconds, connect=5.0, key=None):
+    """`key`: None for the one this address has."""
     extensions = {"sni_hostname": here.host} if here.scheme == "https" else {}
-    headers = {**(headers or {}), "Host": here.netloc, "User-Agent": "praxeumbooks"}
+    # whatever a caller put there is another company's
+    headers = {k: v for k, v in (headers or {}).items() if k.lower() not in ("authorization", "x-api-key", "x-goog-api-key")}
+    headers |= {"Host": here.netloc, "User-Agent": "praxeumbooks"}
+    if key := key_for(here) if key is None else key:
+        headers["Authorization"] = f"Bearer {key}"
     failed = None
     with httpx.Client(timeout=httpx.Timeout(seconds, connect=connect), trust_env=False, follow_redirects=False) as c:
         for ip in ips:
@@ -285,12 +342,13 @@ def _connect(here, ips, method, url, headers, body, seconds, connect=5.0):
     raise failed
 
 
-# -- pages ---------------------------------------------------------------------
+# -- pages, and talks with tools -----------------------------------------------
 # On a computer with less than 24 GB of graphics memory Ollama gives a request
 # 4096 tokens in all, and /v1 has no way to ask for more. A page with its words
-# and the answer needs more; what does not fit, Ollama drops without a word,
-# and a model that never saw the page makes one up. So a request with a picture
-# goes to Ollama's own address, which takes the size and says when it is short.
+# and the answer needs more, and so do the tools of the question box; what does
+# not fit, Ollama drops without a word, and a model that never saw the page
+# makes one up. So these go to Ollama's own address, which takes the size and
+# says when it is short.
 
 CONTEXT = 16384
 _known: dict = {}  # what a program said of itself or of a model: (until, answer)
@@ -311,6 +369,13 @@ def _shows_a_picture(body) -> bool:
     return any(isinstance(p, dict) and p.get("type") == "image_url" for m in messages or [] if isinstance(m.get("content"), list) for p in m["content"])
 
 
+def _has_tools(body) -> bool:
+    """A talk with tools, its last round included, which may offer none."""
+    if not isinstance(body, dict):
+        return False
+    return bool(body.get("tools")) or any(isinstance(m, dict) and m.get("role") == "tool" for m in body.get("messages") or [])
+
+
 def _ask_program(here: Address, method: str, path: str, body=None) -> dict:
     """One of the program's own addresses, beside /v1. {} when it has none."""
     try:
@@ -325,18 +390,36 @@ def _is_ollama(here: Address) -> bool:
     return bool(_remembered(("ollama", here.base), lambda: isinstance(_ask_program(here, "GET", "/api/version").get("version"), str) or None))
 
 
+def _tokens(text: str) -> int:
+    """How many tokens a text is, guessed high: three letters of English are
+    one, and each letter of another script may be one of its own."""
+    plain = len(text.encode("ascii", "ignore"))
+    return plain // 3 + len(text) - plain
+
+
 def to_ollama(body: dict) -> dict:
-    """A /v1/chat/completions request (words, pictures, a form; no tools) as
+    """A /v1/chat/completions request (words, pictures, a form, tools) as
     /api/chat takes it."""
-    messages, takes = [], 0
+    messages, takes, called = [], 0, {}
+    tools = body.get("tools") or []
     for m in body["messages"]:
-        parts = m["content"] if isinstance(m["content"], list) else [{"type": "text", "text": m["content"]}]
+        parts = m["content"] if isinstance(m.get("content"), list) else [{"type": "text", "text": m.get("content") or ""}]
         said = {"role": m["role"], "content": "\n".join(p["text"] for p in parts if p["type"] == "text")}
+        if calls := m.get("tool_calls"):
+            called |= {c.get("id"): c["function"]["name"] for c in calls}
+            said["tool_calls"] = [{"id": c.get("id"), "function": {"name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])}} for c in calls]
+            takes += _tokens(json.dumps(said["tool_calls"]))
+        if m["role"] == "tool":
+            said |= {"tool_name": called.get(m.get("tool_call_id"), ""), "tool_call_id": m.get("tool_call_id")}
         shown = [p["image_url"]["url"].split(",", 1)[-1] for p in parts if p["type"] == "image_url"]
-        takes += len(said["content"]) // 3 + 3600 * len(shown)
+        takes += _tokens(said["content"]) + 3600 * len(shown)
         messages.append({**said, "images": shown} if shown else said)
+    takes += _tokens(json.dumps(tools)) if tools else 0
     wanted = body.get("max_tokens") or 8192
-    context = CONTEXT if takes + min(wanted, 6000) <= CONTEXT else 2 * CONTEXT
+    # another size makes Ollama load the model again, so a talk keeps the one it
+    # began with: ask.py's limits leave this much for each of its answers
+    room = min(wanted, 2000 if _has_tools(body) else 6000)
+    context = CONTEXT if takes + room <= CONTEXT else 2 * CONTEXT
     out = {
         "model": body["model"],
         "messages": messages,
@@ -345,6 +428,8 @@ def to_ollama(body: dict) -> dict:
         "shift": False,
         "options": {"num_ctx": context, "num_predict": max(1024, min(wanted, context - takes)), "temperature": body.get("temperature", 0)},
     }
+    if tools:
+        out["tools"] = tools
     form = (body.get("response_format") or {}).get("json_schema")
     return {**out, "format": form["schema"]} if form else out
 
@@ -357,8 +442,11 @@ def from_ollama(answer: httpx.Response) -> httpx.Response:
         return answer  # the caller says that it is none
     got = got if isinstance(got, dict) else {}
     message = got.get("message") if isinstance(got.get("message"), dict) else {}
+    out = {"role": "assistant", "content": message.get("content")}
+    if isinstance(calls := message.get("tool_calls"), list) and calls:
+        out["tool_calls"] = calls  # ai_use._tidy looks at each, as at any program's
     said = {
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": message.get("content")}, "finish_reason": got.get("done_reason") or "stop"}],
+        "choices": [{"index": 0, "message": out, "finish_reason": got.get("done_reason") or "stop"}],
         "usage": {"prompt_tokens": got.get("prompt_eval_count"), "completion_tokens": got.get("eval_count")},
     }
     return httpx.Response(200, content=json.dumps(said).encode("utf-8"), request=answer.request)
@@ -538,27 +626,32 @@ def models_in(body) -> list:
     return [m["id"] for m in ai_service.parse_models(KEY, {"data": named}) if not in_the_cloud(m["id"])]
 
 
-def _ask_port(port: int) -> dict | None:
-    here = Address("http", "127.0.0.1", port, "computer")
+def _here(port: int) -> Address:
+    return Address("http", "localhost", port, "computer")
+
+
+def _ask_port(port: int, key: str) -> dict | None:
+    here, shut = _here(port), []
 
     def get(url):
         try:
-            answer = _connect(here, ["127.0.0.1"], "GET", url, None, None, 1.0, connect=1.0)
-            return answer.json() if answer.status_code == 200 else None
+            answer = _connect(here, ["127.0.0.1"], "GET", url, None, None, 1.0, connect=1.0, key=key)
+            body = answer.json()
         except (httpx.HTTPError, ValueError, RecursionError):
             return None
+        if answer.status_code in (401, 403) and isinstance(body, dict):
+            shut.append(answer.status_code)  # as these programs say it; a web page on that port does not
+        return body if answer.status_code == 200 else None
 
     body = get(here.base + "/models")
+    found = {"name": KNOWN[port], "url": here.place, "models": [], "version": None}
+    if shut:
+        return {**found, "wants_key": True, "sentence": key_words(bool(key))}
     if not isinstance(body, dict) or not isinstance(body.get("data"), list):
         return None
-    version = get(f"http://{here.netloc}/api/version") if port == 11434 else None
+    version = get(f"{here.place}/api/version") if port == 11434 else None
     version = version.get("version") if isinstance(version, dict) else None
-    return {
-        "name": KNOWN[port],
-        "url": f"http://localhost:{port}",
-        "models": models_in(body),
-        "version": version[:40] if isinstance(version, str) else None,
-    }
+    return {**found, "models": models_in(body), "version": version[:40] if isinstance(version, str) else None}
 
 
 def find() -> list:
@@ -566,17 +659,26 @@ def find() -> list:
     if not allowed_here():
         raise BadAddress(SERVER_OFF)
     ports = [p for p in KNOWN if not _is_own_port(p)]
+    # the saved key is its own address's; read here, where the company is known
+    keys = [saved_key(_here(p)) for p in ports]
     with ThreadPoolExecutor(len(KNOWN)) as pool:
-        return [found for found in pool.map(_ask_port, ports) if found]
+        return [found for found in pool.map(_ask_port, ports, keys) if found]
 
 
-def look(url: str, scope: str) -> list:
+def look(url: str, scope: str, key: str = "") -> list:
     """The models at an address, whether or not it is the one in use."""
-    with _try_out(parse(url, scope), 10.0):
+    with _try_out(parse(url, scope), 10.0, read_key(key)):
         return [m["id"] for m in ai_service.list_models(KEY, NO_KEY)]
 
 
+def key_words(sent: bool) -> str:
+    """What a program's 401 or 403 means, on the page where the key is typed."""
+    return BAD_KEY if sent else f"{ASKS_KEY} Type it here."
+
+
 TRIAL_SECONDS = 240.0
+PREPARING_SECONDS = 240.0  # beside that: the real instructions and tools are long for a small computer
+TESTED = "ai_local_tested"  # JSON, newest first: [{"base", "model", "ask", "prepare", "at"}]
 _SHORT = "Answer in one short line, from the text only."
 _TOOL = {
     "account_balance": {
@@ -603,11 +705,35 @@ def _figures_right(ask) -> tuple:
     )
 
 
-def test(url: str, model: str, scope: str = "computer") -> dict:
-    """Four small questions with invented figures and a drawn receipt, through
-    the same way out as every other question, and what this model is good
-    enough for."""
-    here = parse(url, scope)
+def _trials() -> list:
+    try:
+        kept = json.loads(store.setting(TESTED) or "[]")
+    except ValueError:
+        return []
+    return [one for one in kept if isinstance(one, dict)] if isinstance(kept, list) else []
+
+
+def trial_of(here: Address, model: str) -> dict:
+    """What this model showed when it was tried at this address, or {}."""
+    return next((one for one in _trials() if (one.get("base"), one.get("model")) == (here.base, model)), {})
+
+
+def keep_trial(url: str, scope: str, model: str, got: dict, actor: str) -> None:
+    """Several, or trying another model would take the one in use its word."""
+    base = parse(url, scope).base
+    others = [one for one in _trials() if (one.get("base"), one.get("model")) != (base, model)]
+    new = {"base": base, "model": model, "ask": got["ask"], "prepare": got["prepare"], "at": store.now()}
+    store.save_setting(TESTED, json.dumps([new, *others][:8]), actor)
+
+
+def test(url: str, model: str, scope: str = "computer", key: str = "") -> dict:
+    """Six small tasks with invented figures, through the same way out as every
+    other question, and what this model is good enough for: three questions, a
+    look-up, an entry with the real tools of the question box, and a drawn
+    receipt."""
+    from app.edition import ask as box
+
+    here, key = parse(url, scope), read_key(key)
     started, asked, looked_up = time.monotonic(), [0], []
 
     def ask(question):
@@ -618,7 +744,7 @@ def test(url: str, model: str, scope: str = "computer") -> dict:
         looked_up.append(given)
         return {"account": "Checking", "balance": "7316.40"}
 
-    with _try_out(here, TRIAL_SECONDS):
+    with _try_out(here, TRIAL_SECONDS, key):
         reads, adds, honest = _figures_right(ask)
         try:
             asked[0] += 1
@@ -629,6 +755,14 @@ def test(url: str, model: str, scope: str = "computer") -> dict:
             said = ""  # many programs answer a model without tools with an error
         tools = bool(looked_up) and ("7316.40" in _amounts(said) or "7316.4" in _amounts(said))
         too_slow = not tools and time.monotonic() - started >= TRIAL_SECONDS
+    prepares, slow_there = False, False
+    if reads and adds and honest and tools:
+        with _try_out(here, PREPARING_SECONDS, key):
+            asked[0] += 1
+            begun = time.monotonic()
+            prepares = box.shows_it_prepares(model)
+            slow_there = not prepares and time.monotonic() - begun >= PREPARING_SECONDS
+    with _try_out(here, max(30.0, TRIAL_SECONDS - (time.monotonic() - started)), key):
         pages = False
         if _says_it_sees(here, model) is not False:
             try:
@@ -639,9 +773,13 @@ def test(url: str, model: str, scope: str = "computer") -> dict:
         _learn(("sees", here.base, model), pages)
     seconds = round((time.monotonic() - started) / asked[0], 1)
     insights = reads and honest
-    good = {"insights": insights, "ask": insights and adds and tools, "pages": pages}
-    if good["ask"]:
-        words = "This model is good enough for AI Insights and for questions about your books."
+    good = {"insights": insights, "ask": insights and adds and tools, "prepare": prepares, "pages": pages}
+    if prepares:
+        words = "This model is good enough for AI Insights, for questions about your books, and to prepare entries for your Inbox."
+    elif good["ask"]:
+        words = "This model is good enough for AI Insights and for questions about your books. " + (
+            "It is too slow on this computer to prepare entries." if slow_there else "It got a test invoice wrong, so it does not prepare entries. A larger one may."
+        )
     elif insights:
         words = "This model is good enough for AI Insights, but not for questions about your books: it " + (
             "is too slow on this computer. Try a smaller one." if too_slow
