@@ -33,7 +33,9 @@ def match_later(ref: str, ids: set) -> int:
         rows = rows.filter(TransactionLine.transaction_id.in_(ids), Account.bank_kind.isnot(None), TransactionLine.reconciliation_id.is_(None))
         for line in rows.order_by(TransactionLine.id).all():
             for bank in db.query(BankAccount).filter(BankAccount.account_id == line.account_id, BankAccount.is_active.isnot(False)).order_by(BankAccount.id).all():
-                if bt := _match(db, bank, line):
+                bt = _match(db, bank, line)
+                db.rollback() if bt is None else db.commit()
+                if bt:
                     found.append(f"{day(bt.date)}, {bt.payee or bt.description or 'no name'}")
                     break
     except Exception:
@@ -51,6 +53,7 @@ def match_later(ref: str, ids: set) -> int:
 def _match(db, bank, line) -> BankTransaction | None:
     """The one line of the bank that this can be, matched by the app itself.
     Two that it could be, or an older entry it fits as well: none."""
+    database.begin_write(db)  # nobody else gives the line to another entry meanwhile
     amount = (line.debit or 0) - (line.credit or 0)
     B, entry = BankTransaction, db.get(Transaction, line.transaction_id)
     if not amount or db.query(B.id).filter(B.transaction_line_id == line.id).first():
@@ -61,11 +64,8 @@ def _match(db, bank, line) -> BankTransaction | None:
     if one is None:
         return None
     bank_matching.auto_match(db, bank, [one])
-    if one.transaction_line_id != line.id:  # to an older entry, which was there when the line came
-        db.rollback()
-        return None
-    db.commit()
-    return one
+    # to an older entry instead, which was there when the line came: then nothing
+    return one if one.transaction_line_id == line.id else None
 
 
 def _clear(db, entry, rows: list) -> BankTransaction | None:

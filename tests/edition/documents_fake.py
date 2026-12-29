@@ -236,7 +236,7 @@ class Papers(Inbox):
         said = super()._answer(method, path, query, body)
         if path == "/inbox" and query["group"] == "open":
             self._look()
-            free = [{k: p[k] for k in SHORT} for p in self.papers if p["shown"] in ("needs_you", "waiting", "reading")]
+            free = [{k: p[k] for k in SHORT} | {"not_shown": p.get("not_shown", False)} for p in self.papers if p["shown"] in ("needs_you", "waiting", "reading")]
             said[1]["items"] = [i for i in self.items if i["state"] not in ("applied", "rejected", "undone")]
             said[1]["documents"] = free
         elif path == "/count":

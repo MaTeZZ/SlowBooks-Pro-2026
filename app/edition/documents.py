@@ -39,6 +39,7 @@ from app.edition.store import proposals as P
 from app.edition.store import steps as T
 from app.edition.store import vendor_paper as V
 from app.models.attachments import Attachment
+from app.models.banking import BankAccount
 from app.models.bills import Bill, BillStatus
 from app.models.contacts import Vendor
 from app.models.stored_files import StoredFile
@@ -90,9 +91,9 @@ IN_INBOX = "This paper has an item in the Inbox. Decide that one first."
 BEING_READ = "PraxeumBooks is reading this paper just now. Try again in a minute."
 
 # what an entry's step makes, and the word upstream attaches files to it under
-RECORDS = {"/api/expenses": ("expense", Transaction), "/api/bills": ("bill", Bill), "/api/vendor-credits": ("vendor_credit", VendorCredit)}
+RECORDS = {"/api/expenses": ("expense", Transaction), "/api/bills": ("bill", Bill), "/api/vendor-credits": ("vendor_credit", VendorCredit), "/api/banking/transactions": ("bank_entry", Transaction)}
 VOID = {"bill": BillStatus.VOID, "vendor_credit": VendorCreditStatus.VOID}  # an expense has no such word
-PAGES = {"expense": "expenses", "bill": "bills", "vendor_credit": "vendor-credits"}
+PAGES = {"expense": "expenses", "bill": "bills", "vendor_credit": "vendor-credits", "bank_entry": "journal"}
 IN_THE_BOOKS = ("entered", "on_bank_page")
 
 _turn = threading.Lock()
@@ -120,6 +121,40 @@ def not_taken(name: str, data: bytes = b"") -> str:
         account = re.search(rb"(?i)<(?:BANK|CC)ACCTFROM>.*?<ACCTID>[^<\r\n]*?(\d{4})\s*[<\r\n]", head, re.S)
         return BANK_FILE.format(which=f" for the account ending {account[1].decode()}" if account else "")
     return next((says for ends, says in OTHER_FILES.items() if end in ends), TYPES)
+
+
+_FROM = re.compile(rb"(?is)<(BANK|CC|INV|LOAN)ACCTFROM>(?:(?!<STMTTRN>).){0,600}?<ACCTID>([^<\r\n]+)")
+
+
+def bank_file(data: bytes) -> dict | None:
+    """For a bank's own file that names one account, and that account is one
+    on the Banking page: which one, and how many lines the app's own import
+    finds in it. The person is asked, and that import takes it."""
+    from app.services.ofx_import import UnreadableStatement, parse_ofx
+
+    if b"OFXHEADER" not in data[:20_000] and b"<OFX>" not in data[:20_000]:
+        return None
+    named = {(kind.upper(), re.sub(rb"\W", b"", number)) for kind, number in _FROM.findall(data)}
+    if len(named) != 1:  # the app's import would put the lines of all of them on one
+        return None
+    [(kind, number)] = named
+    last4 = number[-4:].decode("ascii", "replace")
+    if not re.fullmatch(r"[0-9]{4}", last4) or kind not in (b"BANK", b"CC"):
+        return None
+    with database.SessionLocal() as db:
+        rows = db.query(BankAccount).filter(BankAccount.last_four == last4, BankAccount.is_active.is_(True), BankAccount.account_id.isnot(None)).all()
+        if len(rows) != 1 or (rows[0].account.bank_kind == "credit_card") != (kind == b"CC"):
+            return None
+        found = {"id": rows[0].id, "account_id": rows[0].account_id, "name": rows[0].name, "last4": last4}
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    try:
+        lines = parse_ofx(text)
+    except UnreadableStatement:
+        return None
+    return {**found, "lines": len(lines)} if lines else None
 
 
 def what(data: bytes, name: str = "") -> str:
@@ -789,7 +824,7 @@ def link(ref: str | None = None) -> int:
 
 
 def _entry_of(step) -> tuple | None:
-    """(expense | bill | vendor_credit, its id) that this step made."""
+    """(expense | bill | vendor_credit | bank_entry, its id) that this step made."""
     made = (json.loads(step.answer or "null") or {}).get("id")
     return (RECORDS[step.template][0], int(made)) if made else None
 
@@ -1007,6 +1042,7 @@ def _refuse_second(c, ref: str) -> None:
 
 
 def refuse_for_assistant(c, ref: str) -> None:
+    """After proposals.save has put aside the card that may be completed."""
     _refuse_second(c, ref)
     state = c.execute(sa.select(D.c.state).where(D.c.ref == ref)).scalar()
     if state == "aside" or _closed(c, [ref]):
@@ -1102,7 +1138,7 @@ def split(ref: str, actor: str) -> dict:
         raise Refused(ONE_PAPER)
     if item and item.state in proposals.WAITING:
         try:
-            proposals.reject(item.ref, proposals.seen_hash(one), actor, "It holds several papers, and each has a card of its own now.")
+            proposals.reject(item.ref, proposals.seen_hash(one), actor, "It holds several papers, and each has a card of its own now.", bring_back=False)
         except proposals.Refused as exc:
             raise Refused(str(exc)) from None
     with store.write() as c:
@@ -1175,7 +1211,7 @@ def enter(ref: str, kind: str, actor: str) -> dict:
     """A person says what it is. What could not be read, the card asks for."""
     row = _free(ref)
     if kind not in (*paper.KINDS, "statement"):
-        raise Refused("Say whether it is a receipt, a bill, a credit or a statement.", 422)
+        raise Refused("Say whether it is a receipt, a bill, a credit, money back or a statement.", 422)
     _put(row, "paper_kind", actor, state="read", why=None, code=None, said=json.dumps({"kind": kind}), record_type=None, record_id=None)
     try:
         why = _propose(ref, kind, _accounts_of(ref) if kind == "statement" else None)
@@ -1209,7 +1245,7 @@ def remove(ref: str, actor: str) -> None:
 
 _SHORT = [D.c[k] for k in ("id", "ref", "name", "mime", "origin", "received_at", "received_by", "received_bytes", "kept_bytes", "state", "why", "code", "pages", "kind", "how", "vendor", "number", "dated", "cents", "record_type", "record_id")]
 _NEEDS = sa.or_(D.c.state == "stuck", sa.and_(D.c.state == "read", sa.or_(D.c.why.isnot(None), ~sa.exists().where(P.c.document == D.c.ref))))
-_ITEM_SAYS = {"applied": "entered", "undone": "undone", "rejected": "not_entered"}
+_ITEM_SAYS = {"applied": "entered", "undone": "undone", "rejected": "not_entered", "replaced": "not_entered"}
 
 
 class _Item(NamedTuple):
@@ -1323,11 +1359,45 @@ def entered(ref: str) -> bool:
     return _shown(_row(ref), _items([ref]).get(ref)) in IN_THE_BOOKS
 
 
+_no_words: dict = {}  # {(company, ref, when it was read): whether a page has none that can be read}
+
+
+def not_shown(refs) -> set:
+    """Those of these papers with a page that an AI connection is not shown:
+    nobody could find a bank number on it to cover (page_ai.for_assistant)."""
+    from app.edition import page_picture
+
+    refs = [r for r in refs if r]
+    if not refs or store.setting("ai_assistant_photos") == "1":
+        return set()
+    found, company = set(), _company()
+    with store.read() as c:
+        rows = [] if c is None else [r for n in range(0, len(refs), 500) for r in c.execute(sa.select(D.c.ref, D.c.started_at, D.c.state).where(D.c.ref.in_(refs[n : n + 500])))]
+        for row in rows:
+            key = company, row.ref, row.started_at
+            if row.state in ("waiting", "reading"):
+                continue
+            if key not in _no_words:
+                pages = c.execute(sa.select(R.c.data).where(R.c.document == row.ref, R.c.how == "app")).scalars()
+                _no_words[key] = any(not page_picture.readable(Page.of(_unpack(p))) for p in pages)
+            if _no_words[key]:
+                found.add(row.ref)
+        hidden = _closed(c, sorted(found)) if found else set()  # a statement is shown to none
+    for old in list(_no_words)[:-5000]:
+        _no_words.pop(old, None)
+    return found - hidden
+
+
 def for_assistants() -> list[dict]:
     """The papers an AI connection is told of."""
     rows = [d for d in listed(limit=500) if d["shown"] in ("needs_you", "in_inbox", "waiting", "reading")]
+    from app.edition import proposals
+
     with store.read() as c:
         hidden = set() if c is None else _closed(c, [d["ref"] for d in rows])
+        # what the app could not tell on a card that the assistant may complete
+        for d in rows:
+            d["missing"] = proposals.lacking(c, d["ref"]) if d["item"] and d["item"]["state"] == "needs_you" and d["ref"] not in hidden else ""
     return [d for d in rows if d["ref"] not in hidden]
 
 
@@ -1342,7 +1412,8 @@ def _amount_in(word: str) -> int | None:
 def without_an_item() -> list[dict]:
     """What the Inbox shows beside its items: on its way, or in need of a person."""
     rows = [d for state in ("needs_you", "reading", "waiting") for d in listed(state=state, limit=500)]
-    return rows
+    closed_ = not_shown([d["ref"] for d in rows if d["shown"] == "needs_you"])
+    return [{**d, "not_shown": d["ref"] in closed_} for d in rows]
 
 
 def counts() -> dict:
@@ -1363,7 +1434,7 @@ def size() -> dict:
 # which field of a card a printed value belongs to
 _MARKS = {
     "total": ("amount", "lines.0.amount", "lines.0.rate"), "date": ("date",), "vendor": ("vendor_id", "payee", "name"),
-    "number": ("bill_number", "ref_number", "memo"), "due": ("due_date",), "account_last4": ("paid_from_account_id",),
+    "number": ("bill_number", "ref_number", "memo"), "due": ("due_date",), "account_last4": ("paid_from_account_id", "account_id"),
 }
 
 
@@ -1372,6 +1443,7 @@ def get(ref: str) -> dict:
     item = _items([ref]).get(ref)
     out = _short(row, item)
     out["page_list"] = [{"n": p.n, "width": p.width, "height": p.height, "source": p.source, "read": bool(p.words)} for p in seen.pages]
+    out["not_shown"] = out["shown"] in ("needs_you", "in_inbox") and bool(not_shown([ref]))
     out["several"] = seen.facts.more_than_one or bool(item) and _says(item.ref, "several")
     out["facts"], out["marks"] = {}, {}
     for name in ("vendor", "date", "number", "due", "subtotal", "tax", "tip", "total", "account_last4"):

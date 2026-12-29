@@ -51,6 +51,8 @@ async def drop(request: Request, file: UploadFile = File(...)):
     actor = _approver(request)
     data = await file.read(documents.MAX_BYTES + 1)
     try:
+        if bank := await run_in_threadpool(documents.bank_file, data):
+            return {"bank_file": bank}  # nothing is taken in: the page asks, and the app's own import does it
         return await run_in_threadpool(documents.take, data, file.filename or "", "drop", actor)
     except documents.Refused as exc:
         raise _said(exc) from None
@@ -68,7 +70,7 @@ def listing(
     before: int | None = Query(None, ge=1),
 ):
     if _is_ai(request):
-        keep = ("ref", "name", "kind", "vendor", "number", "date", "amount", "pages", "shown", "why", "item")
+        keep = ("ref", "name", "kind", "vendor", "number", "date", "amount", "pages", "shown", "why", "item", "missing")
         return {"documents": [{k: d[k] for k in keep} for d in documents.for_assistants()[:100]]}
     decides = _reader(request)
     rows = documents.listed(state, vendor, year, q, low, high, before, only_entered=not decides)
@@ -129,7 +131,7 @@ def _do(what, *args):
 
 
 class Kind(StrictModel):
-    kind: str = Field(..., pattern="^(receipt|bill|credit|statement)$")
+    kind: str = Field(..., pattern="^(receipt|bill|credit|refund|statement)$")
 
 
 class Password(StrictModel):

@@ -40,6 +40,7 @@ const EditionInbox = {
         invoices: ['invoices', '#/invoices', () => T('invoice')],
         recurring: ['invoices', '#/invoices', () => T('invoice')],
         journal: ['transactions', '#/journal', () => 'journal entry'],
+        banking: ['transactions', '#/journal', () => 'bank entry'],
         payments: ['payments', '#/payments', () => Terms.text('payment')],
         'bill-payments': ['bill_payments', '#/bill-payments', () => 'bill payment'],
         vendors: ['vendors', '#/vendors', () => 'vendor'],
@@ -172,6 +173,7 @@ const EditionInbox = {
             <div class="ed-card__what">
                 ${EditionInbox._link(i)}
                 ${ready ? '' : `<div class="ed-why">${escapeHtml(EditionInbox._why(i))}</div>`}
+                ${EditionDocuments.notShownHtml(i)}
                 ${i.origin === 'schedule' && i.note ? `<div class="ed-why">${escapeHtml(i.note)}</div>` : ''}
                 ${i.lines && i.lines.length ? `<div>${i.lines.map(escapeHtml).join(' &middot; ')}</div>` : ''}
                 <div class="ed-meta">${i.date ? `Dated ${formatDate(i.date)}. ` : ''}${EditionInbox._from(i)}</div>
@@ -451,7 +453,7 @@ const EditionInbox = {
         EditionInbox._item = i;
         EditionInbox._paper = paper;
         const form = `<form id="ed-item" class="ed-item" data-ref="${escapeHtml(i.ref)}"${paper ? ' data-enter-submits' : ''} onsubmit="EditionInbox.submit(event)">
-            ${missing ? `<p class="note--caution ed-note">The paper cannot be shown here. ${escapeHtml(missing)}</p>` : ''}${EditionInbox._itemHtml(i, paper, lists)}</form>`;
+            ${missing ? `<p class="note--caution ed-note">The paper cannot be shown here. ${escapeHtml(missing)}</p>` : ''}${paper && EditionInbox._open(i) ? EditionDocuments.notShownHtml(paper, 'ed-part ') : ''}${EditionInbox._itemHtml(i, paper, lists)}</form>`;
         EditionInbox._show(i.title, paper ? `<div class="ed-beside">${EditionPaper.html(paper)}${form}</div>` : form, !!paper);
         if (!paper) return undefined;
         EditionPaper.draw();
@@ -540,6 +542,7 @@ const EditionInbox = {
         const button = $('#ed-item [type="submit"]');
         const i = EditionInbox._item;
         EditionInbox._newVendor(i);
+        EditionInbox._usualCategory(i);
         if (!button || EditionInbox._busy) return;
         const changes = EditionInbox._changes(i);
         const changed = Object.keys(changes).length > 0;
@@ -562,6 +565,22 @@ const EditionInbox = {
         box.required = i.card.fields[list].required && !$(`#ed-field-${at}`).value.trim();
     },
 
+    // The usual category chosen for a new vendor is the one of what they are
+    // added for, and is shown there, until another one is chosen for that.
+    _usualCategory(i) {
+        const fields = i.card.fields;
+        const usual = $(`#ed-field-${fields.findIndex(f => f.key.endsWith('.body.default_expense_account_id'))}`);
+        const own = fields.findIndex(f => /\.body\.(expense_account_id|lines\.0\.account_id)$/.test(f.key));
+        const box = $(`#ed-field-${own}`);
+        if (!usual || !box || EditionInbox._was(fields[own]) !== '') return;
+        if (box.value !== '' && box.value !== box.dataset.usual) return;
+        if (box.value === usual.value) return;
+        box.value = usual.value;
+        box.dataset.usual = usual.value;
+        // the search box over a long list shows what is chosen
+        box.dispatchEvent(new Event('change'));
+    },
+
     // Said over the buttons, which lie over the end of a long form: there it
     // would be behind them, or out of sight.
     _fault(text) {
@@ -578,7 +597,12 @@ const EditionInbox = {
             $('#ed-error').textContent = '';
             try {
                 await API.post(`/edition/proposals/${encodeURIComponent(i.ref)}/change`, { content_hash: i.content_hash, fields });
-            } catch (err) { EditionInbox._fault(fault(err.message)); return; }
+            } catch (err) {
+                // another card may have taken its place: the list is drawn again
+                if (err.status === 409) EditionInbox._stale = true;
+                EditionInbox._fault(fault(err.message));
+                return;
+            }
             EditionInbox._stale = true;
             saved = true;
             const now = await API.get(`/edition/proposals/${encodeURIComponent(i.ref)}`);
@@ -656,6 +680,10 @@ const EditionInbox = {
         if (i.state === 'ready') return say('note--ok', 'Ready. Every check passed.');
         if (i.state === 'applied') return say(i.reason ? 'note--alert' : 'note--ok', i.reason || `Done. ${by}`) + links;
         if (i.state === 'rejected') return say('note--plain', `Not this. ${i.reason ? `${i.reason} ` : ''}${by}${i.steps.some(s => s.state === 'applied') ? '' : ' Nothing was entered.'}`) + links;
+        if (i.state === 'replaced') {
+            const by = (i.history.filter(e => e.event === 'replaced').pop() || { data: {} }).data.by;
+            return say('note--plain', EditionInbox._why(i)) + (by ? `<p class="ed-links"><a href="#/inbox/${escapeHtml(by)}">Look at the new card</a></p>` : '');
+        }
         if (i.state === 'undone') return say('note--plain', `Undone. ${i.reason ? `${i.reason} ` : ''}${by}`) + links;
         if (i.state === 'unclear') {
             // the invoice is in the books whether or not its email went out
@@ -667,6 +695,9 @@ const EditionInbox = {
     },
 
     _mailUnclear(s) { return s.state === 'unclear' && s.path.endsWith('/email'); },
+
+    // A name can end in a full stop itself: "New vendor: Print Co."
+    _stop(text) { return text.endsWith('.') ? text : `${text}.`; },
 
     // The date a schedule's card would make an invoice for. A card that only
     // sends the email of one already made has none to skip, nor has one the
@@ -718,6 +749,9 @@ const EditionInbox = {
             resolved: `${who} looked: it ${e.data && e.data.went_through ? 'went through' : 'did not go through'}`,
             undone: `Undone by ${who}`,
             undo_stopped: 'Not all of it could be undone',
+            replaced: `Filled in by ${who}, on a card that took the place of this one`,
+            back: 'Here again, because you said "Not this" to the card that took its place',
+            bank_line: `Its line on your bank page was found: ${escapeHtml((e.data && e.data.line) || '')}`,
         }[e.event];
         return words ? `<li>${EditionInbox._when(e.at)}: ${words}${why ? `. ${escapeHtml(why)}` : ''}</li>` : '';
     },
@@ -762,25 +796,26 @@ const EditionInbox = {
             }
             if (done === 'applied' && EditionInbox._next(i.ref)) {
                 // said in the next one's dialog: a message in the corner would lie over its buttons
-                EditionInbox._last = { text: `Done: ${i.title}.`, refs: EditionInbox.FOR_GOOD.includes(i.kind) ? [] : [i.ref] };
+                EditionInbox._last = { text: EditionInbox._stop(`Done: ${i.title}`), refs: EditionInbox.FOR_GOOD.includes(i.kind) ? [] : [i.ref] };
                 await EditionInbox._goOn(i.ref);
                 EditionInbox._stale = true;
                 return;
             }
             EditionInbox._close();
             if (done === 'applied') EditionInbox._saidYes(`Done: ${i.title}`, [i]);
-            else EditionInbox._saidNo(i);
-            await EditionInbox._again(i.ref);
+            else EditionInbox._saidNo(i, said.back);
+            await EditionInbox._again(said.back || i.ref);
         });
     },
 
     // "Not this" moves no schedule on: without this the next one would wait
     // behind a date nobody sees any more.
-    _saidNo(i) {
+    // `back`: the app's own card of the paper is there again.
+    _saidNo(i, back) {
         const date = EditionInbox._makes(i);
         // "not_next": its invoice was made in another way, and is in the books
         const entered = i.steps.some(s => s.state === 'applied') || i.checks.some(c => c.code === 'not_next');
-        const text = `Not this: ${i.title}.${entered ? '' : ' Nothing was entered.'}`;
+        const text = `${EditionInbox._stop(`Not this: ${i.title}`)}${entered ? '' : ' Nothing was entered.'}${back ? ' The card PraxeumBooks made of this paper is back.' : ''}`;
         if (!date) toast(text);
         else toastAction(`${text} The schedule waits at ${formatDate(date)} until this one is skipped.`, 'Skip it', () => EditionInbox.skip({}, i), 15000);
     },
