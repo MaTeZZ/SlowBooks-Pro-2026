@@ -61,6 +61,7 @@ _NOT_SURE = re.compile(r"\b(?:about|around|roughly|approximately|approx|maybe|pe
 _LESS_OR_MORE = re.compile(r"\b(?:off|discount|less|minus|deduct|deposit|down ?payment|already paid|tip|tax|shipping|plus|extra|on top|total|altogether|in all|only)\b", re.I)
 _TO_EACH = re.compile(r"\b(?:each|both|apiece|every one|twice)\b", re.I)
 _AT_SOMEBODY = re.compile(r"\b(?:at|to|from|with)\s+[^\W\d_]", re.I)
+_INVOICE = re.compile(r"\W*(?:(?:and|then|also|please)\W+)*invoice\s+[^\W\d_]", re.I)
 _CARD = re.compile(r"(?<!gift )(?<!business )(?<!debit )\b(?:credit )?card\b", re.I)
 _BRAND = re.compile(r"\b(?:visa|master ?card|amex|american express|discover)\b(?! debit)", re.I)
 # beside one of these a bare number is part of the amount: "42.50 but I only paid 40"
@@ -637,10 +638,16 @@ class _Compare:
                 if self.kind == "invoice":
                     return p.text
                 continue  # a second visit to the same shop
+            if not self.sells and self._bills_somebody(p):
+                continue  # "and invoice Miller 3 hours at $95": the invoice's own card
             elsewhere = _AT_SOMEBODY.search(p.text) if not self.sells else re.search(r"\bto\s+[^\W\d_]|(?:^ +|[^\n.:!?] +)[A-Z][a-z]", p.text)
             if not elsewhere:
                 return p.text
         return None
+
+    def _bills_somebody(self, piece) -> bool:
+        """The verb, and a customer there is: "invoice 77" is no such order."""
+        return bool(_INVOICE.match(piece.text)) and any(names_it(piece.words, n) for _, _, own in names.every(self.db, "customer") for n in own)
 
     # -- names
 

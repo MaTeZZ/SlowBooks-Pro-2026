@@ -86,6 +86,13 @@ WISHES = [
     ("Invoice Jones 2 jars of honey and send it", [(INV, {"customer": "Jones", "lines": [one("Honey", 2, "Honey")], "email": True})], [("Invoice: Jones Bakery, $18.00", READY, None)]),
     ("Invoice the new customer Quarry Tools 2 jars of honey", [(INV, {"customer": "Quarry Tools", "lines": [one("Honey", 2, "Honey")], "new_customer": True})], [("Invoice: Quarry Tools, $18.00", "needs_you", "one at a time")]),
     ("Invoice Miler 2 jars of honey", [(INV, {"customer": "Miler", "lines": [one("Honey", 2, "Honey")]})], [("Invoice: Miller & Sons, $18.00", "needs_you", "You wrote Miler")]),
+    # an invoice in the same breath is no part of what was bought, unless nobody of that name is a customer
+    ("Enter $42.50 at Shell and $18 at Costco, and invoice Miller 3 hours of consulting at $95",
+     [(E, {"payee": "Shell", "amount": 42.5}), (E, {"payee": "Costco", "amount": 18}), (INV, {"customer": "Miller", "lines": [one("Consulting", 3, "Consulting", 95)]})],
+     [("Expense: Shell, $42.50", READY, None), ("Expense: Costco, $18.00", READY, None), ("Invoice: Miller & Sons, $285.00", READY, None)]),
+    ("Enter $42.50 at Shell, invoice 77 was $95", [(E, {"payee": "Shell", "amount": 42.5})], [("Expense: Shell, $42.50", "needs_you", "You also wrote")]),
+    ("Enter $42.50 at Shell and invoice Omega $95", [(E, {"payee": "Shell", "amount": 42.5})], [("Expense: Shell, $42.50", READY, None)]),
+    ("Enter $42.50 at Shell and invoice tax $95", [(E, {"payee": "Shell", "amount": 42.5})], [("Expense: Shell, $42.50", "needs_you", "You also wrote")]),
     ("The usual to Shell", [("earlier_entries", {"name": "Shell"})], "then"),
     ("How much did we spend at Shell?", [("search_transactions", {"description": "Shell"})], []),
     ("Which customers are late?", [("late_customers", {})], []),
