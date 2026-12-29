@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.edition import cards, checks, documents, policy, proposals, store
-from app.edition.paper import REFUND, compare, prepare
+from app.edition.paper import KINDS, compare, prepare
 from app.edition.reading import Value, fields, words
 from app.models.banking import BankAccount
 from app.models.bills import Bill
@@ -240,14 +240,17 @@ def test_what_is_printed_at_the_foot_of_any_bill(real, change_):
 def test_a_refund_a_person_calls_a_receipt(real):
     for lines in ([*SLIP[:5], "Refund total   $42.50", CARD], [*SLIP, "*** RETURN ***"]):
         seen = read(real, pdf(lines))
-        assert seen["item"] is None and seen["why"] == REFUND
+        one = item(real, seen)
+        assert one["kind"] == "money_back" and one["state"] == "needs_you"
+        real.post(f"/api/edition/proposals/{one['ref']}/reject", json={"content_hash": one["content_hash"]})
         seen = real.post(f"/api/edition/documents/{seen['ref']}/enter", json={"kind": "receipt"}).json()
         _asks(item(real, seen), "Check that this money was really spent.")
 
 
-def test_the_choice_it_names_is_on_the_screen():
+def test_every_kind_a_person_can_say_is_on_the_screen():
     page = (Path(documents.__file__).parents[1] / "static/edition/documents.js").read_text(encoding="utf-8")
-    assert re.search(r'choose "(.+)"', REFUND)[1] in re.search(r"KINDS: \{(.*)\}", page)[1]
+    kinds = dict(re.findall(r"(\w+): '([^']+)'", re.search(r"KINDS: \{(.*)\}", page)[1]))
+    assert set(kinds) == {*KINDS, "statement", "other"} and kinds["refund"] == "Money back"
 
 
 @pytest.mark.parametrize("line", ["Refunded to Visa ending 4417   $108.25", "Refund issued to your card on " + DAY, "Applied to invoice INV-90   $108.25", "Credit remaining   $0.00", "Paid to card ending in 4417"])

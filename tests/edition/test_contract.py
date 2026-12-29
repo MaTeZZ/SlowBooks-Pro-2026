@@ -84,6 +84,7 @@ def test_what_the_session_and_the_gate_say(client, unauthed_client, monkeypatch)
 # What each request must have, as it is now. A field that becomes required
 # would make every item an assistant prepared before the update unusable.
 MUST = {
+    "/api/banking/transactions": {"date", "amount"},  # the account and the category are asked for by checks.py
     "/api/expenses": {"date", "paid_from_account_id"},
     "/api/bills": {"vendor_id", "date"},
     "/api/vendor-credits": {"vendor_id", "date"},
