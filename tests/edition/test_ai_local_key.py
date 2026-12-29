@@ -313,7 +313,8 @@ def test_one_kept_under_another_computers_master_key_is_asked_for_again(client, 
 
 
 @forks
-def test_in_a_backup_and_not_in_an_accountants_copy(office):  # noqa: F811
+def test_a_backup_holds_it_encrypted(office):  # noqa: F811
+    """An accountant's copy holds none of our tables: test_restore_and_copies."""
     person = office.start()
     got = person.put("/api/edition/ai", json={"local_on_server": True, "local_url": "http://localhost:4567", "local_api_key": SECRET})
     assert got.status_code == 200 and got.json()["local"]["key"] is True, got.text

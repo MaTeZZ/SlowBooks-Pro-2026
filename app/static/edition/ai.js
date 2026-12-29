@@ -115,12 +115,12 @@ const EditionAIPage = {
                     <input type="url" id="ed-ai-url" data-admin placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" oninput="EditionAIPage.drawKey()" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
                     <button type="button" id="ed-ai-look" class="btn btn-secondary" data-admin onclick="EditionAIPage.lookThere(this)">Look there</button></div>
                 <div id="ed-ai-key-row" class="ed-ai-row"><label for="ed-ai-key">Key (only if your AI asks for one)</label>
-                    <input type="password" id="ed-ai-key" data-admin autocomplete="off" maxlength="4096" aria-describedby="ed-ai-key-said" oninput="EditionAIPage.drawKey()" onkeydown="EditionAIPage.keyEnter(event)">
-                    <button type="button" id="ed-ai-key-save" class="btn btn-secondary" data-admin hidden onclick="EditionAIPage.saveKey(this)">Save the key</button>
-                    <button type="button" id="ed-ai-key-keep" class="btn btn-secondary" data-admin hidden onclick="EditionAIPage.changeKey(false)">Keep the saved one</button></div>
+                    <input type="password" id="ed-ai-key" data-admin data-write autocomplete="off" maxlength="4096" aria-describedby="ed-ai-key-said" oninput="EditionAIPage.drawKey()" onkeydown="EditionAIPage.keyEnter(event)">
+                    <button type="button" id="ed-ai-key-save" class="btn btn-secondary" data-admin data-write hidden onclick="EditionAIPage.saveKey(this)">Save the key</button>
+                    <button type="button" id="ed-ai-key-keep" class="btn btn-secondary" data-admin data-write hidden onclick="EditionAIPage.changeKey(false)">Keep the saved one</button></div>
                 <div id="ed-ai-key-saved" class="ed-ai-row" hidden><span>A key is saved.</span>
-                    <button type="button" id="ed-ai-key-change" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.changeKey(true)">Change</button>
-                    <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.removeKey()">Remove</button></div>
+                    <button type="button" id="ed-ai-key-change" class="btn btn-sm btn-secondary" data-admin data-write onclick="EditionAIPage.changeKey(true)">Change</button>
+                    <button type="button" class="btn btn-sm btn-secondary" data-admin data-write onclick="EditionAIPage.removeKey()">Remove</button></div>
                 <p id="ed-ai-key-said" class="ed-note note--caution" role="status" hidden></p>
                 <p id="ed-ai-http" class="ed-meta" hidden></p>
                 <h4>2. Choose a model and try it</h4>
