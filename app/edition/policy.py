@@ -111,6 +111,8 @@ NOT_READ_UNDER = (
     "/api/edition/documents",
     "/api/edition/folder",
     "/api/edition/tax",  # payroll figures and tax numbers
+    "/api/edition/reminders",
+    "/api/edition/month",
     "/api/brokerage",  # what each agent earns, and other people's money in trust
     "/api/reports/brokerage",
     "/api/time-entries/weekly",  # the employees' own timesheets

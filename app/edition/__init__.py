@@ -26,7 +26,7 @@ def install(app) -> None:
     """Called once, before app.main registers its own middleware: the edition's
     layer is then the innermost one, inside the sign-in gate and inside gzip,
     where it sees who is asking and the plain text of every answer."""
-    from app.edition import ai_local, ai_routes, ai_use, analyses, ask_routes, ask_tools, claude_routes, document_routes, documents, gatekeeper, layer, mcp_door, routes, schedule_routes, statement_routes, statements, store, tax_routes
+    from app.edition import ai_local, ai_routes, ai_use, analyses, ask_routes, ask_tools, claude_routes, document_routes, documents, gatekeeper, layer, mcp_door, month_routes, reminder_routes, reminders, routes, schedule_routes, statement_routes, statements, store, tax_routes
     from app.edition.tax import prints
 
     app.add_exception_handler(store.NewerThanThisApp, lambda _request, exc: gatekeeper.refuse(str(exc), 503))
@@ -47,6 +47,9 @@ def install(app) -> None:
     app.include_router(ask_routes.router)
     app.include_router(tax_routes.router)
     prints.install()
+    app.include_router(reminder_routes.router)
+    app.include_router(month_routes.router)
+    reminders.install()
     ask_routes.open_to_accountants()
 
 

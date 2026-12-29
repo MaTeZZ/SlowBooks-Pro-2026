@@ -19,7 +19,9 @@ import sqlalchemy as sa
 
 from app import database
 
-SCHEMA = 5  # 2: agreed and asked, with the schedules; 3: what the AI cost; 4: documents; 5: Tax season
+# 2: agreed and asked, with the schedules; 3: what the AI cost; 4: documents;
+# 5: Tax season; 6: wishes, payment reminders, month end
+SCHEMA = 6
 MD = sa.MetaData()
 _LOCK = 7264099  # the advisory lock on Postgres; upstream uses 7264013
 
@@ -64,6 +66,7 @@ proposals = sa.Table(
     sa.Column("subject", sa.String(80), index=True),  # e.g. recurring:12:2026-12-31
     sa.Column("document", sa.String(12), index=True),  # the paper it was made from, by its ref
     sa.Column("batch", sa.String(12), index=True),
+    sa.Column("wish", sa.String(12)),  # the wish it was prepared for; no index: an old file would not get it
     sa.Column("made_at", sa.String(32), nullable=False),
     sa.Column("decided_at", sa.String(32)),
     sa.Column("decided_by", sa.String(100)),
@@ -240,6 +243,75 @@ tax_marks = sa.Table(
     sa.Column("figures", sa.Text),
     sa.Column("by", sa.String(100)),
     sa.Column("at", sa.String(32), nullable=False),
+)
+# What a person typed to the assistant that prepared work from it: the figures
+# and names on its cards are held against these words
+wishes = sa.Table(
+    "edition_wishes",
+    MD,
+    sa.Column("ref", sa.String(12), primary_key=True),
+    sa.Column("at", sa.String(32), nullable=False),
+    sa.Column("by", sa.String(100)),
+    sa.Column("words", sa.Text, nullable=False),  # JSON list, in the order typed
+    sa.Column("known", sa.Text),  # JSON: the numbers that were looked up
+    sa.Column("asked", sa.Integer, nullable=False, default=0),  # questions asked back
+)
+# Payment reminders. The letters are worked out anew each time; only a changed
+# text and what became of a sending are kept
+reminder_letters = sa.Table(
+    "edition_reminder_letters",
+    MD,
+    sa.Column("invoice_id", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("rule_id", sa.Integer, primary_key=True, autoincrement=False),
+    # none: the plain text; an AI's with its placeholders; a person's as typed
+    sa.Column("subject", sa.Text),
+    sa.Column("body", sa.Text),
+    sa.Column("how", sa.String(8), nullable=False),  # plain | ai | person
+    sa.Column("balance", sa.String(24)),  # these two: when the text was changed
+    sa.Column("days", sa.Integer),
+    sa.Column("state", sa.String(8), nullable=False),  # draft | sending | sent | failed | unclear
+    sa.Column("error", sa.Text),
+    sa.Column("mail_before", sa.Integer),  # the last email in the log before this one
+    sa.Column("boot_id", sa.String(32)),
+    sa.Column("at", sa.String(32), nullable=False),
+    sa.Column("by", sa.String(100)),
+)
+reminder_holds = sa.Table(
+    "edition_reminder_holds",
+    MD,
+    sa.Column("invoice_id", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("kind", sa.String(10), nullable=False),  # dispute | later | never
+    sa.Column("until", sa.String(10)),
+    sa.Column("note", sa.Text),
+    sa.Column("by", sa.String(100)),
+    sa.Column("at", sa.String(32), nullable=False),
+)
+# Month end: what a person called fine as it is, and what was signed off
+month_marks = sa.Table(
+    "edition_month_marks",
+    MD,
+    sa.Column("month", sa.String(7), primary_key=True),  # 2026-12, or * for every month
+    # a payee in it as the first 16 letters of the name's hash; the name is in note
+    sa.Column("item", sa.String(120), primary_key=True),
+    sa.Column("state", sa.String(8), nullable=False),  # fine | none | gone
+    sa.Column("seen", sa.String(24)),  # its number or amount then: asked again when that grows
+    sa.Column("note", sa.Text),
+    sa.Column("by", sa.String(100)),
+    sa.Column("at", sa.String(32), nullable=False),
+)
+month_signoffs = sa.Table(
+    "edition_month_signoffs",
+    MD,
+    sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column("month", sa.String(7), nullable=False, index=True),
+    sa.Column("at", sa.String(32), nullable=False),
+    sa.Column("by", sa.String(100)),
+    sa.Column("audit_id", sa.Integer),  # the change log's last row then
+    sa.Column("print", sa.Text),  # JSON, like the next two: the ledger by account
+    sa.Column("figures", sa.Text),  # what the page said
+    sa.Column("open", sa.Text),  # what was left
+    sa.Column("note", sa.Text),
+    sqlite_autoincrement=True,
 )
 
 OPEN = ("ready", "needs_you", "applying", "unclear", "failed")

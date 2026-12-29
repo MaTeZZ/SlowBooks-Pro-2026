@@ -135,6 +135,44 @@ def test_an_empty_inbox_explains_itself(open_inbox):
     assert page.evaluate("sessionStorage.getItem('settings_focus')") == "settings-claude-code"
 
 
+class WithMore(Inbox):
+    """What another part adds to the list (routes.MORE)."""
+    more = {}
+
+    def _answer(self, method, path, query, body):
+        status, said, *rest = super()._answer(method, path, query, body)
+        if path == "/inbox":
+            said["more"] = self.more if query["group"] == "open" else {}
+        if path == "/count":
+            said["waiting"] += sum(m["n"] for m in self.more.values())
+        return status, said, *rest
+
+
+def test_what_another_part_adds_is_drawn_and_counted(open_inbox):
+    inbox = WithMore([])
+    page = open_inbox(inbox)
+    page.evaluate("""() => {
+        EditionInbox.MORE.late = v => `<p class="ed-late">${escapeHtml(v.text)}</p>`;
+        EditionInbox.MORE.broken = v => v.not.there;
+    }""")
+
+    def show(**more):
+        inbox.more = more
+        page.evaluate("App.navigate('#/inbox')")
+        page.evaluate("EditionInbox.count()")
+        page.evaluate(SETTLE)
+        assert page.is_hidden("#ed-news"), "the page and the menu count alike"
+        return page.locator(".ed-late").all_inner_texts(), page.locator(".empty-state").count(), page.get_attribute("#ed-open", "data-waiting")
+
+    assert show() == ([], 1, "0")
+    assert show(late={"n": 0, "text": "November is over."}) == (["November is over."], 1, "0")
+    assert show(late={"n": 1, "text": "5 customers are late."}) == (["5 customers are late."], 0, "1")
+    # one that cannot be drawn, and one this page does not know, take nothing with them
+    assert show(late={"n": 1, "text": "Late."}, broken={"n": 1}, unknown={"n": 2}) == (["Late."], 0, "4")
+    inbox.items = [item("SHELL2", "Expense: Shell, $42.50", "42.50", [])]
+    assert show(late={"n": 1, "text": "Late."}) == (["Late."], 0, "2") and _card(page, "SHELL2").count() == 1
+
+
 # -- yes to several --------------------------------------------------------------
 
 

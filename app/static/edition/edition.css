@@ -245,6 +245,8 @@
     .ed-paper__view { height: calc(42vh / var(--ui-scale)); }
 }
 
+/* Payment reminders */
+
 /* The Documents page */
 .ed-find { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0 0 14px; font-size: 12px; }
 .ed-find .form-group { margin: 0; }
@@ -391,3 +393,5 @@
     .tx-sheet .tx-do { grid-column: 3; width: auto; padding-top: 4px; }
     .tx-sheet .tx-part th, .tx-sheet .tx-answer > td { grid-column: 1 / -1; width: auto; }
 }
+
+/* Month end */

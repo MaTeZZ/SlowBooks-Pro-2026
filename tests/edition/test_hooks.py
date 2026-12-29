@@ -29,6 +29,9 @@ def test_h4_the_page_loads_the_editions_scripts():
     at = [page.index(f'src="/static/{name}"') for name in ("js/app.js", "edition/edition.js", "edition/schedules.js", "edition/inbox.js", "js/bootstrap.js")]
     assert at == sorted(at)
     assert 'href="/static/edition/edition.css"' in page
+    # each part after the ones whose objects it adds to
+    at = [page.index(f'src="/static/edition/{name}.js"') for name in ("inbox", "documents", "reminders", "statements", "tax", "month")]
+    assert at == sorted(at) and at[-1] < page.index('src="/static/js/bootstrap.js"')
 
 
 def test_our_scripts_ask_in_the_apps_own_box(monkeypatch):

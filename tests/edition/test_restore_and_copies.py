@@ -57,6 +57,35 @@ def test_the_tables_stay_out_of_upstreams_way():
         assert {k for (k,) in c.execute(sa.text("SELECT DISTINCT type FROM sqlite_master"))} == {"table", "index"}
 
 
+def test_a_file_from_before_the_assistant_prepared_work(client, db_session):
+    """Schema 5, the last one with Tax season: looking at the Inbox brings it
+    up to date, and what was in it stays."""
+    new = ("edition_wishes", "edition_reminder_letters", "edition_reminder_holds", "edition_month_marks", "edition_month_signoffs")
+    with store.write() as c:
+        for name in new:
+            c.exec_driver_sql(f"DROP TABLE {name}")
+        c.exec_driver_sql("ALTER TABLE edition_proposals DROP COLUMN wish")
+        store._set(c, "schema", "5")
+        c.exec_driver_sql("INSERT INTO edition_proposals (ref, origin, kind, tier, state, content_hash, made_at, note) VALUES ('OLD234', 'ai', 'vendor', 'single', 'needs_you', 'c', '2026-12-01T10:00:00+00:00', 'kept')")
+    seen = client.get("/api/edition/inbox?group=needs_you")
+    assert seen.status_code == 200 and [(i["ref"], i["note"]) for i in seen.json()["items"]] == [("OLD234", "kept")]
+    there = sa.inspect(db_session.connection())
+    with store.write() as c:
+        assert store._get(c, "schema") == "6"
+        c.execute(sa.update(store.proposals).values(wish="WISHAB"))
+    assert not [i for i in there.get_indexes("edition_proposals") if "wish" in i["column_names"]]
+    keys = [tuple(there.get_pk_constraint(name)["constrained_columns"]) for name in new]
+    assert keys == [("ref",), ("invoice_id", "rule_id"), ("invoice_id",), ("month", "item"), ("id",)]
+    # one row for one invoice and rule, and one word on one line of a month
+    letter = {"invoice_id": 7, "rule_id": 3, "how": "plain", "state": "sending", "at": "t"}
+    mark = {"month": "2026-12", "item": "receipts", "state": "fine", "at": "t"}
+    for table, row in ((store.reminder_letters, letter), (store.month_marks, mark)):
+        with store.write() as c:
+            c.execute(sa.insert(table).values(**row))
+        with pytest.raises(sa.exc.IntegrityError), store.write() as c:
+            c.execute(sa.insert(table).values(**row))
+
+
 @forks
 def test_looking_makes_no_tables(office):
     person = office.start()

@@ -16,6 +16,9 @@ const EditionInbox = {
     _last: null,    // the yes before this one, said in the dialog of the next
     _paper: null,   // the paper beside the open item
     _shownAt: 0,
+    // Name -> function(value) -> HTML: how a part of the server's `more`
+    // (routes.MORE) is drawn under the list. Each part adds its own.
+    MORE: {},
     TOO_SOON: 700,  // nobody has looked at a paper in less, in milliseconds
 
     STATES: {
@@ -73,10 +76,13 @@ const EditionInbox = {
         const look = items.filter(i => i.state !== 'ready');
         EditionInbox._keep(data);
         const due = data.reminders || [];
-        const page = html => `<div id="ed-open" data-waiting="${items.filter(i => i.state !== 'applying').length + papers.length + due.length}">
-            <p id="ed-news" class="ed-note note--plain" role="status" hidden></p>${html}${EditionTax.remindersHtml(due)}</div>`;
+        const more = data.more || {};
+        // counted as the menu counts them, drawn or not
+        const n = Object.values(more).reduce((sum, part) => sum + (Number(part.n) || 0), 0);
+        const page = html => `<div id="ed-open" data-waiting="${items.filter(i => i.state !== 'applying').length + papers.length + due.length + n}">
+            <p id="ed-news" class="ed-note note--plain" role="status" hidden></p>${html}${EditionTax.remindersHtml(due)}${EditionInbox._moreHtml(more)}</div>`;
         if (!items.length && !papers.length) {
-            return page(due.length ? '' : `<div class="empty-state"><p>Nothing is waiting for you.</p>
+            return page(due.length || n ? '' : `<div class="empty-state"><p>Nothing is waiting for you.</p>
                 <p>What you drop here, what <a href="#/settings" onclick="EditionInbox.toAssistant()">Claude Code</a> prepares, and the <a href="#/memorized">recurring ${T('invoices')}</a> you want to be asked about, wait here until you say yes.</p></div>`);
         }
         const picked = EditionInbox._firstPick(ready);
@@ -93,6 +99,14 @@ const EditionInbox = {
                 <h3 id="ed-h-look">Needs you (${look.length + papers.length})</h3>
                 <p class="ed-lead">Look at these one at a time. Each says why. Nothing is in your books until you say yes.</p>
                 <ul class="ed-cards">${look.map(i => EditionInbox._cardHtml(i)).join('')}${papers.map(EditionDocuments.cardHtml).join('')}</ul></section>` : ''}`);
+    },
+
+    // One that cannot be drawn does not take the Inbox with it.
+    _moreHtml(more) {
+        return Object.entries(EditionInbox.MORE).map(([name, draw]) => {
+            if (!more[name]) return '';
+            try { return draw(more[name]); } catch (err) { console.error(`PraxeumBooks could not show ${name} in the Inbox`, err); return ''; }
+        }).join('');
     },
 
     // What the page and the dialogs know of the list, drawn or not.

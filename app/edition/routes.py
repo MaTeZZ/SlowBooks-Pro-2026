@@ -33,6 +33,13 @@ def _refused(exc: proposals.Refused) -> HTTPException:
     return HTTPException(exc.status, str(exc), headers=exc.headers or None)
 
 
+# What other parts of ours add under the list: name -> function(request) -> a dict
+# with "n", how much it adds to the number in the menu, or None. The page draws
+# it by the same name (EditionInbox.MORE). Each is asked once a minute by every
+# open window, so it keeps its answer until something has changed.
+MORE: dict = {}
+
+
 def _is_a_token(request: Request) -> bool:
     return getattr(request.state, "token_principal", None) is not None
 
@@ -73,8 +80,9 @@ def count(request: Request):
     items, papers = proposals.waiting(), documents.counts()  # a paper nobody could read has no item to be counted by
     if papers["to_read"]:  # also after a crash, on a server where nothing runs by itself
         daily.wake_reader()
-    needs = items["needs_you"] + papers["needs_you"] + len(due)
-    return {"ready": items["ready"], "needs_you": needs, "waiting": items["ready"] + needs, "to_read": papers["to_read"], "reminders": len(due)}
+    more = sum(m["n"] for m in _more(request).values())
+    needs = items["needs_you"] + papers["needs_you"] + len(due) + more
+    return {"ready": items["ready"], "needs_you": needs, "waiting": items["ready"] + needs, "to_read": papers["to_read"], "reminders": len(due), "more": more}
 
 
 def _due_forms(request: Request) -> list:
@@ -95,6 +103,26 @@ def _due_forms(request: Request) -> list:
         return []
     finally:
         db.close()
+
+
+def _more(request: Request) -> dict:
+    """What MORE has to say, to those who decide. One that fails is left out:
+    the Inbox opens whatever happens there."""
+    from app.services import accountants_copy
+
+    if _is_a_token(request) or request.session.get("role") not in ("admin", "bookkeeper") or accountants_copy.mode():
+        return {}
+    said = {}
+    for name, ask in MORE.items():
+        try:
+            answer = ask(request)
+            if answer is not None:
+                said[name] = {**answer, "n": int(answer["n"])}
+        except store.NewerThanThisApp:
+            raise
+        except Exception:
+            logger.exception("The Inbox could not show its part %r", name)
+    return said
 
 
 @router.get("/inbox")
@@ -121,6 +149,7 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
         "items": [_short(r) for r in rows],
         "documents": documents.without_an_item() if group in ("open", "needs_you") and decides else [],
         "reminders": _due_forms(request) if group in ("open", "needs_you") else [],
+        "more": _more(request) if group in ("open", "needs_you") else {},
         "paused": store.setting("paused") == "1",
         "batch_most": proposals.MAX_BATCH,
         "batch_total": str(_batch_total()),
