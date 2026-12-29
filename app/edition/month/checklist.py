@@ -14,6 +14,7 @@ from app.edition.month.marks import Marks
 from app.models.accounts import Account
 from app.models.banking import BankAccount, BankTransaction, Reconciliation, ReconciliationStatus
 from app.models.bills import Bill, BillStatus
+from app.models.contacts import Customer
 from app.models.email_log import EmailLog
 from app.models.invoices import Invoice, InvoiceStatus
 from app.models.transactions import Transaction, TransactionLine
@@ -201,17 +202,26 @@ def _drafts(db, last) -> list[Item]:
 
 
 def _not_sent(db, last) -> Item | None:
-    """Late, and never marked as sent: upstream's reminders pass over these."""
-    where = (Invoice.status == InvoiceStatus.OPEN, Invoice.balance_due > 0, Invoice.date <= last, Invoice.due_date < m.today())
-    ids = list(db.scalars(sa.select(Invoice.id).where(*where)))
-    if not ids:
+    """In the books, and the customer has not got it as far as the app knows:
+    not emailed, not marked as sent, not with Stripe. Late or not: one nobody
+    sent is one nobody pays."""
+    from app.edition.reminders import _with_stripe
+
+    mailed = sa.exists().where(EmailLog.entity_type == "invoice", EmailLog.status == "sent", EmailLog.entity_id == Invoice.id)
+    q = sa.select(Invoice.id, Invoice.invoice_number, Invoice.due_date, Customer.name).join(Customer, Customer.id == Invoice.customer_id)
+    q = q.where(Invoice.status == InvoiceStatus.OPEN, Invoice.balance_due > 0, Invoice.date <= last, Invoice.is_sales_receipt.is_(False), ~mailed)
+    with_stripe = _with_stripe(db)
+    rows = [r for r in db.execute(q.order_by(Invoice.due_date, Invoice.id)) if r.id not in with_stripe]
+    if not rows:
         return None
-    mail = sa.select(sa.func.count(sa.distinct(EmailLog.entity_id))).where(EmailLog.entity_type == "invoice", EmailLog.status == "sent", EmailLog.entity_id.in_(sa.select(Invoice.id).where(*where)))
-    emailed = db.scalar(mail)
-    text = m.several(len(ids), "1 late invoice was never marked as sent.", "late invoices were never marked as sent.") + " Did the customer get " + ("it?" if len(ids) == 1 else "them?")
-    if emailed:
-        text += f" {'It was' if len(ids) == 1 else m.several(emailed, '1 of them was', 'of them were')} emailed."
-    return _count("not_sent", "Invoices not sent", len(ids), text, _go("#/invoices"))
+    n, late = len(rows), sum(r.due_date is not None and r.due_date < m.today() for r in rows)
+    named = [f"{r.invoice_number} to {r.name}" for r in rows[:3]] + ([f"{n - 3} more"] if n > 3 else [])
+    text = m.several(n, "1 invoice was never sent", "invoices were never sent") + f": {m.and_(named)}."
+    if late:
+        text += " It is late already." if n == 1 else f" {m.several(late, '1 of them is', 'of them are')} late already."
+    it = "it" if n == 1 else "one"
+    text += f" Email {'it' if n == 1 else 'them'}. If you gave {it} to the customer by hand, open it and press \"Mark Sent\"."
+    return _count("not_sent", "Invoices not sent", n, text, _go(f"#/invoices/{rows[0].id}" if n == 1 else "#/invoices"))
 
 
 def _bills_due(db, last) -> Item | None:

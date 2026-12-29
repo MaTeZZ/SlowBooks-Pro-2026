@@ -110,7 +110,7 @@ def papers(month: str, request: Request, db: Session = Depends(get_db)):
 def odd(month: str, request: Request, db: Session = Depends(get_db)):
     role = _person(request)
     rows, more = unusual.rows(db, _month(month), admin=role == "admin")
-    return {"rows": rows, "more": more, "over": marks.Marks(month).for_good("gone")}
+    return {"rows": rows, "more": more, "over": [r for kind in ("gone", "not_billed") for r in marks.Marks(month).for_good(kind)]}
 
 
 @router.get("/{month}/books-check")

@@ -13,7 +13,8 @@ _ITEMS = {
     r"(bank_lines|inbox|no_category|drafts|not_sent|bills_due|not_applied|undeposited|repeating|receipts)": ("fine",),
     r"(expense|cc_charge|bank_entry|bill):\d{1,18}": ("none",),
     r"amount:(expense|cc_charge|bank_entry|bill):\d{1,18}": ("fine",),
-    r"(account|below_zero):\d{1,18}": ("fine",),
+    r"(account|below_zero|income):\d{1,18}": ("fine",),
+    r"not_billed:\d{1,18}": ("fine", "gone"),
     r"twice:[0-9,a-f]{1,100}": ("fine",),
     r"gone:[0-9a-f]{16}": ("fine", "gone"),
     r"payee:[0-9a-f]{16}": ("none",),
@@ -55,7 +56,7 @@ def put(month: str, item: str, state: str | None, actor: str, *, always: bool = 
         raise m.Refused("There is nothing like this on the page. Open Month end again.", 422)
     kind = item.split(":")[0]
     for_all = kind == "payee" or state == "gone"
-    if for_all and not always or always and not (for_all or kind == "bank" or kind == "gone" and state is None):
+    if for_all and not always or always and not (for_all or kind == "bank" or kind in ("gone", "not_billed") and state is None):
         raise m.Refused("This can be said for one month only." if always else "This is said for every month.", 422)
     if for_all and state and not (note or "").strip():
         raise m.Refused("note is the payee's name.", 422)
