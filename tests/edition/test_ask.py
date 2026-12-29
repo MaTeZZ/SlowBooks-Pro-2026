@@ -15,6 +15,7 @@ from app.services.ai_service import AIProviderError
 from tests.edition.ask_ai import KEY, ai, any_ai  # noqa: F401
 from tests.edition.ask_books import THIS, books  # noqa: F401
 
+NOTHING_PREPARED = {"wish": None, "cards": [], "asks": None, "stopped": None}
 YEAR = {"start_date": f"{THIS}-01-01", "end_date": f"{THIS}-12-31"}
 
 
@@ -59,6 +60,7 @@ def test_it_looks_up_and_answers_in_every_format(any_ai, put):  # noqa: F811
         ],
         "where_text": "Stays on this computer",
         "as_of": said["as_of"],
+        **NOTHING_PREPARED,
     }
     assert [list(a)[0] for a in any_ai.answers] == ["start_date", "results", "as_of_date"], "all three answers, in order"
     assert "Never state a figure" in any_ai.system and "fiscal year began on" in any_ai.system
@@ -148,7 +150,7 @@ def test_junk_requests_are_explained_and_the_talk_goes_on(any_ai, put):  # noqa:
         [("search_bills", {"limit": 10**30}), ("list_vendors", {"name_filter": ["a", {"b": 1}]})],
         "I do not know.",
     )
-    assert put() | {"as_of": 0} == {"answer": "I do not know.", "used": [], "where_text": "Stays on this computer", "as_of": 0}
+    assert put() | {"as_of": 0} == {"answer": "I do not know.", "used": [], "where_text": "Stays on this computer", "as_of": 0, **NOTHING_PREPARED}
     assert len(any_ai.answers) == 5 and all("error" in a for a in any_ai.answers)
 
 

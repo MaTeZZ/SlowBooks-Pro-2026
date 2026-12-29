@@ -1,0 +1,529 @@
+"""What the assistant behind the question box may prepare: cards in the Inbox,
+and nothing else.
+
+Each tool is flat and takes names in place of ids, and one call makes one
+card. Code finds the vendor, the category and the account in the books, the
+gate checks the entry (gatekeeper.take), and wishes.compare holds it against
+the person's own words. Nothing here writes to the books or sends anything:
+that is the person's yes.
+
+There is on purpose no tool that takes a recipient, a message to send or the
+figure of a total, and none for payroll, bank details, tax numbers, users,
+settings, voids, journal entries or a new account. An argument no tool has is
+refused, so that a model hears of it instead of believing that it counted.
+"""
+
+import json
+import logging
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from functools import partial
+
+import anyio
+
+from app import database
+from app.edition import ask_tools, cards, gatekeeper, masking, names, paper, policy, proposals, schedules
+from app.edition.ask_tools import BadRequest
+from app.edition.gatekeeper import _TURNS_TEXT
+from app.models.contacts import Customer, Vendor
+from app.models.items import Item
+
+log = logging.getLogger("praxeumbooks.edition")
+
+SINGLE = 10  # cards by calls for one card each, in one talk
+IN_ALL = 25  # cards of one request
+CHANGED = 25  # waiting cards changed by one call
+LINES = 30
+QUESTION, CHOICE, CHOICES = 200, 80, 4
+KEPT_FOR = ("expense", "bill", "vendor_credit")
+ENOUGH = "That is enough for one request. Tell the person to go through these cards first."
+
+
+def _said(kind: str, text: str, **more) -> dict:
+    return {"type": kind, "description": text, **more}
+
+
+_DATE = "YYYY-MM-DD. Left out: today."
+_PAPER = _said("string", "The code of the paper it is from (waiting_in_inbox).")
+_CATEGORY = _said("string", "The name of the category (expense account). Leave it out unless the person said it: PraxeumBooks takes the usual one.")
+
+# name: (description, arguments, which are needed). The run is _<name> below.
+TOOLS = {
+    "propose_expense": ("Prepare one expense that is paid already (cash, card or bank). One call for each purchase.", {
+        "payee": _said("string", "Who was paid, as the person wrote it."),
+        "amount": _said("number", "What was paid, as the person gave it."),
+        "date": _said("string", _DATE),
+        "category": _CATEGORY,
+        "paid_from": _said("string", "The bank account or card that paid. Leave it out unless the person said it."),
+        "reference": _said("string", "A check or receipt number the person gave."),
+        "memo": _said("string", "A short note, if the person gave one."),
+        "paper": _PAPER,
+        "new_vendor": _said("boolean", "true: add the payee to the vendors."),
+    }, ["payee", "amount"]),
+    "propose_bill": ("Prepare one vendor's bill that is still to be paid.", {
+        "vendor": _said("string", "Who sent it, as the person wrote it."),
+        "amount": _said("number", "What the vendor charges in all."),
+        "date": _said("string", "The bill's own date, YYYY-MM-DD."),
+        "due_date": _said("string", "YYYY-MM-DD, if the person gave one."),
+        "bill_number": _said("string", "The vendor's number, if the person gave it. Never make one up."),
+        "category": _CATEGORY,
+        "description": _said("string", "What it is for, if the person said it."),
+        "paper": _PAPER,
+        "new_vendor": _said("boolean", "true: add the vendor, who is not in the books yet."),
+    }, ["vendor", "amount", "date"]),
+    "propose_invoice": ("Prepare one invoice to a customer. Totals and sales tax are worked out by PraxeumBooks.", {
+        "customer": _said("string", "Whom it is for, as the person wrote it."),
+        "date": _said("string", _DATE),
+        "due_date": _said("string", "YYYY-MM-DD, if the person gave one. Left out: the customer's terms."),
+        "lines": {"type": "array", "description": "What is sold, one line each.", "items": {"type": "object", "properties": {
+            "item": _said("string", "The item's name (items_and_prices), if there is one."),
+            "description": _said("string", "What the customer reads, in the person's own words."),
+            "quantity": _said("number", "How many."),
+            "rate": _said("number", "The price of one. Left out: the item's price."),
+        }, "required": ["description", "quantity"]}},
+        "email": _said("boolean", "true only when the person asked to send it: it then goes to the customer's address with the company's own text, once the person says yes."),
+        "new_customer": _said("boolean", "true: add the customer, who is not in the books yet."),
+    }, ["customer", "lines"]),
+    "prepare_recurring_invoices": ("Prepare the invoices of the recurring schedules that are due.", {
+        "through": _said("string", f"The last day (YYYY-MM-DD), at most {ask_tools.AHEAD} days ahead. Left out: today."),
+    }, []),
+    "change_waiting_cards": ("Change the category, class or job of cards that wait in the Inbox. Their codes are in waiting_in_inbox.", {
+        "cards": {"type": "array", "description": "The codes of the cards.", "items": {"type": "string"}},
+        "category": _said("string", "The new category's name."),
+        "class": _said("string", "The new class's name."),
+        "job": _said("string", "The new job's name."),
+    }, ["cards"]),
+    "ask_the_person": ("Ask the person one short question, when a name or an amount is missing or could mean several. This ends your turn: prepare first what is clear.", {
+        "question": _said("string", "The question, in one sentence."),
+        "choices": {"type": "array", "description": f"The answers to choose from, at most {CHOICES}, if they are known.", "items": {"type": "string"}},
+    }, ["question"]),
+}  # fmt: skip
+FOR_ONE = {"propose_expense", "propose_bill", "propose_invoice"}  # one call, one card
+# What an AI on the person's own computer is given: a small model gets lost in more
+LOCAL = frozenset({*FOR_ONE, "prepare_recurring_invoices", "change_waiting_cards", "ask_the_person"})
+
+
+def offered(may: bool, local: bool = False, ask: bool = True) -> dict:
+    """The tools as call_with_tools takes them. `ask`: whether a question may
+    still be asked back."""
+    if not may:
+        return {}
+    return {
+        name: {"name": name, "description": words, "parameters": {"type": "object", "properties": takes, "required": needs}}
+        for name, (words, takes, needs) in TOOLS.items()
+        if (ask or name != "ask_the_person") and (not local or name in LOCAL)
+    }
+
+
+def run(name: str, args: dict, who: dict, wish) -> dict:
+    """The answer for the model. It never raises: what is wrong is said, and
+    the model can then ask rightly. `wish`: wishes.Wish."""
+    try:
+        if not who.get("may"):
+            raise BadRequest(who.get("why_not") or "Nothing can be prepared here.")
+        if name == "ask_the_person" and wish.asked:
+            raise BadRequest("You asked once already. Prepare what is clear, and say in your answer what is still missing.")
+        if name in FOR_ONE and len(wish.made) >= SINGLE or name != "ask_the_person" and wish.there() >= IN_ALL:
+            raise BadRequest(ENOUGH)
+        given = check(TOOLS[name][1], TOOLS[name][2], args)
+        told = RUN[name](given, who, wish)
+    except (BadRequest, cards.BadField) as exc:
+        told = {"error": str(exc)}
+    except proposals.Refused as exc:
+        told = {"error": str(exc)}
+    except Exception as exc:
+        log.warning("The assistant's tool %s failed (%s)", name, type(exc).__name__, exc_info=True)
+        told = {"error": "This could not be prepared. Tell the person, and do not try it again."}
+    return masking.hide(json.loads(json.dumps(told, default=str)))
+
+
+# -- what a call may hold ------------------------------------------------------
+
+
+def check(takes: dict, needs: list, given: dict, where: str = "") -> dict:
+    """The arguments, or BadRequest in words for the model."""
+    out = {}
+    for key, value in given.items():
+        if key not in takes:
+            raise BadRequest(f"There is no argument {str(key)[:60]}{where}. This takes: {', '.join(takes)}.")
+        if value is None or value == "" or value == []:
+            continue  # some models send every argument, filled in or not
+        out[key] = _one(key, takes[key], value)
+    for key in needs:
+        if key not in out:
+            raise BadRequest(f"{key} is needed{where}. If the person did not give it, ask them.")
+    return out
+
+
+_LONGEST = {"memo": 300, "description": 300, "question": QUESTION, "reference": 60, "bill_number": 60}
+
+
+def _one(key: str, takes: dict, value):
+    kind = takes["type"]
+    if kind == "array":
+        if isinstance(value, str) and value.lstrip()[:1] == "[":  # a list some models write as a text
+            try:
+                value = json.loads(value)
+            except (ValueError, RecursionError):
+                pass
+        if not isinstance(value, list) or len(value) > LINES:
+            raise BadRequest(f"{key} is a list of at most {LINES}.")
+        if takes["items"]["type"] == "string":
+            return [_text(key, v) for v in value]
+        if not all(isinstance(v, dict) for v in value):
+            raise BadRequest(f"{key} is a list of objects with {', '.join(takes['items']['properties'])}.")
+        return [check(takes["items"]["properties"], takes["items"]["required"], v, f" in {key} {n}") for n, v in enumerate(value, 1)]
+    if kind == "boolean":
+        said = str(value).strip().lower()
+        if said not in ("true", "false", "yes", "no"):
+            raise BadRequest(f"{key} is true or false.")
+        return said in ("true", "yes")
+    if kind == "number":
+        return _number(key, value)
+    text = _text(key, value)
+    return ask_tools._day(text, key).isoformat() if key == "date" or key.endswith("_date") or key == "through" else text
+
+
+def _text(key: str, value) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and key in ("bill_number", "reference", "cards"):
+        value = str(value)
+    if not isinstance(value, str):
+        raise BadRequest(f"{key} is a text.")
+    text, most = " ".join(value.split()), _LONGEST.get(key, 200)
+    try:
+        text.encode("utf-8")
+        fine = not re.search(r"[\x00-\x1f\x7f]", text) and not _TURNS_TEXT.search(text)
+    except UnicodeEncodeError:
+        fine = False
+    if not text or not fine:
+        raise BadRequest(f"{key} is no text that can be read. Write it in plain characters.")
+    if len(text) > most:
+        raise BadRequest(f"{key} is too long: at most {most} characters.")
+    return text
+
+
+def _number(key: str, value) -> Decimal:
+    wrong = f"{key} is a number above 0, such as 42.50."
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise BadRequest(wrong)
+    plain = str(value).strip().removeprefix("$").strip()
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", plain):
+        plain = plain.replace(",", "")
+    try:
+        number = Decimal(plain)
+    except InvalidOperation:
+        raise BadRequest(wrong) from None
+    places = 2 if key == "amount" else 4
+    if not number.is_finite() or number <= 0 or number >= Decimal(10) ** 12:
+        raise BadRequest(wrong)
+    if number != number.quantize(Decimal(1).scaleb(-places)):
+        raise BadRequest(f"{key} has at most {places} places after the point.")
+    return number
+
+
+# -- names into records --------------------------------------------------------
+
+
+def _party(db, kind: str, text: str, new: bool) -> names.Found:
+    found = names.find(db, kind, text)
+    if new and found.how in ("guess", "none"):
+        return names.Found(None, text, "new")
+    if found.how == "several":
+        raise BadRequest(f"Several {kind}s could be meant: {', '.join(found.others)}. Ask the person which one, unless their words say it.")
+    if found.how == "none" and kind == "customer":
+        raise BadRequest(f"There is no customer called {text}. Search with list_customers. If the person wants a new one, send new_customer true, or ask them.")
+    return found
+
+
+def _named(db, kind: str, text: str, what: str) -> names.Found:
+    found = names.find(db, kind, text)
+    if found.how == "several":
+        raise BadRequest(f"Several could be meant by {what} {text}: {', '.join(found.others)}. Ask the person which one.")
+    if found.id is None:
+        there = [n for _, n, _ in names.every(db, "spending" if kind == "account" else kind)][:40]
+        raise BadRequest(f"There is no {what} called {text}. There are: {', '.join(there) or 'none'}.")
+    return found
+
+
+def _category(db, given: str | None, vendor, payee: str, amount: Decimal) -> int:
+    if given:
+        return _named(db, "account", given, "category").id
+    if account := paper.category(db, vendor, payee, amount):
+        return account
+    there = [n for _, n, _ in names.every(db, "spending")][:40]
+    raise BadRequest(
+        f"No category is known for {payee}: there is no earlier entry and no rule. Ask the person, or choose one and send it as category; "
+        f"the card then says that you chose it. There are: {', '.join(there)}."
+    )
+
+
+def _paid_from(db, given: str | None, party) -> int:
+    """What the person said; else what paid here before; else the only
+    account there is; else the usual one, and the card says it is a guess."""
+    from app.edition import wishes
+
+    if given:
+        return _named(db, "bank", given, "bank account or card").id
+    before = wishes.last_accounts(db, party)
+    if before:
+        return max(before, key=before.count)
+    banks = [i for i, _, _ in names.every(db, "bank")]
+    if len(banks) == 1:
+        return banks[0]
+    usual = [i for i in paper._sources(db, None, 20) if i in banks]
+    if usual:
+        return max(usual, key=usual.count)
+    raise BadRequest(f"Which account paid is not known. Ask the person. There are: {', '.join(n for _, n, _ in names.every(db, 'bank')) or 'none'}.")
+
+
+def _step(path: str, body: dict | None) -> dict:
+    return {"path": path, "body": None if body is None else {k: v for k, v in body.items() if v is not None}}
+
+
+def _guess(steps: list, found: names.Found, typed: str, key: str) -> dict:
+    return {f"{len(steps)}.body.{key}": typed} if found.how == "guess" else {}
+
+
+# -- the tools -----------------------------------------------------------------
+
+
+def _propose_expense(given: dict, who: dict, wish) -> dict:
+    with database.SessionLocal() as db:
+        found = _party(db, "vendor", given["payee"], given.get("new_vendor", False))
+        vendor = db.get(Vendor, found.id) if found.id else None
+        name, steps, body = vendor.name if vendor else given["payee"], [], {"date": given.get("date") or date.today().isoformat()}
+        if vendor:
+            body["vendor_id"] = vendor.id
+        elif found.how == "new":
+            steps.append(_step("/api/vendors", {"name": name}))
+            body["vendor_id"] = "$1.id"
+        else:
+            body["payee"] = name
+        steps.append(_step("/api/expenses", body | {
+            "amount": f"{given['amount']:.2f}",
+            "expense_account_id": _category(db, given.get("category"), vendor, name, given["amount"]),
+            "paid_from_account_id": _paid_from(db, given.get("paid_from"), vendor or name),
+            "reference": given.get("reference"),
+            "memo": given.get("memo"),
+        }))  # fmt: skip
+    return _take(steps, who, wish, given.get("paper"), _guess(steps, found, given["payee"], "vendor_id"))
+
+
+def _propose_bill(given: dict, who: dict, wish) -> dict:
+    if given.get("due_date") and given["due_date"] < given["date"]:
+        raise BadRequest("due_date is before date.")
+    with database.SessionLocal() as db:
+        found = _party(db, "vendor", given["vendor"], given.get("new_vendor", False))
+        if found.how == "none":
+            raise BadRequest(f"There is no vendor called {given['vendor']}. Search with list_vendors. If the person wants a new one, send new_vendor true, or ask them.")
+        vendor = db.get(Vendor, found.id) if found.id else None
+        steps = [] if vendor else [_step("/api/vendors", {"name": given["vendor"]})]
+        line = {
+            "account_id": _category(db, given.get("category"), vendor, vendor.name if vendor else given["vendor"], given["amount"]),
+            "description": given.get("description"), "amount": f"{given['amount']:.2f}",
+        }  # fmt: skip
+        steps.append(_step("/api/bills", {
+            "vendor_id": vendor.id if vendor else "$1.id", "date": given["date"], "due_date": given.get("due_date"), "bill_number": given.get("bill_number"),
+            "terms": vendor and (vendor.terms or "").strip() or None, "lines": [{k: v for k, v in line.items() if v is not None}],
+        }))  # fmt: skip
+    return _take(steps, who, wish, given.get("paper"), _guess(steps, found, given["vendor"], "vendor_id"))
+
+
+def _propose_invoice(given: dict, who: dict, wish) -> dict:
+    from app.services.contacts import send_addresses
+
+    on = given.get("date") or date.today().isoformat()
+    if given.get("due_date") and given["due_date"] < on:
+        raise BadRequest("due_date is before date.")
+    guessed, said = {}, None
+    with database.SessionLocal() as db:
+        found = _party(db, "customer", given["customer"], given.get("new_customer", False))
+        customer = db.get(Customer, found.id) if found.id else None
+        steps = [] if customer else [_step("/api/customers", {"name": given["customer"]})]
+        at, lines = len(steps) + 1, []
+        for n, ln in enumerate(given["lines"]):
+            item = names.find(db, "item", ln.get("item") or (ln["description"] if ln.get("rate") is None else ""))
+            if ln.get("item") and item.how == "several":
+                raise BadRequest(f"Several items could be meant by {ln['item']}: {', '.join(item.others)}. Ask the person which one.")
+            if ln.get("item") and item.id is None and ln.get("rate") is None:
+                raise BadRequest(f"There is no item called {ln['item']}. Look with items_and_prices, or give a rate, or ask the person for the price.")
+            if ln.get("rate") is None and item.how == "several":
+                raise BadRequest(f"Several items could be meant by {ln['description']}: {', '.join(item.others)}. Name one as item, or ask the person.")
+            own = db.get(Item, item.id) if item.id else None
+            rate = ln.get("rate") or (own and own.rate) or None
+            if not rate:
+                raise BadRequest(f"There is no price for \"{ln['description']}\". Ask the person what one costs.")
+            if own is not None and item.how == "guess":
+                guessed[f"{at}.body.lines.{n}.item_id"] = ln.get("item") or ln["description"]
+            lines.append({"item_id": own.id if own else None, "description": ln["description"], "quantity": f"{ln['quantity'].normalize():f}", "rate": f"{Decimal(str(rate)).normalize():f}"})
+        steps.append(_step("/api/invoices", {
+            "customer_id": customer.id if customer else "$1.id", "date": on, "due_date": given.get("due_date"),
+            # the app's own form starts with the customer's terms, and its API with Net 30
+            "terms": customer and (customer.terms or "").strip() or None,
+            "lines": [{k: v for k, v in ln.items() if v is not None} for ln in lines],
+        }))  # fmt: skip
+        if given.get("email"):
+            to, copies = send_addresses(db, customer, "invoice")
+            if to:
+                steps.append(_step(f"/api/invoices/${at}.id/email", {"recipient": to, "cc": ", ".join(copies) or None}))
+                steps.append(_step(f"/api/invoices/${at}.id/send", None))
+            else:
+                said = f"There is no email address on file for {customer.full_name if customer else given['customer']}, so the card does not email it. Tell the person: they can add one on the customer's page."
+    if found.how == "guess":
+        guessed[f"{at}.body.customer_id"] = given["customer"]
+    told = _take(steps, who, wish, None, guessed)
+    return {**told, "not_emailed": said} if said and "error" not in told else told
+
+
+def _prepare_recurring_invoices(given: dict, who: dict, wish) -> dict:
+    _ask_the_gate()
+    due = schedules.ahead(ask_tools.through_day(given.get("through")))
+    made, left = [], []
+    room = IN_ALL - wish.there()
+    for r in due:
+        row = {"customer": r["customer"], "date": r["occurrence"], "amount": float(r["amount"])}
+        if r["why"] or len(made) >= room:
+            left.append(row | {"why": r["why"] or ENOUGH})
+            if r["ref"]:
+                wish.has(r["ref"])
+            continue
+        new = wish.start()
+        try:
+            ref, _ = schedules.make_one(r["recurring_id"], r["occurrence"], who["actor"], wish.ref)
+        except Exception:
+            if new:
+                wish.forget()
+            raise
+        wish.has(ref)
+        made.append(row | {"code": ref, "reason": proposals.get(ref)["reason"] or "Ready for the person's yes"})
+    if not due:
+        return {"prepared": [], "message": "No recurring invoice is due by then."}
+    return {"prepared": made, "not_prepared": left, "message": f"{len(made)} saved to the Inbox. Nothing has been posted or emailed: a person approves each."}
+
+
+def _change_waiting_cards(given: dict, who: dict, wish) -> dict:
+    wanted = {k: given[k] for k in ("category", "class", "job") if k in given}
+    if not wanted:
+        raise BadRequest("Say what to change: category, class or job.")
+    _ask_the_gate()
+    with database.SessionLocal() as db:
+        new = {}
+        if "category" in wanted:
+            new["category"] = _named(db, "account", wanted["category"], "category")
+        if "class" in wanted:
+            new["class"] = _named(db, "class", wanted["class"], "class")
+        if "job" in wanted:
+            new["job"] = _named(db, "job", wanted["job"], "job")
+    changed, left = [], []
+    for code in dict.fromkeys(c.upper() for c in given["cards"][:CHANGED]):
+        try:
+            title = _change_one(code, new, who)
+            changed.append({"code": code, "title": title})
+            wish.has(code)
+        except (BadRequest, proposals.Refused) as exc:
+            left.append({"code": code, "why": str(exc)})
+    left += [{"code": c, "why": ENOUGH} for c in given["cards"][CHANGED:]]
+    return {"changed": changed, "not_changed": left, "message": "The person looks at each of them before anything is entered."}
+
+
+def _change_one(code: str, new: dict, who: dict) -> str:
+    item = proposals.get(code)
+    title = item["card"].get("title") or code
+    if item["kind"] not in KEPT_FOR:
+        raise BadRequest(f"{title}: only expenses, bills and vendor credits can be changed here. The person can change it in the Inbox.")
+    if item["state"] not in ("ready", "needs_you") or any(s["state"] != "waiting" for s in item["steps"]):
+        raise BadRequest(f"{title}: it does not wait any more.")
+    at = next(n for n, s in enumerate(item["steps"]) if policy.of_step(s["method"], s["template"]).kind in KEPT_FOR)
+    steps = [{**s, "body": json.loads(json.dumps(s["body"]))} for s in item["steps"]]
+    body, extra = steps[at]["body"], []
+    lines = [ln for ln in body.get("lines") or [] if isinstance(ln, dict)]
+    with database.SessionLocal() as db:
+        books = cards.Books(db, item["steps"])
+
+        def put(holder: dict, key: str, place: str, what: str, found: names.Found) -> None:
+            was = holder.get(key)
+            earlier = next((c for c in item["checks"] if c["code"] == "ai_changed" and c.get("field") == place), {})
+            old = earlier.get("was") or (books.shown(key, was) if was not in (None, "") else "nothing")
+            holder[key] = found.id
+            if str(was) != str(found.id):
+                extra.append({"level": "look", "code": "ai_changed", "field": place, "was": old, "text": f"The assistant changed the {what} from {old} to {found.name}."})
+
+        if found := new.get("category"):
+            if len(lines) > 1:
+                raise BadRequest(f"{title}: it has several categories. The person can change them in the Inbox.")
+            if lines and (lines[0].get("item_id") or lines[0].get("cost_code_id")):
+                raise BadRequest(f"{title}: its category comes from its item. The person can change it in the Inbox.")
+            if lines:
+                put(lines[0], "account_id", f"{at + 1}.body.lines.0.account_id", "category", found)
+            else:
+                put(body, "expense_account_id", f"{at + 1}.body.expense_account_id", "category", found)
+        for what, key in (("class", "class_id"), ("job", "job_id")):
+            if found := new.get(what):
+                put(body, key, f"{at + 1}.body.{key}", what, found)
+                for ln in lines:
+                    if key in ln:
+                        ln[key] = found.id
+    if not extra:
+        raise BadRequest(f"{title}: it is like that already.")
+    checked = []
+    for n, s in enumerate(steps):
+        # the answers a person gave on the card stay: nothing but these fields is new
+        step, bad = anyio.from_thread.run(partial(gatekeeper.check_step, who["request"].app, s["method"], s["path"], [tuple(q) for q in s["query"]], s["body"], None, before=n, person=True))
+        if bad is not None:
+            raise BadRequest(f"{title}: {_refusal(bad)}")
+        checked.append(step)
+    done = proposals.change(code, proposals.seen_hash(item), checked, f"Assistant, for {who['actor']}", extra=extra)
+    return done["card"].get("title") or code
+
+
+def _ask_the_person(given: dict, who: dict, wish) -> dict:
+    choices = list(dict.fromkeys(c[:CHOICE] for c in given.get("choices") or []))[:CHOICES]
+    wish.ask(given["question"], choices)
+    return {"asked": True}
+
+
+RUN = {name: globals()[f"_{name}"] for name in TOOLS}
+
+
+# -- into the Inbox ------------------------------------------------------------
+
+
+def _ask_the_gate() -> None:
+    if (bad := gatekeeper.closed(ours=True)) is not None:
+        raise BadRequest(_refusal(bad))
+
+
+def _refusal(answer) -> str:
+    """The gate's refusal as one text."""
+    detail = json.loads(answer.body)["detail"]
+    if isinstance(detail, list):
+        return " ".join(f"{'.'.join(str(p) for p in d.get('loc', []) if p != 'body')}: {d.get('msg')}." for d in detail)
+    return str(detail)
+
+
+def _take(steps: list, who: dict, wish, document: str | None, guessed: dict) -> dict:
+    ask = partial(
+        gatekeeper.take, who["request"].app, {"steps": steps}, proposer=f"Assistant, for {who['actor']}",
+        document=document and document.upper(), wish=wish, guessed=guessed,
+    )  # fmt: skip
+    answer, bad = anyio.from_thread.run(ask)
+    if bad is not None:
+        raise BadRequest(_refusal(bad))
+    wish.has(answer["item"])
+    return {**answer, **told(answer["item"])}
+
+
+def told(ref: str) -> dict:
+    """What PraxeumBooks made of it, for the model to answer from."""
+    item = proposals.get(ref)
+    card, amount = item["card"], item["amount"]
+    asks = {level: [c["text"] for c in item["checks"] if c["level"] == level][:6] for level in ("stop", "look")}
+    return {
+        "title": card.get("title"),
+        **({"amount": float(amount)} if amount is not None else {}),
+        **({"date": card["date"]} if card.get("date") else {}),
+        "does": [str(text)[:200] for text in (card.get("lines") or [])[:6]],
+        **({"cannot_be_approved_until": asks["stop"]} if asks["stop"] else {}),
+        **({"the_person_is_asked_to_look_at": asks["look"]} if asks["look"] else {}),
+    }

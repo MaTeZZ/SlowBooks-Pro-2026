@@ -11,6 +11,10 @@ the sentences for a provider that refuses or is not there.
 The model looks things up with ask_tools and with nothing else. Those read, on
 a connection that refuses to write: whatever a model asks for, or a text in
 the books tells it to, there is nothing here that could change anything.
+
+For a person who decides in the Inbox there are prepare.py's tools beside
+them. What those make are cards that wait for the person's yes, compared by
+code with the person's own words (wishes.py).
 """
 
 import json
@@ -23,8 +27,11 @@ from datetime import date
 from fastapi import HTTPException
 
 from app import database
-from app.edition import ask_tools
+from app.edition import ask_tools, prepare, wishes
 from app.edition.gatekeeper import _TURNS_TEXT
+from app.edition.said import NUMBER as _NUMBER
+from app.edition.said import THIN as _THIN
+from app.edition.said import Said
 from app.services import ai_service
 from app.services.ai_service import AIProviderError
 
@@ -34,6 +41,11 @@ ROUNDS = 8
 LOOKUPS = 24  # a model may ask for several in one round
 READ_IN_ALL = 120_000  # characters of tool answers: each is sent again every round
 SECONDS = 600  # for the whole question; a model on this computer is slow
+# An AI on the person's own computer remembers far less, and Ollama answers
+# with an error when it is given more: what was looked up and the earlier talk
+# together, and one answer of those. prepare.py and ask_tools give it fewer
+# tools; with the instructions they stay under ROOM_FOR_TOOLS.
+ROOM, ROOM_FOR_ONE, ROOM_FOR_TOOLS = 16_000, 6_000, 24_000
 LONGEST = 8000
 AT_ONCE = threading.BoundedSemaphore(3)  # each holds one of the server's threads
 
@@ -56,24 +68,53 @@ Today is {today}. The current fiscal year began on {year}.
 - Answer in short, plain sentences, in the language of the question. Only paragraphs, lists that start with "- " and **bold**: no links, pictures, tables, headings or HTML."""
 LAST_ROUND = "\n- You have no look-ups left. Answer now from what you have, or say what you could not find."
 
+# In place of the line that says it cannot change anything
+_CANNOT = next(line for line in INSTRUCTIONS.split("\n") if line.startswith("- You cannot change anything"))
+PREPARE = """- You can prepare entries for the person with the propose_ and prepare_ tools. When the person asks to enter, record, bill or invoice something, prepare exactly that, once, one call for each card, and nothing they did not ask for. Do not prepare anything for a question.
+- A prepared card waits in the Inbox until the person says yes. Never say that something was entered, posted, sent or paid: say that it is prepared. You cannot say yes for them.
+- Take names, amounts, dates and descriptions as the person wrote them. Never make up an amount, a price, a date, a number or a name, and never fill in one from the books without saying so. Leave out what the person did not say when the tool allows it.
+- When a name or an amount is missing, or could mean several, prepare what is clear and then ask one short question with ask_the_person. If a tool answers with an error, put it right or ask; do not send the same again.
+- After preparing, say in one or two sentences what you prepared and what the person should look at. The cards are shown below your answer: do not list them.
+- You cannot do the following. Say so, name the page in the menu where the person does it, and prepare nothing in its place: void, change or delete an entry that is in the books, or move it to another category (open the entry itself, or Reclassify Transactions under Reports); journal entries (Journal Entries); payroll, pay rates and what to pay a person (Payroll); employees (Employees); bank details, tax numbers and any change to a vendor or customer (Vendors, Customers); new accounts (Chart of Accounts); credit memos (Credit Memos); estimates (Estimates); deposits (Make Deposits); reconciling and bank feeds (Bank Accounts); tax forms and tax returns (Tax Forms); users, connections, backups and the closing date (Settings)."""
+NOT_NOW = "\n- Nothing can be prepared here just now. If you are asked to, say why: "
+STOPPED = "The AI stopped before it was finished. What it prepared is below."
+
 
 class Trouble(AIProviderError):
     """A sentence for the person. The loop lets it through as it is."""
 
 
-def answer(question: str, history: list[dict]) -> dict:
-    """{answer, used, where_text, as_of}; an HTTPException with a sentence for
-    whatever goes wrong."""
+class _Asked(Exception):
+    """A question is on its way to the person, so the talk ends here."""
+
+
+NOBODY = {"actor": "", "role": "", "may": False, "why_not": "", "request": None}
+
+
+def answer(question: str, history: list[dict], who: dict | None = None, wish: str | None = None) -> dict:
+    """{answer, used, where_text, as_of, wish, cards, asks, stopped}; an
+    HTTPException with a sentence for whatever goes wrong before there is a
+    card or a question to show.
+
+    `who` is {actor, role, may, why_not, request}: only with `may` are there
+    tools that prepare. `wish` is the ref of the request this text answers a
+    question about."""
     from app.edition import ai_use
 
-    now = ai_use.state()
+    who, now = who or NOBODY, ai_use.state()
     if now["off"] or not now["ready"]:
         raise HTTPException(409, now.get("why") or f"No AI is ready. An administrator can choose one in {SETTINGS}.")
+    request = wishes.Wish(who["actor"], question, wish) if who["may"] else None
     config, instructions = _begin()
+    if request is not None:
+        instructions = instructions.replace(_CANNOT, PREPARE)
+        question = _with_what_was_asked(question, request) if wish else question
+    elif who.get("why_not"):
+        instructions += NOT_NOW + who["why_not"]
     if not AT_ONCE.acquire(blocking=False):
         raise HTTPException(429, "Other questions are still being answered. Try again in a minute.")
     try:
-        text, look = _ask(config, instructions, question, history)
+        text, look, stopped = _ask(config, instructions, question, history, who, request)
     except AIProviderError as exc:
         raise HTTPException(502, _plain(exc, config["provider"])) from None
     except HTTPException:
@@ -85,7 +126,24 @@ def answer(question: str, history: list[dict]) -> dict:
         raise HTTPException(502, "The AI's answer could not be read. Try again.") from None
     finally:
         AT_ONCE.release()
-    return {"answer": text, "used": look.used, "where_text": now["where_text"], "as_of": date.today().isoformat()}
+    if request is not None:
+        request.keep()
+    return {
+        "answer": text, "used": look.used, "where_text": now["where_text"], "as_of": date.today().isoformat(),
+        "wish": request.ref if request else None,
+        "cards": request.cards() if request else [],
+        "asks": request.question if request else None,
+        "stopped": stopped,
+    }  # fmt: skip
+
+
+def _with_what_was_asked(given: str, wish) -> str:
+    """The person's answer to a question, with the request it is about: the
+    page sends the talk along, but a question without other words is no
+    answer there."""
+    there = [f"{c['title']} ({c['ref']})" for c in wishes.cards_with(wish.ref)]
+    said = f"{wish.words[0]}\n\n(You asked one question about this. My answer: {given})"
+    return said + (f"\n(Prepared already, do not prepare these again: {'; '.join(there)})" if there else "")
 
 
 def _begin() -> tuple[dict, str]:
@@ -105,17 +163,41 @@ def _begin() -> tuple[dict, str]:
         db.close()  # not held while the AI thinks: that can be minutes
 
 
-def _ask(config: dict, instructions: str, question: str, history: list) -> tuple[str, "Lookups"]:
-    spec = ai_service.PROVIDERS[config["provider"]]
-    line = _Line(spec, config["model"], instructions, question, history)
-    look = Lookups(line)
+def tools_for(may: bool, local: bool, ask: bool = True) -> dict:
+    return {**ask_tools.offered(may, local), **prepare.offered(may, local, ask)}
+
+
+def _ask(config: dict, instructions: str, question: str, history: list, who: dict, wish) -> tuple[str, "Lookups", str | None]:
+    """(the answer, the look-ups, why it stopped early). As soon as a card or
+    a question exists, whatever ends the talk leaves an answer: the person has
+    to hear of the cards, and a second try would make them again."""
+    spec, local = ai_service.PROVIDERS[config["provider"]], config["provider"] == "local"
+    tools = tools_for(wish is not None, local, wish is not None and not wish.asked)
+    line = _Line(spec, config["model"], instructions, question, history, tools, wish, ROOM if local else None)
+    look = Lookups(line, who, wish, local)
+    stopped = None
+    try:
+        text = _talk(config, question, line, look, tools)
+    except _Asked:
+        text = _tidy(line.text)
+    except Exception as exc:
+        if wish is None or not wish.made:
+            raise
+        log.info("The question box stopped with cards made: %s", type(exc).__name__)
+        text, stopped = "", STOPPED
+    if text and (strange := unknown_amounts(text, look.answers, _own_numbers(wish))):
+        text += f"\n\n{CHECK} ({', '.join(strange[:5])})."
+    return text, look, stopped
+
+
+def _talk(config: dict, question: str, line: "_Line", look: "Lookups", tools: dict) -> str:
     try:
         found = ai_service.call_with_tools(
             provider_key=config["provider"],
             api_key=config["api_key"],
             model=config["model"],
             user_question=question,
-            tools=ask_tools.offered(),
+            tools=tools,
             tool_executor=look,
             account_id=config.get("cloudflare_account_id") or None,
             worker_url=config.get("worker_url") or None,
@@ -129,16 +211,25 @@ def _ask(config: dict, instructions: str, question: str, history: list) -> tuple
         # nothing was sent: something is missing in its settings
         log.warning("The question box: %s cannot be asked (%s)", config["provider"], type(exc).__name__)
         raise Trouble(f"The AI is not set up completely. An administrator can look in {SETTINGS}.") from None
+    if line.asks():  # in the last round
+        raise _Asked
     if not found["success"] and line.asks_again:
         raise Trouble("The AI kept looking things up and did not come to an answer. Ask for less at a time.")
     text = _tidy(line.text)
     if not text:
         raise Trouble("The AI gave no answer. Try again, or ask in another way.")
-    if line.cut:
-        text += f"\n\n{CUT}"
-    if strange := unknown_amounts(text, look.answers):
-        text += f"\n\n{CHECK} ({', '.join(strange[:5])})."
-    return text, look
+    return f"{text}\n\n{CUT}" if line.cut else text
+
+
+def _own_numbers(wish) -> list:
+    """The figures an answer may repeat that no look-up has: the person's own,
+    and those of the cards that were made."""
+    if wish is None:
+        return []
+    out = [{"n": float(v)} for f in Said(wish.words).figures for v in f.values]
+    for card in wishes.numbers_on(wish.made):
+        out.append({"n": float(card)})
+    return out
 
 
 def _tidy(text: str) -> str:
@@ -164,8 +255,10 @@ class Lookups:
     """The loop's tool_executor. It answers and never raises: what is wrong
     with a request is said to the model, which can then ask rightly."""
 
-    def __init__(self, line: "_Line"):
+    def __init__(self, line: "_Line", who: dict | None = None, wish=None, local: bool = False):
         self.line, self.seen, self.answers, self.used, self.size = line, {}, [], [], 0
+        self.who, self.wish, self.local = who or NOBODY, wish, local
+        self.most, self.one = (ROOM, ROOM_FOR_ONE) if local else (READ_IN_ALL, ask_tools.CHARACTERS)
 
     def __call__(self, tool, /, **given):
         told = self._look(tool, given)
@@ -176,13 +269,22 @@ class Lookups:
         key = json.dumps([tool, given], sort_keys=True, default=str)
         if key in self.seen:
             return self.seen[key]
-        if len(self.seen) >= LOOKUPS or self.size >= READ_IN_ALL:
+        if self.wish is not None and tool in prepare.TOOLS:
+            told = self.seen[key] = prepare.run(tool, given, self.who, self.wish)
+            self.size += len(ask_tools.as_text(told))
+            if "error" in told:  # it may be right the next time, once something else is there
+                del self.seen[key]
+            return told
+        looked = sum(json.loads(k)[0] not in prepare.TOOLS for k in self.seen)
+        if looked >= LOOKUPS or self.size >= self.most:
             return {"error": "That is enough looked up for one question. Answer from what you have."}
-        told, words = ask_tools.look_up(tool, given)
+        told, words = ask_tools.look_up(tool, given, self.wish is not None, self.local, max(500, min(self.one, self.most - self.size)))
         self.seen[key] = told
         self.size += len(ask_tools.as_text(told))
         if words:
             self.answers.append(told)
+            if self.wish is not None:
+                self.wish.looked_up(tool, told)
             if (used := {"tool": tool, "words": words}) not in self.used:
                 self.used.append(used)
         return told
@@ -213,8 +315,9 @@ class _Line:
     talk is kept here, each turn of the model as it came, and written whole
     into every request."""
 
-    def __init__(self, spec, model: str, instructions: str, question: str, history: list):
+    def __init__(self, spec, model: str, instructions: str, question: str, history: list, tools: dict | None = None, wish=None, room: int | None = None):
         self.spec, self.model, self.wire = spec, model, spec.wire_format
+        self.tools, self.wish, self.room = tools or {}, wish, room
         self.instructions, self.question, self.history = instructions, question, history
         self.turns: list = []  # [the model's own turn, its calls, our answers]
         self.rounds, self.text, self.cut, self.asks_again = 0, "", False, False
@@ -223,10 +326,23 @@ class _Line:
     def told(self, answer: dict) -> None:
         self.turns[-1][2].append(answer)
 
+    def asks(self) -> bool:
+        return self.wish is not None and self.wish.question is not None
+
+    def _make_room(self) -> None:
+        """The oldest part of the talk goes first."""
+        looked = sum(len(ask_tools.as_text(a)) for _, _, answers in self.turns for a in answers)
+        while self.history and looked + sum(len(p["q"]) + len(p["a"]) for p in self.history) > self.room:
+            self.history = self.history[1:]
+
     def request(self, method, url, headers=None, json=None):
+        if self.asks():
+            raise _Asked
         self.rounds += 1
         if time.monotonic() > self.until:
             raise Trouble("The AI took too long to answer. Ask for less at a time.")
+        if self.room is not None:
+            self._make_room()
         WRITE[self.wire](self, json)
         with ai_service._hardened_client(ai_service._timeout_for(self.spec.key, self.model)) as c:
             answer = c.request(method, url, headers=headers, json=json)
@@ -328,7 +444,7 @@ class _Line:
                 for c, a in zip(calls, answers)
             ]})  # fmt: skip
         body["contents"] = talk
-        needed = {t["name"]: t["parameters"].get("required") for t in ask_tools.offered().values()}
+        needed = {t["name"]: t["parameters"].get("required") for t in self.tools.values()}
         for tool in body["tools"][0]["functionDeclarations"]:
             if needed.get(tool["name"]):  # the loop leaves it out
                 tool["parameters"]["required"] = needed[tool["name"]]
@@ -365,31 +481,26 @@ def _arguments(given) -> dict:
 
 # -- the figures in an answer --------------------------------------------------
 
-# 1,234.56 or 1234.56, and as other languages write it: 1.234,56 and 1 234,56
-# (a plain space only before a decimal comma: "in 2026 120") and 1'234.56
-_THIN = "\u00a0\u202f\u2009'\u2019"
-_NUMBER = (
-    rf"\d{{1,3}}(?:[{_THIN}]\d{{3}})+(?:[.,]\d\d)?(?!\d)|\d{{1,3}}(?: \d{{3}})+,\d\d(?!\d)"
-    r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})*,\d\d(?!\d)|\d+(?:\.\d+)?"
-)
 _CURRENCY = r"(?:US\$|[$€£¥]|\b(?:USD|EUR|GBP|CAD|AUD)(?![A-Za-z]))"
 _AMOUNT = re.compile(
     rf"(?P<before>{_CURRENCY})?\s?(?P<between>[-\u2212(]?)(?<![\d.,/])(?P<number>{_NUMBER})(?!\d|/\d|[.,]\d)"
     r"(?P<times>\s?(?:k|m|thousand|million)\b)?(?P<after>\s?(?:%|percent\b|dollars?\b|euros?\b|USD\b|EUR\b|GBP\b|CAD\b|AUD\b|€|£))?",
     re.I,
 )
+_ONLY_A_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,4})?")
 _TIMES = {"k": 1000, "thousand": 1000, "m": 1_000_000, "million": 1_000_000}
 
 
-def unknown_amounts(text: str, answers: list) -> list[str]:
+def unknown_amounts(text: str, answers: list, own: list = ()) -> list[str]:
     """The amounts of money in `text`, as printed, that are in none of the
     tools' answers, exactly or rounded to the places they are printed with.
 
-    Only the answers' own numbers count, never one inside a text: a
-    description in the books is written by whoever sent the bill."""
+    Only the answers' own numbers count, and a text that is nothing but a
+    number, never one inside a text: a description in the books is written by
+    whoever sent the bill. `own` are the person's figures and the cards'."""
     known: set[float] = set()
     counts: set[float] = set()
-    for one in answers:
+    for one in [*answers, *own]:
         _numbers(one, known, counts)
     out = []
     # ** is how an answer sets its totals in bold
@@ -421,6 +532,9 @@ def _numbers(value, into: set, counts: set) -> None:
         return
     if isinstance(value, (int, float)):
         into.add(abs(float(value)))
+    elif isinstance(value, str):
+        if _ONLY_A_NUMBER.fullmatch(value.strip()):
+            into.add(float(value.strip().lstrip("-").replace(",", "")))
     elif isinstance(value, dict):
         for k, v in value.items():
             if k not in ("id", "account_id", "count"):  # not money
