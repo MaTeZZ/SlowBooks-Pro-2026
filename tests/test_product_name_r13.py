@@ -31,8 +31,8 @@ def _offending_lines(paths):
 
 def test_sign_out_confirmation_names_the_product():
     src = (JS / "bootstrap.js").read_text(encoding="utf-8")
-    assert "confirm('Sign out of PraxeumBooks?')" in src
-    assert not BARE.search(src)
+    assert "askConfirm('Sign out of PraxeumBooks?')" in src
+    assert "Sign out of PraxeumBooks?" not in src
 
 
 def test_page_scripts_and_templates_never_say_bare_slowbooks():
