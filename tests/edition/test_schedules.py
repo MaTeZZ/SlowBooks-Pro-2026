@@ -405,7 +405,7 @@ def test_a_waiting_card_names_its_copy_and_says_when_it_is_not_wanted_any_more(b
 def test_an_earlier_versions_records_are_brought_up_to_date(books):
     rid = schedule(books)
     choose(books, rid, "ask")
-    for column in ("agreed", "asked"):
+    for column in ("agreed", "asked", "company_rate"):
         sql(f"ALTER TABLE edition_schedule_rules DROP COLUMN {column}")
     sql("UPDATE edition_meta SET value = '1' WHERE key = 'schema'")
     assert books.get("/api/edition/schedules").json()["rules"][str(rid)]["mode"] == "ask"

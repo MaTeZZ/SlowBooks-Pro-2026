@@ -314,6 +314,10 @@ def test_the_invoice_form_asks_before_it_bills_what_a_schedule_bills(open_page):
     fake.same = "Miller has a recurring invoice of $500.00, next on Jan 31, 2027. Do you want both?"
     send = "() => document.getElementById('invoice-form').requestSubmit()"
     page.evaluate(send)
+    for _ in range(200):  # the server is asked first
+        if asked:
+            break
+        page.wait_for_timeout(50)
     questions_answered(page)
     assert asked == [fake.same + " Press OK to make this one too."] and posted == [], "Cancel goes back to the form"
     assert fake.asked_about == [{"customer_id": "1", "amount": "500.00"}]
