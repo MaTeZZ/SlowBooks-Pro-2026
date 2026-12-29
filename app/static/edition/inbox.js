@@ -22,7 +22,7 @@ const EditionInbox = {
     _wentOn: 0,     // when the next one took the place of the one before it
     // Name -> function(value) -> HTML: how a part of the server's `more`
     // (routes.MORE) is drawn under the list. Each part adds its own.
-    MORE: {},
+    MORE: { due: v => EditionSchedules.dueHtml(v), went_out: v => EditionSchedules.wentOutHtml(v) },
     TOO_SOON: 700,  // nobody has looked at a paper in less, in milliseconds
 
     STATES: {
@@ -172,7 +172,7 @@ const EditionInbox = {
             <div class="ed-card__what">
                 ${EditionInbox._link(i)}
                 ${ready ? '' : `<div class="ed-why">${escapeHtml(EditionInbox._why(i))}</div>`}
-                ${i.origin === 'schedule' && i.note ? `<div class="ed-why">${escapeHtml(i.note)}</div>` : ''}
+                ${i.origin === 'schedule' && i.note && !(i.reason || '').startsWith(i.note) ? `<div class="ed-why">${escapeHtml(i.note)}</div>` : ''}
                 ${i.lines && i.lines.length ? `<div>${i.lines.map(escapeHtml).join(' &middot; ')}</div>` : ''}
                 <div class="ed-meta">${i.date ? `Dated ${formatDate(i.date)}. ` : ''}${EditionInbox._from(i)}</div>
             </div>
@@ -487,7 +487,7 @@ const EditionInbox = {
         // beside its paper the entry is open to change, and what was checked
         // stands right under the fields
         return `${EditionInbox._lastHtml()}${EditionInbox._stateHtml(i)}
-            ${i.note && i.origin === 'schedule' ? `<p class="note--caution ed-note">${escapeHtml(i.note)}</p>` : ''}
+            ${i.note && i.origin === 'schedule' && !(i.reason || '').startsWith(i.note) ? `<p class="note--caution ed-note">${escapeHtml(i.note)}</p>` : ''}
             ${lists ? EditionInbox._fieldsHtml(i, paper, lists) + checks + does + order : does + order + checks}
             ${card.rows && card.rows.length ? `<details class="ed-part"${!lists && ['ready', 'needs_you', 'failed'].includes(i.state) ? ' open' : ''}><summary>Everything in it</summary>
                 <dl class="ed-facts">${card.rows.map(r => `<dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd>`).join('')}</dl></details>` : ''}

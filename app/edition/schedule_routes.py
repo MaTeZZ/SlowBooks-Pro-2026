@@ -4,14 +4,18 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import Field
 
-from app.edition import proposals, schedules
+from app.edition import proposals, routes, schedules
 from app.edition.routes import _approver, _refused, confirm_password
 from app.edition.bodies import StrictModel
 
 router = APIRouter(prefix="/api/edition/schedules", tags=["edition"], include_in_schema=False)
+
+
+routes.MORE["due"] = schedules.waiting_for_you
+routes.MORE["went_out"] = schedules.went_out
 
 
 class Choice(StrictModel):
@@ -29,7 +33,13 @@ class Skip(StrictModel):
 
 @router.get("")
 def rules():
-    return {"rules": schedules.rules()}
+    return {"rules": schedules.rules(), "a_day": schedules.A_DAY}
+
+
+@router.get("/same")
+def same(customer_id: int = Query(..., ge=1, le=2**53), amount: Decimal = Query(..., ge=0, le=Decimal("100000000"))):
+    """For the invoice form: what a schedule bills this customer just now."""
+    return {"text": schedules.beside_a_schedule(customer_id, amount.quantize(Decimal("0.01")))}
 
 
 @router.put("/{recurring_id}")

@@ -182,7 +182,7 @@ def test_not_this_to_one_says_so_on_the_ones_that_wait_for_it(books, smtp):
     choose(books, rid, "ask")
     schedules.run()
     first, second = inbox(books)[::-1][:2]
-    assert second["state"] == "ready"
+    assert second["state"] == "needs_you" and "late already" in second["reason"], "two months late when it arrives"
     codes = [{c["code"] for c in books.get(f"/api/edition/proposals/{i['ref']}").json()["checks"]} for i in (first, second)]
     assert "later" not in codes[0] and "later" in codes[1], "the page offers to skip the first only"
     assert books.post(f"/api/edition/proposals/{first['ref']}/reject", json={"content_hash": first["content_hash"]}).status_code == 200
@@ -192,7 +192,8 @@ def test_not_this_to_one_says_so_on_the_ones_that_wait_for_it(books, smtp):
     refused = approve(books, second)
     assert refused.status_code == 409 and refused.json()["detail"] == left[0]["reason"]
     assert books.post(f"/api/edition/schedules/{rid}/skip", json={"occurrence": THREE_MONTHS_AGO}).status_code == 200
-    assert {c["state"] for c in inbox(books)} == {"ready"}, "they no longer wait for it"
+    waiting = inbox(books)
+    assert not any("not this" in (c["reason"] or "") for c in waiting) and waiting[0]["state"] == "ready", "they no longer wait for it"
     assert approve(books, second).json()["state"] == "applied" and len(smtp.mail) == 1
 
 
