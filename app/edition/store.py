@@ -450,11 +450,10 @@ def forget_in_copy(cur) -> None:
     and without the papers nobody has entered. One that belongs to an entry
     goes along as its attachment. (The copy is written anew afterwards, so
     nothing of what is deleted stays in the file.)"""
-    if cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'stored_files'").fetchone():
-        cur.execute(
-            "DELETE FROM stored_files WHERE kind = 'edition_document' "
-            "AND id NOT IN (SELECT stored_file_id FROM attachments WHERE stored_file_id IS NOT NULL)"
-        )
+    there = {n for (n,) in cur.execute("SELECT name FROM sqlite_master WHERE name IN ('stored_files', 'attachments')")}
+    if "stored_files" in there:
+        kept = " AND id NOT IN (SELECT stored_file_id FROM attachments WHERE stored_file_id IS NOT NULL)" if "attachments" in there else ""
+        cur.execute(f"DELETE FROM stored_files WHERE kind = 'edition_document'{kept}")
     names = cur.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'edition\\_%' ESCAPE '\\'"
     ).fetchall()
