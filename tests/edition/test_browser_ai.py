@@ -7,7 +7,7 @@ pytest.importorskip("playwright.sync_api")
 
 from tests.app_questions import on_question  # noqa: E402
 from tests.edition.ai_fake import AI  # noqa: E402
-from tests.edition.inbox_fake import Inbox  # noqa: E402
+from tests.edition.inbox_fake import Inbox, item, step  # noqa: E402
 from tests.test_browser_ui import API, _open  # noqa: E402
 from tests.test_theme_contrast import PAGE_SWEEP, _theme, below_threshold, browser_fixture  # noqa: E402,F401
 
@@ -23,13 +23,13 @@ def open_page_fixture(browser, monkeypatch):
     monkeypatch.setitem(API, "/api/analytics/dashboard", {"period": {"name": "month", "start": "2026-12-01", "end": "2026-12-24"}, "totals": {}})
     pages = []
 
-    def start(ai, at, ready, role=None, tokens=(), width=1280, height=900):
+    def start(ai, at, ready, role=None, tokens=(), width=1280, height=900, inbox=None):
         page = _open(browser, width, height, "#/")
         pages.append(page)
         page.errors = []
         page.on("pageerror", lambda e: page.errors.append(str(e)))
         on_question(page, lambda d: d.accept())
-        inbox = Inbox()
+        page.inbox = inbox = inbox or Inbox()
         inbox.connections = {str(t["id"]): "read" for t in tokens}
         page.route("**/api/edition/**", inbox.handle)
         page.route("**/api/tokens", lambda route: route.fulfill(json=list(tokens)))
@@ -430,6 +430,7 @@ def test_find_it_try_it_use_it(settings):
     page.select_option("#ed-ai-model", label="gemma-3-12b")
     page.click("#ed-ai-try")
     page.wait_for_function("() => document.getElementById('ed-ai-said').textContent === 'Good for AI Insights. Too small for questions.'")
+    page.evaluate(SETTLE)
     page.click("#ed-ai-use")
     page.wait_for_function("() => document.getElementById('ed-ai-now').innerText.includes('Stays on this computer')")
     assert ai.calls == [
@@ -611,7 +612,7 @@ def test_a_question_and_its_answer(open_page):
     ai = AI("openai", "gpt-x")
     page = open_page(ai, "#/inbox", "#ed-ask")
     assert _text(page, "#ed-ask .ed-where") == "Sent to OpenAI"
-    assert page.get_by_label("Ask about your books").count() == 1
+    assert page.get_by_label("Tell the assistant, or ask").count() == 1
     _ask(page, "What did we spend on fuel?")
     assert _text(page, ".ed-answer") == (
         "What did we spend on fuel? You spent $412.10 on fuel. "
@@ -734,10 +735,371 @@ def test_who_may_ask(open_page):
             assert page.locator(".ed-answer").count() == 1
 
 
+# -- a wish, and its cards --------------------------------------------------------
+
+WISH = "Enter $42.50 at Shell, $18 at Costco and invoice Miller 3 hours"
+
+
+def _wished(inbox, *cards, asks=None, stopped=None, answer="Prepared.", wish="WSH234"):
+    """What the server says of a wish, and its cards in the Inbox."""
+
+    def said(body):
+        made = []
+        for ref, title, more in cards:
+            words = [body["question"]] if "wish" not in body else [WISH, body["question"]]
+            one = item(ref, title, "42.50", [], wish=wish, asked_for={"by": "ana", "words": words}, proposer="Assistant, for ana", **more)
+            inbox.items.append(one)
+            made.append({k: one[k] for k in ("ref", "title", "amount", "state", "reason", "tier")})
+        return 200, {"answer": answer, "used": [], "where_text": "Sent to OpenAI", "as_of": "2026-12-24", "wish": wish if made or asks else None,
+                     "cards": made, "asks": asks, "stopped": stopped}  # fmt: skip
+
+    return said
+
+
+LOOK = {"state": "needs_you", "reason": "Nobody gave $18.00. Check it.", "checks": [{"level": "look", "code": "not_said", "text": "Nobody gave $18.00. Check it."}]}
+THREE = [("WISHA2", "Expense: Shell, $42.50", {}), ("WISHB3", "Expense: Costco, $18.00", LOOK), ("WISHC4", "Invoice: Miller & Sons, $450.00", {"kind": "invoice", "steps": [step(1, "/api/invoices")]})]
+
+
+@pytest.fixture(name="wishing")
+def wishing_fixture(open_page):
+    """The Inbox with an AI that may prepare; page.ai is it."""
+
+    def start(*cards, items=(), role=None, width=1280, ai=None, **ends):
+        inbox = Inbox(list(items))
+        ai = ai or AI("openai", "gpt-x")
+        ai.answer = _wished(inbox, *cards, **ends)
+        page = open_page(ai, "#/inbox", ".ed-tabs", inbox=inbox, role=role, width=width)
+        page.ai = ai
+        return page
+
+    return start
+
+
+def _cards(page):
+    return [" ".join(t.split()) for t in page.locator(".ed-prepared li").all_inner_texts()]
+
+
+def test_a_wish_is_answered_with_its_cards(wishing):
+    page = wishing(*THREE)
+    assert page.get_attribute("#ed-question", "placeholder") == "Invoice Miller 3 hours of consulting"
+    assert page.inner_text('#ed-ask button[type="submit"]') == "Go"
+    _ask(page, WISH)
+    assert page.ai.calls == [("POST", "/edition/ask", {"question": WISH, "history": []})]
+    page.wait_for_selector('.ed-card[data-ref="WISHC4"]')
+    assert page.inner_text(".ed-prepared h4") == "Prepared, not entered yet: 3 cards"
+    assert _cards(page) == ["Expense: Shell, $42.50 Ready", "Expense: Costco, $18.00 Needs you: Nobody gave $18.00. Check it.", "Invoice: Miller & Sons, $450.00 Ready"]
+    assert page.get_attribute(".ed-count", "data-n") == "3", "the menu's number is as new"
+    card = _text(page, '.ed-card[data-ref="WISHA2"] .ed-meta')
+    assert card.startswith(f'Dated Dec 22, 2026. Asked for by ana: "{WISH}", Dec 24, 2026,') and "Prepared by" not in card
+    assert page.is_checked('[data-ref="WISHA2"] .ed-pick'), "the person's own words were what it was held against"
+
+
+def test_look_at_them_and_yes_and_next_stay_inside_the_wish(wishing):
+    others = [item("OTHER2", "Expense: City Parking, $9.00", "9.00", [], document="DOC234", wish=None), item("LATER9", "Expense: Zeta, $9.00", "9.00", [])]
+    page = wishing(*THREE, items=others)
+    _ask(page, WISH)
+    page.wait_for_selector('.ed-card[data-ref="WISHC4"]')
+    page.click("text=Look at them")
+    page.wait_for_selector('#ed-item[data-ref="WISHA2"]')
+    assert f'Asked for by ana: "{WISH}"' in page.inner_text("#ed-item")
+    seen = []
+    for ref in ("WISHA2", "WISHC4", "WISHB3"):
+        page.wait_for_selector(f'#ed-item[data-ref="{ref}"]')
+        seen.append(page.inner_text("#ed-item [type=submit]"))
+        # the second press of a double click falls on the next card, which nobody has seen
+        page.evaluate("() => { const f = document.getElementById('ed-item'); if (EditionInbox._wentOn) f.requestSubmit(); }")
+        page.wait_for_timeout(750)
+        page.click("#ed-item [type=submit]")
+    assert seen == ["Yes and next", "Yes and next", "Yes"]
+    page.wait_for_function("() => document.querySelector('.ed-prepared h4').textContent === 'Prepared: 3 cards. You decided all of them.'")
+    assert _cards(page) == [f"{title} Decided" for _, title, _ in THREE] and page.locator("text=Look at them").count() == 0
+    assert [p for m, p, _ in page.inbox.calls if p.endswith("/approve")] == [f"/proposals/{ref}/approve" for ref in ("WISHA2", "WISHC4", "WISHB3")]
+
+
+def test_what_the_page_says_of_the_cards_follows_the_inbox(wishing):
+    page = wishing(*THREE)
+    _ask(page, WISH)
+    page.click('.ed-card[data-ref="WISHA2"] >> text=Yes')
+    page.wait_for_function("() => document.querySelector('.ed-prepared h4').textContent === 'Prepared, not entered yet: 2 of 3 cards'")
+    assert _cards(page)[0] == "Expense: Shell, $42.50 Decided"
+    # decided somewhere else, and the list drawn again
+    page.inbox._decided(page.inbox.find("WISHB3"), "rejected")
+    page.evaluate("App.navigate('#/')")
+    page.wait_for_selector("#ed-answers", state="detached")
+    page.evaluate("App.navigate('#/inbox')")
+    page.wait_for_selector(".ed-prepared")
+    assert page.inner_text(".ed-prepared h4") == "Prepared, not entered yet: 1 of 3 cards"
+
+
+def test_the_cards_are_the_inboxs_whatever_the_ai_says_of_them(wishing):
+    bad = '<img src=x onerror="window.hit=1">'
+    page = wishing(("WISHA2", bad, {"state": "needs_you", "reason": bad}), answer=f"I entered and paid 7 cards: {bad}", stopped=bad)
+    _ask(page, bad)
+    page.wait_for_selector('.ed-card[data-ref="WISHA2"]')
+    assert page.inner_text(".ed-prepared h4") == "Prepared, not entered yet: 1 card" and page.is_visible("text=Look at it")
+    assert _cards(page) == [f"{bad} Needs you: {bad}"]
+    assert page.evaluate("[window.hit, document.querySelectorAll('.ed-answer img, .ed-card img').length]") == [None, 0]
+
+
+def test_one_that_stopped_early_says_so_above_its_cards(wishing):
+    page = wishing(THREE[0], answer="", stopped="The AI stopped before it was finished. What it prepared is below.")
+    _ask(page, WISH)
+    said = _text(page, ".ed-answer")
+    assert "The AI stopped before it was finished. What it prepared is below. Prepared, not entered yet: 1 card" in said and "gave no answer" not in said
+
+
+def test_a_question_asked_back_is_answered_with_a_press(wishing):
+    back = {"question": "Which Miller?", "choices": ["Miller & Sons", "<b>Miller</b> Supply"]}
+    page = wishing(asks=back, answer="")
+    _ask(page, WISH)
+    assert _text(page, ".ed-back") == "Which Miller?" and "gave no answer" not in _text(page, ".ed-answer")
+    assert page.evaluate("document.activeElement.id") == "ed-other"
+    buttons = page.get_by_role("group", name="Which Miller?").get_by_role("button")
+    assert buttons.all_inner_texts() == back["choices"]
+    page.ai.answer = _wished(page.inbox, THREE[2])
+    buttons.nth(1).click()
+    page.wait_for_selector(".ed-prepared")
+    assert page.ai.calls[-1][2] == {"question": "<b>Miller</b> Supply", "wish": "WSH234", "history": [{"q": WISH, "a": "Which Miller?"}]}
+    assert page.locator(".ed-choices, #ed-other").count() == 0, "it is asked and answered once"
+    page.wait_for_selector('.ed-card[data-ref="WISHC4"]')
+    assert f'"{WISH}", then "<b>Miller</b> Supply"' in page.inner_text('.ed-card[data-ref="WISHC4"]')
+
+
+def test_a_new_wish_is_no_answer_to_the_last_one(wishing):
+    page = wishing(asks={"question": "How much was it?", "choices": []}, answer="Shell is clear.")
+    _ask(page, "Enter the Shell receipt")
+    assert page.get_by_label("Your answer").count() == 1 and page.locator(".ed-choices").count() == 0
+    page.fill("#ed-other", "42.")
+    _ask(page, "Who owes us?")
+    assert "wish" not in page.ai.calls[-1][2] and page.locator("#ed-other").count() == 1, "one box, for the newest question"
+    page.evaluate("EditionAsk._said.forEach((r, n) => { if (!n) r.asks = null; }); EditionAsk._draw()")
+    assert page.input_value("#ed-other") == "42.", "what was typed is there still"
+    page.ai.answer = lambda body: (404, {"detail": "That request is finished. Type it again as a new one."})
+    page.fill("#ed-other", "42.50")
+    page.press("#ed-other", "Enter")
+    page.wait_for_selector("text=That request is finished.")
+    assert page.ai.calls[-1][2]["wish"] == "WSH234" and page.locator("#ed-other").count() == 0
+
+
+def test_an_answer_that_did_not_go_through_can_be_sent_again(wishing):
+    page = wishing(asks={"question": "How much was it?", "choices": ["$42.50"]}, answer="")
+    _ask(page, "Enter the Shell receipt")
+    page.ai.answer = lambda body: (502, {"detail": "OpenAI took too long to answer. Try again in a few minutes."})
+    page.fill("#ed-other", "$42.50")
+    page.press("#ed-other", "Enter")
+    page.wait_for_selector("text=took too long")
+    assert page.input_value("#ed-other") == "$42.50" and page.evaluate("document.activeElement.id") == "ed-other"
+
+
+def test_the_list_is_not_drawn_under_a_dialog(wishing):
+    page = wishing(*THREE, items=[item("SHELL2", "Expense: Ferry, $9.00", "9.00", [])])
+    page.evaluate("""() => { const post = API.post; window.letGo = null;
+        API.post = async (...a) => { if (a[0] === '/edition/ask') await new Promise(r => { window.letGo = r; }); return post.apply(API, a); }; }""")
+    page.fill("#ed-question", WISH)
+    page.press("#ed-question", "Enter")
+    page.wait_for_function("() => !!window.letGo")
+    assert "Working on it" in page.inner_text("#ed-answers")
+    page.click('.ed-card[data-ref="SHELL2"] >> text=Look')
+    page.wait_for_selector("#ed-item")
+    page.evaluate("window.letGo()")
+    page.wait_for_function("() => !EditionAsk._asking")
+    page.evaluate(SETTLE)
+    assert page.locator(".ed-card").count() == 1 and page.is_visible("#ed-item")
+    page.keyboard.press("Escape")
+    page.wait_for_selector('.ed-card[data-ref="WISHA2"]')
+
+
+def test_several_lines_stay_several_lines(wishing):
+    page = wishing(THREE[0])
+    page.click("#ed-question")
+    low = page.locator("#ed-question").bounding_box()["height"]
+    page.keyboard.type("Shell 42.50")
+    page.keyboard.press("Shift+Enter")
+    page.keyboard.type("Costco 18")
+    assert page.locator("#ed-question").bounding_box()["height"] > low + 10
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".ed-prepared")
+    assert page.ai.calls[-1][2]["question"] == "Shell 42.50\nCostco 18"
+    assert abs(page.locator("#ed-question").bounding_box()["height"] - low) < 2, "and the box is small again"
+
+
+def test_where_nothing_can_be_prepared_it_is_the_box_for_questions(wishing):
+    cannot = "This AI answers questions, but it has not shown that it can prepare entries. An administrator can try it under Settings, Connections, AI."
+
+    def box(page):
+        return page.inner_text('#ed-ask button[type="submit"]'), page.locator(".ed-ask__why").all_inner_texts()
+
+    page = wishing(ai=AI("local", "qwen3:14b"))
+    assert page.get_by_label("Ask about your books").count() == 1 and box(page) == ("Ask", [f"{cannot} AI settings"])
+    page = wishing(ai=AI("local", "qwen3:14b"), role="bookkeeper")
+    assert box(page) == ("Ask", [cannot])
+    page = wishing(role="accountant")
+    assert box(page) == ("Ask", []), "the page has a line for a role already"
+    page = wishing(ai=AI("local", "qwen3:14b", prepares=True))
+    assert box(page) == ("Go", [])
+
+
+def test_a_pause_turns_it_into_the_box_for_questions(wishing):
+    page = wishing()
+    page.fill("#ed-question", "half a wish")
+    page.click("#ed-pause")
+    page.wait_for_selector("#ed-paused:not([hidden])")
+    assert page.inner_text('#ed-ask button[type="submit"]') == "Ask" and page.input_value("#ed-question") == "half a wish"
+    page.click("#ed-pause")
+    page.wait_for_function("() => document.querySelector('#ed-ask button').textContent === 'Go'")
+
+
+def test_a_schedules_card_of_a_wish_says_who_asked(open_page):
+    one = item("SCHED2", "Recurring invoice: Omega, $80.00", "80.00", [], origin="schedule", proposer="ana", wish="WSH234", asked_for={"by": "ana", "words": ["x" * 300]})
+    page = open_page(AI(), "#/inbox", ".ed-card", inbox=Inbox([one]))
+    assert f'Asked for by ana: "{"x" * 120}…"' in page.inner_text(".ed-card .ed-meta")
+    page.click(".ed-card >> text=Look")
+    page.wait_for_selector("#ed-item")
+    assert "x" * 300 in page.inner_text("#ed-item"), "all of it where there is room"
+
+
+# -- the key of an AI on this computer or network ------------------------------------
+
+STUDIO, OLLAMA = "http://127.0.0.1:1234", "http://127.0.0.1:11434"
+
+
+def _key_line(page):
+    page.wait_for_selector("#ed-ai-key-said:not([hidden])")
+    return page.inner_text("#ed-ai-key-said")
+
+
+def _sent(ai, path):
+    return [body.get("local_api_key") for m, p, body in ai.calls if p == path]
+
+
+def test_a_program_that_wants_a_key_asks_for_it_where_it_is_typed(settings):
+    ai = AI(locked={STUDIO: "k-1"})
+    page = settings(ai, "local")
+    assert page.get_by_label("Key (only if your AI asks for one)").get_attribute("type") == "password"
+    page.click("text=Find it")
+    assert _key_line(page) == "LM Studio: This AI wants a key. Type it here."
+    assert page.evaluate("document.activeElement.id") == "ed-ai-key"
+    assert page.locator("#ed-ai-model option").all_inner_texts() == ["Choose a model...", "qwen3:14b", "qwen3:32b"], "the other one is offered meanwhile"
+    page.fill("#ed-ai-key", "wrong")
+    page.press("#ed-ai-key", "Enter")
+    page.wait_for_function("() => document.getElementById('ed-ai-key-said').textContent.includes('did not accept')")
+    page.fill("#ed-ai-key", "k-1")
+    page.press("#ed-ai-key", "Enter")
+    page.wait_for_function("() => [...document.querySelectorAll('#ed-ai-model option')].some(o => o.textContent === 'gemma-3-12b')")
+    assert page.is_hidden("#ed-ai-key-said")
+    # the other program never gets it, though it is tried with the key still in its box
+    page.select_option("#ed-ai-model", label="qwen3:14b")
+    page.click("#ed-ai-try")
+    page.wait_for_function("() => document.getElementById('ed-ai-said').textContent.startsWith('Good for')")
+    page.evaluate(SETTLE)
+    page.select_option("#ed-ai-model", label="gemma-3-12b")
+    page.click("#ed-ai-try")
+    page.wait_for_function("() => document.getElementById('ed-ai-said').textContent.startsWith('Good for')")
+    page.evaluate(SETTLE)
+    assert {(b["url"], b.get("local_api_key")) for m, p, b in ai.calls if p.endswith("/test")} == {(OLLAMA, None), (STUDIO, "k-1")}
+    page.click("#ed-ai-use")
+    page.wait_for_selector("#ed-ai-key-saved:not([hidden])")
+    assert _text(page, "#ed-ai-key-saved") == "A key is saved. Change Remove" and page.is_hidden("#ed-ai-key-row")
+    assert "k-1" not in page.content() and page.input_value("#ed-ai-key") == ""
+
+
+def test_a_typed_address_that_wants_a_key(settings):
+    at = "http://192.168.1.20:11434"
+    ai = AI(locked={at: "k-2"})
+    page = settings(ai, "local")
+    page.fill("#ed-ai-url", at)
+    assert page.inner_text("#ed-ai-http") == "Your data travels unencrypted in your network. Use https if your AI offers it."
+    page.fill("#ed-ai-key", "k-2")
+    assert page.inner_text("#ed-ai-http").startswith("The key and your data travel unencrypted")
+    page.click("#ed-ai-look")
+    page.wait_for_selector("#ed-ai-model:not([disabled])")
+    assert _sent(ai, "/edition/ai/local/look") == [None, "k-2"], "first without: only a program that asks gets it"
+    page.click("#ed-ai-use")
+    page.wait_for_selector("#ed-ai-key-saved:not([hidden])")
+    assert ai.local["key"] == "k-2"
+    page.fill("#ed-ai-url", "https://ai-pc.local")
+    assert "unencrypted" in page.inner_text("#ed-ai-http"), "the one chosen above is meant, until another is looked at"
+
+
+@pytest.mark.parametrize("url", ["http://localhost:1234", "127.0.0.1:1234", "https://192.168.1.20"])
+def test_no_word_about_the_network_where_there_is_none_or_https(url, settings):
+    page = settings(AI(), "local")
+    page.fill("#ed-ai-url", url)
+    assert page.is_hidden("#ed-ai-http")
+
+
+def test_two_programs_that_want_a_key(settings):
+    ai = AI(locked={STUDIO: "a", OLLAMA: "b"})
+    page = settings(ai, "local")
+    page.fill("#ed-ai-key", "a")
+    page.click("text=Find it")
+    assert _key_line(page).startswith("Ollama and LM Studio want a key. Write the address of the one you use")
+    assert ai.calls == [], "it is one of theirs, and a person says whose"
+
+
+def test_changing_and_removing_the_saved_key(settings):
+    ai = AI("local", "gemma-3-12b", prepares=True)
+    ai.local |= {"url": STUDIO, "key": "old"}
+    page = settings(ai)
+    page.wait_for_selector("#ed-ai-key-saved:not([hidden])")
+    page.click("#ed-ai-key-change")
+    assert page.evaluate("document.activeElement.id") == "ed-ai-key" and page.is_hidden("#ed-ai-key-save")
+    page.click("text=Keep the saved one")
+    assert page.is_visible("#ed-ai-key-saved") and ai.calls == []
+    page.click("#ed-ai-key-change")
+    page.fill("#ed-ai-key", "new")
+    assert page.inner_text("#ed-ai-key-save") == "Save the key for 127.0.0.1:1234"
+    page.press("#ed-ai-key", "Enter")
+    page.wait_for_selector(".toast:has-text('Key saved')")
+    assert ai.calls == [("PUT", AI_PUT, {"local_api_key": "new"})] and page.is_visible("#ed-ai-key-saved")
+    page.click("#ed-ai-key-saved >> text=Remove")
+    page.wait_for_selector(".toast:has-text('Key removed')")
+    assert ai.calls[-1] == ("PUT", AI_PUT, {"local_api_key": None}) and page.is_visible("#ed-ai-key-row")
+
+
+def test_another_address_forgets_the_key_and_the_page_says_so_first(settings):
+    ai = AI("local", "gemma-3-12b", prepares=True)
+    ai.local |= {"url": STUDIO, "key": "old"}
+    page = settings(ai)
+    page.click("text=Find it")
+    page.wait_for_selector("#ed-ai-model:not([disabled])")
+    page.select_option("#ed-ai-model", label="gemma-3-12b")
+    assert page.is_hidden("#ed-ai-http")
+    page.select_option("#ed-ai-model", label="qwen3:14b")
+    assert page.inner_text("#ed-ai-http") == f"The saved key belongs to {STUDIO}. It is forgotten when you use this AI."
+    page.click("#ed-ai-use")
+    page.wait_for_function("() => document.getElementById('ed-ai-key-saved').hidden")
+    assert ai.calls[0] == ("PUT", AI_PUT, {"local_url": OLLAMA, "local_scope": "computer"})
+
+
+def test_a_saved_key_that_does_not_fit_any_more(settings):
+    ai = AI("local", "gemma-3-12b", locked={STUDIO: "newer"}, prepares=True)
+    ai.local |= {"url": STUDIO, "key": "old"}
+    page = settings(ai)
+    page.click("text=Find it")
+    assert _key_line(page) == "LM Studio: This AI did not accept the key." and page.is_visible("#ed-ai-key")
+
+
+def test_a_bookkeeper_sees_no_key_and_changes_none(settings):
+    page = settings(AI("local", "gemma-3-12b"), role="bookkeeper")
+    assert page.is_disabled("#ed-ai-key")
+
+
+def test_the_ai_in_use_is_tried_where_it_is_named(settings):
+    ai = AI("local", "gemma-3-12b", test=(200, {"insights": True, "ask": True, "prepare": True, "sentence": "Good for all."}))
+    ai.local["url"] = STUDIO
+    page = settings(ai)
+    assert "It has not shown yet that it can prepare entries, so it only answers questions." in _text(page, "#ed-ai-now")
+    page.click("text=Try it now")
+    page.wait_for_function("() => !document.getElementById('ed-ai-now').textContent.includes('has not shown')")
+    assert page.inner_text("#ed-ai-said") == "Good for all."
+    assert ai.calls == [("POST", "/edition/ai/local/test", {"url": STUDIO, "model": "gemma-3-12b", "scope": "computer"})]
+
+
 # -- how it looks ----------------------------------------------------------------
 
 SPILLS = """() => { const width = document.documentElement.clientWidth;
-    return [...document.querySelectorAll('#settings-edition-ai *, .ed-ask *, #ed-answers *')].filter(el => {
+    return [...document.querySelectorAll('#settings-edition-ai *, .ed-ask *, #ed-answers *, .ed-card *')].filter(el => {
         const r = el.getBoundingClientRect(); return r.width && !el.closest('.hint-pop') && (r.right > width + 0.5 || r.left < -0.5);
     }).map(el => el.id || el.className || el.tagName); }"""
 
@@ -775,4 +1137,23 @@ def test_its_words_can_be_read_in_both_themes(settings, theme):
     _ask(page, "How much?")
     swept[theme, "ask"] = page.evaluate(PAGE_SWEEP)
     assert any("You spent" in it["text"] for it in swept[theme, "ask"])
+    ai.answer = _wished(page.inbox, *THREE, asks={"question": "Which Miller?", "choices": ["Miller & Sons"]}, stopped="It stopped.")
+    _ask(page, "A wish")
+    page.wait_for_selector('.ed-card[data-ref="WISHC4"]')
+    swept[theme, "wish"] = page.evaluate(PAGE_SWEEP)
+    assert any("Which Miller" in it["text"] for it in swept[theme, "wish"])
     assert below_threshold(swept) == []
+
+
+@pytest.mark.parametrize("size", [100, 150])
+def test_a_wish_is_in_reach_on_a_phone(wishing, size):
+    long = "Miller & Sons Heating, Cooling and Refrigeration Services of Greater Astoria, LLC and Partners"
+    page = wishing(*THREE, ("WISHD5", f"Invoice: {long}, $1,450.00", LOOK), asks={"question": f"Which one: {long}?", "choices": [long[:80], "x" * 80, "No"]}, width=390)
+    page.evaluate("size => PraxeumBooksTextSize.apply(size)", size)
+    _ask(page, WISH)
+    page.wait_for_selector('.ed-card[data-ref="WISHD5"]')
+    if size == 100:
+        assert page.evaluate(SPILLS) == []
+    assert page.evaluate("() => { const c = document.getElementById('content'); return c.scrollWidth - c.clientWidth; }") <= 0
+    for name in ("Go", "Answer", "Look at them"):
+        assert page.get_by_role("button", name=name, exact=True).bounding_box()["height"] >= 20

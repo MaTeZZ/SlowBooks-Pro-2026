@@ -10,11 +10,12 @@ OK = {"level": "ok", "code": "ok"}
 
 
 def item(ref, title, amount, lines, **more):
+    """One card. `wish`: None for what Claude Code prepared by itself."""
     state = more.get("state", "ready")
     made = {
         "ref": ref, "origin": "ai", "proposer": AI, "kind": "expense", "tier": "batch", "state": state,
         "reason": None, "note": None, "amount": amount, "content_hash": ref.lower().ljust(64, "0"), "subject": None,
-        "batch": None, "made_at": "2026-12-24T17:42:00+00:00", "decided_at": None, "decided_by": None,
+        "batch": None, "document": None, "wish": ref if more.get("origin", "ai") == "ai" else None, "asked_for": None, "made_at": "2026-12-24T17:42:00+00:00", "decided_at": None, "decided_by": None,
         "title": title, "party": None, "date": "2026-12-22", "lines": lines,
         "card": {}, "checks": [], "history": [{"at": "2026-12-24T17:42:00+00:00", "event": "proposed", "actor": AI, "data": {}}],
         "steps": [{"position": 1, "method": "POST", "path": "/api/expenses", "query": [], "body": {}, "state": "waiting", "records": [], "error": None}],
@@ -113,6 +114,8 @@ class Inbox:
             n = {s: sum(i["state"] == s for i in self.items) for s in ("ready", "needs_you", "failed", "unclear")}
             ready = n.pop("ready")
             return 200, {"ready": ready, "needs_you": sum(n.values()), "waiting": ready + sum(n.values())}
+        if path == "/ask":
+            return 404, {"detail": "Not Found"}
         if path == "/inbox":
             shut = ("applied", "rejected", "undone")
             items = [i for i in self.items if (i["state"] in shut) == (query["group"] == "done")]

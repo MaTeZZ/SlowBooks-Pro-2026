@@ -214,6 +214,37 @@ def test_one_yes_stays_within_the_limits(open_inbox):
     assert page.is_disabled("#ed-yes")
 
 
+def test_what_claude_code_prepared_by_itself_waits_for_a_tick(open_inbox):
+    """Nothing here can say whose figures those are, so a person looks first."""
+    own = item("CLAUD2", "Expense: Quarry, $90.00", "90.00", [], wish=None)
+    paper = item("PAPER3", "Expense: Shell, $42.50", "42.50", [], wish=None, document="DOC234")
+    asked = item("ASKED4", "Expense: Costco, $18.00", "18.00", [])
+    inbox = Inbox([own, paper, asked])
+    page = open_inbox(inbox)
+
+    def ticked():
+        return page.eval_on_selector_all(".ed-pick:checked", "all => all.map(b => b.closest('[data-ref]').dataset.ref)")
+
+    assert ticked() == ["PAPER3", "ASKED4"] and page.text_content("#ed-yes") == "Yes to these 2"
+    assert "What an AI prepared in its own window is not ticked for you: look at it first." in page.inner_text(".ed-group .ed-lead")
+    page.check('[data-ref="CLAUD2"] .ed-pick')
+    page.uncheck('[data-ref="ASKED4"] .ed-pick')
+    page.click('[data-ref="PAPER3"] >> text=Yes')
+    _gone(page, "PAPER3")
+    assert ticked() == ["CLAUD2"], "what the person ticked, and unticked, stays when the list is drawn again"
+    page.uncheck('[data-ref="CLAUD2"] .ed-pick')
+    assert page.text_content("#ed-yes") == "Yes to these" and page.is_disabled("#ed-yes")
+    page.check("#ed-all")
+    page.click("#ed-yes")
+    _gone(page, "CLAUD2")
+    assert [i["ref"] for i in inbox.calls[-1][2]["items"]] == ["CLAUD2", "ASKED4"]
+
+
+def test_no_word_about_it_where_nothing_waits_for_a_tick(open_inbox):
+    page = open_inbox(Inbox())
+    assert "not ticked for you" not in page.inner_text("#ed-open")
+
+
 def test_a_batch_that_stops_says_why_and_shows_what_is_left(open_inbox):
     inbox = Inbox()
 
@@ -470,7 +501,7 @@ def test_an_unclear_email_is_not_looked_for_in_the_books(open_inbox):
 def test_what_was_partly_taken_back_is_not_sent_again(open_inbox):
     half = item("HALFX2", "Expense: Beta, $20.00", "20.00", [], state="failed", can_undo=True, reason="Not all of it could be undone. The period is closed.",
                 steps=[step(1, "/api/expenses", "applied"), step(2, "/api/expenses", "undone"), step(3, "/api/expenses", "failed")])
-    page = open_inbox(Inbox([half, {**half, "ref": "STUCK3", "can_undo": False}]))
+    page = open_inbox(Inbox([half, {**half, "ref": "STUCK3", "wish": "STUCK3", "can_undo": False}]))
     assert _look(page, "HALFX2").get_by_role("button").all_inner_texts() == ["Close", "Undo what was done", "Not this"]
     assert _look(page, "STUCK3").get_by_role("button").all_inner_texts() == ["Close", "Not this"]
 

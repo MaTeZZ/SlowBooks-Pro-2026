@@ -62,12 +62,14 @@ const EditionAIPage = {
     _asked: false,  // the four lines on the page are as new as the rest of it
     _checking: false,
     _again: false,
+    _keyed: '',        // the address the typed key is for, once a program there asked for it
+    _changing: false,  // another key is being typed in place of the saved one
 
     // [its name, what it means, what it costs, where the words go]
     CHOICES: {
         claude: ['My Claude plan (Claude Code)', 'Claude works in its own window and prepares entries for your Inbox.',
             'Needs a paid Claude plan and uses its limits. Nothing more to pay.', 'What it reads is sent to Anthropic, the maker of Claude.'],
-        key: ['A pay-per-use key', 'AI Insights, and questions about your books, here in PraxeumBooks.',
+        key: ['A pay-per-use key', 'AI Insights, questions about your books, and entries prepared for your Inbox, here in PraxeumBooks.',
             'You pay the company you choose for each use, up to a limit you set.', 'What it reads is sent to that company.'],
         local: ['AI on this computer or network', 'The same, with an AI program you installed yourself, such as Ollama or LM Studio.',
             'No cost per use. It needs a strong computer.', 'What it reads stays on your computer or network.'],
@@ -87,7 +89,7 @@ const EditionAIPage = {
                 { name: 'A pay-per-use key', id: 'ed-ai-key-help', text: `A key is a long password that lets PraxeumBooks ask an AI for you. You make it on the AI company's own website,
                 where you also set up how you pay them.` },
                 { name: 'AI on this computer or network', id: 'ed-ai-local-help', text: `Some of these programs also list models that run on their maker's own servers.
-                PraxeumBooks leaves those out.` },
+                PraxeumBooks leaves those out. If your program asks for a key, its own settings show it.` },
             ])}</div>
             <p class="hint hint--locked ed-note hidden" data-admin-note>AI settings are changed by an administrator.</p>
             <fieldset class="ed-modes"><legend>Which AI should help?</legend>
@@ -110,8 +112,17 @@ const EditionAIPage = {
                 <div class="ed-ai-row"><button type="button" class="btn btn-secondary" data-admin onclick="EditionAIPage.find(this)">Find it</button>
                     <span id="ed-ai-here">It looks on this computer.</span></div>
                 <div class="ed-ai-row"><label for="ed-ai-url">Or its address, if it runs on another computer in your network</label>
-                    <input type="url" id="ed-ai-url" data-admin placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
+                    <input type="url" id="ed-ai-url" data-admin placeholder="http://192.168.1.20:11434" autocomplete="off" autocapitalize="off" spellcheck="false" oninput="EditionAIPage.drawKey()" onkeydown="EditionAIPage.enter(event, 'ed-ai-look')">
                     <button type="button" id="ed-ai-look" class="btn btn-secondary" data-admin onclick="EditionAIPage.lookThere(this)">Look there</button></div>
+                <div id="ed-ai-key-row" class="ed-ai-row"><label for="ed-ai-key">Key (only if your AI asks for one)</label>
+                    <input type="password" id="ed-ai-key" data-admin autocomplete="off" maxlength="4096" aria-describedby="ed-ai-key-said" oninput="EditionAIPage.drawKey()" onkeydown="EditionAIPage.keyEnter(event)">
+                    <button type="button" id="ed-ai-key-save" class="btn btn-secondary" data-admin hidden onclick="EditionAIPage.saveKey(this)">Save the key</button>
+                    <button type="button" id="ed-ai-key-keep" class="btn btn-secondary" data-admin hidden onclick="EditionAIPage.changeKey(false)">Keep the saved one</button></div>
+                <div id="ed-ai-key-saved" class="ed-ai-row" hidden><span>A key is saved.</span>
+                    <button type="button" id="ed-ai-key-change" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.changeKey(true)">Change</button>
+                    <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.removeKey()">Remove</button></div>
+                <p id="ed-ai-key-said" class="ed-note note--caution" role="status" hidden></p>
+                <p id="ed-ai-http" class="ed-meta" hidden></p>
                 <h4>2. Choose a model and try it</h4>
                 <div class="ed-ai-row"><label for="ed-ai-model">Model</label>
                     <select id="ed-ai-model" data-admin data-no-search disabled onchange="EditionAIPage.picked()"><option value="">Find your AI program first</option></select>
@@ -216,6 +227,10 @@ const EditionAIPage = {
         }
         if (s.ready) say.push(`AI Insights and questions use <strong>${escapeHtml(s.label || s.provider)}</strong>${s.model ? `, ${escapeHtml(s.model)}` : ''}. ${EditionAIState.labelHtml(s.where_text)}`);
         else say.push(s.provider ? escapeHtml(s.why || '') : 'AI Insights and questions have no AI yet.');
+        // on this page the one who can change that is asked to
+        if (s.ready && s.provider === 'local' && s.prepares === false) {
+            say.push('It has not shown yet that it can prepare entries, so it only answers questions. <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.tryInUse(this)">Try it now</button>');
+        }
         if (s.provider) say[0] += ' <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.stop(this)">Stop using this AI</button>';
         if (EditionAI.live) {
             say.push(s.books === 'client' && !s.consent ? '<strong>Claude Code</strong> is connected, and waits for the client\'s yes.'
@@ -241,6 +256,7 @@ const EditionAIPage = {
         $('#ed-ai-steps').hidden = local.allowed === false;
         if (local.server) $('#ed-ai-here').textContent = 'It looks on the server that runs PraxeumBooks.';
         if (local.scope === 'network') fill('#ed-ai-url', local.url || '');
+        EditionAIPage.drawKey(s);
         EditionAIPage._drawPages(s);
         const m = s.month || {};
         fill('#ed-ai-limit', m.limit ?? '');
@@ -409,9 +425,36 @@ const EditionAIPage = {
 
     async find(button) {
         await Edition.working(button, async () => {
-            EditionAIPage._offer(await API.get('/edition/ai/local/find'), 'computer',
-                'Nothing was found. Start your AI program, make sure its local server is on, then press Find it again.');
+            EditionAIPage._keySays('');
+            const found = await API.get('/edition/ai/local/find');
+            const shut = found.filter(p => p.wants_key);
+            // the typed key is one program's: with two that ask, a person says whose
+            if (shut.length === 1 && EditionAIPage._key()) {
+                const said = await EditionAIPage._withKey('look', { url: shut[0].url, scope: 'computer' });
+                Object.assign(said.wants_key ? shut[0] : shut.pop(), { wants_key: false }, said);
+            }
+            const open = found.filter(p => !p.wants_key);
+            if (open.length || !shut.length) {
+                EditionAIPage._offer(open, 'computer',
+                    'Nothing was found. Start your AI program, make sure its local server is on, then press Find it again.');
+            }
+            if (shut.length === 1) EditionAIPage._keySays(`${shut[0].name}: ${shut[0].sentence}`, shut[0].url);
+            else if (shut.length) EditionAIPage._keySays(`${shut.map(p => p.name).join(' and ')} want a key. Write the address of the one you use, type its key, then press Look there.`);
         });
+    },
+
+    // The key goes only to a program that asked for one: first without it.
+    async _withKey(what, body) {
+        const send = key => API.post(`/edition/ai/local/${what}`, { ...body, ...(key ? { local_api_key: key } : {}) }, { readOnly: true });
+        const key = EditionAIPage._key();
+        const known = EditionAIPage._keyed === body.url;
+        let said = await send(known ? key : '');
+        if (said.wants_key && key && !known) {
+            EditionAIPage._keyed = body.url;
+            said = await send(key);
+        }
+        EditionAIPage._keySays(said.wants_key ? said.sentence : '', body.url);
+        return said;
     },
 
     async lookThere(button) {
@@ -419,8 +462,8 @@ const EditionAIPage = {
         if (!url) { toast('Write the address first.', 'error'); $('#ed-ai-url').focus(); return; }
         await Edition.working(button, async () => {
             // only a look: what is in use stays in use until "Use this AI"
-            const { models } = await API.post('/edition/ai/local/look', { url, scope: 'network' }, { readOnly: true });
-            EditionAIPage._offer([{ name: 'That computer', url, models }], 'network',
+            const { models, wants_key } = await EditionAIPage._withKey('look', { url, scope: 'network' });
+            if (!wants_key) EditionAIPage._offer([{ name: 'That computer', url, models }], 'network',
                 'An AI program answered, but it has no model yet. Add one in that program, then look again.');
         });
     },
@@ -446,6 +489,87 @@ const EditionAIPage = {
         const pick = EditionAIPage._pick();
         for (const id of ['#ed-ai-try', '#ed-ai-use']) $(id).disabled = !pick;
         EditionAIPage._say('');
+        EditionAIPage.drawKey();
+    },
+
+    // ------------------------------- the key of an AI program that wants one
+
+    _key() { return $('#ed-ai-key-row').hidden ? '' : $('#ed-ai-key').value.trim(); },
+
+    // http://Host:80/ and host are one address, as the server has it
+    _origin(url) {
+        try { return new URL(/:\/\//.test(url) ? url : `http://${url}`).origin; } catch (e) { return url; }
+    },
+
+    drawKey(s = EditionAIState.now) {
+        const { key, url, scope } = (s && s.local) || {};
+        const pick = EditionAIPage._pick();
+        const inUse = !!url && (!pick || EditionAIPage._origin(pick.url) === url);
+        const saved = !!key && !EditionAIPage._changing;
+        $('#ed-ai-key-row').hidden = saved;
+        $('#ed-ai-key-saved').hidden = !saved;
+        $('#ed-ai-key-keep').hidden = !key;
+        const save = $('#ed-ai-key-save');
+        save.hidden = !inUse || !EditionAIPage._key();
+        save.textContent = `Save the key for ${String(url).replace(/^https?:\/\//, '')}`;
+        // said before "Use this AI" is pressed, not after
+        const gone = key && !inUse && !EditionAIPage._key() ? `The saved key belongs to ${url}. It is forgotten when you use this AI. ` : '';
+        const typed = $('#ed-ai-url').value.trim();
+        const at = pick ? (pick.scope === 'network' ? pick.url : '') : typed || (scope === 'network' ? url : '');
+        const open = at && /^http:\/\/(?!localhost\b|127\.|\[::1\])/.test(EditionAIPage._origin(at));
+        const line = $('#ed-ai-http');
+        line.textContent = gone + (!open ? '' : `${EditionAIPage._key() || key ? 'The key and your data travel' : 'Your data travels'} unencrypted in your network. Use https if your AI offers it.`);
+        line.hidden = !line.textContent;
+    },
+
+    // What a program said about the key, at its box.
+    _keySays(text, url = '') {
+        const line = $('#ed-ai-key-said');
+        line.hidden = !text;
+        line.textContent = text;
+        if (!text) return;
+        if (url) EditionAIPage._keyed = url;
+        if (!$('#ed-ai-key-saved').hidden) EditionAIPage._changing = true;
+        EditionAIPage.drawKey();
+        $('#ed-ai-key').focus();
+    },
+
+    // On to what the key was typed for.
+    keyEnter(e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const typed = $('#ed-ai-url').value.trim();
+        if (!$('#ed-ai-key-save').hidden) $('#ed-ai-key-save').click();
+        else if (typed && (!EditionAIPage._keyed || EditionAIPage._keyed === typed)) $('#ed-ai-look').click();
+        else $('[onclick="EditionAIPage.find(this)"]').click();
+    },
+
+    changeKey(on) {
+        EditionAIPage._changing = on;
+        $('#ed-ai-key').value = '';
+        EditionAIPage._keySays('');
+        EditionAIPage.drawKey();
+        $(on ? '#ed-ai-key' : '#ed-ai-key-change').focus();
+    },
+
+    async saveKey(button) {
+        await Edition.working(button, async () => {
+            if (!await EditionAIPage.save({ local_api_key: EditionAIPage._key() }, 'Key saved')) return;
+            EditionAIPage._keyDone();
+            $('#ed-ai-key-change').focus();
+        });
+    },
+
+    async removeKey() {
+        if (!await askConfirm('Remove the saved key? If your AI asks for it, you have to type it again.')) return;
+        if (await EditionAIPage.save({ local_api_key: null }, 'Key removed')) $('#ed-ai-key').focus();
+    },
+
+    _keyDone() {
+        EditionAIPage._changing = false;
+        $('#ed-ai-key').value = '';
+        EditionAIPage._keySays('');
+        EditionAIPage.drawKey();
     },
 
     _say(text, kind = 'plain') {
@@ -455,13 +579,27 @@ const EditionAIPage = {
         line.textContent = text;
     },
 
-    async tryIt(button) {
-        const pick = EditionAIPage._pick();
-        EditionAIPage._say('It is answering four short questions about invented figures. On a slow computer this takes a few minutes.');
+    tryIt(button) { return EditionAIPage._try(button, EditionAIPage._pick()); },
+
+    // The one in use, as it is saved: with the saved key, if it has one.
+    tryInUse(button) {
+        const { local, model } = EditionAIState.now;
+        EditionAIPage._look = 'local';
+        EditionAIPage.draw();
+        return EditionAIPage._try(button, { url: local.url, scope: local.scope, model }).then(() => {
+            // the button pressed may be gone: the keyboard goes to the choice
+            if (document.activeElement === document.body) focusFor($('[name="ed-ai-choice"]:checked'), _byKeyboard());
+        });
+    },
+
+    async _try(button, pick) {
+        EditionAIPage._say('It is doing six small tasks with invented figures. On a slow computer this takes several minutes.');
         await Edition.working(button, async () => {
             try {
-                const r = await API.post('/edition/ai/local/test', { url: pick.url, model: pick.model, scope: pick.scope }, { readOnly: true });
+                const r = await EditionAIPage._withKey('test', { url: pick.url, model: pick.model, scope: pick.scope });
+                if (r.wants_key) { EditionAIPage._say(''); return; }
                 EditionAIPage._say(r.sentence, r.insights && r.ask ? 'ok' : 'caution');
+                await EditionAIPage.load();  // what it showed counts from now on
             } catch (err) { EditionAIPage._say(err.message, 'alert'); }
         });
     },
@@ -469,9 +607,12 @@ const EditionAIPage = {
     // Its address is ours to keep; the provider and the model are upstream's.
     async use(button) {
         const pick = EditionAIPage._pick();
+        const key = !EditionAIPage._keyed || EditionAIPage._keyed === pick.url ? EditionAIPage._key() : '';
         await Edition.working(button, async () => {
-            const { off } = await API.put('/edition/ai', { local_url: pick.url, local_scope: pick.scope }, { readOnly: true });
+            const { off } = await API.put('/edition/ai', { local_url: pick.url, local_scope: pick.scope, ...(key ? { local_api_key: key } : {}) }, { readOnly: true });
             await EditionAIPage._provider('local', pick.model);
+            await EditionAIPage.load();
+            EditionAIPage._keyDone();
             toast(off ? 'Saved. AI is still off: press "Turn AI on again".' : `AI Insights and questions use ${pick.model} now`);
         });
     },
@@ -499,8 +640,7 @@ const EditionAIPage = {
 
 Edition.install('Settings, AI', () => {
     Edition.afterRender(SettingsPage, root => {
-        EditionAIPage._look = null;
-        EditionAIPage._asked = false;
+        Object.assign(EditionAIPage, { _look: null, _asked: false, _keyed: '', _changing: false, _found: [] });
         // Bank Feeds: the first of its group, and outside the Settings form
         const first = root.querySelector('.settings-section[data-group="connections"]');
         const t = document.createElement('template');
@@ -625,11 +765,17 @@ Edition.install('the AI label on Analytics', () => {
     page._runAiAction = mark(page._runAiAction, 'aiActionResult');
 });
 
-/* The question box on the Inbox. Answers are kept in this window only. */
+/* The box on the Inbox: a wish that is prepared as cards, or a question about
+   the books. Answers are kept in this window only; the cards are the
+   Inbox's own, and what is said of them here is read from there. */
 const EditionAsk = {
-    _said: [],      // newest first: {q, a, used, where_text, as_of} or {q, error}
+    // newest first: {n, q, a, used, where_text, as_of, wish, cards, asks,
+    // stopped, answered} or {n, q, error}
+    _said: [],
+    _n: 0,
     _draft: '',
-    _asking: null,  // the question being answered
+    _other: '',     // half an answer to a question asked back
+    _asking: null,  // the text being worked on
     _claude: false, // Claude Code is connected, as far as the Inbox asked
 
     async load() {
@@ -637,6 +783,12 @@ const EditionAsk = {
         if (!s || s.off || s.provider || !App.isAdmin()) return;
         const r = await API.revalidate('/edition/connections');
         EditionAsk._claude = r.status === 200 && Object.keys(r.body || {}).length > 0;
+    },
+
+    // Whether what is typed here can become cards: the server's word on the
+    // AI, and somebody who decides in an Inbox that takes them.
+    _prepares() {
+        return !!(EditionAIState.now && EditionAIState.now.prepares) && !App.isLocked() && !EditionInbox._limits.paused;
     },
 
     html() {
@@ -651,28 +803,89 @@ const EditionAsk = {
             const quiet = s.off || s.provider || (App.isAdmin() && !EditionAsk._claude) ? EditionAIState.quietHtml() : '';
             return quiet + EditionAsk._answersHtml();
         }
+        const may = EditionAsk._prepares();
+        // a role and the pause have a line of their own on this page
+        const why = may || App.isLocked() || EditionInbox._limits.paused ? '' : s.prepares_why || '';
         return `<form id="ed-ask" class="ed-ask" data-readonly-ok onsubmit="EditionAsk.ask(event)">
-                <label for="ed-question">Ask about your books</label>
-                <input type="text" id="ed-question" data-readonly-ok maxlength="2000" required autocomplete="off" placeholder="What did we spend on fuel last month?" value="${escapeHtml(EditionAsk._draft)}" oninput="EditionAsk._draft = this.value">
-                <button type="submit" class="btn btn-secondary" data-readonly-ok${EditionAsk._asking ? ' disabled' : ''}>Ask</button>
+                <label for="ed-question">${may ? 'Tell the assistant, or ask' : 'Ask about your books'}</label>
+                <textarea id="ed-question" rows="1" data-readonly-ok maxlength="2000" required autocomplete="off" placeholder="${may ? Terms.text('Invoice Miller 3 hours of consulting') : 'What did we spend on fuel last month?'}" onkeydown="EditionAsk.key(event)" oninput="EditionAsk._draft = this.value; EditionAsk._grow()">${escapeHtml(EditionAsk._draft)}</textarea>
+                <button type="submit" class="btn btn-secondary" data-readonly-ok${EditionAsk._asking ? ' disabled' : ''}>${may ? 'Go' : 'Ask'}</button>
                 ${EditionAIState.labelHtml()}
-            </form>${EditionAsk._answersHtml()}`;
+            </form>${why ? `<p class="ed-lead ed-ask__why">${escapeHtml(why)} <a href="#/settings" data-admin data-write onclick="EditionAIState.toSettings()">AI settings</a></p>` : ''}${EditionAsk._answersHtml()}`;
+    },
+
+    // Several lines pasted in stay several lines: they say what belongs together.
+    key(e) {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        e.target.form.querySelector('[type="submit"]').click();
+    },
+
+    _grow() {
+        const box = $('#ed-question');
+        if (!box) return;
+        box.style.height = '';
+        if (box.scrollHeight > box.clientHeight) box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+    },
+
+    // The box as it has to be now: another AI, or the pause.
+    redraw() {
+        const box = $('#ed-asking');
+        if (!box) return;
+        box.innerHTML = EditionAsk._boxHtml(EditionAIState.now);
+        EditionAsk._grow();
     },
 
     _answersHtml() { return `<div id="ed-answers" aria-live="polite">${EditionAsk._listHtml()}</div>`; },
 
     _listHtml() {
         const { _said, _asking } = EditionAsk;
-        const wait = _asking ? `<article class="ed-answer"><h3>${escapeHtml(_asking)}</h3><p>Looking in your books…${EditionAIState.now && EditionAIState.now.provider === 'local' ? ' This can take a few minutes.' : ''}</p></article>` : '';
+        const slow = EditionAIState.now && EditionAIState.now.provider === 'local' ? ' This can take a few minutes.' : '';
+        const wait = _asking ? `<article class="ed-answer"><h3>${escapeHtml(_asking)}</h3><p>${EditionAsk._prepares() ? 'Working on it…' : 'Looking in your books…'}${slow}</p></article>` : '';
         return wait + _said.map(EditionAsk._answerHtml).join('')
             + (_said.length && !_asking ? '<p class="ed-meta">AI can be wrong. Check a figure before you rely on it. <button type="button" class="btn btn-sm btn-secondary" data-readonly-ok onclick="EditionAsk.clear()">Clear the answers</button></p>' : '');
     },
 
     _answerHtml(r) {
-        if (r.error) return `<article class="ed-answer"><h3>${escapeHtml(r.q)}</h3><p class="ed-why">${escapeHtml(r.error)}</p></article>`;
+        const page = html => `<article class="ed-answer" data-n="${r.n}"><h3>${escapeHtml(r.q)}</h3>${html}</article>`;
+        if (r.error) return page(`<p class="ed-why">${escapeHtml(r.error)}</p>`);
         const looked = [...new Set((r.used || []).map(u => u.words).filter(Boolean))].join('; ');
-        return `<article class="ed-answer"><h3>${escapeHtml(r.q)}</h3>${EditionAsk.text(r.a)}
-            <p class="ed-meta">${looked ? `Looked at: ${escapeHtml(looked)}. ` : ''}${r.as_of ? `As of ${formatDate(String(r.as_of).slice(0, 10))}. ` : ''}${EditionAIState.labelHtml(r.where_text)}</p></article>`;
+        const more = (r.stopped ? `<p class="ed-why">${escapeHtml(r.stopped)}</p>` : '') + EditionAsk._cardsHtml(r) + EditionAsk._backHtml(r);
+        return page(`${r.a || !more ? EditionAsk.text(r.a) : ''}${more}
+            <p class="ed-meta">${looked ? `Looked at: ${escapeHtml(looked)}. ` : ''}${r.as_of ? `As of ${formatDate(String(r.as_of).slice(0, 10))}. ` : ''}${EditionAIState.labelHtml(r.where_text)}</p>`);
+    },
+
+    // The cards themselves, from the Inbox: never what the AI says of them.
+    _cardsHtml(r) {
+        if (!r.cards.length) return '';
+        const now = r.cards.map(c => ({ ...c, ...EditionInbox._known.get(c.ref) }));
+        const open = now.filter(c => !c.gone).length;
+        const cards = n => `${n} card${n === 1 ? '' : 's'}`;
+        const head = !open ? `Prepared: ${cards(now.length)}. You decided ${now.length === 1 ? 'it' : 'all of them'}.`
+            : `Prepared, not entered yet: ${open === now.length ? cards(open) : `${open} of ${cards(now.length)}`}`;
+        return `<div class="ed-prepared"><h4>${head}</h4>
+            <ul>${now.map(c => {
+                const at = `#/inbox/${escapeHtml(c.ref)}`;
+                const state = c.gone ? 'Decided' : c.state === 'ready' ? 'Ready' : `Needs you: ${c.reason || 'look at it before you decide.'}`;
+                return `<li><a href="${at}" onclick="return App.openOver(event, this.getAttribute('href'))">${escapeHtml(c.title)}</a> <span class="${c.gone || c.state === 'ready' ? 'ed-meta' : 'ed-why'}">${escapeHtml(state)}</span></li>`;
+            }).join('')}</ul>
+            ${open ? `<button type="button" class="btn btn-primary" onclick="EditionAsk.look(${r.n})">Look at ${open === 1 ? 'it' : 'them'}</button>` : ''}</div>`;
+    },
+
+    // A question asked back can be answered once, on the newest of them.
+    _open() { return EditionAsk._said.find(r => r.asks && !r.answered); },
+
+    _backHtml(r) {
+        if (!r.asks) return '';
+        const { question, choices } = r.asks;
+        const said = `<p id="ed-back-${r.n}" class="ed-back"><strong>${escapeHtml(question)}</strong></p>`;
+        if (r !== EditionAsk._open()) return said;
+        const off = EditionAsk._asking ? ' disabled' : '';
+        return `${said}<form class="ed-ask ed-ask--back" onsubmit="EditionAsk.answer(event)">
+                ${choices && choices.length ? `<div class="ed-choices" role="group" aria-labelledby="ed-back-${r.n}">${choices.map((c, n) => `<button type="button" class="btn btn-secondary"${off} onclick="EditionAsk.choose(${n})">${escapeHtml(String(c).slice(0, 80))}</button>`).join('')}</div>` : ''}
+                <label for="ed-other">${choices && choices.length ? 'Or another answer' : 'Your answer'}</label>
+                <input type="text" id="ed-other" maxlength="2000" required autocomplete="off" aria-describedby="ed-back-${r.n}" value="${escapeHtml(EditionAsk._other)}" oninput="EditionAsk._other = this.value">
+                <button type="submit" class="btn btn-secondary"${off}>Answer</button></form>`;
     },
 
     // Paragraphs, "-" lists and **bold**. The rest of what an AI writes stays
@@ -704,41 +917,86 @@ const EditionAsk = {
         if (button) button.disabled = !!EditionAsk._asking;
     },
 
-    async ask(e) {
+    // A card was decided: only the answer it stands under is drawn again, so
+    // that no other is read out once more.
+    follow() {
+        for (const r of EditionAsk._said) {
+            const now = r.cards && r.cards.length ? $(`#ed-answers [data-n="${r.n}"] .ed-prepared`) : null;
+            const html = now && EditionAsk._cardsHtml(r);
+            const t = document.createElement('template');
+            t.innerHTML = html || '';
+            if (html && t.innerHTML !== now.outerHTML) now.replaceWith(t.content);
+        }
+    },
+
+    look(n) {
+        const { cards } = EditionAsk._said.find(r => r.n === n);
+        const open = i => cards.some(c => c.ref === i.ref) && !(EditionInbox._known.get(i.ref) || {}).gone;
+        const first = EditionInbox._order.find(open) || cards.find(open);
+        if (first) App.openOver(null, `#/inbox/${first.ref}`);
+    },
+
+    ask(e) {
         e.preventDefault();
-        const question = $('#ed-question').value.trim();
+        return EditionAsk._send($('#ed-question').value.trim());
+    },
+
+    answer(e) {
+        e.preventDefault();
+        return EditionAsk._send($('#ed-other').value.trim(), EditionAsk._open());
+    },
+
+    choose(n) {
+        const back = EditionAsk._open();
+        return EditionAsk._send(back.asks.choices[n], back);
+    },
+
+    // What was answered before, for the AI: without what it only pointed at.
+    _told: r => [r.a, r.stopped, r.asks && r.asks.question].filter(Boolean).join('\n').slice(0, 10000) || 'No answer.',
+
+    // `back`: the question of the AI's that this answers. Only then does the
+    // wish it belongs to go along: a new wish begins with nothing said.
+    async _send(question, back = null) {
         if (!question || EditionAsk._asking) return;
-        const history = EditionAsk._said.filter(r => !r.error).slice(0, 6).reverse().map(({ q, a }) => ({ q, a: a.slice(0, 10000) }));
+        const history = EditionAsk._said.filter(r => !r.error).slice(0, 6).reverse().map(r => ({ q: r.q, a: EditionAsk._told(r) }));
         EditionAsk._asking = question;
         EditionAsk._draw();
         if (!await EditionAIState.asShown()) {
             EditionAsk._asking = null;
-            const box = $('#ed-asking');
-            if (box) {
-                box.innerHTML = EditionAsk._boxHtml(EditionAIState.now);
-                ($('#ed-question') || $('#content')).focus({ preventScroll: true });
-            }
+            EditionAsk.redraw();
+            ($(back ? '#ed-other' : '#ed-question') || $('#content')).focus({ preventScroll: true });
             return;
         }
         let said;
         try {
-            const r = await API.post('/edition/ask', { question, history }, { readOnly: true });
-            said = { q: question, a: r.answer, used: r.used, where_text: r.where_text, as_of: r.as_of };
-            if (EditionAsk._draft.trim() === question) {
+            const r = await API.post('/edition/ask', { question, history, ...(back ? { wish: back.wish } : {}) }, { readOnly: true });
+            said = { q: question, a: r.answer || '', used: r.used, where_text: r.where_text, as_of: r.as_of, wish: r.wish, cards: r.cards || [], asks: r.asks || null, stopped: r.stopped };
+            if (back) {
+                back.answered = true;
+                EditionAsk._other = '';
+            } else if (EditionAsk._draft.trim() === question) {
                 EditionAsk._draft = '';
-                if ($('#ed-question')) $('#ed-question').value = '';
+                if ($('#ed-question')) { $('#ed-question').value = ''; EditionAsk._grow(); }
             }
         } catch (err) {
             // the request helper's own words for "too many" are a program's
             said = { q: question, error: /^Rate limit/.test(err.message) ? 'That was a lot of questions. Wait a minute, then ask again.' : err.message };
+            if (back && err.status === 404) back.answered = true;  // that wish is finished, and the sentence says so
         }
+        said.n = EditionAsk._n += 1;
         EditionAsk._asking = null;
         EditionAsk._said.unshift(said);
+        const at = document.activeElement;
         EditionAsk._draw();
+        // the button pressed is gone, and a question asked back wants an answer
+        if (said.asks && !EditionAsk._draft && (!at || !at.isConnected || at === document.body || at.id === 'ed-question')) $('#ed-other')?.focus({ preventScroll: true });
+        else if (back && (!at || at === document.body)) ($('#ed-other') || $('#ed-question'))?.focus({ preventScroll: true });
+        if (said.cards && said.cards.length) await EditionInbox.prepared();
     },
 
     clear() {
         EditionAsk._said = [];
+        EditionAsk._other = '';
         EditionAsk._draw();
         const box = $('#ed-question');
         if (box) box.focus();

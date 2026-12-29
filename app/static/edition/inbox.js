@@ -1,4 +1,4 @@
-/* The Inbox: what an assistant, a schedule or a paper prepared, and the
+/* The Inbox: what the assistant, a schedule or a paper prepared, and the
    person's yes to it. Two groups, Ready and Needs you; one dialog per item,
    which holds every decision. Nothing here posts by itself: each yes is a request the
    server checks again (app/edition/routes.py). */
@@ -7,15 +7,19 @@ const EditionInbox = {
     _tag: null,
     _busy: false,
     _limits: { batch_most: 25, batch_total: '0' },
-    // what the person took the tick from, kept while the list is drawn again
+    // what the person took the tick from, or gave it to, kept while the list
+    // is drawn again
     _left: new Set(),
+    _taken: new Set(),
     _item: null,
-    _order: [],     // the items with a paper, as the list shows them
+    _order: [],     // {ref, wish, document} of the items, as the list shows them
+    _known: new Map(),  // ref -> the item as the last list had it; gone: true once it is on none
     _seen: '',      // what the list on the page was drawn from
     _stale: false,  // decided in the dialog, and the list under it not drawn again yet
     _last: null,    // the yes before this one, said in the dialog of the next
     _paper: null,   // the paper beside the open item
     _shownAt: 0,
+    _wentOn: 0,     // when the next one took the place of the one before it
     // Name -> function(value) -> HTML: how a part of the server's `more`
     // (routes.MORE) is drawn under the list. Each part adds its own.
     MORE: {},
@@ -53,6 +57,7 @@ const EditionInbox = {
         ]);
         EditionInbox._limits = data;
         EditionInbox._stale = false;
+        if (!done) EditionInbox._keep(data);  // the answers above the list say what became of their cards
         const tab = (href, label, on) => `<a href="${href}"${on ? ' aria-current="page"' : ''}>${label}</a>`;
         return `<div class="page-header page-header--filters">
                 <h2>Inbox</h2>
@@ -86,9 +91,10 @@ const EditionInbox = {
                 <p>What you drop here, what <a href="#/settings" onclick="EditionInbox.toAssistant()">Claude Code</a> prepares, and the <a href="#/memorized">recurring ${T('invoices')}</a> you want to be asked about, wait here until you say yes.</p></div>`);
         }
         const picked = EditionInbox._firstPick(ready);
+        const alone = ready.some(i => EditionInbox._onItsOwn(i));
         return page(`${ready.length ? `<section class="ed-group" aria-labelledby="ed-h-ready">
                 <h3 id="ed-h-ready">Ready (${ready.length})</h3>
-                <p class="ed-lead">Every check passed. Nothing is in your books until you say yes.</p>
+                <p class="ed-lead">Every check passed. Nothing is in your books until you say yes.${alone ? ' What an AI prepared in its own window is not ticked for you: look at it first.' : ''}</p>
                 <div class="ed-batch" data-write>
                     <label><input type="checkbox" id="ed-all" onchange="EditionInbox.pickAll(this.checked)"> All</label>
                     <span id="ed-sum" role="status"></span>
@@ -112,8 +118,10 @@ const EditionInbox = {
     // What the page and the dialogs know of the list, drawn or not.
     _keep(data) {
         EditionInbox._seen = EditionInbox._mark(data);
-        const papers = data.items.filter(i => i.document && i.state !== 'applying');
-        EditionInbox._order = [...papers.filter(i => i.state === 'ready'), ...papers.filter(i => i.state !== 'ready')].map(i => i.ref);
+        const here = data.items.filter(i => i.state !== 'applying');
+        EditionInbox._order = [...here.filter(i => i.state === 'ready'), ...here.filter(i => i.state !== 'ready')];
+        for (const i of EditionInbox._known.values()) i.gone = true;
+        for (const i of data.items) EditionInbox._known.set(i.ref, { state: i.state, reason: i.reason, gone: false });
     },
 
     _mark(data) {
@@ -127,6 +135,20 @@ const EditionInbox = {
         EditionInbox._stale = false;
         $('#ed-open').outerHTML = EditionInbox._openHtml(data);
         EditionInbox._sum();
+        EditionAsk.follow();
+    },
+
+    // The assistant has just prepared something: it belongs on the list at
+    // once, unless somebody is at the list or in a dialog over it.
+    async prepared() {
+        EditionInbox.count();
+        if (!$('#ed-open')) return;
+        let data;
+        try { data = await API.get('/edition/inbox?group=open'); } catch (err) { return; }  // the number still says it
+        const list = $('#ed-open');
+        if (!list) return;
+        if (EditionInbox._busy || App.dialogOpen() || list.contains(document.activeElement)) EditionInbox.arrived(data);
+        else EditionInbox._drawList(data);
     },
 
     // While papers are read, the list follows: drawn when nobody is at it,
@@ -169,8 +191,12 @@ const EditionInbox = {
         return i.kind === 'statement' && EditionInbox.STATES[i.state] ? i.title.replace(/(: \d+ lines?), \d+ to enter.*$/, '$1') : i.title;
     },
 
-    _from(i) {
+    _from(i, whole = false) {
         if (i.origin === 'document') return `Read from your paper, ${EditionInbox._when(i.made_at)}.`;
+        if (i.asked_for) {
+            const words = (i.asked_for.words || []).map(w => `"${escapeHtml(whole || w.length <= 120 ? w : `${w.slice(0, 120).trimEnd()}…`)}"`);
+            return `Asked for by ${escapeHtml(i.asked_for.by || 'you')}: ${words.join(', then ')}, ${EditionInbox._when(i.made_at)}.`;
+        }
         const who = i.origin === 'schedule' ? `your recurring ${T('invoices')}` : escapeHtml(i.proposer || 'an assistant');
         return `Prepared by ${who}, ${EditionInbox._when(i.made_at)}.`;
     },
@@ -215,6 +241,8 @@ const EditionInbox = {
             const now = await API.put('/edition/settings', { paused: box.checked }, { readOnly: true });
             box.checked = now.paused;
             $('#ed-paused').hidden = !now.paused;
+            EditionInbox._limits.paused = now.paused;
+            EditionAsk.redraw();
         } catch (err) {
             box.checked = !box.checked;
             toast(err.message, 'error');
@@ -230,7 +258,12 @@ const EditionInbox = {
         return Number(whole + (part + '0000').slice(0, 4));
     },
 
-    // As many as one yes may take, bar the ones the tick was taken from.
+    // Prepared by an assistant of the person's own (Claude Code), from no
+    // paper and no words typed here: nothing the checks could hold it against.
+    _onItsOwn(i) { return i.origin === 'ai' && !i.document && !i.wish; },
+
+    // As many as one yes may take, bar the ones the tick was taken from, and
+    // those a person has to tick.
     _firstPick(ready) {
         const { batch_most, batch_total } = EditionInbox._limits;
         const most = EditionInbox._units(batch_total);
@@ -239,6 +272,7 @@ const EditionInbox = {
         for (const i of ready) {
             const more = sum + EditionInbox._units(i.amount);
             if (picked.size >= batch_most || more > most || EditionInbox._left.has(i.ref)) continue;
+            if (EditionInbox._onItsOwn(i) && !EditionInbox._taken.has(i.ref)) continue;
             picked.add(i.ref);
             sum = more;
         }
@@ -248,16 +282,20 @@ const EditionInbox = {
     _picks() { return $$('#ed-open .ed-pick').filter(b => b.checked).map(b => b.closest('[data-ref]')); },
 
     pick(box) {
-        const { ref } = box.closest('[data-ref]').dataset;
-        if (box.checked) EditionInbox._left.delete(ref);
-        else EditionInbox._left.add(ref);
+        EditionInbox._ticked(box, box.checked);
         EditionInbox._sum();
+    },
+
+    _ticked(box, on) {
+        const { ref } = box.closest('[data-ref]').dataset;
+        EditionInbox._left[on ? 'delete' : 'add'](ref);
+        EditionInbox._taken[on ? 'add' : 'delete'](ref);
     },
 
     pickAll(on) {
         for (const box of $$('#ed-open .ed-pick')) {
             box.checked = on;
-            EditionInbox._left[on ? 'delete' : 'add'](box.closest('[data-ref]').dataset.ref);
+            EditionInbox._ticked(box, on);
         }
         EditionInbox._sum();
     },
@@ -282,7 +320,7 @@ const EditionInbox = {
             : sum > EditionInbox._units(batch_total) ? `One yes covers at most ${formatCurrency(batch_total)}. Untick some, or say yes to large ones one at a time.` : '';
         $('#ed-sum').textContent = n ? `${n} of ${every} chosen${sum ? `, ${formatCurrency(text)} in all` : ''}.${over ? ` ${over}` : ''}` : 'Tick the ones you want to say yes to.';
         $('#ed-sum').classList.toggle('ed-why', !!over);
-        button.textContent = n === every ? `Yes to all ${n}` : `Yes to these ${n}`;
+        button.textContent = !n ? 'Yes to these' : n === every ? `Yes to all ${n}` : `Yes to these ${n}`;
         button.disabled = !n || !!over;
     },
 
@@ -447,7 +485,7 @@ const EditionInbox = {
             ${lists ? EditionInbox._fieldsHtml(i, paper, lists) + checks + does + order : does + order + checks}
             ${card.rows && card.rows.length ? `<details class="ed-part"${!lists && ['ready', 'needs_you', 'failed'].includes(i.state) ? ' open' : ''}><summary>Everything in it</summary>
                 <dl class="ed-facts">${card.rows.map(r => `<dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd>`).join('')}</dl></details>` : ''}
-            <p class="ed-part">${EditionInbox._from(i)}${i.note && i.origin !== 'schedule' ? ` It wrote: <q>${escapeHtml(i.note)}</q>` : ''}</p>
+            <p class="ed-part">${EditionInbox._from(i, true)}${i.note && i.origin !== 'schedule' ? ` It wrote: <q>${escapeHtml(i.note)}</q>` : ''}</p>
             ${EditionInbox._endHtml(i)}`;
     },
 
@@ -553,16 +591,20 @@ const EditionInbox = {
         return saved;
     },
 
-    // The next one with a paper, as the list has them; none after the last.
+    // The next one that belongs with it, as the list has them: of the same
+    // wish, or the next paper. None after the last.
     _next(ref) {
-        const at = EditionInbox._order.indexOf(ref);
-        return at < 0 ? null : EditionInbox._order[at + 1] || null;
+        const at = EditionInbox._order.findIndex(i => i.ref === ref);
+        const me = EditionInbox._order[at];
+        if (!me) return null;
+        const next = EditionInbox._order.slice(at + 1).find(i => (me.wish ? i.wish === me.wish : me.document && i.document && !i.wish));
+        return next ? next.ref : null;
     },
 
     _yesText(i) {
         if (i.state === 'failed') return 'Try again';
         if (i.kind === 'statement') return EditionStatements.yesText();
-        return i.document && EditionInbox._next(i.ref) ? 'Yes and next' : 'Yes';
+        return EditionInbox._next(i.ref) ? 'Yes and next' : 'Yes';
     },
 
     // The dialog stays and holds the next one; the list under it is drawn
@@ -576,6 +618,7 @@ const EditionInbox = {
         }
         try {
             await EditionInbox.view(next);
+            EditionInbox._wentOn = Date.now();
             App.documentAddress(`#/inbox/${next}`);
         } catch (err) {
             EditionInbox._close();
@@ -683,7 +726,7 @@ const EditionInbox = {
         const takenBack = i.steps.some(s => s.state === 'undone');
         // beside its paper the entry's fields are open as they are, and a statement's lines are
         const change = !takenBack && !EditionInbox._paper && i.kind !== 'statement' && (i.card.fields || []).length;
-        return close + (i.document && EditionInbox._next(i.ref) ? act('Decide later', 'EditionInbox.later(this)') : '')
+        return close + (EditionInbox._next(i.ref) ? act('Decide later', 'EditionInbox.later(this)') : '')
             + (i.can_undo ? act('Undo what was done', 'EditionInbox.undo([EditionInbox._item.ref])') : '')
             + act('Not this', 'EditionInbox.reject(this)')
             + (EditionInbox._makes(i) ? act('Skip this one', 'EditionInbox.skip(this)') : '')
@@ -711,7 +754,7 @@ const EditionInbox = {
                 toast(said.reason || 'It did not go through.', 'error');
                 return;
             }
-            if (done === 'applied' && i.document && EditionInbox._next(i.ref)) {
+            if (done === 'applied' && EditionInbox._next(i.ref)) {
                 // said in the next one's dialog: a message in the corner would lie over its buttons
                 EditionInbox._last = { text: `Done: ${i.title}.`, refs: EditionInbox.FOR_GOOD.includes(i.kind) ? [] : [i.ref] };
                 await EditionInbox._goOn(i.ref);
@@ -745,8 +788,8 @@ const EditionInbox = {
             if (Object.keys(fields).length) return EditionInbox._saveBeside(button, fields);
         }
         // The second press of a double click, or Enter held down, lands on
-        // the next paper's yes before anybody has seen that paper.
-        if (EditionInbox._item.document && Date.now() - EditionInbox._shownAt < EditionInbox.TOO_SOON) return null;
+        // the next one's yes before anybody has seen it.
+        if (Date.now() - (EditionInbox._item.document ? EditionInbox._shownAt : EditionInbox._wentOn) < EditionInbox.TOO_SOON) return null;
         return EditionInbox._decide(button, async (ref, i) => {
             try {
                 return await API.post(`/edition/proposals/${ref}/approve`, { content_hash: i.content_hash, password: field.value || null });
