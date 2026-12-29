@@ -275,19 +275,25 @@ def paid_from(db, paper: Paper, vendor) -> tuple[int | None, str | None]:
     """(the account the money came from, how that is known):
 
     card      the paper's digits are the ones of this account on the Banking page
+    digits    so are they, but the paper does not say that they are a card's
+    same      two of the person's accounts end in these digits
     before    a person entered papers with these digits from this account
     history   nothing on the paper says otherwise, and every earlier entry does
     once, named, cash   the paper points to it, and a person still has to look
     None      a guess"""
+    of_vendor = _sources(db, vendor.id, 3) if vendor is not None else []
+    usual = of_vendor[0] if len(set(of_vendor)) == 1 else None
     if numbers := _card_digits(paper):
         rows = db.query(BankAccount.account_id, BankAccount.last_four).filter(BankAccount.last_four.in_(numbers), BankAccount.is_active.is_(True), BankAccount.account_id.isnot(None)).distinct().all()
         ours = {account for account, _ in rows}
         if len(ours) == 1:
-            return ours.pop(), "card"
+            [account], its = ours, {four for _, four in rows}
+            return account, "card" if its & _said_of_a_card(paper) and not _other_brand(db, paper, account) else "digits"
         if not ours and (seen := _paid_before(db, paper, numbers[0])):
             return seen
-    of_vendor = _sources(db, vendor.id, 3) if vendor is not None else []
-    usual = of_vendor[0] if len(set(of_vendor)) == 1 else None
+        if len({four for _, four in rows}) == 1:  # which of them it is, no digits can tell
+            last = _paid_before(db, paper, rows[0][1])
+            return next(a for a in (usual, last and last[0], min(ours)) if a in ours), "same"
     cash, card = _cash(paper), None if numbers else _card_named(db, paper)
     if card and card != usual:  # what is printed counts for more than a habit
         return card, "named"
@@ -305,6 +311,14 @@ def _card_digits(paper: Paper) -> list[str]:
 
     read = paper.value("account_last4")
     return list(dict.fromkeys([*([str(read)] if read else []), *(last for *_, last in fields.card_numbers(paper.lines))]))
+
+
+def _said_of_a_card(paper: Paper) -> set[str]:
+    """Those of the digits that the paper's own words call a card's. What an
+    AI read and the words do not have is not among them."""
+    from app.edition.reading import fields
+
+    return {last for says, *_, last in fields.card_numbers(paper.lines) if says}
 
 
 def _paid_before(db, paper: Paper, last4: str) -> tuple | None:
@@ -335,6 +349,17 @@ def _brand(paper: Paper) -> str | None:
     lines = [line for line in paper.lines if not _ACCEPTS.search(line)]
     found = [name for name, words in _BRANDS.items() if any(re.search(words, line, re.I) for line in lines)]
     return found[0] if len(found) == 1 and not any(re.search(r"(?i)\bdebit\b", line) for line in lines) else None
+
+
+def _other_brand(db, paper: Paper, account_id: int) -> str | None:
+    """The card the paper names, when this account is by its name a card of
+    another kind: then the digits are the same by chance."""
+    brand, account = _brand(paper), db.get(Account, account_id)
+    if brand is None or account is None or account.bank_kind != "credit_card":
+        return None
+    names = " ".join([account.name, *(name for (name,) in db.query(BankAccount.name).filter(BankAccount.account_id == account_id))])
+    its = [one for one, words in _BRANDS.items() if re.search(words, names, re.I)]
+    return brand if its and brand not in its else None
 
 
 def _card_named(db, paper: Paper) -> int | None:
@@ -458,6 +483,7 @@ class _Compare:
         self.number()
         if self.kind == "expense":
             self.source()
+            self.card_slip()
         else:
             self.made_out_to()
         if self.kind == "bill":
@@ -519,7 +545,7 @@ class _Compare:
             self.say("look", "paid", "The paper says that it is paid, all of it or a part. Check what you still owe.")
         if self.paper.facts.more_than_one or self.twice():
             button = "Each page is its own paper" if self.paper.count > 1 else "These are two papers"
-            self.say("look", "several", f"There seems to be more than one receipt or bill on this paper. This enters one of them. Press \"{button}\" above the paper to get a card for each.")
+            self.say("look", "several", f"There seems to be more than one receipt or bill on this paper. This enters one of them. Press \"{button}\" above the paper to get a card for each. A bill and the card slip that belongs to it are one.")
 
     def turned(self) -> None:
         """The last look at a paper that seems fine: whatever is said of
@@ -738,13 +764,15 @@ class _Compare:
         party, name, digits = self.books.party(self.step), self.books.name(chosen), _card_digits(self.paper)
         vendor = party if isinstance(party, Vendor) and party.id else None
         known, how = paid_from(self.db, self.paper, vendor)
-        if how == "card":  # of several numbers the one that is theirs
+        if how in ("card", "digits", "same"):  # of several numbers the one that is theirs
             theirs = {four for (four,) in self.db.query(BankAccount.last_four).filter(BankAccount.account_id == known, BankAccount.last_four.in_(digits))}
             digits.sort(key=lambda four: four not in theirs)
         last4 = digits[0] if digits else None
-        two = len(digits) > 1 and how != "card" and self.db.query(BankAccount.id).filter(BankAccount.last_four.in_(digits), BankAccount.is_active.is_(True)).count() > 1
+        two = len(digits) > 1 and how not in ("card", "digits", "same") and self.db.query(BankAccount.id).filter(BankAccount.last_four.in_(digits), BankAccount.is_active.is_(True)).count() > 1
         right, place = known == chosen.id, "body.paid_from_account_id"
-        if how == "card" and right:
+        if how in ("card", "before") and right and (part := self.paid_in_part(last4)):
+            self.say("look", "paid_from", f"The paper says \"{checks.quote(part)}\", which is not the whole total. Check how much of it was paid from {name}. What was paid in another way is an entry of its own.", place)
+        elif how == "card" and right:
             self.say("ok", "paid_from", f"The paper says it was paid with the card or account ending {last4}, which is {name}.")
         elif self.typed("paid_from_account_id") and how != "card":
             self.say("ok", "paid_from", f"You chose {name}." + (f" The paper says a card or account ending {last4}." if last4 else ""))
@@ -752,6 +780,14 @@ class _Compare:
             self.say("look", "paid_from", f"The paper says \"{checks.quote(owed)}\". Then it is not paid from {name} yet, and the shop will send a bill for it.", place)
         elif how == "card":
             self.say("look", "paid_from", f"The paper says it was paid with the card or account ending {last4}. That is {self.books.name(self.db.get(Account, known))}, not {name}.", place)
+        elif how == "digits":
+            theirs = self.books.name(self.db.get(Account, known))
+            other = _other_brand(self.db, self.paper, known)
+            told = f"The paper says {other}, and its digits {last4} are the ones of {theirs}." if other else f"{theirs} ends in {last4}. That number is on the paper, but the paper does not say clearly that it is the card's." if any(last4 in line for line in self.paper.lines) else f"The AI read a card ending {last4}, which is {theirs}. PraxeumBooks could not find that number on the paper."
+            self.say("look", "paid_from", f"{told} Check that it was paid from {name}.", place)
+        elif how == "same":
+            rows = self.db.query(Account).join(BankAccount, BankAccount.account_id == Account.id).filter(BankAccount.last_four == last4, BankAccount.is_active.is_(True)).order_by(Account.id).distinct()
+            self.say("look", "paid_from", f"The paper says a card or account ending {last4}, and more than one of yours ends in that: {' and '.join(map(self.books.name, rows.limit(3)))}. Check which one paid.", place)
         elif two:
             self.say("look", "paid_from", f"The paper names more than one of your cards or accounts: ending {' and '.join(digits[:3])}. Check which one paid. {name} is a guess.", place)
         elif how == "before" and right:
@@ -769,6 +805,42 @@ class _Compare:
             self.say("ok", "paid_from", f"Paid from {name}, as in your last entries for {vendor.name}.")
         else:
             self.say("look", "paid_from", f"The paper does not say which account paid. {name} is a guess.", place)
+
+    def card_slip(self) -> None:
+        """The bill of a restaurant and the slip of the card with the tip on
+        it, each on a photo of its own: one payment, and two totals."""
+        printed, total, on = self.paper.value("vendor"), self.paper.value("total"), self.paper.value("date")
+        if None in (printed, total, on):
+            return
+        D, P = store.documents, store.proposals
+        with store.read() as c:
+            waits = sa.exists().where(P.c.document == D.c.ref, P.c.state.in_(store.OPEN))
+            q = sa.select(D.c.ref, D.c.facts, D.c.record_id).where(D.c.dated == on.isoformat(), D.c.ref != self.paper.ref, D.c.state == "read", D.c.kind == "receipt", sa.or_(waits, D.c.record_type == "expense"))
+            rows = [] if c is None else c.execute(q.order_by(D.c.id).limit(300)).all()
+        for row in rows:
+            facts = json.loads(row.facts or "{}").get("facts") or {}
+            name, other, sub = (facts[k][1] if facts.get(k) else None for k in ("vendor", "total", "subtotal"))
+            if not name or other is None or not similar_payees(str(printed), str(name)):
+                continue
+            other, mine = Decimal(str(other)), self.paper.value("subtotal")
+            if other == total or not (sub is not None and Decimal(str(sub)) == total or mine == other):
+                continue
+            if row.record_id and _paid_by(self.db, row.record_id) is None:
+                continue  # it was undone
+            where = "in your books" if row.record_id else "in the Inbox"
+            text = f"Another receipt of that day from {printed} is {where}, for {money_text(other)}. One of the two seems to be the bill and the other one its card slip, with the tip on it. Enter only the one with the amount that was paid."
+            self.say("look", "card_slip", text, links=[{"text": "Look at the other one", "hash": f"#/documents/{row.ref}"}])
+            return
+
+    def paid_in_part(self, last4: str) -> str | None:
+        """The line that says what this card paid, when that is not the total:
+        the rest was a gift card, cash or another card."""
+        from app.edition.reading import fields
+
+        for line, found in self.paper.amounts:
+            if found - {ZERO} and self.paper.value("total") not in found and any(says and last == last4 for says, *_, last in fields.card_numbers([line])):
+                return line
+        return None
 
     def how_to_pay(self) -> None:
         """The one thing a forged bill has to change is where the money goes."""

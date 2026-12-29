@@ -611,6 +611,11 @@ def _joined(found: list, own: Facts) -> tuple[Facts, str, list]:
         looks += [list(one) for one in got.looks if list(one) not in looks]
     if own.total is not None and out.total is not None and own.total.value != out.total.value:
         looks.append(["two_readings", f"PraxeumBooks took {cards.money_text(own.total.value)} for the total, and the AI took {cards.money_text(out.total.value)}."])
+    # either stands on the page, so nothing else would say so: "Return by 01/14/2027" is a day too
+    if own.date is not None and out.date is not None and own.date.value != out.date.value:
+        looks.append(["two_readings", f"PraxeumBooks took {cards.day(own.date.value)} for the date, and the AI took {cards.day(out.date.value)}."])
+    if own.vendor is not None and own.sure.get("vendor") and out.vendor is not None and not _alike(own.vendor.value, out.vendor.value):
+        looks.append(["two_readings", f"PraxeumBooks took {own.vendor.value} for the name, and the AI took {out.vendor.value}."])
     return out, "ai", looks
 
 

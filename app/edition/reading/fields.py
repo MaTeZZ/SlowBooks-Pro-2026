@@ -202,12 +202,17 @@ _A_SUM = re.compile(r"(?<!sub)(?<!sub[ -])\b(?:t[o0]ta[l1i]|sale|amount)\b.*?\d[
 
 
 def _same_paper(a: Facts, b: Facts) -> bool:
-    """Two copies of one slip, or a bill and the part of it to send back."""
-    if _bare(a.vendor.value) != _bare(b.vendor.value):
-        return False
-    if a.number and b.number:
-        return _bare(a.number.value) == _bare(b.number.value)
-    return (a.date.value, a.total.value) == (b.date.value, b.total.value)
+    """Two papers about one payment: copies of a slip, a bill and the part of
+    it to send back, or the bill of a restaurant and the slip of the card with
+    the tip on it. Each of those proves itself too, and cut apart it would be
+    paid twice. In doubt it is one: a person can still say that it is two."""
+    mine, other = _bare(a.vendor.value), _bare(b.vendor.value)
+    alike, same_day = mine.startswith(other) or other.startswith(mine), a.date.value == b.date.value
+    if alike and a.number and b.number and _bare(a.number.value) == _bare(b.number.value):
+        return True
+    if any(x.subtotal and x.subtotal.value == y.total.value != x.total.value for x, y in ((a, b), (b, a))) and (alike or same_day):
+        return True  # what the one ends with, the other one begins with
+    return same_day and a.total.value == b.total.value
 
 
 def _places(some: list[Page]) -> list:
@@ -314,15 +319,18 @@ _AFTER_ITS_NAME = re.compile(rf"\b(?:{_CARD})\b(?: (?:card|credit|debit))?[^\w]*
 _ACCOUNT_LINE = re.compile(r"\W*(?:acct|account|card)\b\W*(?:no|num|number|nr)?\W*(?P<last>\d{4})\W*$", re.I)
 # Whose number it is says the last of these words before it. Others are covered too: "PineRewards member ****8812", "Merchant ID ****0042"
 _WHOSE = re.compile(
-    rf"(?P<other>gift ?cards?|store credit|\w*rewards?\b|\b(?:member(?:ship)?|loyalty|points|club|gift|phone|tel|mobile|merchant|terminal|mid|tid|aid|customer|cust|order|routing|license|plate|period|week|month|quarter|year)\b)"
-    rf"|(?P<card>\b(?:{_CARD}|card|checking|savings)\b)", re.I,
+    rf"(?P<other>gift ?cards?|store credit|\w*rewards?\b|\b(?:member(?:ship)?|loyalty|points|club|gift|phone|tel|mobile|merchant|terminal|mid|tid|aid|customer|cust|order|routing|license|plate|period|week|month|quarter|year"
+    rf"|auth(?:orization)?|appr(?:oval)?|code|trace|ref(?:erence)?|rrn|tax id|ein|ssn|dl|vin|employee|emp|server|cashier|clerk|operator|store|invoice|receipt|ticket|batch|serial)\b)"
+    rf"|(?P<card>\b(?:{_CARD}|card|checking|savings|bank|auto ?pay|eft|ach|paid|payment|charged)\b)", re.I,
 )
+_PAID_WITH = re.compile(rf"\b(?:{_CARD}|card|paid|payment|tender|chip|contactless)\b", re.I)
 
 
 def card_numbers(texts: list[str]) -> list[tuple]:
-    """(line, from, to, last four digits) of the cards and accounts a paper
-    names, the surest first. More than one: it was paid with two, or one of
-    them is somebody else's, which only the person's own books can tell."""
+    """(does it say that they are a card's, line, from, to, last four digits)
+    of the cards and accounts a paper names, the surest first. More than one:
+    it was paid with two, or one of them is somebody else's, which only the
+    person's own books can tell."""
     found = []
     for i, text in enumerate(texts):
         a = 0
@@ -330,15 +338,18 @@ def card_numbers(texts: list[str]) -> list[tuple]:
             covered = _MASKED.search(cell)
             if m := covered or _AFTER_ITS_NAME.search(cell) or _ACCOUNT_LINE.fullmatch(cell):
                 whose = next(reversed([w.lastgroup for w in _WHOSE.finditer(cell, 0, m.start("last"))]), None)
-                near = whose == "card" and m.re is not _ACCOUNT_LINE or any(re.search(rf"\b(?:{_CARD})\b", line, re.I) for line in texts[max(0, i - 1) : i + 2])
+                around = texts[max(0, i - 1) : i + 2]
+                near = whose == "card" and m.re is not _ACCOUNT_LINE or any(re.search(rf"\b(?:{_CARD})\b", line, re.I) for line in around)
                 if whose != "other" and (covered or near):
-                    found.append((not (covered and whose), i, a, m))
+                    # "Your account ending 5678" can be the number the shop knows its customer by
+                    says = near or not re.search(r"\bacc(?:oun)?t\b", cell[: m.start("last")], re.I) and any(_PAID_WITH.search(line) for line in around)
+                    found.append((not (covered and whose), i, a, m, says))
             a += len(cell) + 3
-    return [(i, a + m.start("last"), a + m.end("last"), m["last"]) for _, i, a, m in sorted(found, key=lambda f: f[:2])]
+    return [(says, i, a + m.start("last"), a + m.end("last"), m["last"]) for _, i, a, m, says in sorted(found, key=lambda f: f[:2])]
 
 
 def _last4(paper: _Paper) -> Value | None:
-    for i, a, b, last in card_numbers(paper.texts):
+    for _, i, a, b, last in card_numbers(paper.texts):
         return paper.value(i, a, b, last)
     return None
 

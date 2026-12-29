@@ -125,6 +125,20 @@ def _key(text: str | None) -> str:
     return " ".join(words[: 3 if _VAGUE & set(words[:2]) else 2])  # a third is often the town
 
 
+# "CHASE CREDIT CRD AUTOPAY", "DISCOVER E-PAYMENT 7001", "CARDMEMBER SERV WEB PYMT", and not "DISCOVER BIKES PAYMENT"
+_CARD_BILL = re.compile(
+    r"\b(?:chase|citi(?:bank|cards?)?|capital one|amex|american express|discover|barclays?|barclaycard|synchrony|comenity|wells fargo|wf|bank of america|u\.?s\.? bank|usaa|elan|credit (?:card|crd)|card ?member)\b"
+    r"(?:\W+(?:bank|cards?|crd|credit|financial|online|mobile|web|ach|e|serv(?:ices?)?|bill))*\W+(?:auto ?pay\w*|e?pay(?:ment|mt)?s?|pmt|pymt)\b", re.I,
+)
+PAYS_A_CARD = "It seems to pay the bill of a credit card. If that card is in your books, choose its account and no category: what you bought with it is entered from the card's own statement and receipts."
+
+
+def pays_a_card(text: str) -> bool:
+    """What was bought with the card is in the books, or will be. With a
+    category on its bill too, every purchase would count twice."""
+    return bool(_CARD_BILL.search(text))
+
+
 # how it was paid is no name: "ZELLE TO MARIA LOPEZ" is not "ZELLE TO JUAN ORTIZ"
 _WAYS = re.compile(r"\b(check|cheque|zelle|venmo|cash ?app|transfer|xfer|mobile|deposit|withdrawal|wire|to|from)\b")
 
@@ -632,6 +646,8 @@ def _decide(db, ln, books, whole, consumed, said, fate) -> None:
         return
     if account is None or account.is_active is False or account.id == books.bank.account_id:
         fate.update(fate="ask", how="doubt" if ln.doubt else "no_category", why=ln.doubt or NO_CATEGORY)
+        if ln.amount < 0 and not ln.doubt and pays_a_card(ln.words):
+            fate["why"] = PAYS_A_CARD
         if other := books.other_account(ln):
             fate.update(idea=other.account_id, why=f"{ln.doubt} It may be a payment between your own accounts: {other.name}.".lstrip())
         return
@@ -862,14 +878,16 @@ def think(ref: str, suggest) -> None:
         ln = lines.get(int(n))
         if ln and fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea"):
             text = ln["payee"] if _key(ln["payee"]) else ln["words"]
-            if len(_key(text)) >= 4 and not _NO_NAME.search(_BACK.sub(" ", text)):  # who was paid by check or by Zelle is no shop, and is nobody's to know
+            if len(_key(text)) >= 4 and not pays_a_card(ln["words"]) and not _NO_NAME.search(_BACK.sub(" ", text)):  # who was paid by check or by Zelle is no shop, and is nobody's to know
                 names.setdefault(_key(text), _shop(text))
     ideas, db = {}, database.SessionLocal()
     try:
         for key, name in names.items():
             vendor = papers.who(db, name)[0]
             if vendor is not None and (account := papers.category(db, vendor, None, None)):
-                ideas[key] = account, f"Your entries for {vendor.name} say so.", True  # money that comes back from them too
+                its_own = _key(vendor.name) == key
+                why = f"Your entries for {vendor.name} say so." if its_own else f"Your entries for {vendor.name} say so, if this is that vendor."
+                ideas[key] = account, why, True  # money that comes back from them too
         left = {name: key for key, name in names.items() if key not in ideas}
         for name, account in (suggest(db, list(left)[:IDEAS]) if left else {}).items():
             ideas[left[name]] = account, "The AI has an idea.", False

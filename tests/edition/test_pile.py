@@ -541,3 +541,136 @@ def test_receipts_and_their_statement_make_one_entry_each(desk, known, db_sessio
     assert db_session.query(Transaction).count() == before + 1
 
 
+
+# -- what must never come out as ready -----------------------------------------
+
+
+def real_finder(monkeypatch):
+    monkeypatch.setattr(documents, "_facts_of", lambda pages: fields.find(pages))
+
+
+LUNCH = ["SHELL", f"Date: {DAY}", "Lunch   28.00", "Subtotal   28.00", "Sales tax   2.04", "Total   30.04", "Visa ending 4417"]
+WITH_TIP = ["SHELL", f"Date: {DAY}", "Subtotal   30.04", "Tip   6.00", "Total   36.04", "Visa ending 4417"]
+
+
+@pytest.mark.parametrize("what, first, second", [
+    ("a restaurant's bill and its card slip", LUNCH, WITH_TIP),
+    ("the two the other way round, the name longer", [*WITH_TIP, "Auth # 5512"], ["SHELL HARBOR ROAD", *LUNCH[1:], "Check # 118"]),
+    ("a bill and the receipt for it", ["ZETA SUPPLY", "Invoice # A-100", f"Invoice date: {DAY}", "Subtotal   100.00", "Tax   8.00", "Total due   $108.00"], ["ZETA SUPPLY", "Receipt # R-555", f"Date: {DAY}", "Subtotal   100.00", "Tax   8.00", "Total   $108.00"]),
+])  # fmt: skip
+def test_two_slips_of_one_payment_are_not_two_papers(what, first, second):
+    """Each proves itself, and the lunch would be paid twice."""
+    assert all(fields.find([lay(lines)]).adds for lines in (first, second))
+    assert fields.apart([lay(first), lay(second, 2)]) == [], what
+
+
+def test_two_fills_at_one_shop_are_still_two_papers():
+    other = [line.replace("34.35", "20.10").replace("12/15", "12/16") for line in SLIPS["fuel"]]
+    same_price = [line.replace("12/15", "12/17") for line in SLIPS["fuel"]]
+    assert len(fields.apart([lay(SLIPS["fuel"]), lay(other, 2), lay(same_price, 3)])) == 3
+
+
+def test_a_card_slip_with_the_tip_on_a_photo_of_its_own(desk, known, monkeypatch):  # noqa: F811
+    real_finder(monkeypatch)
+    bill = read(desk, pdf(LUNCH))
+    alone = item(desk, bill)
+    slip = read(desk, pdf(WITH_TIP))
+    # it was ready in the list before the other one came: with many at once it is not entered either
+    many = desk.post("/api/edition/proposals/approve-batch", json={"items": [{"ref": alone["ref"], "content_hash": alone["content_hash"]}], "shown_total": "30.04"})
+    assert (alone["state"], many.status_code) == ("ready", 409)
+    for seen, other in ((bill, "$36.04"), (slip, "$30.04")):
+        level, text = said(item(desk, seen), "card_slip")
+        assert level == "look" and f"is in the Inbox, for {other}" in text and item(desk, seen)["state"] == "needs_you"
+    assert yes(desk, slip).json()["state"] == "applied"
+    assert "is in your books, for $36.04" in said(item(desk, bill), "card_slip")[1]
+    assert desk.post(f"/api/edition/proposals/{slip['item']['ref']}/undo").status_code == 200
+    assert "card_slip" not in codes(item(desk, bill)), "it was undone"
+    # the same amounts on another day are another lunch
+    later = read(desk, pdf([line.replace(DAY, ago(9)) for line in LUNCH]))
+    assert "card_slip" not in codes(item(desk, later))
+
+
+def test_a_number_that_only_looks_like_a_cards():
+    for line in ("AUTH CODE ****4417", "Tax ID **-***4417", "Employee XXXX4417", "TRACE ***4417", "Ref ....4417", "Invoice ...4417", "DL# *****4417"):
+        assert fields.card_numbers(["MASTERCARD", line]) == [], line
+    says = lambda *lines: [(says, last) for says, *_, last in fields.card_numbers(list(lines))]  # noqa: E731
+    assert says("Visa ending 4417") == says("Card number", "************4417") == says("AUTH 0099 VISA ****4417") == [(True, "4417")]
+    assert says("Your account ending 4417", "Paid by check 1021") == [(False, "4417")], "it can be the number the shop knows its customer by"
+
+
+@pytest.mark.parametrize("lines, text", [
+    (["Your account ending 4417"], "the paper does not say clearly that it is the card's"),
+    (["Visa ending 4417   20.00", "Cash   22.50"], "which is not the whole total"),
+])  # fmt: skip
+def test_digits_that_do_not_prove_the_account(desk, known, monkeypatch, lines, text):  # noqa: F811
+    real_finder(monkeypatch)
+    one = item(desk, read(desk, pdf(["SHELL", f"Date: {DAY}", "Unleaded   40.00", "Subtotal   40.00", "Sales tax   2.50", "Total   42.50", *lines])))
+    assert (source(one), one["state"]) == (known["1000"], "needs_you")
+    level, why = said(one)
+    assert level == "look" and text in why
+
+
+def test_the_right_digits_under_the_name_of_another_card(desk, known, db_session):  # noqa: F811
+    db_session.add(BankAccount(name="Business Visa", account_id=known["visa"], last_four="0021"))
+    db_session.commit()
+    assert said(item(desk, read(desk, shell(DAY, visa="Visa ending 0021"))))[0] == "ok"
+    one = item(desk, read(desk, shell(ago(1), visa="Mastercard ending 0021")))
+    assert said(one) == ("look", "The paper says Mastercard, and its digits 0021 are the ones of Visa. Check that it was paid from Visa.") and one["state"] == "needs_you"
+
+
+def test_two_accounts_with_the_same_ending_are_asked_about_each_time(desk, known, db_session):  # noqa: F811
+    db_session.add(BankAccount(name="Visa", account_id=known["visa"], last_four="4417"))
+    db_session.commit()
+    first = read(desk, shell(ago(3), shell="ZETA SUPPLY"))
+    why = "The paper says a card or account ending 4417, and more than one of yours ends in that: Checking and Visa. Check which one paid."
+    assert said(item(desk, first)) == ("look", why)
+    change(desk, first, paid_from_account_id=known["visa"])
+    assert yes(desk, first).json()["state"] == "applied"
+    # the answer is remembered as the likelier one, and is no proof
+    second = item(desk, read(desk, shell(ago(1), shell="ZETA SUPPLY").replace(b'"Visa ending', b'"Bonus ****8812", "Visa ending')))
+    assert (source(second), said(second), second["state"]) == (known["visa"], ("look", why), "needs_you")
+
+
+def test_a_card_that_only_the_ai_saw(desk, known, monkeypatch):  # noqa: F811
+    """The words of the paper know nothing of it."""
+    def found(pages):
+        facts = fields.find(pages)
+        facts.account_last4 = replace_value("4417")
+        return facts
+
+    monkeypatch.setattr(documents, "_facts_of", found)
+    one = item(desk, read(desk, pdf(LUNCH[:-1])))
+    assert said(one) == ("look", "The AI read a card ending 4417, which is Checking. PraxeumBooks could not find that number on the paper. Check that it was paid from Checking.")
+
+
+def replace_value(text):
+    from app.edition.reading import Value
+
+    return Value(text, text, 1, (0, 0, 0, 0))
+
+
+def test_a_day_and_a_name_that_two_readers_took_differently():
+    own = fields.find([lay(["SHELL", "12/05/2026", "Total   49.12", "Return by 12/31/2026"])])
+    looks = lambda **got: [text for code, text in documents._joined([(lay([]), _got(total=Decimal("49.12"), **got))], own)[2] if code == "two_readings"]  # noqa: E731
+    assert looks(vendor="Shell Oil", date=date(2026, 12, 5)) == []
+    assert looks(vendor="Shell", date=date(2026, 12, 31)) == ["PraxeumBooks took Dec 5, 2026 for the date, and the AI took Dec 31, 2026."]
+    assert looks(vendor="Harbor Diner", date=date(2026, 12, 5)) == ["PraxeumBooks took SHELL for the name, and the AI took Harbor Diner."]
+
+
+def test_the_bill_of_a_credit_card_gets_no_category(client, seed_accounts, db_session):
+    """"Chase" is a vendor for its fees. With that category on the card's bill
+    everything bought with the card would be an expense twice."""
+    from app.edition import statements
+
+    shop, asked = Books(client, db_session), []
+    vendor = shop.post("/api/vendors", name="Chase")["id"]
+    shop.post("/api/expenses", date="2026-08-02", vendor_id=vendor, expense_account_id=shop.spend[1], paid_from_account_id=shop.bank, amount="20.00")
+    bills = ("CHASE CREDIT CRD AUTOPAY PPD ID 4760039224", "DISCOVER E-PAYMENT 7001", "AMERICAN EXPRESS ACH PMT M1234", "CARDMEMBER SERV WEB PYMT", "CAPITAL ONE MOBILE PMT", "Citi Card Online Payment")
+    others = ("CHASE PLUMBING SUPPLY", "DISCOVER BIKES PAYMENT", "BUSINESS CARD PAYMENT 5521", "RECURRING CARD PAYMENT NETFLIX")
+    ref = shop.statement(*((f"2026-09-{n:02d}", f"-{100 + n}.00", words) for n, words in enumerate((*bills, *others), 1)))
+    statements.think(ref, lambda db, names: asked.extend(names) or dict.fromkeys(names, shop.spend[2]))
+    lines = shop.see(ref)["lines"]
+    assert [(ln["fate"], ln.get("idea"), ln["why"]) for ln in lines[: len(bills)]] == [("ask", None, statements.PAYS_A_CARD)] * len(bills)
+    assert [ln["idea"]["account_id"] for ln in lines[len(bills) :]] == [shop.spend[1], shop.spend[2], shop.card_ledger, shop.spend[2]]
+    assert lines[len(bills)]["why"].endswith("Your entries for Chase say so, if this is that vendor.")
+    assert not any(word in " ".join(asked) for word in ("chase", "american", "capital", "cardmember", "citi"))
