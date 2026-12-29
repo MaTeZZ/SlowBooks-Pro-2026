@@ -54,11 +54,11 @@ def look(db, month: str, *, admin: bool) -> dict:
     over, before = m.over(month), m.moved(month, -1)
     now = _result(db, month)
     # a month that still runs is held against nothing: it is not all there
-    past = _result(db, before) if over and _any(db, before) else None
+    past = _result(db, before) if over else None
+    past = past if past and _said_something(past) else None
     _earned(page, month, now, past, over)
     ago = m.moved(month, -12)
-    if over and _any(db, ago):
-        old = _result(db, ago)
+    if over and _any(db, ago) and _said_something(old := _result(db, ago)):
         link = _pl(ago)
         page.say(f"In {m.label(ago)} you earned ", page.number("earned_year_ago", _d(old["total_income"]), link), " and spent ", page.number("spent_year_ago", _spent(old), link), ".")
     _bank(db, page, month, over)
@@ -78,6 +78,11 @@ def _result(db, month: str) -> dict:
     from app.routes.reports.financial import profit_loss
 
     return profit_loss(*m.ends(month), db)
+
+
+def _said_something(report: dict) -> bool:
+    """Not a month before the business began, with a balance brought in."""
+    return bool(_d(report["total_income"]) or _spent(report))
 
 
 def _spent(report: dict) -> Decimal:

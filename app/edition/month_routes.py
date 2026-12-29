@@ -89,7 +89,7 @@ def show(month: str, request: Request, db: Session = Depends(get_db)):
         signed = signoff.shown(db, month, rows, role, _decides(role))
         if ledger.last_change(db) == before:
             break
-        db.rollback()
+        db.expire_all()
     return {
         "month": month, "label": m.label(month), "name": m.name(month), "over": m.over(month), "months": _months(db),
         "look": short,
