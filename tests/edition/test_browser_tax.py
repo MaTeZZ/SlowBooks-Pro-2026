@@ -542,7 +542,7 @@ def test_a_form_line_by_line(show):
     page.click("text=3 lines stay empty")
     assert "Only after a letter from the IRS about tips." in page.inner_text("#tx")
     page.click("text=Why the Tax Forms page shows other figures")
-    assert "There: 29,650.00." in page.inner_text("#tx")
+    assert "There: 0.02." in page.inner_text("#tx")
 
 
 def test_copy_gives_what_a_form_takes_and_remembers_it(show):

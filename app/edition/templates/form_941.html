@@ -71,11 +71,21 @@
             <tr><td class="box">6</td><td>Total taxes before adjustments</td><td class="r">{{ data.total_tax_before_adjustments | currency }}</td></tr>
             <tr><td class="box">7</td><td>Current quarter's adjustment for fractions of cents</td><td class="r">{% if data.fractions_of_cents < 0 %}-{{ (0 - data.fractions_of_cents) | currency }}{% else %}{{ data.fractions_of_cents | currency }}{% endif %}</td></tr>
             <tr class="total"><td class="box">12</td><td>Total taxes after adjustments</td><td class="r">{{ data.total_tax_liability | currency }}</td></tr>
+            {% for month in months %}
+            <tr><td class="box">16</td><td>Tax liability for {{ month }}
+                {%- if loop.first %}
+                <div class="note">For monthly schedule depositors, by the date wages were paid.{% if not data.opening_liability %} The three months add up to line 12.{% endif %}</div>
+                {%- endif %}</td><td class="r">{{ data.month_liability[loop.index0] | currency }}</td></tr>
+            {% endfor %}
+            {% if data.opening_liability %}
+            <tr><td class="box">16</td><td>Not in a month above: from opening balances
+                <div class="note">This and the three months add up to line 12. Opening balances are kept by quarter: use the earlier payroll's records to add this tax to the months its wages were paid in.</div></td><td class="r">{{ data.opening_liability | currency }}</td></tr>
+            {% endif %}
         </tbody>
     </table>
 
     {% if data.year == 2026 -%}
-    <p style="font-size: 9pt;">The Tax season page can show other figures on lines 2, 5a, 5b, 7 and 12. It leaves pre-tax deductions out of line 2 and counts tips and cents as the 2026 form asks. For the form itself, use that page.</p>
+    <p style="font-size: 9pt;">The Tax season page can show other figures on lines 5a, 5b, 7, 12 and 16. It counts tips and cents as the 2026 form asks. For the form itself, use that page.</p>
     {%- endif %}
 
     <div class="footer">

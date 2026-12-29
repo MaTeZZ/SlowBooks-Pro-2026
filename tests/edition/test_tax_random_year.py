@@ -11,12 +11,14 @@ import os
 import random
 import zipfile
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal as D
 
 import pytest
 import sqlalchemy as sa
 
 from app.edition.tax import contractors, season
+from app.services.accounting import create_journal_entry
 from tests.edition.tax_books import Workshop
 
 _FIRST, _LAST = map(int, os.environ.get("TAX_SEEDS", "1-2").split("-"))
@@ -36,7 +38,7 @@ class Year:
         self.kinds = {"Nora Finch": (shop.rent, shop.work), "Pier Nine": (shop.rent,), "Tomas Reed": (shop.work,), "Ivy Marsh": (shop.work, self.repairs), "Crane Carl": (self.crane,), "Gale Holt": (shop.work,)}
         self.names = {}  # {id: the name now}
         for name in self.kinds:
-            self.names[shop.vendor(name, vendor_1099_type="MISC" if name == "Pier Nine" else None)] = name
+            self.names[shop.vendor(name, vendor_1099_type="MISC" if name == "Pier Nine" else None, vendor_1099_misc_box=self.r.choice([None, "1"]) if name == "Pier Nine" else None)] = name
         self.first = dict(self.names)
         self.truth, self.log, self.spare = [], [], iter(("Finch", "Zelle", "Reed Refund", "Tomas", "Ivy Marsh Check", "Marsh", "Carl Crane Check", "Holt Gale", "Gale Holt Refund", "Nine Zelle"))
         shop.files("accountant")
@@ -72,7 +74,7 @@ class Year:
         pay = True
         if odd:
             account, pay = r.choice([(self.deposits, False), (self.equipment, True), (self.travel, r.random() < 0.5)])
-        what = r.choice(["expense", "expense", "bill", "bill", "entry", "card", "text", "nobody", "back", "back", "back", "last year", "deposit back", "void", "rename", "new", "change", "way", "back from nobody"])
+        what = r.choice(["expense", "expense", "bill", "bill", "entry", "card", "text", "nobody", "back", "back", "back", "last year", "deposit back", "void", "rename", "new", "change", "way", "back from nobody", "customer", "owed before"])
         if what == "expense":
             by, counts = r.choice([(self.bank, True)] * 5 + [(self.petty, True), (shop.card, False), (shop.paypal, False), (self.venmo, False), (self.amex, False)])
             shop.post("/api/expenses", date=on, vendor_id=v, expense_account_id=account, paid_from_account_id=by, amount=str(amount))
@@ -117,6 +119,23 @@ class Year:
                 self.entry(None, amount, account, on, "REFUND")
                 self.keep("t", who, account, -amount, back=bool(who))
             self.truth[-1]["nameless"] = True
+        elif what == "customer":  # he buys here too: money goes back to him, or his check does
+            who = shop.post("/api/customers?force=true", name=name)["id"]
+            paid = shop.post("/api/payments", customer_id=who, date=on, amount=str(amount), method="check", deposit_to_account_id=self.bank)["id"]
+            if r.random() < 0.5:
+                shop.post(f"/api/payments/{paid}/refund", date=on, account_id=self.bank, reference=f"to {name}")
+            else:
+                shop.post(f"/api/payments/{paid}/return", date=on)
+            self.log.append(("customer", v, str(amount)))
+        elif what == "owed before":  # a journal entry of another program, paid here
+            account = r.choice([*self.kinds[self.first[v]], self.own])
+            entry = create_journal_entry(self.db, date(2026, 1, 2), "owed", [{"account_id": account, "debit": amount, "credit": D(0)}, {"account_id": self.bills, "debit": D(0), "credit": amount}], source_type="qbo_export_import")
+            entry.vendor_id = v
+            self.db.commit()
+            line = self.db.execute(sa.text(f"SELECT id FROM transaction_lines WHERE transaction_id = {entry.id} AND account_id = {self.bills}")).scalar()
+            self.db.rollback()
+            shop.post("/api/bill-payments", vendor_id=v, date=on, amount=str(amount), allocations=[], ledger_applications=[{"transaction_line_id": line, "amount": str(amount)}])
+            self.keep("p", v, account, amount)
         elif what == "nobody":
             account = r.choice([shop.work, self.repairs])
             self.entry(None, -amount, account, on, f"CHECK {r.randint(1000, 9999)}")

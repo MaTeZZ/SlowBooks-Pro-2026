@@ -23,6 +23,7 @@ from app.edition.tax.shapes import PAYMENTS, Form, Question, plain
 from app.models.accounts import Account
 from app.models.audit import AuditLog
 from app.models.banking import BankAccount, BankTransaction, Reconciliation, ReconciliationStatus
+from app.models.invoices import Invoice, InvoiceStatus
 from app.models.payroll import PayRun, PayRunStatus, PayStub
 from app.models.transactions import Transaction, TransactionLine
 from app.services import accountants_copy
@@ -655,7 +656,7 @@ def checklist(case: Case, admin: bool) -> list[dict]:
     gaps = [w for w, k in (("street", "address1"), ("city", "city"), ("state", "state"), ("ZIP code", "zip"), ("telephone number", "phone")) if not (s.get(f"company_{k}") or "").strip()]
     needs = [p for p in rows if p["needed"] or p["asks_sort"]]
     if needs or case.payroll:
-        add("ein", contractors.digits(s.get("company_tax_id")) is None, "Your own EIN is missing or does not have nine digits.", "#/settings")
+        add("ein", contractors.own_ein(s.get("company_tax_id")) is None, "Your own EIN is missing, or it is not one: it has nine digits and does not start with 00.", "#/settings")
         add("company", len(gaps), f"Your company has no {', no '.join(gaps)} in Settings.", "#/settings")
 
     asks = [p for p in rows if p["asks_sort"] and not said(given, f"vendor:{p['vendor_id']}", "sort_1099")]
@@ -720,6 +721,8 @@ def _books(case: Case, add, admin: bool, settings: dict) -> None:
     items, papers = proposals.waiting(), documents.counts()
     waiting = items["ready"] + items["needs_you"] + papers["needs_you"]
     add("inbox", waiting, _s(waiting, "One entry waits in your Inbox. It is not in the books yet.", "{n} entries wait in your Inbox. They are not in the books yet."), "#/inbox")
+    unposted = db.query(func.count(Invoice.id)).filter(Invoice.status == InvoiceStatus.DRAFT, Invoice.date >= date(year, 1, 1), Invoice.date <= end).scalar()
+    add("draft_invoice", unposted, _s(unposted, f"An invoice of {year} is still a draft. It is not in the books. Post it or delete it.", "{n} invoices of " + str(year) + " are still drafts. They are not in the books. Post or delete them."), "#/invoices")
     lines = db.query(func.count(BankTransaction.id)).filter(BankTransaction.match_status == "unmatched", BankTransaction.date <= end).scalar()
     add("bank", lines, _s(lines, "One line on your bank page has no category yet.", "{n} lines on your bank page have no category yet."), "#/banking")
 

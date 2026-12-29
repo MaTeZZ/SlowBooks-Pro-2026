@@ -243,13 +243,17 @@ def test_the_companys_own_gaps(full):
 
 
 def test_what_is_not_in_the_books_yet(full, db_session):
-    """A draft pay run, and a line on the bank page."""
+    """A draft pay run, a draft invoice, and a line on the bank page."""
+    who = full.post("/api/customers", name="Late Customer")["id"]
+    for status, day in (("draft", "2026-12-30"), ("open", "2026-12-30"), ("draft", "2027-01-02")):
+        full.post("/api/invoices", customer_id=who, date=day, status=status, lines=[{"description": "x", "quantity": 1, "rate": 10}])
     full.post("/api/payroll", period_start="2026-09-01", period_end="2026-09-30", pay_date="2026-09-30", stubs=[{"employee_id": full.people[0]}])
     bank = full.post("/api/banking/accounts", name="Checking", account_id=full.ids["1000"])["id"]
     db_session.add(BankTransaction(bank_account_id=bank, date=date(2026, 9, 2), amount=-12, payee="X", match_status="unmatched"))
     db_session.commit()
     by = {c["key"]: c for c in full.get("2026")["checklist"]}
     assert by["draft"]["text"] == "A pay run of 2026 is still a draft. Finish or delete it."
+    assert by["draft_invoice"]["text"] == "An invoice of 2026 is still a draft. It is not in the books. Post it or delete it." and by["draft_invoice"]["go"] == "#/invoices"
     assert by["bank"]["text"] == "One line on your bank page has no category yet."
 
 
