@@ -612,6 +612,12 @@ def _all_dates(text: str, day_first: bool):
             pass
 
 
+def another_day(text: str, day: date) -> bool:
+    """Whether this text has a date, and none that can be read as `day`."""
+    found = {found for way in (False, True) for _, found, _ in _all_dates(text, way)}
+    return bool(found) and day not in found
+
+
 def _dates(paper: _Paper, currency: str | None, kind: str = "receipt"):
     # 03/04/2026 is March 4 on a paper in dollars and April 3 on one in euros
     day_first = paper.style.comma or currency in ("EUR", "GBP", "AUD", "NZD")

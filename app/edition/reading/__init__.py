@@ -24,8 +24,8 @@ SENTENCES = {
     "damaged": "This file cannot be opened. It may be damaged, or it is not a PDF or a picture.",
     "too_big": "This file is too big to read safely. Try a smaller scan, or save its pages as separate files.",
     "slow": "Reading this file took too long, so it was stopped. Print it to a new PDF and try that one.",
-    "heic": "This is an iPhone HEIC picture, which the app cannot open. On the iPhone choose Settings, Camera, Formats, "
-    "Most Compatible, or share the picture as JPEG.",
+    "heic": "This is an iPhone picture in the HEIC format, which PraxeumBooks cannot open. Open it in your photo program, save a copy as JPEG, and drop that one. "
+    "So that the next ones come as JPEG, choose Settings, Camera, Formats, Most Compatible on the iPhone.",
     "empty": "This file is empty.",
     "stopped": "PraxeumBooks was closed while it read this file. Nothing is wrong with the file.",
 }

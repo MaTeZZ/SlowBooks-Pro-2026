@@ -414,7 +414,7 @@ class _Booked:
         for card in self.inbox[coming, amount] if "inbox" not in line.denied else ():
             if not card.get("date") or abs((date.fromisoformat(card["date"]) - line.date).days) <= UNCLEARED:  # without a day it may be of any
                 line.asked = ["inbox"]
-                return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment?"
+                return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment? If it is, decide that one first: this line then finds it by itself."
         return None
 
     def doubted(self, bt, held: set, others) -> bool:
@@ -713,8 +713,12 @@ def _look(db, ref: str, data: dict, bank_id: int | None) -> dict:
         if printed not in (None, card):
             found.append(paper.wrong_kind(printed))
         fates, text = foresee(db, bank, account, {int(n): w for n, w in data["words"].items()}, found)
+        _with_ideas(db, account, data.get("ideas") or {}, fates)
         steps = _steps(bank_id, fates, text)
         found += _beside_others(db, ref, account, bank, fates)
+        if papers := sum(f.get("asked") == ["inbox"] for f in fates.values()):
+            its = "1 line has a receipt or another item" if papers == 1 else f"{papers} lines have a receipt or another item"
+            found.append(("look", "papers_first", f"{its} waiting in the Inbox. Decide {'that one' if papers == 1 else 'those'} first. This statement then finds what is in your books by itself."))
         if waiting := sum(f["fate"] == "ask" and f["how"] in NOT_SENT for f in fates.values()):
             found.append(("stop", "say_first", f"{_lines(waiting)} need{'s' if waiting == 1 else ''} your answer before you say yes."))
         elif not steps:
@@ -839,6 +843,45 @@ def from_pages(document_ref: str, pages, actor: str) -> list[str]:
 def from_ai(document_ref: str, pages, actor: str) -> list[str]:
     """The same from what an AI copied off the pages (page_ai.StatementPage)."""
     return [propose(document_ref, account, None, actor) for account in paper.from_ai(pages)]
+
+
+IDEAS = 60  # shops of one statement an AI is asked about, in one request
+
+
+def think(ref: str, suggest) -> None:
+    """Ideas for the lines that nothing of the person's says a category for.
+    `suggest(db, names)` gives {name: account}. The person uses one or not: a
+    line with an idea waits for an answer like any other."""
+    row = _row(ref)
+    data = json.loads(row.data)
+    fates, lines = data.get("fates") or {}, {ln["n"]: ln for ln in data["account"]["lines"]}
+    names = {}
+    for n, fate in fates.items():
+        ln = lines.get(int(n))
+        if ln and fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea") and Decimal(str(ln["printed"])):
+            text = ln["payee"] if _key(ln["payee"]) else ln["words"]
+            if len(_key(text)) >= 4 and not _NO_NAME.search(text):  # who was paid by check or by Zelle is no shop, and is nobody's to know
+                names.setdefault(_key(text))
+    if not names:
+        return
+    db = database.SessionLocal()
+    try:
+        found = suggest(db, list(names)[:IDEAS])
+    finally:
+        db.close()
+    row = _row(ref)  # it took a while, and a person may have been at it
+    data, item = json.loads(row.data), proposals.get(ref)
+    if found and item["state"] in proposals.WAITING and not _begun(item):
+        _look_with(item, {**data, "ideas": found}, row.bank_account_id, row)
+
+
+def _with_ideas(db, account, ideas: dict, fates: dict) -> None:
+    for ln in account.lines if ideas else ():
+        fate = fates[ln.n]
+        if fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea") and ln.amount < 0:
+            one = db.get(Account, ideas.get(_key(ln.payee if _key(ln.payee) else ln.words)) or 0)
+            if one is not None and one.is_active is not False:
+                fate.update(idea=one.id, why=f"{NO_CATEGORY} The AI has an idea.")
 
 
 def propose(document_ref: str, account, bank_account_id: int | None, actor: str) -> str:

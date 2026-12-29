@@ -41,6 +41,27 @@ def recognize(png: bytes, engine: str | None = None) -> tuple[str, list[Word]]:
         return "none", []
 
 
+def at(jpeg: bytes, place, engine: str | None = None) -> str:
+    """What stands at `place` (left, top, right, bottom in shares of the page),
+    read by itself: for a word that has to be right, a second look."""
+    import io
+
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(jpeg)) as im:  # drawn by our own process
+        im = im.convert("L")
+        x0, y0, x1, y1 = (v * side for v, side in zip(place, (*im.size, *im.size)))
+        high = max(y1 - y0, 1)
+        box = [int(v) for v in (max(x0 - high, 0), max(y0 - 0.6 * high, 0), min(x1 + high, im.width), min(y1 + 0.6 * high, im.height))]
+        if box[2] - box[0] < 4 or box[3] - box[1] < 4:
+            return ""
+        piece = im.crop(box)
+        piece = piece.resize((max(1, round(piece.width * 80 / piece.height)), 80), Image.LANCZOS)
+        out = io.BytesIO()
+        ImageOps.expand(ImageOps.autocontrast(piece), 40, 255).save(out, "PNG", compress_level=1)
+    return " ".join(word.text for word in recognize(out.getvalue(), engine)[1])
+
+
 def _built_in(engine, png: bytes) -> list[Word]:
     try:
         found = engine.recognize(png).words

@@ -2,14 +2,16 @@
 file, files that are no paper, and what an AI read on a page."""
 
 import io
+import json
 import os
+import shutil
 import time
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from pypdf import PdfReader, PdfWriter
 
 from app.edition import documents, folder
@@ -20,6 +22,7 @@ from app.models.transactions import Transaction
 from tests.edition.ai_server import LocalAI, said as ai_said
 from tests.edition.papers import make
 from tests.edition.papers_fake import change, codes, drop, item, lay, paper, pdf, read, shell, yes
+from tests.edition.statement_books import Books
 from tests.edition.test_bad_ai import ai, world  # noqa: F401  (fixtures)
 from tests.edition.test_cards import books  # noqa: F401
 from tests.edition.test_checks import DAY, ago, known  # noqa: F401
@@ -136,6 +139,16 @@ def test_the_other_currency_is_said_before_the_category_is_chosen(desk):  # noqa
     assert {"needs", "paper_total"} <= codes(one, "stop") and "The paper is in EUR" in said(one, "paper_total")[1]
 
 
+def test_an_amount_typed_before_the_category_counts(desk, known):  # noqa: F811
+    """The entry came to nothing yet when it was typed, and the card went on
+    asking for an amount that was there."""
+    seen = read(desk, pdf(["NEW SHOP", DAY, "Subtotal   EUR 40.00", "Tax   EUR 2.50", "Total   EUR 42.50"]))
+    change(desk, seen, amount="46.16")
+    one = change(desk, seen, expense_account_id=known["fuel"])
+    assert not codes(one, "stop") and said(one, "paper_total")[0] == "look", one["checks"]
+    assert yes(desk, seen).json()["state"] == "applied"
+
+
 def test_a_bill_that_was_paid_by_card_is_entered_as_paid(desk, known, monkeypatch):  # noqa: F811
     monkeypatch.setattr(documents, "_facts_of", lambda pages: fields.find(pages))
     lines = ["ZETA SUPPLY", "Invoice INV-7", f"Invoice date: {DAY}", f"Due date: {DAY}", "Bill to: Bee Co", "Subtotal   $100.00", "Sales tax   $8.25", "Total   $108.25"]
@@ -165,6 +178,38 @@ def test_a_day_that_lies_lower_than_its_line_on_a_scan():
     words = [Word(w[0], *map(float, w[1:])) for w in (one.split() for one in ASKEW.split("; "))]
     [account] = statement.read([Page(1, 612.0, 792.0, "scan", words=words, ocr="tesseract")])
     assert [(ln.date, ln.doubt, ln.amount) for ln in account.lines] == [(date(2026, 12, d), "", Decimal(much)) for d, much in ((6, "-49.12"), (15, "-219.40"), (18, "-43.02"))]
+
+
+@pytest.mark.parametrize("second, sure", [("12/10/2026", False), ("12/19/2026", True), ("Dec 19, 2026 2:05 PM", True), ("l2/1o/2O26", True), ("", True)])
+def test_a_day_on_a_photo_is_read_twice(monkeypatch, second, sure):
+    """Nothing adds up to a day: 12/10 was read as 12/19, and the card said nothing."""
+    from app.edition.reading import ocr
+
+    page = replace(lay(["SHELL", "12/19/2026", "TOTAL   $15.67"]), source="picture", ocr="tesseract")
+    day = fields.find([page]).date
+    im, places = Image.new("RGB", (1200, 1600), "white"), []
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    monkeypatch.setattr(ocr, "at", lambda jpeg, place, engine: places.append(place) or second)
+    monkeypatch.setattr(documents, "_engine", lambda: None)
+    assert documents._another_day(out.getvalue(), [page], day, None) is not sure
+    assert places == [(day.box[0] / 600, day.box[1] / 800, day.box[2] / 600, day.box[3] / 800)]
+    assert documents._another_day(out.getvalue(), [replace(page, source="text", ocr=None)], day, None) is False and len(places) == 1, "a PDF's own words need no second look"
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="needs Tesseract")
+def test_one_place_of_a_page_is_read_by_itself():
+    from app.edition.reading import ocr
+    from tests.edition.papers.draw import font
+
+    im = Image.new("RGB", (1200, 800), (225, 225, 220))
+    pen = ImageDraw.Draw(im)
+    for y, text in ((100, "SHELL HARBOR ROAD"), (300, "12/10/2026"), (500, "TOTAL 42.50")):
+        pen.text((100, y), text, fill=(40, 40, 40), font=font("dejavu", 40))
+    out = io.BytesIO()
+    im.save(out, "JPEG")
+    assert ocr.at(out.getvalue(), (100 / 1200, 305 / 800, 345 / 1200, 340 / 800), "tesseract") == "12/10/2026"
+    assert ocr.at(out.getvalue(), (0.5, 0.5, 0.5, 0.5), "tesseract") == "", "no place at all"
 
 
 # -- several papers in one file ------------------------------------------------
@@ -386,6 +431,7 @@ def blind(client, seed_accounts, monkeypatch):
     assert client.put("/api/edition/ai", json={"books": "own", "local_url": program.url, "local_scope": "computer"}).status_code == 200
     assert client.put("/api/analytics/ai-config", json={"provider": "local", "model": "qwen3:8b"}).status_code == 200
     assert client.put("/api/edition/ai", json={"pages": True}).status_code == 422
+    client.program = program
     yield client, seen
     program.close()
 
@@ -402,6 +448,32 @@ def test_a_local_ai_without_eyes_still_has_an_idea(blind, db_session):
     assert page_ai.suggest_category(db_session, "Copperline Office Supply", None, accounts) is None and len(seen) == 1
 
 
+def test_the_shops_of_a_statement_get_ideas_and_no_more(blind, db_session):
+    """One request with the names alone. The line still waits for the person."""
+    import re
+
+    client, seen = blind
+    shop = Books(client, db_session)
+    ref = shop.statement(("2026-09-03", "-12.00", "POS RIVERBEND PARKING 0044 PORTLAND ME"), ("2026-09-05", "-96.00", "LANTERN WEB HOSTING"), ("2026-09-06", "-300.00", "ZELLE TO M REYES"), ("2026-09-07", "-5.00", "CHECK 1060"), ("2026-09-08", "900.00", "LANTERN MOBILE"))
+    assert len(seen) == 0
+    asked = []
+
+    def answer(body):
+        asked.append(str(body))
+        number = {name: n for n, name in re.findall(r"(\d+): ([^\\]+?)\\\\?n", asked[-1])}
+        return ai_said(json.dumps({"shops": [{"shop": "1", "account": number["Fuel"]}, {"shop": "2", "account": "none"}, {"shop": "77", "account": "1"}, {"shop": "1", "account": "x"}]}))
+
+    fuel = shop.post("/api/accounts", name="Fuel", account_type="expense")["id"]
+    client.program.answer = answer
+    documents._ideas([ref])
+    assert len(asked) == 1 and "riverbend parking" in asked[0] and "lantern hosting" in asked[0]
+    assert not any(secret in asked[0] for secret in ("REYES", "reyes", "0044", "12.00", "96.00", "4417", "1060"))
+    lines = shop.see(ref)["lines"]
+    assert [ln["fate"] for ln in lines] == ["ask"] * 5 and [ln.get("idea") and ln["idea"]["account_id"] for ln in lines] == [fuel, None, None, None, None]
+    assert lines[0]["why"].endswith("The AI has an idea.") and not lines[0]["account_id"]
+    assert shop.say(ref, {"n": 1, "account_id": fuel})["lines"][0]["fate"] == "post", "only when the person says so"
+
+
 # -- files that are no paper ---------------------------------------------------
 
 
@@ -409,7 +481,7 @@ def test_a_local_ai_without_eyes_still_has_an_idea(blind, db_session):
     ("Transactions.CSV", b"Date,Description,Amount\n", "press \"Import file\""),
     ("export", b"OFXHEADER:100\n<OFX><BANKMSGSRSV1><BANKACCTFROM><BANKID>1<ACCTID>000999005678\n<ACCTTYPE>CHECKING", "for the account ending 5678"),
     ("letter.docx", b"PK\x03\x04", "save it as a PDF"), ("bill.eml", b"From: a", "This is a saved mail"), ("papers.zip", b"PK\x03\x04", "Open it, and drop the files in it"),
-    ("IMG_1.HEIC", b"\0\0\0\x24ftypheic", "On the iPhone choose Settings"), ("strange.xyz", b"abc", "takes PDF files and pictures"),
+    ("IMG_1.HEIC", b"\0\0\0\x24ftypheic", "save a copy as JPEG, and drop that one"), ("strange.xyz", b"abc", "takes PDF files and pictures"),
 ])  # fmt: skip
 def test_a_file_that_is_no_paper_says_what_to_do(client, name, data, says):
     answer = client.post("/api/edition/documents", files={"file": (name, data, "application/octet-stream")})
@@ -443,6 +515,12 @@ def test_a_line_whose_receipt_still_lacks_its_category(desk, known, more):  # no
     ref = statements.propose("PAGES1", reading([(DAY, "-42.50", "POS NEW SHOP 0044")], last4="4417", days=(on, on)), None, "admin")
     [line] = desk.get(f"/api/edition/statements/{ref}").json()["lines"]
     assert (line["fate"], line["how"]) == ("ask", "double") and "Another item in the Inbox has this amount" in line["why"]
+    first = lambda: [c["text"] for c in desk.get(f"/api/edition/statements/{ref}").json()["checks"] if c["code"] == "papers_first"]  # noqa: E731
+    assert first() == ["1 line has a receipt or another item waiting in the Inbox. Decide that one first. This statement then finds what is in your books by itself."]
+    change(desk, seen, expense_account_id=known["fuel"], **({} if not more else {"date": DAY}))
+    assert yes(desk, seen).json()["state"] == "applied"
+    [line] = desk.get(f"/api/edition/statements/{ref}").json()["lines"]
+    assert (line["fate"], line["how"]) == ("there", "match") and first() == []
 
 
 def test_receipts_and_their_statement_make_one_entry_each(desk, known, db_session):  # noqa: F811

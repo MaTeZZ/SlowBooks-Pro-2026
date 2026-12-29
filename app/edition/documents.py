@@ -327,6 +327,8 @@ def _what_became(row) -> dict | None:
     facts, accounts, pay = found if isinstance(found, tuple) else (found, None, None)
     parts = [] if password else facts.parts  # its pieces would lie in the books without the lock
     _keep_pages(row.ref, "app", {p.n: p.plain() for p in reading.pages})
+    if facts.kind != "statement" and not parts and facts.date and facts.sure.get("date"):
+        facts.sure["date"] = not _another_day(data, reading.pages, facts.date, password)
     if facts.kind != "statement" and not parts and not _proved(facts):
         try:
             facts, how, looks = _ask_ai(row.ref, data, reading, facts, password)
@@ -342,6 +344,23 @@ def _what_became(row) -> dict | None:
     if row.mime in ("image/jpeg", "image/png", "image/webp") and row.kept_bytes == row.received_bytes > LARGE:
         _keep_smaller(row, data, reading.pages[0])
     return {"state": "read", "why": _propose(row.ref, facts.kind, accounts)}
+
+
+def _another_day(data: bytes, pages: list, day: Value, password) -> bool:
+    """A total proves itself by its sum, a day by nothing: 12/10 on a photo was
+    read as 12/19. Read once more by itself, it has to say the same."""
+    from app.edition.reading import fields, ocr, worker
+
+    page = next((p for p in pages if p.n == day.page), None)
+    if page is None or page.ocr in (None, "none") or not any(day.box):
+        return False
+    x0, y0, x1, y1 = day.box
+    try:
+        drawn = worker.draw(data, page.n, width=2400, turned=page.turned, password=password)
+        return fields.another_day(ocr.at(drawn, (x0 / page.width, y0 / page.height, x1 / page.width, y1 / page.height), _engine()), day.value)
+    except Exception:  # it was read once, and that stands
+        log.exception("A day could not be read once more")
+        return False
 
 
 def _apart(row, data: bytes, pages: list, parts: list, actor: str = "PraxeumBooks") -> dict | None:
@@ -406,11 +425,16 @@ def _finish(row, **values) -> None:
 
 def _open(data: bytes, password: str | None):
     from app.edition.reading import worker
+
+    return worker.read(data, password=password, engine=_engine())
+
+
+def _engine() -> str | None:
+    """The text reader chosen in the settings."""
     from app.services.settings_service import get_setting_raw
 
     with database.SessionLocal() as db:
-        engine = get_setting_raw(db, "ocr_engine")
-    return worker.read(data, password=password, engine=engine)
+        return get_setting_raw(db, "ocr_engine")
 
 
 def _facts_of(pages):
@@ -630,7 +654,8 @@ def _propose_statement(ref: str, accounts: list | None = None) -> str | None:
 
     pages, why, by = of(ref).pages, NO_LINES, "PraxeumBooks"
     try:
-        if [statements.propose(ref, one, None, by) for one in accounts] if accounts is not None else statements.from_pages(ref, pages, by):
+        if made := [statements.propose(ref, one, None, by) for one in accounts] if accounts is not None else statements.from_pages(ref, pages, by):
+            _ideas(made)
             return _date_statements(ref)
     except proposals.Refused as exc:
         why = str(exc)
@@ -640,11 +665,29 @@ def _propose_statement(ref: str, accounts: list | None = None) -> str | None:
             copied = _asked(ref, _bytes(row.stored_file_id), pages, "statement", _password_of(ref))
             if _row(ref).state != row.state:
                 return None  # put aside while the AI was at it, which takes minutes
-            if len(copied) == len(pages) and statements.from_ai(ref, [got for _, got in copied], by):
+            if len(copied) == len(pages) and (made := statements.from_ai(ref, [got for _, got in copied], by)):
+                _ideas(made)
                 return _date_statements(ref)
         except Exception:  # the bank page still takes the bank's own file
             log.exception("An AI could not be asked about statement %s", ref)
     return why
+
+
+def _ideas(made: list) -> None:
+    """The names of the shops alone are asked about, and the item is there
+    without an answer too."""
+    from app.edition import statements
+
+    def suggest(db, names):
+        from app.edition import page_ai
+
+        return page_ai.suggest_categories(db, names, paper._spending(db))
+
+    for ref in made:
+        try:
+            statements.think(ref, suggest)
+        except Exception:
+            log.exception("An AI could not be asked about the lines of statement %s", ref)
 
 
 def _date_statements(ref: str | None = None) -> None:

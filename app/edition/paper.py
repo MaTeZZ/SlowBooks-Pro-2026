@@ -619,11 +619,16 @@ class _Compare:
         return "body.lines.0.amount" if "amount" in line else "body.lines.0.rate"
 
     def right_as_typed(self, entry) -> bool:
-        """A person typed this very total, with the paper in front of them."""
-        try:
-            return Decimal(str(self.paper.said.get("total"))) == entry
-        except InvalidOperation:
-            return False
+        """A person typed this very total, with the paper in front of them. The
+        amount itself counts too: what the entry came to could not be worked
+        out when they typed it before the category was chosen."""
+        for typed in (self.paper.said.get("total"), self.paper.said.get(self.amount_field().removeprefix("body."))):
+            try:
+                if Decimal(str(typed)) == entry:
+                    return True
+            except InvalidOperation:
+                pass
+        return False
 
     def printed(self, amount) -> bool:
         from app.edition.reading import words
