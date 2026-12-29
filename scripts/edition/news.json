@@ -1,12 +1,16 @@
 {
   "number": 4,
-  "title": "SlowBooks Pro 2.34.0 is in: drafts, refunds, returned checks and one balance wherever you read it",
+  "title": "Type what you want done, payment reminders, Month end, and SlowBooks Pro 2.34.0",
   "items": [
-    "Once this version has opened your company, the version before it cannot open it any more. The first time, every stored balance is checked against the payments behind it, and Books Check lists anything that was put right.",
-    "Invoices that read \"Draft\" now read \"Open\". They were always in your books, and nothing about them changed. Save As Draft is new: such an invoice stays out of your books until you post it.",
-    "A payment has Refund and Returned Check, for money you give back and for a check the bank sent back.",
-    "A form can be moved by its title bar, made larger or smaller, or fill the window. An Inbox item follows, with its paper beside it or above it.",
-    "The Inbox now also stops, before your yes, at an invoice that is still a draft, one that Stripe sent, and a part of an item that is only sold whole.",
-    "What is new in this version is closed to your AI assistant unless we looked at it first. Refunds, returned checks, Stripe, LedgerSync and timesheets stay with you."
+    "Once this version has opened your company, the version before it cannot open it any more. Your own backups can still be restored. The first time, every stored balance is checked against the payments behind it, and Books Check lists anything that was put right.",
+    "Type what you want done at the top of the Inbox, such as \"Invoice Miller 3 hours of consulting\". An AI prepares it as cards that wait for your yes. What you did not say yourself is pointed out on the card, and when something is not clear, it asks you back.",
+    "Late customers: a friendly reminder for each one is written and waits in your Inbox. Read them, change them, and send them with one press. You can leave an invoice out, for example because there is a dispute. Each customer gets at most one in 7 days.",
+    "Month end is new in the menu, after Reports: the month in half a page, what is left to do, missing receipts, and what is worth a second look. You sign off a month when it is done, and the Inbox tells you if a figure of it changes afterwards.",
+    "Several receipts in one file become a card each. The account that paid is found by the card's number on the slip and remembered after you corrected it once. A bill and its card slip are recognized as one payment, and the lines of a statement come with ideas for categories.",
+    "What an AI reads on a hard photo is used now. Before, it was thrown away when one field was missing.",
+    "An AI on your own computer can prepare entries too, once \"Try it\" has shown that it is good enough. If its program asks for a key, enter it under Settings, Connections, AI. It is kept encrypted and goes only to that address.",
+    "What Claude Code prepares by itself is not ticked for \"Yes to all\" any more: look at it first. \"Pause all automation\" now stops the payment reminders too.",
+    "QuickBooks Desktop: PraxeumBooks warns you before the opening balances in your lists and your reports count the same money twice, and finds your accounts when the report shows account numbers.",
+    "From SlowBooks Pro 2.34.0: Save As Draft keeps an invoice out of your books until you post it, and what read \"Draft\" before now reads \"Open\". A payment has Refund and Returned Check. A form can be moved, made larger, or fill the window."
   ]
 }
