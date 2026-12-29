@@ -4,6 +4,7 @@
     worker.draw(data, n)   one page as a picture for the person
     worker.facts(pages)    what they say, found in a process of its own too
     fields.find(pages)     vendor, date, amounts of a receipt or bill
+    fields.apart(pages)    where one paper ends and the next begins, in a file of several
     words.lines(page)      the page as lines of text
 
 What the parts give each other is here. A file comes from strangers: only the
@@ -23,8 +24,8 @@ SENTENCES = {
     "damaged": "This file cannot be opened. It may be damaged, or it is not a PDF or a picture.",
     "too_big": "This file is too big to read safely. Try a smaller scan, or save its pages as separate files.",
     "slow": "Reading this file took too long, so it was stopped. Print it to a new PDF and try that one.",
-    "heic": "This is an iPhone HEIC picture, which the app cannot open. On the iPhone choose Settings, Camera, Formats, "
-    "Most Compatible, or share the picture as JPEG.",
+    "heic": "This is an iPhone picture in the HEIC format, which PraxeumBooks cannot open. Open it in your photo program, save a copy as JPEG, and drop that one. "
+    "So that the next ones come as JPEG, choose Settings, Camera, Formats, Most Compatible on the iPhone.",
     "empty": "This file is empty.",
     "stopped": "PraxeumBooks was closed while it read this file. Nothing is wrong with the file.",
 }
@@ -64,6 +65,7 @@ class Page:
     ocr: str | None = None  # windows, apple, tesseract; none: nothing could read this picture
     across: list[str] = field(default_factory=list)  # what stands slanted over it or is stamped on it: in no line, and without a place
     shown: str | None = None  # the amount a person sees where the file's own words say another total
+    cut: tuple | None = None  # left, top, right and bottom, when this is only a piece of the page
 
     def plain(self) -> dict:
         return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
@@ -113,6 +115,9 @@ class Facts:
     to: Value | None = None  # whom it is made out to, when that is somebody else
     adds: bool | None = None
     more_than_one: bool = False
+    # Of a file that is surely several papers, each of them: a list of
+    # [page, its left, top, right and bottom on that page, or None for all of it]
+    parts: list = field(default_factory=list)
     against: str = ""  # a line under a receipt's total that changes what was paid: "Card surcharge 3.00"
     # Which of them are certain. Only when there is something to say: "paid"
     # False: a bill that nobody owes any more. "shown" False: the drawn page

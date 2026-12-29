@@ -18,6 +18,7 @@ from pathlib import Path
 
 from app import database
 from app.edition import documents, store
+from app.edition.reading import SENTENCES
 from app.services import company_service, served_companies
 
 log = logging.getLogger("praxeumbooks.edition")
@@ -26,7 +27,9 @@ EVERY = 5  # seconds between two looks
 STILL = 60  # seconds a file without an end mark must not have changed
 NO_END = "PraxeumBooks cannot tell where this file ends, so it was left here. If it opens in another program, drop it on the Inbox page."
 DONE = "Done"
-KINDS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic"}
+KINDS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".heif"}
+# what computers and browsers leave in a folder, and nobody has to be told about
+_LEFT = {"", ".ini", ".db", ".lnk", ".tmp", ".part", ".partial", ".crdownload", ".download", ".opdownload", ".json", ".log"}
 MOST = 200  # files taken in at one look
 # Windows marks a file that is only in OneDrive (or another such service):
 # OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS. To open one would fetch it.
@@ -172,11 +175,11 @@ def look(stopping=lambda: False) -> int:
         return 0
     folder, taken = Path(mine["path"]), 0
     try:
-        ready, cloud = _ready(folder)
+        ready, cloud, others = _ready(folder)
     except OSError:
         _found[str(folder)] = {"problems": [{"name": "", "why": "This folder cannot be opened. Is its drive connected?"}]}
         return 0
-    problems = []
+    problems = [{"name": name, "why": why} for name, why in others]
     for path, size, when in ready[:MOST]:
         if stopping():
             break
@@ -196,23 +199,31 @@ def look(stopping=lambda: False) -> int:
     return taken
 
 
-def _ready(folder: Path) -> tuple[list, int]:
+def _ready(folder: Path) -> tuple[list, int, list]:
     """(the files that stood still since the last look, how many are only in
-    the cloud). The list alone tells both: no file is opened for it."""
-    before, now, ready, cloud = _seen.get(str(folder), {}), {}, [], 0
+    the cloud, [(name, why)] of those that are no paper). The list alone
+    tells all of it: no file is opened for it."""
+    before, now, ready, cloud, others = _seen.get(str(folder), {}), {}, [], 0, []
     with os.scandir(folder) as entries:
         for e in entries:
-            if e.name.startswith((".", "~$")) or Path(e.name).suffix.lower() not in KINDS or not e.is_file(follow_symlinks=False):
+            end = Path(e.name).suffix.lower()
+            if e.name.startswith((".", "~$")) or end in _LEFT or not e.is_file(follow_symlinks=False):
+                continue
+            if end not in KINDS:
+                others.append((e.name, documents.not_taken(e.name)))
                 continue
             s = e.stat(follow_symlinks=False)
             if getattr(s, "st_file_attributes", 0) & _IN_CLOUD:
                 cloud += 1
                 continue
             now[e.name] = (s.st_size, s.st_mtime_ns)
-            if s.st_size and before.get(e.name) == now[e.name]:
-                ready.append((e.path, *now[e.name]))
+            if before.get(e.name) == now[e.name]:
+                if s.st_size:
+                    ready.append((e.path, *now[e.name]))
+                elif time.time() - s.st_mtime > STILL:
+                    others.append((e.name, SENTENCES["empty"]))
     _seen[str(folder)] = now
-    return sorted(ready, key=lambda r: r[2]), cloud
+    return sorted(ready, key=lambda r: r[2]), cloud, sorted(others)
 
 
 def _take(path: Path, size: int) -> int:

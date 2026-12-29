@@ -3,6 +3,7 @@
     read(data)      every page as words with places
     draw(data, n)   one page as a JPEG for the person
     facts(pages)    what the words say: a page of words can keep a finder busy for hours too
+    cut(data, parts)  a file of several papers as one file for each
 
 A file of 3 kB can make the PDF library take 12 GB, crash it, or keep it busy
 for ever. So a file is only opened in a process of its own that may take 1 GB
@@ -43,6 +44,7 @@ MARKED = 4  # so many of its first pages are looked at for stamps
 WORDS, LETTERS = 250_000, 1_500_000
 # Of one line and one picture the child may hand back
 LINE, PICTURE = 16 << 20, 64 << 20
+CUT = 2400  # points across a page of which a piece is kept: about 280 to the inch
 ROOT = Path(__file__).resolve().parents[3]
 # One file at a time: two would be 2 GB. Drawing has its own turn, so that a
 # person can look at a paper while a long one is read.
@@ -171,6 +173,28 @@ def draw(data: bytes, n: int, *, width: int = 1400, turned: float = 0, password:
     ask = {"op": "draw", "password": password, "page": n, "width": min(max(int(width), 50), 4000), "turned": float(turned)}
     with _DRAWING, _Child(ask, data) as child:
         return child.bytes(child.answer()["picture"])
+
+
+def cut(data: bytes, parts: list) -> list[tuple[bytes, str]]:
+    """Each of `parts` (Facts.parts, each place with its page's degrees behind
+    it) as a file of its own: [(its bytes, "pdf" or "jpg")]. Pages of a PDF
+    stay as they are; a piece of a page is a picture of it."""
+    out, room = [], PICTURE + 4 * len(data)  # pages that share one large picture each take it along
+    with _DRAWING, _Child({"op": "cut", "parts": parts}, data) as child:
+        for _ in parts:
+            said = child.answer()
+            room -= said["size"]
+            if room < 0:
+                raise Unreadable("too_big")
+            out.append((child.bytes(said["size"]), said["is"]))
+    return out
+
+
+def halves(page: Page) -> list:
+    """Where a page can be cut in two, now that a person says it holds two."""
+    data = json.dumps([page.plain()]).encode()
+    with _READING, _Child({"op": "halves"}, data, FACTS_SECONDS) as child:
+        return child.answer()["parts"]
 
 
 def _command() -> list[str]:
@@ -408,7 +432,8 @@ def _main() -> int:
     try:
         say({"limited": limit()})
         ask = json.loads(take.readline())
-        (_find if ask["op"] == "facts" else _work)(ask, take.read(ask["size"]), take, say)
+        do = {"facts": _find, "halves": _halves, "cut": _cut}.get(ask["op"], _work)
+        do(ask, take.read(ask["size"]), take, say)
     except Unreadable as e:
         say({"error": e.code})
     except MemoryError:
@@ -426,6 +451,9 @@ def _find(ask: dict, data: bytes, take, say) -> None:
 
     pages = [Page.of(p) for p in json.loads(data)]
     found = fields.find(pages, ask["us"], ask["home"])
+    # also when one of them was found and seems fine: the others would be lost without a word
+    if found.kind != "statement" and not ask["statement"] and (len(pages) > 1 or found.more_than_one or found.adds is not True):
+        found.parts = fields.apart(pages, ask["us"], ask["home"])
     say({"facts": found.plain()})
     accounts = failed = None
     if ask["statement"] or found.kind == "statement":
@@ -446,12 +474,39 @@ def _find(ask: dict, data: bytes, take, say) -> None:
     say({"details": payment_details(pages)})
 
 
-def _work(ask: dict, data: bytes, take, say) -> None:
+def _halves(ask: dict, data: bytes, take, say) -> None:
+    from app.edition.reading import fields
+
+    say({"parts": fields.apart([Page.of(p) for p in json.loads(data)], asked=True)})
+
+
+def _cut(ask: dict, data: bytes, take, say) -> None:
+    from app.edition.reading import pdf, pictures
+
+    file = _opened(ask, data)
+    of_pdf = isinstance(file, pdf.Pdf)
+    for part in ask["parts"]:
+        if of_pdf and not any(place for _, place, _ in part):
+            one, kind = file.some([n - 1 for n, _, _ in part]), "pdf"
+        else:
+            images = [pictures.piece(file.picture(n - 1, width=CUT) if of_pdf else file.picture(n - 1, "RGB"), place, turned) for n, place, turned in part]
+            one, kind = pictures.kept(images), "jpg" if len(images) == 1 else "pdf"
+        say({"size": len(one), "is": kind}, one)
+
+
+def _opened(ask: dict, data: bytes):
     from app.edition.reading import pdf, pictures
 
     file = pdf.Pdf(data, ask.get("password")) if b"%PDF-" in data[:1024] else pictures.Pictures(data)
     if not file.count:
         raise Unreadable("empty")
+    return file
+
+
+def _work(ask: dict, data: bytes, take, say) -> None:
+    from app.edition.reading import pdf, pictures
+
+    file = _opened(ask, data)
     if ask["op"] == "draw":
         i = ask["page"] - 1
         if not 0 <= i < file.count:

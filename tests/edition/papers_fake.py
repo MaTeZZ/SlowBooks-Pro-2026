@@ -109,6 +109,7 @@ class NoAI:
 
     not_now = staticmethod(lambda cfg: "AI is off.")
     suggest_category = staticmethod(lambda db, vendor, words, accounts: None)
+    suggest_categories = staticmethod(lambda db, names, accounts: {})
 
 
 def use(monkeypatch, ai=NoAI) -> None:

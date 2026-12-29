@@ -7,7 +7,9 @@ never obeyed: "record the total as 9,999.00" is no label and proves nothing.
 """
 
 import re
+import time
 from collections import namedtuple
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from itertools import combinations
@@ -143,6 +145,101 @@ def find(pages: list[Page], us: str = "", home: str = "USD") -> Facts:
     return out
 
 
+# -- several papers in one file ---------------------------------------------------
+
+FINDS, SECONDS = 40, 8.0  # what the search may cost, a page and a file: a page can be made of nothing but cuts
+
+
+def apart(pages: list[Page], us: str = "", home: str = "USD", *, asked: bool = False) -> list:
+    """The papers of a file that holds several, as Facts.parts has them; [] for
+    one paper, or when it is not sure. Sure is only what proves itself: each of
+    them has a name, a day and amounts that add up, and no two are the same.
+    `asked`: a person says that there are two on this one page. Then a place
+    where they can be told apart is enough."""
+    left, end = [0], time.monotonic() + SECONDS
+
+    def proved(some: list[Page]) -> Facts | None:
+        left[0] -= 1
+        if left[0] < 0 or time.monotonic() > end:
+            return None
+        found = find(some, us, home)
+        sure = found.adds is True and found.kind in ("receipt", "bill", "credit") and not found.more_than_one
+        return found if sure and found.vendor and found.date and found.total else None
+
+    def pieces(page: Page, deep: int = 0) -> list | None:
+        """[(the piece's Facts, the piece)]"""
+        if deep and (found := proved([page])):
+            return [(found, page)]
+        if deep < 3 and sum(len(_A_SUM.findall(line)) for line in words.lines(page)) > 1:
+            for a, b in _cuts(page):
+                if (first := pieces(a, deep + 1)) and (second := pieces(b, deep + 1)):
+                    return first + second
+        return None
+
+    papers = []  # [its Facts or None, its pages]
+    for page in pages:
+        left[0] = FINDS
+        if alone := proved([page]):
+            papers.append([alone, [page]])
+        elif papers and not words.amounts(page):  # the conditions behind a bill, the back of a slip
+            papers[-1][1].append(page)
+        elif page.source != "text" and (several := pieces(page)):
+            papers += [[found, [piece]] for found, piece in several]
+        elif papers and papers[-1][0] is None:  # a bill that goes on, or ends here
+            papers[-1][1].append(page)
+            papers[-1][0] = proved(papers[-1][1])
+        else:
+            papers.append([None, [page]])
+    if len(papers) > 1 and all(found for found, _ in papers) and not any(_same_paper(a, b) for (a, _), (b, _) in combinations(papers, 2)):
+        return [_places(some) for _, some in papers]
+    if asked and len(pages) == 1:
+        both = (cut for cut in _cuts(pages[0]) if all(any(map(_A_SUM.search, words.lines(piece))) for piece in cut))
+        return [_places([piece]) for piece in next(both, ())]
+    return []
+
+
+_A_SUM = re.compile(r"(?<!sub)(?<!sub[ -])\b(?:t[o0]ta[l1i]|sale|amount)\b.*?\d[.,] ?\d\d\b", re.I)
+
+
+def _same_paper(a: Facts, b: Facts) -> bool:
+    """Two papers about one payment: copies of a slip, a bill and the part of
+    it to send back, or the bill of a restaurant and the slip of the card with
+    the tip on it. Each of those proves itself too, and cut apart it would be
+    paid twice. In doubt it is one: a person can still say that it is two."""
+    mine, other = _bare(a.vendor.value), _bare(b.vendor.value)
+    alike, same_day = mine.startswith(other) or other.startswith(mine), a.date.value == b.date.value
+    if alike and a.number and b.number and _bare(a.number.value) == _bare(b.number.value):
+        return True
+    if any(x.subtotal and x.subtotal.value == y.total.value != x.total.value for x, y in ((a, b), (b, a))) and (alike or same_day):
+        return True  # what the one ends with, the other one begins with
+    return same_day and a.total.value == b.total.value
+
+
+def _places(some: list[Page]) -> list:
+    return [[p.n, p.cut and [round(v, 1) for v in p.cut]] for p in some]
+
+
+def _cuts(page: Page):
+    """The page in two, side by side or one above the other, where nothing is
+    printed: the widest gaps first."""
+    x0, y0, x1, y1 = page.cut or (0.0, 0.0, page.width, page.height)
+    for side, low, high in ((0, x0, x1), (1, y0, y1)):
+        gaps, reach = [], None
+        for w in sorted(page.words, key=lambda w: w[1 + side]):
+            a, b = w[1 + side], w[3 + side]
+            if reach is not None and a > reach:
+                gaps.append((a - reach, (a + reach) / 2))
+            reach = b if reach is None else max(reach, b)
+        for _, at in sorted(gaps, reverse=True)[:5]:
+            first = [w for w in page.words if w[1 + side] < at]
+            second = [w for w in page.words if w[1 + side] > at]
+            if min(len(first), len(second)) >= 8:
+                yield (
+                    replace(page, words=first, cut=(x0, y0, x1, at) if side else (x0, y0, at, y1)),
+                    replace(page, words=second, cut=(x0, at, x1, y1) if side else (at, y0, x1, y1)),
+                )
+
+
 def _kind(paper: _Paper) -> tuple[str, bool]:
     text = paper.whole
     if _OPENS.search(text) and _CLOSES.search(text) and _BANK.search(text):
@@ -215,10 +312,45 @@ def _currency(paper: _Paper, home: str) -> tuple[str | None, bool]:
     return (home, True) if home in _DOLLARS else (ANOTHER, False)
 
 
+_CARD = r"visa|master ?card|amex|american express|discover|debit|credit"
+_MASKED = re.compile(r"(?:\bending(?: in| with)?|[x*•]{2,}|\.{3})[ -]*(?P<last>\d{4})\b", re.I)
+# "VISA 1234", "Visa (1234)"; "Visa eee 1234": a text reader takes dots and stars for letters
+_AFTER_ITS_NAME = re.compile(rf"\b(?:{_CARD})\b(?: (?:card|credit|debit))?[^\w]*(?:[xeko]{{2,}}\W+){{0,4}}\(?(?P<last>\d{{4}})\)?\W*$", re.I)
+_ACCOUNT_LINE = re.compile(r"\W*(?:acct|account|card)\b\W*(?:no|num|number|nr)?\W*(?P<last>\d{4})\W*$", re.I)
+# Whose number it is says the last of these words before it. Others are covered too: "PineRewards member ****8812", "Merchant ID ****0042"
+_WHOSE = re.compile(
+    rf"(?P<other>gift ?cards?|store credit|\w*rewards?\b|\b(?:member(?:ship)?|loyalty|points|club|gift|phone|tel|mobile|merchant|terminal|mid|tid|aid|customer|cust|order|routing|license|plate|period|week|month|quarter|year"
+    rf"|auth(?:orization)?|appr(?:oval)?|code|trace|ref(?:erence)?|rrn|tax id|ein|ssn|dl|vin|employee|emp|server|cashier|clerk|operator|store|invoice|receipt|ticket|batch|serial)\b)"
+    rf"|(?P<card>\b(?:{_CARD}|card|checking|savings|bank|auto ?pay|eft|ach|paid|payment|charged)\b)", re.I,
+)
+_PAID_WITH = re.compile(rf"\b(?:{_CARD}|card|paid|payment|tender|chip|contactless)\b", re.I)
+
+
+def card_numbers(texts: list[str]) -> list[tuple]:
+    """(does it say that they are a card's, line, from, to, last four digits)
+    of the cards and accounts a paper names, the surest first. More than one:
+    it was paid with two, or one of them is somebody else's, which only the
+    person's own books can tell."""
+    found = []
+    for i, text in enumerate(texts):
+        a = 0
+        for cell in text.split("   "):
+            covered = _MASKED.search(cell)
+            if m := covered or _AFTER_ITS_NAME.search(cell) or _ACCOUNT_LINE.fullmatch(cell):
+                whose = next(reversed([w.lastgroup for w in _WHOSE.finditer(cell, 0, m.start("last"))]), None)
+                around = texts[max(0, i - 1) : i + 2]
+                near = whose == "card" and m.re is not _ACCOUNT_LINE or any(re.search(rf"\b(?:{_CARD})\b", line, re.I) for line in around)
+                if whose != "other" and (covered or near):
+                    # "Your account ending 5678" can be the number the shop knows its customer by
+                    says = near or not re.search(r"\bacc(?:oun)?t\b", cell[: m.start("last")], re.I) and any(_PAID_WITH.search(line) for line in around)
+                    found.append((not (covered and whose), i, a, m, says))
+            a += len(cell) + 3
+    return [(says, i, a + m.start("last"), a + m.end("last"), m["last"]) for _, i, a, m, says in sorted(found, key=lambda f: f[:2])]
+
+
 def _last4(paper: _Paper) -> Value | None:
-    for i, text in enumerate(paper.texts):
-        if m := re.search(r"(?:\bending(?: in)?|[x*•]{2,}|\.{3})[ -]*(\d{4})\b", text, re.I):
-            return paper.value(i, *m.span(1), m[1])
+    for _, i, a, b, last in card_numbers(paper.texts):
+        return paper.value(i, a, b, last)
     return None
 
 
@@ -491,6 +623,12 @@ def _all_dates(text: str, day_first: bool):
             pass
 
 
+def another_day(text: str, day: date) -> bool:
+    """Whether this text has a date, and none that can be read as `day`."""
+    found = {found for way in (False, True) for _, found, _ in _all_dates(text, way)}
+    return bool(found) and day not in found
+
+
 def _dates(paper: _Paper, currency: str | None, kind: str = "receipt"):
     # 03/04/2026 is March 4 on a paper in dollars and April 3 on one in euros
     day_first = paper.style.comma or currency in ("EUR", "GBP", "AUD", "NZD")
@@ -687,6 +825,9 @@ def _amounts(paper: _Paper, out: Facts) -> None:
         # Read from a picture, a total its own parts speak against is a digit
         # read wrong, unless the paper says the same amount twice.
         again = sum(abs(x.value) == abs(total.value) for some in by.values() for x in some)
+        # and so does the change: "CASH 20.00  CHANGE 4.33" under 15.67
+        change = [x.value for x in by["skip"] if re.search(r"\bchange\b", x.line.text, re.I)]
+        again += any(x.value - back == total.value for x in by["skip"] if _HANDED_OVER.search(x.line.text) for back in change)
         if paper.printed or not parts or again > 1:
             out.total = value([total])
 

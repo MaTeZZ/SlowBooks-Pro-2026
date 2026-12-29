@@ -711,11 +711,9 @@ def test_an_assistant_sees_the_list_and_a_page_and_no_more(world, assistant, mon
 # -- an AI's reading -----------------------------------------------------------
 
 
-class Print:
-    """A value as page_ai gives one."""
-
-    def __init__(self, value=None, sure=True):
-        self.printed, self.value, self.box, self.sure = value and str(value), value, (1, 1, 2, 2) if value else None, sure
+def a_print(value):
+    """A value as page_ai gives one: nothing at all for what it did not read."""
+    return None if value is None else Value(str(value), value, 1, (1, 1, 2, 2))
 
 
 class Eyes(fake.NoAI):
@@ -740,7 +738,7 @@ class Eyes(fake.NoAI):
         got.kind, got.adds, got.more_than_one, got.currency, got.looks, got.raw = "receipt", True, False, "USD", [("hard_to_read", "Part of the page could not be read.")], raw
         given = {"vendor": "SHELL", "date": date.fromisoformat(DAY), "total": Decimal(raw["total"])}
         for name in ("vendor", "date", "number", "due", "account_last4", "subtotal", "tax", "tip", "total"):
-            setattr(got, name, Print(given.get(name)))
+            setattr(got, name, a_print(given.get(name)))
         got.sure = dict.fromkeys(given, True)
         return got
 
@@ -771,9 +769,9 @@ def test_of_a_long_paper_the_first_and_the_last_page(eyes, monkeypatch):
     def check(raw, page, kind="receipt"):
         got = Eyes.check(raw, page)
         if page.n == 1:
-            got.total = Print()
+            got.total = None
         else:
-            got.vendor, got.number = Print("Page three"), Print("N-3")
+            got.vendor, got.number = a_print("Page three"), a_print("N-3")
         return got
 
     monkeypatch.setattr(Eyes, "read", classmethod(lambda cls, cfg, data, page, kind, password=None: cls.asked.append(page.n) or check({"total": "42.50"}, page)))

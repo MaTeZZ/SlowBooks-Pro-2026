@@ -233,6 +233,27 @@ def jpeg(im: Image.Image, width: int, turned: float) -> bytes:
     return out.getvalue()
 
 
+def piece(im: Image.Image, place, turned: float) -> Image.Image:
+    """The part of a page at `place`: (left, top, right, bottom) in shares of
+    the page as it is shown, laid straight."""
+    if turned % 360:
+        im = im.rotate(turned, Image.BICUBIC, expand=True, fillcolor="white")
+    if not place:
+        return im
+    x0, y0, x1, y1 = (min(max(v, 0.0), 1.0) for v in place)
+    return im.crop((int(x0 * im.width), int(y0 * im.height), max(int(x1 * im.width), int(x0 * im.width) + 1), max(int(y1 * im.height), int(y0 * im.height) + 1)))
+
+
+def kept(images: list[Image.Image]) -> bytes:
+    """Pictures as a file to keep: a JPEG, or a PDF of several."""
+    out = io.BytesIO()
+    if len(images) == 1:
+        images[0].save(out, "JPEG", quality=88)
+    else:
+        images[0].save(out, "PDF", save_all=True, append_images=images[1:], resolution=200, quality=88)
+    return out.getvalue()
+
+
 def on_white(im: Image.Image, edge: int) -> bytes:
     """A piece of a page with paper round it: text readers lose what touches the edge. White letters on a dark band are made dark."""
     im = im.convert("L")

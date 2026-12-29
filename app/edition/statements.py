@@ -125,6 +125,20 @@ def _key(text: str | None) -> str:
     return " ".join(words[: 3 if _VAGUE & set(words[:2]) else 2])  # a third is often the town
 
 
+# "CHASE CREDIT CRD AUTOPAY", "DISCOVER E-PAYMENT 7001", "CARDMEMBER SERV WEB PYMT", and not "DISCOVER BIKES PAYMENT"
+_CARD_BILL = re.compile(
+    r"\b(?:chase|citi(?:bank|cards?)?|capital one|amex|american express|discover|barclays?|barclaycard|synchrony|comenity|wells fargo|wf|bank of america|u\.?s\.? bank|usaa|elan|credit (?:card|crd)|card ?member)\b"
+    r"(?:\W+(?:bank|cards?|crd|credit|financial|online|mobile|web|ach|e|serv(?:ices?)?|bill))*\W+(?:auto ?pay\w*|e?pay(?:ment|mt)?s?|pmt|pymt)\b", re.I,
+)
+PAYS_A_CARD = "It seems to pay the bill of a credit card. If that card is in your books, choose its account and no category: what you bought with it is entered from the card's own statement and receipts."
+
+
+def pays_a_card(text: str) -> bool:
+    """What was bought with the card is in the books, or will be. With a
+    category on its bill too, every purchase would count twice."""
+    return bool(_CARD_BILL.search(text))
+
+
 # how it was paid is no name: "ZELLE TO MARIA LOPEZ" is not "ZELLE TO JUAN ORTIZ"
 _WAYS = re.compile(r"\b(check|cheque|zelle|venmo|cash ?app|transfer|xfer|mobile|deposit|withdrawal|wire|to|from)\b")
 
@@ -333,9 +347,14 @@ class _Booked:
         payers = payees_for(db, [t for _, t in waiting])
         self.waiting = [(ln.id, t.date, ln.debit, payers.get(t.id) or "") for ln, t in waiting]
         self.inbox = defaultdict(list)
-        P = store.proposals.c
-        for kind, amount, card in db.execute(sa.select(P.kind, P.amount, P.card).where(P.state.in_(store.OPEN), P.kind.in_(("expense", "bill", "bill_payment", "payment")), P.amount.isnot(None))):
-            self.inbox[kind == "payment", Decimal(amount)].append(json.loads(card or "{}"))
+        P, D = store.proposals.c, store.documents.c
+        # one that still lacks its category has no amount of its own yet, but its paper has
+        q = sa.select(P.kind, P.amount, P.card, D.cents, D.dated).join_from(store.proposals, store.documents, D.ref == P.document, isouter=True)
+        for kind, amount, card, cents, dated in db.execute(q.where(P.state.in_(store.OPEN), P.kind.in_(("expense", "bill", "bill_payment", "payment")))):
+            if amount is None and cents is None:
+                continue
+            card = json.loads(card or "{}")
+            self.inbox[kind == "payment", Decimal(amount) if amount is not None else Decimal(cents) / 100].append({**card, "date": card.get("date") or dated})
 
     def _begins(self, account) -> date | None:
         """The day of the balance this account's books start with: what comes
@@ -407,9 +426,9 @@ class _Booked:
             line.asked = ["sum"]
             return f"{len(near)} customer payments, together {money_text(sum(near))}, wait in Undeposited Funds. Is this a deposit of some of them?"
         for card in self.inbox[coming, amount] if "inbox" not in line.denied else ():
-            if card.get("date") and abs((date.fromisoformat(card["date"]) - line.date).days) <= UNCLEARED:
+            if not card.get("date") or abs((date.fromisoformat(card["date"]) - line.date).days) <= UNCLEARED:  # without a day it may be of any
                 line.asked = ["inbox"]
-                return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment?"
+                return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment? If it is, decide that one first: this line then finds it by itself."
         return None
 
     def doubted(self, bt, held: set, others) -> bool:
@@ -627,6 +646,8 @@ def _decide(db, ln, books, whole, consumed, said, fate) -> None:
         return
     if account is None or account.is_active is False or account.id == books.bank.account_id:
         fate.update(fate="ask", how="doubt" if ln.doubt else "no_category", why=ln.doubt or NO_CATEGORY)
+        if ln.amount < 0 and not ln.doubt and pays_a_card(ln.words):
+            fate["why"] = PAYS_A_CARD
         if other := books.other_account(ln):
             fate.update(idea=other.account_id, why=f"{ln.doubt} It may be a payment between your own accounts: {other.name}.".lstrip())
         return
@@ -708,8 +729,12 @@ def _look(db, ref: str, data: dict, bank_id: int | None) -> dict:
         if printed not in (None, card):
             found.append(paper.wrong_kind(printed))
         fates, text = foresee(db, bank, account, {int(n): w for n, w in data["words"].items()}, found)
+        _with_ideas(db, account, data.get("ideas") or {}, fates)
         steps = _steps(bank_id, fates, text)
         found += _beside_others(db, ref, account, bank, fates)
+        if papers := sum(f.get("asked") == ["inbox"] for f in fates.values()):
+            its = "1 line has a receipt or another item" if papers == 1 else f"{papers} lines have a receipt or another item"
+            found.append(("look", "papers_first", f"{its} waiting in the Inbox. Decide {'that one' if papers == 1 else 'those'} first. This statement then finds what is in your books by itself."))
         if waiting := sum(f["fate"] == "ask" and f["how"] in NOT_SENT for f in fates.values()):
             found.append(("stop", "say_first", f"{_lines(waiting)} need{'s' if waiting == 1 else ''} your answer before you say yes."))
         elif not steps:
@@ -834,6 +859,64 @@ def from_pages(document_ref: str, pages, actor: str) -> list[str]:
 def from_ai(document_ref: str, pages, actor: str) -> list[str]:
     """The same from what an AI copied off the pages (page_ai.StatementPage)."""
     return [propose(document_ref, account, None, actor) for account in paper.from_ai(pages)]
+
+
+IDEAS = 60  # shops of one statement an AI is asked about, in one request
+
+
+def think(ref: str, suggest) -> None:
+    """Ideas for the lines that no rule and no earlier line says a category
+    for: what the person's own entries for that vendor say, else their AI's.
+    `suggest(db, names)` gives {name: account}. The person uses one or not: a
+    line with an idea waits for an answer like any other."""
+    from app.edition import paper as papers
+
+    row = _row(ref)
+    data = json.loads(row.data)
+    fates, lines, names = data.get("fates") or {}, {ln["n"]: ln for ln in data["account"]["lines"]}, {}
+    for n, fate in fates.items():
+        ln = lines.get(int(n))
+        if ln and fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea"):
+            text = ln["payee"] if _key(ln["payee"]) else ln["words"]
+            if len(_key(text)) >= 4 and not pays_a_card(ln["words"]) and not _NO_NAME.search(_BACK.sub(" ", text)):  # who was paid by check or by Zelle is no shop, and is nobody's to know
+                names.setdefault(_key(text), _shop(text))
+    ideas, db = {}, database.SessionLocal()
+    try:
+        for key, name in names.items():
+            vendor = papers.who(db, name)[0]
+            if vendor is not None and (account := papers.category(db, vendor, None, None)):
+                its_own = _key(vendor.name) == key
+                why = f"Your entries for {vendor.name} say so." if its_own else f"Your entries for {vendor.name} say so, if this is that vendor."
+                ideas[key] = account, why, True  # money that comes back from them too
+        left = {name: key for key, name in names.items() if key not in ideas}
+        for name, account in (suggest(db, list(left)[:IDEAS]) if left else {}).items():
+            ideas[left[name]] = account, "The AI has an idea.", False
+    finally:
+        db.close()
+    row = _row(ref)  # it took a while, and a person may have been at it
+    item = proposals.get(ref)
+    if ideas and item["state"] in proposals.WAITING and not _begun(item):
+        _look_with(item, {**json.loads(row.data), "ideas": ideas}, row.bank_account_id, row)
+
+
+_BACK = re.compile(r"\b(refund(ed)?|returns?|credit|reversal)\b", re.I)
+
+
+def _shop(text: str) -> str:
+    """The name for somebody who has to say what it is: without the bank's own
+    words, and without a number of any kind."""
+    text = re.sub(r"\b(sq|tst|sp|pp|paypal) ?\*", " ", _BACK.sub(" ", text).lower())
+    return " ".join(w for w in _BANK_WORDS.sub(" ", re.sub(r"[^\w'& ]+", " ", text)).split() if not re.search(r"\d", w))[:80]
+
+
+def _with_ideas(db, account, ideas: dict, fates: dict) -> None:
+    for ln in account.lines if ideas else ():
+        fate = fates[ln.n]
+        if fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea"):
+            which, why, both_ways = ideas.get(_key(ln.payee if _key(ln.payee) else ln.words)) or (0, "", False)
+            one = db.get(Account, which) if ln.amount < 0 or both_ways else None
+            if one is not None and one.is_active is not False:
+                fate.update(idea=one.id, why=f"No rule says what this is. {why}")
 
 
 def propose(document_ref: str, account, bank_account_id: int | None, actor: str) -> str:

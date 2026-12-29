@@ -2,7 +2,7 @@
 
     waiting -> reading -> read      it has an item in the Inbox, or says why not
                        -> stuck     it could not be read
-    read | stuck -> aside           a person put it away
+    read | stuck -> aside           a person put it away, or it was cut into its papers
 
 The file is a row of upstream's stored_files, so it is in every backup and is
 encrypted with the books; the attachment of the entry it became points at that
@@ -63,6 +63,16 @@ UPSTREAMS_MOST = 1024**3  # what it was before
 FILES = StoredFile.__table__
 
 TYPES = "PraxeumBooks takes PDF files and pictures (JPEG, PNG, WebP or TIFF)."
+BANK_FILE = "This is a file of transactions from your bank{which}, and no paper. Open Banking, open the account it is for, and press \"Import file\"."
+# what people drop beside papers, by the ending of its name, and what to do with it
+OTHER_FILES = {
+    ("csv", "ofx", "qfx", "qbo", "qif"): BANK_FILE.format(which=""),
+    ("doc", "docx", "odt", "rtf", "pages"): "This is a text document. If it is a bill, open it, save it as a PDF, and drop that.",
+    ("xls", "xlsx", "ods", "numbers"): "This is a spreadsheet. If it is a bill, save it as a PDF and drop that. If your bank made it, save it as CSV and import that under Banking.",
+    ("eml", "msg"): "This is a saved mail. Open it, and drop the PDF or picture that came with it, or print the mail to a PDF.",
+    ("zip", "7z", "rar"): "This is a packed folder. Open it, and drop the files in it.",
+    ("htm", "html", "mht", "mhtml", "url"): "This is a web page. Open it, print it to a PDF, and drop that.",
+}
 TOO_LARGE = f"This file is larger than {MAX_BYTES // (1024 * 1024)} MB. Save it smaller, or split it, and try again."
 STOPPED = "PraxeumBooks stopped twice while it read this file, so it was left alone. Enter it yourself, or save it as a new PDF and try that one."
 NOT_READ = "This file could not be read. Enter it yourself, or save it as a new PDF and try that one."
@@ -74,6 +84,8 @@ GONE = "The file itself is not in your books any more."
 WRONG_PASSWORD = "That password does not open this PDF. Try again."
 NO_LINES = "PraxeumBooks found no lines on this statement. Your bank may offer the same month as a CSV or OFX file: import that on the bank page."
 DECIDED = "This paper is in your books already. To enter it anew, undo that entry first."
+ONE_PAPER = "PraxeumBooks cannot tell where one ends and the next begins. Photograph each one by itself and drop those. Then put this one aside."
+CUT_LOCKED = "This PDF is locked with a password, so it cannot be taken apart. Save each paper in it as a file of its own, and drop those."
 IN_INBOX = "This paper has an item in the Inbox. Decide that one first."
 BEING_READ = "PraxeumBooks is reading this paper just now. Try again in a minute."
 
@@ -100,7 +112,17 @@ class Refused(Exception):
 # -- taken in ------------------------------------------------------------------
 
 
-def what(data: bytes) -> str:
+def not_taken(name: str, data: bytes = b"") -> str:
+    """What to do with a file that is no paper."""
+    end = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    head = data[:20_000]
+    if b"OFXHEADER" in head or b"<OFX>" in head:
+        account = re.search(rb"(?i)<(?:BANK|CC)ACCTFROM>.*?<ACCTID>[^<\r\n]*?(\d{4})\s*[<\r\n]", head, re.S)
+        return BANK_FILE.format(which=f" for the account ending {account[1].decode()}" if account else "")
+    return next((says for ends, says in OTHER_FILES.items() if end in ends), TYPES)
+
+
+def what(data: bytes, name: str = "") -> str:
     """The type by the first bytes: a name and a browser say what they like."""
     from app.edition.reading import SENTENCES
 
@@ -117,7 +139,7 @@ def what(data: bytes) -> str:
         return "image/webp"
     if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1"):
         raise Refused(SENTENCES["heic"], 415)
-    raise Refused(TYPES, 415)
+    raise Refused(not_taken(name, data), 415)
 
 
 def plain_name(name: str) -> str:
@@ -130,21 +152,13 @@ def plain_name(name: str) -> str:
 
 def take(data: bytes, name: str, origin: str, actor: str | None) -> dict:
     """Keep a file and put it in the queue. {ref, state, again, said?}"""
-    mime, sha = what(data), hashlib.sha256(data).hexdigest()
+    mime, sha = what(data, name), hashlib.sha256(data).hexdigest()
     if there := _again(sha):
         return there
-    name, ref = plain_name(name), store.new_ref()
+    name = plain_name(name)
     try:
         with store.write() as c:
-            kept = c.execute(sa.insert(FILES).values(kind=KIND, original_name=name, content_type=mime, size=len(data), sha256=sha, data=data))
-            c.execute(
-                sa.insert(D).values(
-                    ref=ref, sha256=sha, name=name, mime=mime, received_bytes=len(data), kept_bytes=len(data),
-                    stored_file_id=kept.inserted_primary_key[0], origin=origin, received_at=store.now(), received_by=actor,
-                    state="waiting", tries=0, search=name.casefold(),
-                )
-            )
-            store.note(c, "paper_in", ref, actor, name=name, sha256=sha, origin=origin)
+            ref = _insert(c, data, name, mime, sha, origin, actor)
     except sa.exc.IntegrityError:  # the same file, a moment ago
         if there := _again(sha):
             return there
@@ -154,6 +168,20 @@ def take(data: bytes, name: str, origin: str, actor: str | None) -> dict:
         raise (Refused(BUSY, 503) if _locked(exc) else Refused(NO_ROOM, 507)) from None
     _wake()
     return {"ref": ref, "state": "waiting", "again": False}
+
+
+def _insert(c, data: bytes, name: str, mime: str, sha: str, origin: str, actor: str | None) -> str:
+    ref = store.new_ref()
+    kept = c.execute(sa.insert(FILES).values(kind=KIND, original_name=name, content_type=mime, size=len(data), sha256=hashlib.sha256(data).hexdigest(), data=data))
+    c.execute(
+        sa.insert(D).values(
+            ref=ref, sha256=sha, name=name, mime=mime, received_bytes=len(data), kept_bytes=len(data),
+            stored_file_id=kept.inserted_primary_key[0], origin=origin, received_at=store.now(), received_by=actor,
+            state="waiting", tries=0, search=name.casefold(),
+        )
+    )
+    store.note(c, "paper_in", ref, actor, name=name, sha256=sha, origin=origin)
+    return ref
 
 
 def _locked(exc: Exception) -> bool:
@@ -177,6 +205,8 @@ def _again(sha: str) -> dict | None:
         "not_entered": f"You had this paper on {on} and said \"Not this\".",
         "aside": f"You had this paper on {on} and put it aside.",
     }.get(_shown(row, item), "PraxeumBooks has this paper already.")
+    if row.state == "aside" and row.code == "apart":
+        said = f"You had this file on {on}. It holds several papers, and each of them is a paper of its own here."
     return {"ref": row.ref, "state": row.state, "again": True, "said": said}
 
 
@@ -295,8 +325,11 @@ def _what_became(row) -> dict | None:
         page.across = [text for said in page.across if (text := _print(said))]
     found, how, looks = _facts_of(reading.pages), "app", []
     facts, accounts, pay = found if isinstance(found, tuple) else (found, None, None)
+    parts = [] if password else facts.parts  # its pieces would lie in the books without the lock
     _keep_pages(row.ref, "app", {p.n: p.plain() for p in reading.pages})
-    if facts.kind != "statement" and not _proved(facts):
+    if facts.kind != "statement" and not parts and facts.date and facts.sure.get("date"):
+        facts.sure["date"] = not _another_day(data, reading.pages, facts.date, password)
+    if facts.kind != "statement" and not parts and not _proved(facts):
         try:
             facts, how, looks = _ask_ai(row.ref, data, reading, facts, password)
         except Exception:  # what the app read by itself stands without it
@@ -306,9 +339,56 @@ def _what_became(row) -> dict | None:
             setattr(facts, name, v._replace(printed=_print(v.printed), value=_print(v.value)) if _print(v.value) else None)
     if not _keep(row, reading, facts, how, looks, pay):
         return None
+    if parts and (cut := _apart(row, data, reading.pages, parts)):
+        return cut
     if row.mime in ("image/jpeg", "image/png", "image/webp") and row.kept_bytes == row.received_bytes > LARGE:
         _keep_smaller(row, data, reading.pages[0])
     return {"state": "read", "why": _propose(row.ref, facts.kind, accounts)}
+
+
+def _another_day(data: bytes, pages: list, day: Value, password) -> bool:
+    """A total proves itself by its sum, a day by nothing: 12/10 on a photo was
+    read as 12/19. Read once more by itself, it has to say the same."""
+    from app.edition.reading import fields, ocr, worker
+
+    page = next((p for p in pages if p.n == day.page), None)
+    if page is None or page.ocr in (None, "none") or not any(day.box):
+        return False
+    x0, y0, x1, y1 = day.box
+    try:
+        drawn = worker.draw(data, page.n, width=2400, turned=page.turned, password=password)
+        return fields.another_day(ocr.at(drawn, (x0 / page.width, y0 / page.height, x1 / page.width, y1 / page.height), _engine()), day.value)
+    except Exception:  # it was read once, and that stands
+        log.exception("A day could not be read once more")
+        return False
+
+
+def _apart(row, data: bytes, pages: list, parts: list, actor: str = "PraxeumBooks") -> dict | None:
+    """Each paper of the file as one of its own, that waits to be read like any
+    other. How the file they came in ends, or None: then it stays one paper."""
+    from app.edition.reading import worker
+
+    page = {p.n: p for p in pages}
+    shares = lambda p, place: place and [place[0] / p.width, place[1] / p.height, place[2] / p.width, place[3] / p.height]  # noqa: E731
+    try:
+        files = worker.cut(data, [[[n, shares(page[n], place), page[n].turned] for n, place in part] for part in parts])
+    except Unreadable:
+        log.warning("Paper %s could not be taken apart", row.ref)
+        return None
+    if any(len(one) > MAX_BYTES for one, _ in files):
+        return None
+    stem, made = re.sub(r"\.\w{2,5}$", "", row.name)[:180], []
+    with store.write() as c:
+        for n, ((one, kind), part) in enumerate(zip(files, parts), 1):
+            # known by where it came from: written anew, a PDF differs in its time
+            sha = hashlib.sha256(f"{row.sha256}:{json.dumps(part)}".encode()).hexdigest()
+            if c.execute(sa.select(D.c.id).where(D.c.sha256 == sha)).first():
+                continue  # it was taken apart before, and has its papers
+            name, mime = f"{stem} ({n} of {len(files)}).{kind}", {"pdf": "application/pdf", "jpg": "image/jpeg"}[kind]
+            ref = _insert(c, one, name, mime, sha, row.origin, row.received_by)
+            made.append(ref)
+        store.note(c, "paper_apart", row.ref, actor, papers=made)
+    return {"state": "aside", "code": "apart", "why": f"This file holds {len(files)} papers. Each of them is a paper of its own here."}
 
 
 def _unread(row, code: str, sentence: str) -> dict:
@@ -345,11 +425,16 @@ def _finish(row, **values) -> None:
 
 def _open(data: bytes, password: str | None):
     from app.edition.reading import worker
+
+    return worker.read(data, password=password, engine=_engine())
+
+
+def _engine() -> str | None:
+    """The text reader chosen in the settings."""
     from app.services.settings_service import get_setting_raw
 
     with database.SessionLocal() as db:
-        engine = get_setting_raw(db, "ocr_engine")
-    return worker.read(data, password=password, engine=engine)
+        return get_setting_raw(db, "ocr_engine")
 
 
 def _facts_of(pages):
@@ -441,7 +526,7 @@ def _keep_smaller(row, data: bytes, page: Page) -> None:
         return
     with store.write() as c:
         # only over the very file that was read: this is the one place that replaces an original
-        same = sa.and_(FILES.c.id == row.stored_file_id, FILES.c.kind == KIND, FILES.c.sha256 == row.sha256)
+        same = sa.and_(FILES.c.id == row.stored_file_id, FILES.c.kind == KIND, FILES.c.sha256 == hashlib.sha256(data).hexdigest())
         if c.execute(sa.update(FILES).where(same).values(data=small, size=len(small), sha256=hashlib.sha256(small).hexdigest(), content_type="image/jpeg")).rowcount:
             c.execute(sa.update(D).where(D.c.ref == row.ref).values(mime="image/jpeg", kept_bytes=len(small)))
 
@@ -489,32 +574,55 @@ def _ask_ai(ref: str, data: bytes, reading, facts: Facts, password) -> tuple[Fac
     found = _asked(ref, data, list(pages.values()), "receipt", password)
     if found and found[0][1].kind == "statement":
         return Facts(kind="statement"), "ai", []
-    if not any(got.total.value is not None for _, got in found):
+    if not any(got.total for _, got in found):
         return facts, "app", []
     return _joined(found, facts)
 
 
 def _joined(found: list, own: Facts) -> tuple[Facts, str, list]:
     """One set of facts from the pages an AI read: who and when from the first
-    that says so, the money from the last page with a total."""
-    last = next((page, got) for page, got in reversed(found) if got.total.value is not None)
+    that says so, the money from the last page with a total. What it left out
+    is what the app read itself."""
+    last = next((page, got) for page, got in reversed(found) if got.total)
     money = ("subtotal", "tax", "tip", "total")
     out, looks = Facts(kind=found[0][1].kind, adds=last[1].adds, more_than_one=any(got.more_than_one for _, got in found)), []
     for name in ("vendor", "date", "number", "due", "account_last4", *money):
         for page, got in [last] if name in money else found:
-            value = getattr(got, name)
-            if value.value is not None:
+            if value := getattr(got, name):
                 setattr(out, name, Value(value.printed or "", value.value, page.n, value.box or (0, 0, 0, 0)))
                 out.sure[name] = got.sure.get(name) is True
                 break
+        else:
+            if name not in money and (value := getattr(own, name)):
+                setattr(out, name, value)
+                out.sure[name] = own.sure.get(name, True)
     out.to = own.to
+    both = [got for _, got in found if got.vendor and got.total]
+    if own.more_than_one:
+        out.more_than_one, out.adds = True, None
+    if len(both) > 1 and (own.more_than_one or not _alike(both[0].vendor.value, both[-1].vendor.value)):
+        # whose day goes with whose total nobody can say
+        out.more_than_one, out.adds = True, None
+        for name in ("number", "date", "due", *money):
+            setattr(out, name, None)
     out.sure["kind"] = out.kind == own.kind and own.sure.get("kind") is True
     out.currency = next((got.currency for _, got in found if got.currency), None)
     for _, got in found:
         looks += [list(one) for one in got.looks if list(one) not in looks]
-    if own.total is not None and own.total.value != out.total.value:
+    if own.total is not None and out.total is not None and own.total.value != out.total.value:
         looks.append(["two_readings", f"PraxeumBooks took {cards.money_text(own.total.value)} for the total, and the AI took {cards.money_text(out.total.value)}."])
+    # either stands on the page, so nothing else would say so: "Return by 01/14/2027" is a day too
+    if own.date is not None and out.date is not None and own.date.value != out.date.value:
+        looks.append(["two_readings", f"PraxeumBooks took {cards.day(own.date.value)} for the date, and the AI took {cards.day(out.date.value)}."])
+    if own.vendor is not None and own.sure.get("vendor") and out.vendor is not None and not _alike(own.vendor.value, out.vendor.value):
+        looks.append(["two_readings", f"PraxeumBooks took {own.vendor.value} for the name, and the AI took {out.vendor.value}."])
     return out, "ai", looks
+
+
+def _alike(a, b) -> bool:
+    from app.services.possible_duplicates import similar_payees
+
+    return similar_payees(str(a), str(b))
 
 
 # -- its item ------------------------------------------------------------------
@@ -551,7 +659,8 @@ def _propose_statement(ref: str, accounts: list | None = None) -> str | None:
 
     pages, why, by = of(ref).pages, NO_LINES, "PraxeumBooks"
     try:
-        if [statements.propose(ref, one, None, by) for one in accounts] if accounts is not None else statements.from_pages(ref, pages, by):
+        if made := [statements.propose(ref, one, None, by) for one in accounts] if accounts is not None else statements.from_pages(ref, pages, by):
+            _ideas(made)
             return _date_statements(ref)
     except proposals.Refused as exc:
         why = str(exc)
@@ -561,11 +670,29 @@ def _propose_statement(ref: str, accounts: list | None = None) -> str | None:
             copied = _asked(ref, _bytes(row.stored_file_id), pages, "statement", _password_of(ref))
             if _row(ref).state != row.state:
                 return None  # put aside while the AI was at it, which takes minutes
-            if len(copied) == len(pages) and statements.from_ai(ref, [got for _, got in copied], by):
+            if len(copied) == len(pages) and (made := statements.from_ai(ref, [got for _, got in copied], by)):
+                _ideas(made)
                 return _date_statements(ref)
         except Exception:  # the bank page still takes the bank's own file
             log.exception("An AI could not be asked about statement %s", ref)
     return why
+
+
+def _ideas(made: list) -> None:
+    """The names of the shops alone are asked about, and the item is there
+    without an answer too."""
+    from app.edition import statements
+
+    def suggest(db, names):
+        from app.edition import page_ai
+
+        return page_ai.suggest_categories(db, names, paper._spending(db))
+
+    for ref in made:
+        try:
+            statements.think(ref, suggest)
+        except Exception:
+            log.exception("An AI could not be asked about the lines of statement %s", ref)
 
 
 def _date_statements(ref: str | None = None) -> None:
@@ -945,6 +1072,45 @@ def aside(ref: str, actor: str) -> dict:
     return get(ref)
 
 
+def split(ref: str, actor: str) -> dict:
+    """A person says that there are several on it: each page is one, or the
+    two on this page are. Its own item is put away, once they are there."""
+    from app.edition import proposals
+    from app.edition.reading import worker
+
+    row, pages = _row(ref), of(ref).pages
+    item = _items([ref]).get(ref)
+    if row.state in ("waiting", "reading") or not pages:
+        raise Refused(BEING_READ if row.state != "stuck" else row.why or NOT_READ)
+    if item and item.state in proposals.WAITING:
+        one = proposals.get(item.ref)
+        if any(s["state"] == "applied" for s in one["steps"]):
+            raise Refused(DECIDED)
+    elif item and item.says in IN_THE_BOOKS or item and item.says == "in_inbox":
+        raise Refused(DECIDED if item.says != "in_inbox" else IN_INBOX)
+    data = _bytes(row.stored_file_id)
+    if data is None:
+        raise Refused(GONE, 404)
+    if _password_of(ref):
+        raise Refused(CUT_LOCKED)
+    try:
+        parts = [[[p.n, None]] for p in pages] if len(pages) > 1 else worker.halves(pages[0])
+        cut = parts and _apart(row, data, pages, parts, actor)
+    except Unreadable as exc:
+        raise Refused(CUT_LOCKED if exc.code == "password" else ONE_PAPER) from None
+    if not cut:
+        raise Refused(ONE_PAPER)
+    if item and item.state in proposals.WAITING:
+        try:
+            proposals.reject(item.ref, proposals.seen_hash(one), actor, "It holds several papers, and each has a card of its own now.")
+        except proposals.Refused as exc:
+            raise Refused(str(exc)) from None
+    with store.write() as c:
+        c.execute(sa.update(D).where(D.c.id == row.id).values(**cut))
+    _wake()
+    return get(ref)
+
+
 def password(ref: str, given: str, actor: str) -> dict:
     """It opens the file for as long as the app runs."""
     row = _row(ref)
@@ -1206,6 +1372,7 @@ def get(ref: str) -> dict:
     item = _items([ref]).get(ref)
     out = _short(row, item)
     out["page_list"] = [{"n": p.n, "width": p.width, "height": p.height, "source": p.source, "read": bool(p.words)} for p in seen.pages]
+    out["several"] = seen.facts.more_than_one or bool(item) and _says(item.ref, "several")
     out["facts"], out["marks"] = {}, {}
     for name in ("vendor", "date", "number", "due", "subtotal", "tax", "tip", "total", "account_last4"):
         if (v := getattr(seen.facts, name)) is None:
@@ -1217,6 +1384,13 @@ def get(ref: str) -> dict:
     if item and out["marks"]:
         out["marks"] = _by_field(item.ref, out["marks"])
     return out
+
+
+def _says(ref: str, code: str) -> bool:
+    """Whether a check of this item says so."""
+    with store.read() as c:
+        checks = c and c.execute(sa.select(P.c.checks).where(P.c.ref == ref)).scalar()
+    return any(one["code"] == code for one in json.loads(checks or "[]"))
 
 
 def _by_field(ref: str, places: dict) -> dict:
