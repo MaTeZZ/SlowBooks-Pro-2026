@@ -66,24 +66,21 @@ def went_out(db, first, last) -> list[Paid]:
             ~sa.exists().where(void.source_type == _T.source_type + "_void", void.source_id == _T.id),
         )
     ).all()  # fmt: skip
-    # what left the bank or the card. An expense paid from anywhere else (the
-    # owner's own pocket) is the sum of what it was paid from.
-    sums: dict[int, list] = {}
-    dated = sa.and_(_T.date >= first, _T.date <= last, _T.source_type.in_(OUT))
-    lines = sa.select(_L.transaction_id, Account.bank_kind.isnot(None), sa.func.sum(_L.credit - _L.debit), sa.func.sum(_L.credit), sa.func.sum(sa.case((Account.bank_kind.is_(None), 1), else_=0)))
-    lines = lines.join(_T, _T.id == _L.transaction_id).join(Account, Account.id == _L.account_id).where(dated).group_by(_L.transaction_id, Account.bank_kind.isnot(None))
-    for entry, bank, net, credit, others in db.execute(lines):
-        at = sums.setdefault(entry, [None, Decimal(0), 0])
-        if bank:
-            at[0] = net
-        at[1] += credit or 0
-        at[2] += others or 0
+    # What left the bank or the card: nothing when both sides are one of ours,
+    # as with a card paid off. An expense paid from anywhere else (the owner's
+    # own pocket) is the sum of what it was paid from.
+    sums: dict[int, dict] = {}
+    dated = (_T.date >= first, _T.date <= last, _T.source_type.in_(OUT))
+    ours = Account.bank_kind.isnot(None)
+    lines = sa.select(_L.transaction_id, ours, sa.func.sum(_L.credit - _L.debit), sa.func.sum(_L.credit))
+    for entry, bank, net, credit in db.execute(lines.join(_T, _T.id == _L.transaction_id).join(Account, Account.id == _L.account_id).where(*dated).group_by(_L.transaction_id, ours)):
+        sums.setdefault(entry, {})[bool(bank)] = net if bank else credit
     payees = bank_register.payees_for(db, entries)
     out = []
     for t in entries:
-        net, credit, others = sums.get(t.id, (None, 0, 0))
-        amount = Decimal(str(net if net is not None else credit)).quantize(Decimal("0.01"))
-        if amount > 0 and others:  # both sides a bank account: money that only moved
+        parts = sums.get(t.id, {})
+        amount = Decimal(str(parts.get(True, parts.get(False)) or 0)).quantize(Decimal("0.01"))
+        if amount > 0:
             out.append(Paid(t.source_type, t.id, t.date, _payee(t, payees), amount, t.replaces_id))
     bills = sa.select(Bill).options(sa.orm.joinedload(Bill.vendor)).where(Bill.date >= first, Bill.date <= last, Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)))
     out += [

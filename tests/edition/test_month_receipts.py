@@ -77,9 +77,21 @@ def test_money_that_went_out_and_has_no_paper(shop):
     attach(shop, "cc_charge", charge)
     attach(shop, "bank_entry", out)
     assert missing(shop) == [f"expense:{big}"]
-    # a number that is a bill's says nothing of the entry with the same number
     attach(shop, "expense", big)
     assert missing(shop) == [] and "receipts" not in shop.items_of()
+
+
+def test_a_bills_paper_says_nothing_of_the_entry_with_the_same_number(shop):
+    spent, billed = shop.expense("Shell", "2026-11-09", 100, shop.fuel)["id"], shop.bill("City Power", "2026-11-08", 900, shop.power)["id"]
+    assert spent == billed
+    attach(shop, "bill", billed)
+    assert missing(shop) == [f"expense:{spent}"]
+
+
+def test_a_card_paid_off_is_no_purchase(shop):
+    shop.start("2026-10-01")
+    shop.post("/api/expenses", date="2026-11-13", expense_account_id=shop.card, paid_from_account_id=shop.bank, amount="800", payee="Visa")
+    assert missing(shop) == []
 
 
 def test_an_entry_that_was_changed_keeps_its_receipt_and_what_was_said_of_it(shop):

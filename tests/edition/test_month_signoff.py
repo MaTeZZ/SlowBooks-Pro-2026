@@ -369,6 +369,17 @@ def test_the_cash_basis_is_read_again_after_a_sign_off_and_every_quarter_of_an_h
     assert inbox(shop) is None and len(asked) == 2
 
 
+def test_signed_again_on_the_cash_basis_it_is_valid_at_once(shop):
+    """The Inbox still holds the cash basis of a moment ago."""
+    shop.put("/api/settings", report_basis="cash")
+    shop.sign()
+    assert inbox(shop) is None
+    shop.expense("Shell", "2026-11-28", 75, shop.fuel)
+    assert inbox(shop)["n"] == 1
+    shop.sign()
+    assert inbox(shop) is None
+
+
 def test_moments_are_kept_in_utc_and_said_on_this_clock():
     assert m.local("2026-11-30") == m.date(2026, 11, 30)
     there = datetime(2026, 12, 1, 3, tzinfo=timezone.utc)

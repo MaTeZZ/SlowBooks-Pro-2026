@@ -39,6 +39,10 @@ def _types(db, ids) -> dict:
     return {i: f"{t.value}:{bank}" if bank else t.value for i, t, bank in rows}
 
 
+# Upstream reads every ledger line without those of the cash basis unless it is
+# asked for them; that is said here once more, as a sign-off depends on it.
+
+
 def print_of(db, month: str) -> dict:
     """{account: [type, before the month, in the month]}, debit less credit in
     cents. An account where both are nothing is left out: an entry made and
@@ -176,7 +180,7 @@ def _entries(db, signoff: dict, accounts: set, *, cash: bool, admin: bool) -> li
     from app.services.audit_redaction import without_hr_rows
 
     since, last = signoff["audit_id"], m.ends(signoff["month"])[1]
-    if since is None or since > last_change(db):
+    if since is None:
         return []
 
     def log(table, *more):
