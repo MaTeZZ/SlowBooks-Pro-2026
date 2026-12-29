@@ -453,3 +453,22 @@ def test_nothing_typed_stops_the_comparison(cards):
         words = rnd.choice(["", " "]).join(rnd.choice(bits) for _ in range(rnd.randint(1, 14)))
         for steps in made:
             assert all(c["text"] and c["code"] for c in wishes.compare(steps, [words, rnd.choice(bits)], {}))
+
+
+def test_payments_are_held_against_the_words_too(cards):
+    """The tools for them come later; what they send is compared already."""
+    s = cards.shop
+    owed = s.post("/api/invoices", customer_id=s.miller, date=DAY, lines=[{"description": "Work", "quantity": 1, "rate": 500}])["id"]
+
+    def paid(amount, part, who="miller", **more):
+        return [step("/api/payments", {"customer_id": getattr(s, who), "date": DAY, "amount": amount, "allocations": [{"invoice_id": owed, "amount": part}]} | more)]
+
+    words = "Miller paid $500 with check 77"
+    assert wishes.compare(paid("500", "500", check_number="77"), words, {}) == []
+    assert codes(wishes.compare(paid("500", "400"), words, {})) == ["not_said"]
+    assert codes(wishes.compare(paid("400", "400"), words, {})) == ["not_said"]
+    assert codes(wishes.compare(paid("500", "500", "jones"), words, {})) == ["not_named"]
+    assert codes(wishes.compare(paid("500", "500", deposit_to_account_id=s.account["1010"]), words, {})) == ["account_guess"]
+    bill = [step("/api/bill-payments", {"vendor_id": s.elm, "date": DAY, "amount": 1800, "pay_from_account_id": s.account["1000"], "allocations": [{"bill_id": s.rent, "amount": 1800}]})]
+    assert wishes.compare(bill, "Paid Elm $1,800 from Checking", {}) == []
+    assert codes(wishes.compare(bill, "Paid Elm $180 from Checking", {})) == ["not_said"]
