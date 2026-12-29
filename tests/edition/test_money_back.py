@@ -87,6 +87,14 @@ def test_a_purchase_that_was_a_bill_or_in_two_categories(shop, known):  # noqa: 
     assert body(two)["account_id"] == known["1000"] and "The purchase was paid from Checking" in said(two, "paid_from")[1]
 
 
+def test_two_purchases_it_could_be_for(shop, known):  # noqa: F811
+    """Of the same amount in two categories: nobody can tell which came back."""
+    for account in ("fuel", "5300"):
+        _made(shop, "/api/expenses", {"date": ago(3), "payee": "Two Ways", "paid_from_account_id": known["1000"], "expense_account_id": known[account], "amount": "10.00"})
+    seen = read(shop, pdf(["TWO WAYS", *BACK[1:3], "Total   10.00"]))
+    assert "category_account_id" not in body(item(shop, seen)) and "needs" in codes(item(shop, seen), "stop")
+
+
 def test_a_refund_that_came_with_its_receipt(shop, known):  # noqa: F811
     """The purchase is not in the books when the refund is read. The yes to it
     says the category, without anybody opening the refund."""

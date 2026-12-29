@@ -149,6 +149,23 @@ def test_a_person_begins_to_change_it_in_the_same_moment(office, monkeypatch):
         assert office.post(f"/api/edition/proposals/{one['ref']}/{what}", json=body).status_code == 409
 
 
+def test_two_people_in_the_same_moment(office, monkeypatch):
+    """The word of the one who came second is not kept for the paper either."""
+    seen = half(office)
+    one, same = item(office, seen), proposals._same
+    change_ = lambda amount: office.post(f"/api/edition/proposals/{one['ref']}/change", json={"content_hash": one["content_hash"], "fields": {"2.body.amount": amount}})  # noqa: E731
+
+    def the_other_first(*args):
+        monkeypatch.setattr(proposals, "_same", same)
+        same(*args)
+        assert change_("41.00").status_code == 200
+
+    monkeypatch.setattr(proposals, "_same", the_other_first)
+    assert change_("40.00").status_code == 409
+    with store.read() as c:
+        assert "40.00" not in c.execute(store.documents.select()).first().said
+
+
 # -- what it may ----------------------------------------------------------------
 
 
@@ -282,6 +299,11 @@ def test_it_has_to_complete_it_and_to_agree_with_the_paper(office):
         lost = office.claude(steps, seen["ref"])
         assert lost.status_code == 409 and says in lost.json()["detail"], lost.text
     assert everything() == before
+    owed = read(office, pdf(["ZED SUPPLY", "Invoice Z-101", DAY, "Subtotal   100.00", "Total   100.00"]))
+    bill = {"vendor_id": "$1.id", "date": DAY, "bill_number": "Z-101", "lines": [{"description": "Paint", "amount": "100.00"}]}
+    lost = office.claude([{"path": "/api/vendors", "body": {"name": "Zed Supply"}}, {"path": "/api/bills", "body": bill}], owed["ref"])
+    assert lost.status_code == 409 and lost.json()["detail"].endswith("this does not complete it. It still lacks the category.")
+    assert item(office, owed)["origin"] == "document"
 
 
 def test_the_assistant_is_told_which_papers_it_can_complete(office):
