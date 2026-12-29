@@ -212,7 +212,8 @@ const EditionSchedules = {
     async _both(customer, amount) {
         let said;
         try { said = await API.get(`/edition/schedules/same?customer_id=${Number(customer.id)}&amount=${(Number(amount) || 0).toFixed(2)}`); } catch (err) { return true; }
-        return !said || !said.text || askConfirm(`${said.text} Press OK to make this one too.`);
+        if (!said || !said.text) return true;
+        return await askConfirm(`${said.text} Press OK to make this one too.`);
     },
 
     async _again(id) {
