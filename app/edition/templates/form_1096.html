@@ -84,6 +84,12 @@
         </tbody>
     </table>
 
+    {% for said in counted_together %}
+    <div class="footer">{{ said }}</div>
+    {% endfor %}
+    {% if counted_together and year == 2026 %}
+    <div class="footer">The IRS wants one form for each person, with all of the money: see the Tax season page.</div>
+    {% endif %}
     <div class="footer">
         Transmittal covers 1099-NEC forms only. Vendors below the {{ threshold | currency }}
         threshold for {{ year }} are excluded from this summary.

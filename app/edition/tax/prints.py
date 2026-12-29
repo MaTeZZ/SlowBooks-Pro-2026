@@ -1,4 +1,4 @@
-"""Upstream's prints of W-2, W-3, 1099-NEC, 1096, 940 and 941 say what they
+"""Upstream's prints of W-2, W-3, 1099-NEC, 1099-MISC, 1096, 940 and 941 say what they
 are: papers for the drawer and the accountant, not for the government.
 
 The templates of the same names in app/edition/templates come before

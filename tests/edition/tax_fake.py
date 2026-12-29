@@ -57,7 +57,7 @@ def form_941(quarter):
             line("16.month3", "Month 3", "2248.95", "proposal", part="Part 2", note="The last two cents of the rounding are here."),
         ],
         "checks": [["ok", "The three months add up to line 12."], ["ok", "Lines 5a to 5d add up."], ["warn", "A pay run of December 30 is still a draft. It is not in these figures."]],
-        "differs": [["2", "29650.00", "The Tax Forms page shows gross pay. The IRS wants pay after the 401(k)."]],
+        "differs": [["7", "0.02", "The app's own print counts the rounding of both shares. The form wants the employees' share only."]],
         "days": [["2026-10-15", "1124.47"], ["2026-10-30", "1124.47"], ["2026-11-13", "1124.47"]],
         "item": f"941:Q{quarter}", "mark": None, "links": [{"text": "Form 941 at the IRS", "url": IRS_941}],
     }  # fmt: skip

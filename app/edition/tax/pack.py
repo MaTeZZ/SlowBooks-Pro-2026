@@ -422,7 +422,7 @@ def _stops(payroll: dict) -> list[str]:
 def _pdf(case, payroll, asked, tins, full_tins, inside, actor, admin, early) -> bytes:
     db, year, rows, who = case.db, case.year, case.rows, case.who
     s = get_all_settings(db)
-    ein = contractors.digits(s.get("company_tax_id"))
+    ein = contractors.own_ein(s.get("company_tax_id"))
     open_ = [{"about": (about := _about(db, q, rows)), "text": _asked(q, about), "unknown": q.value == UNKNOWN and not q.left, "left": q.left, "owner": not q.accountant and q.owner} for q in asked if _is_open(q)]
     open_ += [{"about": name, "text": text, "unknown": False, "left": False, "owner": False} for name, text in contractors.points(rows)]
     gets = [p for p in rows if p["needed"] or p["asks_sort"] or not p["sure"]]

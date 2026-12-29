@@ -731,7 +731,7 @@ def _checks_941(f: Sheet, b: Books, quarter: int, q: Quarter, app: dict) -> None
         f.check("warn", f"In {month_name[month]} the tax, with that of your old payroll, reached $100,000. From that day on it had to be paid the next business day.")
     _wrongly_taken(f, b, q.pays)
 
-    f.differs("2", app["total_wages"], money(q.wages), "The app's own print has gross pay here. The form wants the wages of W-2 box 1, after retirement and health deductions.")
+    f.differs("2", app["total_wages"], money(q.wages), "Somebody's opening balance has more deductions than pay. The app's own print takes the difference off everybody's pay.")
     if app["social_security_wages"] != money(q.ss_wages):
         why = "The app's own print counts tips as wages. The form wants tips on line 5b." if q.ss_tips else "The app's own print counts the pay of a child of yours, which is free of this tax."
         f.differs("5a.1", app["social_security_wages"], money(q.ss_wages), why)
@@ -739,6 +739,11 @@ def _checks_941(f: Sheet, b: Books, quarter: int, q: Quarter, app: dict) -> None
     cents = "The app's own print counts the rounding of both shares. The form wants the employees' share only."
     f.differs("7", app["fractions_of_cents"], q.cents, cents)
     f.differs("12", app["total_tax_liability"], q.total, cents if abs(app["total_tax_liability"] - q.total) < 1 else "Because of the lines above.")
+    for n, theirs in enumerate(app["month_liability"], 1):
+        row = f.form.get(f"16.month{n}")
+        if row and row.value is not None:
+            old = "The app's own print has the tax of your old payroll on a line of its own, without its months." if app["opening_liability"] else "Because of the lines above."
+            f.differs(f"16, month {n}", theirs, row.value, cents if abs(theirs - row.value) < 1 else old)
 
 
 # -- Form 940 -------------------------------------------------------------------
@@ -1042,9 +1047,17 @@ def _checks_940(f: Sheet, b: Books, u: Unemployment, app: dict) -> None:
     for text in [*futa.unsaid, *([gap] if (gap := b.wage_gap()) else [])]:
         f.check("stop", text)
 
-    f.differs("3", app["total_payments"], money(futa.total), "The app's own print leaves out what you paid into benefits. The form wants it here and again on line 4. The tax is the same.")
-    f.differs("4", app["exempt_payments"], money(futa.exempt), "The app's own print has lines 4 and 5 together here.")
-    f.differs("7", app["futa_taxable_wages"], money(futa.taxable), "The app's own print counts the pay of family members, which is free of this tax.")
+    kin = any(FAMILY[b.family(i) or "no"][1] for i in b.people)
+    counts = "The app's own print counts the pay of family members, which is free of this tax."
+    old = "The app's own print splits the pay from before you started here in another way between lines 4 and 5. The tax is the same."
+    f.differs("3", app["total_payments"], money(futa.total), old)
+    for line, theirs in (("4", app["line_4_exempt_payments"]), ("5", app["line_5_over_wage_base"])):
+        f.differs(line, theirs, money(futa.exempt if line == "4" else futa.total - futa.exempt - futa.taxable), counts if kin else old)
+    boxes = ", ".join(row["box"] for row in app["line_4_boxes"]) or "none"
+    ours = ", ".join(sorted(futa.kinds)) if futa.exempt and futa.kinds else "none"
+    f.differs("4a-4e", boxes, ours, counts if kin else "The app's own print goes by the codes of the benefits, and this page by their names too.")
+    f.differs("6", app["line_6_subtotal"], money(futa.total - futa.taxable), counts)
+    f.differs("7", app["futa_taxable_wages"], money(futa.taxable), counts)
     f.differs("8", app["total_futa_tax"], u.line_8, "The app's own print adds up rounded paychecks. The form wants line 7 times 0.006.")
     if u.line_12 is not None:
         reduction = app.get("credit_reduction", ZERO)

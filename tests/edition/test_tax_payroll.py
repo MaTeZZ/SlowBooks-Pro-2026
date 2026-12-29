@@ -15,6 +15,7 @@ from app.edition.tax import payroll
 from app.edition.tax.payroll_books import Answers, YearNotChecked, state_code
 from app.edition.tax.shapes import Line, money
 from app.models.payroll import PayStub
+from app.services.tax_forms import form_941
 
 YEAR = 2026
 CALM = {
@@ -204,8 +205,11 @@ def test_941_of_the_five(five):
         exact(f, "16.2", "X")
         assert f.get("16.1").state == f.get("16.3").state == "blank"
         assert not levels(f, "stop") and not levels(f, "warn")
-        app_line_2 = next(row for row in f.differs if row[0] == "2")
-        assert app_line_2[1] == wages + 3 * 370  # the app's print: before Ann's deductions
+        # the app's own print has the same but for the cents of line 7
+        app = form_941.compute_941(five.db, YEAR, quarter)
+        assert app["total_wages"] == wages and app["month_liability"][:2] == paid[:2]
+        assert {line for line, *_ in f.differs} <= {"7", "12", "16, month 3"}
+        assert all(abs(theirs - f.value(line.replace(", month ", ".month"))) <= D("0.08") for line, theirs, _why in f.differs)
 
 
 def test_schedule_b_of_the_five(five):
@@ -262,7 +266,8 @@ def test_940_of_the_five(five):
     assert f.get("1a").state == f.get("9").state == f.get("10").state == "blank"
     assert not levels(f, "stop") and not levels(f, "warn")
     said = {line: app for line, app, _why in f.differs}
-    assert said["11"] == D("525.00") and said["4"] == D("412045.48")
+    # what is left between the app's own print and the form: the states, and the cents of line 8
+    assert said["11"] == D("525.00") and set(said) == {"8", "11", "12"}
 
 
 def test_940_with_open_questions_is_no_exact_form(five):
@@ -355,7 +360,7 @@ def test_a_941_that_does_not_match_the_w3_is_a_stop(five, monkeypatch):
 
 def test_health_deduction_before_tax(client, db_session):
     """Two paychecks of 500.00 with 40.00 for a Section 125 plan: 920.00 on
-    line 2, where the app's own print says 1,000.00."""
+    line 2, and on the app's own print since 2.34.0."""
     c = Company(client, db_session)
     who = c.hire("Lee", 6000)
     c.benefit("S125", who, 40, reduces_fica=True)
@@ -364,7 +369,7 @@ def test_health_deduction_before_tax(client, db_session):
     f = payroll.form_941(db_session, YEAR, 1, CALM)
     exact(f, "2", D(920))
     exact(f, "5a.1", D(920))
-    assert f.differs[0][:2] == ("2", D("1000.00"))
+    assert "2" not in {line for line, *_ in f.differs}
     exact(f, "16.1", "X")  # little tax: no days, no months
     assert f.get("16.month1").state == "blank"
     n = payroll.form_940(db_session, YEAR, CALM)
@@ -391,6 +396,7 @@ def test_what_the_company_pays_into_benefits_is_on_lines_3_and_4(client, db_sess
     exact(n, "5", D(2950))  # 10,000 less 50 less 7,000; the 401(k) is taxed
     exact(n, "7", D(7000))
     assert (n.get("4a").state, n.get("4c").state, n.get("4d").state) == ("exact", "exact", "proposal")
+    assert [(line, app) for line, app, _why in n.differs] == [("4a-4e", "4a, 4c")]  # the app's own print knows no child care
     care = payroll.w2(db_session, YEAR, who, CALM).get("10")
     assert (care.value, care.state) == (D(50), "proposal")
 
@@ -1373,10 +1379,15 @@ def test_the_quarter_before_that_the_books_do_not_have(client, db_session):
 def test_the_health_cover_of_an_owner_is_a_fringe_benefit(client, db_session):
     c = Company(client, db_session)
     amy, free = c.hire("Amy", 60000, scorp_shareholder=True), dict(subject_ss=False, subject_medicare=False, subject_futa=False, subject_suta=False)
-    health = c.item("S corp health", non_cash=True, shareholders_only=True, **free)
-    c.run(1, {"employee_id": amy, "earnings": [{"earnings_type_id": health, "amount": 500}]})
+    cover = c.item("Owner cover", non_cash=True, shareholders_only=True, **free)
+    c.run(1, {"employee_id": amy, "earnings": [{"earnings_type_id": cover, "amount": 500}]})
     f = payroll.form_940(db_session, YEAR, CALM)
-    assert (f.get("4a").state, f.get("4e").state) == ("proposal", "blank")
+    assert (f.get("4a").state, f.get("4e").state) == ("proposal", "blank")  # it does not say what for
+    health = c.item("S corp health", non_cash=True, shareholders_only=True, **free)
+    c.run(2, {"employee_id": amy, "earnings": [{"earnings_type_id": health, "amount": 500}]})
+    f = payroll.form_940(db_session, YEAR, CALM)
+    assert (f.get("4a").state, f.get("4e").state) == ("exact", "blank")
+    assert not f.differs or {line for line, *_ in f.differs} <= {"8", "12"}
     c.run(2, {"employee_id": amy, "earnings": [{"earnings_type_id": c.item("Allowance", **free), "amount": 500}]})
     assert payroll.form_940(db_session, YEAR, CALM).get("4e").state == "proposal"
 

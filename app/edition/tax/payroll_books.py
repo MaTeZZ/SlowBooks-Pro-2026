@@ -30,6 +30,7 @@ from app.services.payroll_service import (
     stub_taxable_wages,
 )
 from app.services.state_tax import list_states
+from app.services.tax_forms import form_940 as upstream_940
 from app.services.tax_forms import form_941 as upstream_941
 from app.services.tax_forms import w2_w3
 from app.services.w2_box12 import box12_opening_notes
@@ -561,8 +562,14 @@ class Books:
                 out.credit_state_guessed.append(f"{name}'s opening balance has {why} in quarter {row.quarter}.")
             take(employee_id, ZERO if left_out else d(row.futa_wages), row.quarter, shares)
 
-    @staticmethod
-    def _not_wages(out: Futa, stub, exempt: Decimal) -> Decimal:
+    @cached_property
+    def _owners_health(self) -> set[int]:
+        """The pay items, not paid in money, that are only for somebody who
+        owns more than 2% of an S corporation: the app has them for the
+        health cover."""
+        return upstream_940._shareholder_health_types(self.db)
+
+    def _not_wages(self, out: Futa, stub, exempt: Decimal) -> Decimal:
         """What the company paid into benefits: part of line 3 and of line 4.
         Also ticks the boxes that say what was exempt."""
         gifts = ZERO
@@ -579,10 +586,11 @@ class Books:
                 exempt -= company
         for ln in stub.earnings:
             if not ln.subject_futa and d(ln.amount) and exempt > 0:
-                # why a pay item is free of this tax is not in the books. The
-                # health cover of an owner is told by whom it is for
-                box = "4a" if ln.non_cash and _HEALTH.search(ln.name) else "4e"
-                out.kinds.setdefault(box, True)
+                # why a pay item is free of this tax is not in the books: only
+                # one for owners alone that says health in its name is certain
+                health, owners = ln.non_cash and _HEALTH.search(ln.name), ln.non_cash and ln.earnings_type_id in self._owners_health
+                box = "4a" if health or owners else "4e"
+                out.kinds[box] = out.kinds.get(box, True) and not (health and owners)
                 exempt -= d(ln.amount)
         if exempt > 0:
             out.kinds["4e"] = False
