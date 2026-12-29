@@ -440,3 +440,16 @@ def test_no_line_is_ever_mixed(cards):
                     else:
                         assert found, (words, a, q, t, r)
     assert right / tried > 0.9, f"{right} of {tried}"
+
+
+def test_nothing_typed_stops_the_comparison(cards):
+    """An error here would only refuse the card, but the person would not know why."""
+    import random
+
+    rnd = random.Random(3)
+    bits = ["Shell", "Miller", "and", ",", ";", "\n", ". ", "$", "€", "3", "42.50", "1/2", "12/31", "0/0", "31/31", "hours", "of", "x", "each", "-", "%", "due", "Friday", "the 31st", "Feb 30", "net", "15", "\u202e", "½", "'", "’s", "&", "(", "R-12", "#", "yesterday", "a", "half", "two hundred", "2026", "99/99/99", "@", "Ü", "💶"]  # fmt: skip
+    made = [cards.expense("shell", "42.50"), cards.invoice("miller", CONSULTING, HONEY), cards.bill("elm", "3", bill_number="R-12", due_date=DAY), cards.expense("%_\\", "3")]
+    for _ in range(250):
+        words = rnd.choice(["", " "]).join(rnd.choice(bits) for _ in range(rnd.randint(1, 14)))
+        for steps in made:
+            assert all(c["text"] and c["code"] for c in wishes.compare(steps, [words, rnd.choice(bits)], {}))

@@ -176,6 +176,7 @@ class Wish:
             row = _row(ref)
             self.words, self.known, self.asked = json.loads(row.words), json.loads(row.known or "{}"), row.asked
         self.made: list[str] = []  # the refs of the cards of this talk
+        self.single = 0  # those made by a call of their own
         self.question: dict | None = None  # {question, choices}
 
     def cards(self) -> list[dict]:

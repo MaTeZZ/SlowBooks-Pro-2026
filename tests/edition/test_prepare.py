@@ -608,6 +608,14 @@ def test_recurring_invoices_ahead(helper, box, monkeypatch):  # noqa: F811
         assert c["tier"] == "single" and c["state"] == "needs_you" and "early" in [k["code"] for k in c["checks"]], c["checks"]
 
 
+def test_recurring_ones_leave_room_for_others(helper, box):  # noqa: F811
+    s = box.shop
+    for n in range(prepare.SINGLE + 1):
+        s.recurring(s.miller, TODAY.isoformat(), 10 + n)
+    helper.plays([(REC, {}), (E, {"payee": "Shell", "amount": 42.5})], DONE)
+    assert len(box("Prepare the recurring invoices, and $42.50 at Shell")["cards"]) == prepare.SINGLE + 2
+
+
 def test_at_most_25_of_one_wish(helper, box):  # noqa: F811
     s = box.shop
     for n in range(27):

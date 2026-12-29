@@ -124,7 +124,7 @@ def run(name: str, args: dict, who: dict, wish) -> dict:
             raise BadRequest(who.get("why_not") or "Nothing can be prepared here.")
         if name == "ask_the_person" and wish.asked:
             raise BadRequest("You asked once already. Prepare what is clear, and say in your answer what is still missing.")
-        if name in FOR_ONE and len(wish.made) >= SINGLE or name != "ask_the_person" and wish.there() >= IN_ALL:
+        if name in FOR_ONE and wish.single >= SINGLE or name != "ask_the_person" and wish.there() >= IN_ALL:
             raise BadRequest(ENOUGH)
         given = check(TOOLS[name][1], TOOLS[name][2], args)
         told = RUN[name](given, who, wish)
@@ -511,6 +511,7 @@ def _take(steps: list, who: dict, wish, document: str | None, guessed: dict) -> 
     if bad is not None:
         raise BadRequest(_refusal(bad))
     wish.has(answer["item"])
+    wish.single += 1
     return {**answer, **told(answer["item"])}
 
 
