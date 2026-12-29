@@ -1538,6 +1538,32 @@ def _skipped_keep_words(db: Session, n: int) -> str:
     )
 
 
+def _opening_entry_stands(db: Session) -> bool:
+    """Whether the opening balances the lists IIF posted (IIF-OPENING) are
+    still in the books, not voided."""
+    from app.services.voids import voided_transaction_ids
+
+    ids = [
+        tid
+        for (tid,) in db.query(Transaction.id).filter(
+            Transaction.source_type == "iif_import",
+            Transaction.reference == "IIF-OPENING",
+        )
+    ]
+    return bool(set(ids) - set(voided_transaction_ids(db, ids))) if ids else False
+
+
+# QuickBooks Desktop's lists IIF carries each balance sheet account's balance
+# on the day of the export, and its import posts them as one entry; this
+# report holds the transactions those balances are made of.
+OPENING_TWICE = (
+    "The opening balances from the lists IIF are still in these books, and "
+    "this report holds the transactions they are made of, so the same money "
+    "counts twice. On Journal Entries, press Void on 'Opening balances (IIF "
+    "import)'. Void it before or after this import; the result is the same."
+)
+
+
 def import_ledger_report(
     db: Session,
     rows: list[list[str]],
@@ -1576,6 +1602,9 @@ def import_ledger_report(
     if not lines:
         result["errors"] = ["The report has no transactions in it. " + _HOW]
         return result
+    # an accountant's adjustments are not the whole history
+    if not adjusting_only and _opening_entry_stands(db):
+        result["warnings"].append(OPENING_TWICE)
     if adjusting_only:
         others: dict[str, int] = {}
         for ln in lines:
