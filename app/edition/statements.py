@@ -862,17 +862,17 @@ def think(ref: str, suggest) -> None:
         ln = lines.get(int(n))
         if ln and fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea"):
             text = ln["payee"] if _key(ln["payee"]) else ln["words"]
-            if len(_key(text)) >= 4 and not _NO_NAME.search(text):  # who was paid by check or by Zelle is no shop, and is nobody's to know
+            if len(_key(text)) >= 4 and not _NO_NAME.search(_BACK.sub(" ", text)):  # who was paid by check or by Zelle is no shop, and is nobody's to know
                 names.setdefault(_key(text), _shop(text))
     ideas, db = {}, database.SessionLocal()
     try:
         for key, name in names.items():
             vendor = papers.who(db, name)[0]
             if vendor is not None and (account := papers.category(db, vendor, None, None)):
-                ideas[key] = account, f"Your entries for {vendor.name} say so."
+                ideas[key] = account, f"Your entries for {vendor.name} say so.", True  # money that comes back from them too
         left = {name: key for key, name in names.items() if key not in ideas}
         for name, account in (suggest(db, list(left)[:IDEAS]) if left else {}).items():
-            ideas[left[name]] = account, "The AI has an idea."
+            ideas[left[name]] = account, "The AI has an idea.", False
     finally:
         db.close()
     row = _row(ref)  # it took a while, and a person may have been at it
@@ -881,19 +881,22 @@ def think(ref: str, suggest) -> None:
         _look_with(item, {**json.loads(row.data), "ideas": ideas}, row.bank_account_id, row)
 
 
+_BACK = re.compile(r"\b(refund(ed)?|returns?|credit|reversal)\b", re.I)
+
+
 def _shop(text: str) -> str:
     """The name for somebody who has to say what it is: without the bank's own
     words, and without a number of any kind."""
-    text = re.sub(r"\b(sq|tst|sp|pp|paypal) ?\*", " ", text.lower())
+    text = re.sub(r"\b(sq|tst|sp|pp|paypal) ?\*", " ", _BACK.sub(" ", text).lower())
     return " ".join(w for w in _BANK_WORDS.sub(" ", re.sub(r"[^\w'& ]+", " ", text)).split() if not re.search(r"\d", w))[:80]
 
 
 def _with_ideas(db, account, ideas: dict, fates: dict) -> None:
     for ln in account.lines if ideas else ():
         fate = fates[ln.n]
-        if fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea") and ln.amount < 0:
-            which, why = ideas.get(_key(ln.payee if _key(ln.payee) else ln.words)) or (0, "")
-            one = db.get(Account, which)
+        if fate["fate"] == "ask" and fate["how"] == "no_category" and not fate.get("idea"):
+            which, why, both_ways = ideas.get(_key(ln.payee if _key(ln.payee) else ln.words)) or (0, "", False)
+            one = db.get(Account, which) if ln.amount < 0 or both_ways else None
             if one is not None and one.is_active is not False:
                 fate.update(idea=one.id, why=f"No rule says what this is. {why}")
 

@@ -454,7 +454,7 @@ def test_the_shops_of_a_statement_get_ideas_and_no_more(blind, db_session):
 
     client, seen = blind
     shop = Books(client, db_session)
-    ref = shop.statement(("2026-09-03", "-12.00", "POS RIVERBEND PARKING 0044 PORTLAND ME"), ("2026-09-05", "-96.00", "LANTERN WEB HOSTING"), ("2026-09-06", "-300.00", "ZELLE TO M REYES"), ("2026-09-07", "-5.00", "CHECK 1060"), ("2026-09-08", "900.00", "LANTERN MOBILE"), ("2026-09-09", "-31.00", "POS PINEBROOK GROCER 0044 PORTLAND ME"))
+    ref = shop.statement(("2026-09-03", "-12.00", "POS RIVERBEND PARKING 0044 PORTLAND ME"), ("2026-09-05", "-96.00", "LANTERN WEB HOSTING"), ("2026-09-06", "-300.00", "ZELLE TO M REYES"), ("2026-09-07", "-5.00", "CHECK 1060"), ("2026-09-08", "900.00", "LANTERN MOBILE"), ("2026-09-09", "-31.00", "POS PINEBROOK GROCER 0044 PORTLAND ME"), ("2026-09-10", "6.00", "PINEBROOK GROCER REFUND"))
     vendor = shop.post("/api/vendors", name="Pinebrook Grocer")["id"]
     shop.post("/api/expenses", date="2026-08-02", vendor_id=vendor, expense_account_id=shop.spend[1], paid_from_account_id=shop.bank, amount="20.00")
     assert len(seen) == 0
@@ -471,7 +471,7 @@ def test_the_shops_of_a_statement_get_ideas_and_no_more(blind, db_session):
     assert len(asked) == 1 and "riverbend parking portland me" in asked[0] and "lantern hosting" in asked[0]
     assert not any(secret in asked[0] for secret in ("REYES", "reyes", "0044", "12.00", "96.00", "4417", "1060"))
     lines = shop.see(ref)["lines"]
-    assert [ln["fate"] for ln in lines] == ["ask"] * 6 and [ln.get("idea") and ln["idea"]["account_id"] for ln in lines] == [fuel, None, None, None, None, shop.spend[1]]
+    assert [ln["fate"] for ln in lines] == ["ask"] * 7 and [ln.get("idea") and ln["idea"]["account_id"] for ln in lines] == [fuel, None, None, None, None, shop.spend[1], shop.spend[1]]
     assert lines[5]["why"] == "No rule says what this is. Your entries for Pinebrook Grocer say so." and "pinebrook" not in asked[0], "their own entries come first"
     assert lines[0]["why"].endswith("The AI has an idea.") and not lines[0]["account_id"]
     assert shop.say(ref, {"n": 1, "account_id": fuel})["lines"][0]["fate"] == "post", "only when the person says so"

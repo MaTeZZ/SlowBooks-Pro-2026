@@ -36,7 +36,10 @@ from app.services.voids import voided_transaction_ids
 
 KINDS = {"receipt": "expense", "bill": "bill", "credit": "vendor_credit"}
 PATHS = {"expense": "/api/expenses", "bill": "/api/bills", "vendor_credit": "/api/vendor-credits"}
-REFUND = "This paper is about money that came back. If it is on your card or bank account, enter it there. If the vendor owes it to you, choose \"Vendor credit\"."
+REFUND = (
+    "This paper is about money that came back. If it went back to your card or bank account, it comes with that statement: enter it there, in the category of the purchase, and press \"Nothing to enter\" here. "
+    "If the vendor owes it to you, choose \"Vendor credit\"."
+)
 NOT_A_BILL = "This does not look like a receipt, a bill or a statement. If it is one, say which."
 # a person's word that the changed payment details are right
 CALLED = "paper.called"
