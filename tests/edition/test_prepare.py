@@ -548,7 +548,7 @@ def test_a_local_ai_gets_what_it_has_room_for(box, monkeypatch):  # noqa: F811
     past = [{"q": "q" * 1900, "a": f"{n}" * 4000} for n in range(6)]
     box("What did we spend?", history=past)
     names = {t["function"]["name"] for t in local.asked[0]["tools"]}
-    assert names == set(ask_tools.FEW) | set(prepare.LOCAL) and len(ask_tools.FEW) == 9 and "propose_payment_received" not in names
+    assert names == set(ask_tools.FEW) | set(prepare.LOCAL) and len(ask_tools.FEW) == 10 and "late_customers" in names and "propose_payment_received" not in names
     for sent in local.asked:
         fixed = len(sent["messages"][0]["content"]) + len(json.dumps(sent["tools"]))
         talk = sum(len(str(m.get("content") or "")) for m in sent["messages"][1:])

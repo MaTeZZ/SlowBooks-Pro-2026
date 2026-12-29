@@ -325,7 +325,7 @@ PREPARING = {
 }  # fmt: skip
 # What an AI on the person's own computer is given: more would not leave it
 # room to think (prepare.py says how much there is)
-FEW = ("profit_and_loss", "who_owes", "search_invoices", "search_bills", "search_transactions", "earlier_entries", "items_and_prices", "recurring_due", "waiting_in_inbox")
+FEW = ("profit_and_loss", "who_owes", "search_invoices", "search_bills", "search_transactions", "earlier_entries", "items_and_prices", "recurring_due", "waiting_in_inbox", "late_customers")
 
 
 def offered(may: bool = False, local: bool = False) -> dict:
