@@ -982,6 +982,7 @@ const EditionAsk = {
             // the request helper's own words for "too many" are a program's
             said = { q: question, error: /^Rate limit/.test(err.message) ? 'That was a lot of questions. Wait a minute, then ask again.' : err.message };
             if (back && err.status === 404) back.answered = true;  // that wish is finished, and the sentence says so
+            EditionInbox.count();  // the line may be what was lost, and not the cards
         }
         said.n = EditionAsk._n += 1;
         EditionAsk._asking = null;

@@ -103,7 +103,7 @@ def test_ten_wishes(ready):
     if not ai_use.state()["prepares"]:  # "Try it" said no, and what it does with the tools is what this is for
         from app.edition import ai_local
 
-        store.save_setting("ai_local_tested", json.dumps({"base": ai_local.address().base, "model": MODEL, "ask": True, "prepare": True}), "admin")
+        store.save_setting("ai_local_tested", json.dumps([{"base": ai_local.address().base, "model": MODEL, "ask": True, "prepare": True}]), "admin")
     right, before = 0, only_books(everything())
     for words, wanted in WISHES:
         began = time.monotonic()

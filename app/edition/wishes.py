@@ -42,15 +42,17 @@ _COUNTS = ("money", "plain", "quantity", "percent")
 _ANOTHER_THING = re.compile(
     r"\b(?:void(?:ed)?|cancel(?:led)?|delete|remove|undo|reverse|refund(?:ed|s)?|return(?:ed|s)?|(?:money|got|get|gave|give|sent)\b[^;\n]{0,25}\bback|reimburse(?:d|ment)?|credit(?:ed)? (?:memo|note|me|us|him|her|them)"
     r"|estimate|quote|transfer(?:red)?|payroll|pay ?che(?:ck|que)|wages?|salary|payslip|journal|reconcile|write[ -]?off|loan|opening balance"
+    r"|cash ?back|bounced|nsf|(?:every|each) (?:other )?(?:day|week|month|quarter|year)"
+    r"|not (?:before|until|till)|hold off|wait(?: until| till)?|(?:if|once|when|after) (?:the|it|he|she|they|we|you|i)"
     r"|forget (?:it|that|this|about)|ignore|never ?mind|scratch that|not ours|by mistake"
-    r"|correct|fix|edit|instead of|wrong|(?:do not|don['\u2019]?t|never) (?:enter|invoice|bill|pay|record|add|charge|book|make|prepare|send)|already (?:entered|paid|invoiced|billed|sent))\b",
+    r"|correct|fix|edit|instead of|wrong|(?:do not|don['\u2019]?t|never) (?:enter|invoice|bill|pay|record|add|charge|book|make|prepare|send|count)|already (?:entered|paid|invoiced|billed|sent))\b",
     re.I,
 )
 _A_QUESTION = re.compile(r"\s*(?:how|what|when|who|whom|whose|why|which|where|did|does|do|is|are|was|were|has|have|should|(?:(?:please|can you|could you|would you)\s+)?(?:check|tell|show|look|find|list|search|compare|explain|remind))\b", re.I)
 # {kind: words that speak of another one, and what this one is}
 _ANOTHER_KIND = {
     "invoice": (re.compile(r"\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This is an invoice, which asks for money that is still owed to you."),
-    "expense": (re.compile(r"\b(?:unpaid|not (?:yet )?paid|(?:still )?to (?:be )?pa(?:y|id)|owe[sd]?|received|income|sold|earned|deposit(?:ed)?|due)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you spent already."),
+    "expense": (re.compile(r"\b(?:unpaid|not (?:yet )?paid|(?:still )?to (?:be )?pa(?:y|id)|owe[sd]?|received|income|sold|earned|deposit(?:ed)?|due|(?:gave|paid|pays|sent) (?:us|me))\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you spent already."),
     "payment": (re.compile(r"\b(?:we|i|we've|i've)\s+(?:have\s+|just\s+)?paid\b|\b(?:spent|bought|purchased?)\b|^\s*(?:please\s+)?(?:invoice|charge|pay)\b", re.I), "This is money a customer paid you."),
     "bill_payment": (re.compile(r"\b(?:paid|pays?|gave|sent)\s+(?:us|me)\b|\b(?:received|earned|sold|income)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you paid out."),
     "bill": (re.compile(r"(?<!un)(?<!not )(?<!yet )(?<!be )\b(?:paid|bought|spent|received|income|sold|earned|deposit(?:ed)?)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is a bill you still owe."),
@@ -60,6 +62,9 @@ _LESS_OR_MORE = re.compile(r"\b(?:off|discount|less|minus|deduct|deposit|down ?p
 _TO_EACH = re.compile(r"\b(?:each|both|apiece|every one|twice)\b", re.I)
 _AT_SOMEBODY = re.compile(r"\b(?:at|to|from|with)\s+[^\W\d_]", re.I)
 _CARD = re.compile(r"(?<!gift )(?<!business )(?<!debit )\b(?:credit )?card\b", re.I)
+_BRAND = re.compile(r"\b(?:visa|master ?card|amex|american express|discover)\b(?! debit)", re.I)
+# beside one of these a bare number is part of the amount: "42.50 but I only paid 40"
+_CORRECTED = re.compile(r"\b(?:but|only|actually|instead|rather|minus|less|off|back|no)\b", re.I)
 _CASH = re.compile(r"\bcash\b(?! ?back)", re.I)
 _SEND = re.compile(r"\b(?:e-?mail(?:ed)?|mail(?:ed)?|send|sent|forward)\b", re.I)
 _BETWEEN = frozenset("for of at on in the a an and to with from by per x each hour hours hr hrs h".split())
@@ -529,7 +534,7 @@ class _Compare:
         """The figures of a piece that this card leaves out. What is counted
         beside money that was spent ("lunch for 4") is no part of the entry."""
         money, many = used
-        marked = any((f := line.get("figure")) is not None and f.marked for line in self.lines)
+        marked = any((f := line.get("figure")) is not None and f.marked for line in self.lines) and not _CORRECTED.search(self.said.whole)
         out = []
         for f in figures:
             has = {"money": money, "quantity": many, "plain": money | many}.get(f.kind, set())
@@ -796,10 +801,12 @@ class _Compare:
             return
         kinds = {a.id: a.bank_kind for a in self.db.scalars(sa.select(cards.Account).where(cards.Account.id.in_([i for i, _, _ in rows])))}
         plastic = [i for i, k in kinds.items() if k == "credit_card"]
-        if _CASH.search(text) and "cash" not in words_of(name) or _CARD.search(text) and chosen.id not in plastic:
-            self.say("account_guess", f"You wrote \"{(_CASH.search(text) or _CARD.search(text))[0]}\". This is {paid} {name}.", at)
+        # "Visa" is the card, unless a card in the books is called after another maker
+        card = _CARD.search(text) or (None if any(_BRAND.search(n) for i, n, _ in rows if i in plastic) else _BRAND.search(text))
+        if _CASH.search(text) and "cash" not in words_of(name) or card and chosen.id not in plastic:
+            self.say("account_guess", f"You wrote \"{(_CASH.search(text) or card)[0]}\". This is {paid} {name}.", at)
             return
-        if len(rows) == 1 or _CARD.search(text) and plastic == [chosen.id]:
+        if len(rows) == 1 or card and plastic == [chosen.id]:
             return
         if self.kind == "expense" and set(last_accounts(self.db, self.party)) == {chosen.id}:
             return

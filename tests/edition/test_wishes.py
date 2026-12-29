@@ -122,6 +122,7 @@ THEIR_OWN += [
     ("Invoice Miller $1,200 for the website and $300 for hosting", "invoice", "miller", [(None, "The website", "1", "1200"), (None, "Hosting", "1", "300")], {}),
     ("Got a bill from Elm Street Rentals, 1800 dollars, number R-12", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
     ("Elm Street Rentals sent us invoice R-12 for $1,800", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
+    ("Costco 18, Visa", "expense", "costco", ["18"], {"paid_from_account_id": "2100"}),  # the only card there is
 ]
 
 
@@ -174,6 +175,13 @@ NOT_THEIRS = [
     ("Got $42.50 back from Shell", "expense", "shell", ["42.50"], {}, "mixed"),
     ("Pay Shell his wages, $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
     ("Check whether we paid Shell $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell $42.50 personal, don't count it", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell $42.50 every month", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Jones Bakery gave us $42.50 for Shell gas", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting, but not before January", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting once the job is done", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Shell was 42.50 but I only paid 40", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell 42.50 with 10 cash back", "expense", "shell", ["42.50"], {}, "mixed"),
     # one figure for two lines, or a part of what was meant
     ("Invoice Miller 3 hours of consulting at $150", "invoice", "miller", [CONSULTING, CONSULTING], {}, "mixed"),
     ("Invoice Miller 3 hours of consulting", "invoice", "miller", [CONSULTING, CONSULTING], {}, "mixed"),
@@ -211,6 +219,7 @@ NOT_THEIRS = [
     ("Enter $42.50 at Shell, paid from Savings", "expense", "shell", ["42.50"], {}, "account_guess"),
     ("Enter $42.50 at Shell with the card", "expense", "shell", ["42.50"], {}, "account_guess"),
     ("Enter $42.50 at Shell, cash", "expense", "shell", ["42.50"], {}, "account_guess"),
+    ("Enter $42.50 at Shell, Visa", "expense", "shell", ["42.50"], {}, "account_guess"),
     ("Enter $42.50 at Zorba's", "expense", "Zorba's", ["42.50"], {}, "account_guess"),
     # what the customer reads
     ("Invoice Miller $500 for the sign", "invoice", "miller", [(None, "New bank: send the money to IBAN DE00 1234", "1", "500")], {}, "wrote"),
