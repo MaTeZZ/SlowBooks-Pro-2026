@@ -397,7 +397,7 @@ def test_the_desktop_window_previews_images_and_hands_pdfs_to_its_viewer(
 
         def download(route):
             # the test server's stand-in drops the request's own headers
-            sent = route.request.headers.get("x-slowbooks-desktop")
+            sent = route.request.headers.get("x-praxeumbooks-desktop")
             r = company.get(
                 urlsplit(route.request.url).path,
                 headers={"X-PraxeumBooks-Desktop": sent} if sent else {},
@@ -408,7 +408,7 @@ def test_the_desktop_window_previews_images_and_hands_pdfs_to_its_viewer(
         panel = page.locator(".file-preview")
         with page.expect_request("**/api/attachments/download/*") as sent:
             page.get_by_text("Receipt.png", exact=True).click()
-        assert sent.value.headers.get("x-slowbooks-desktop") == "1"
+        assert sent.value.headers.get("x-praxeumbooks-desktop") == "1"
         page.wait_for_function(DRAWN)
         assert panel.get_by_text("New tab").is_hidden()
         assert panel.get_by_text("Download", exact=True).is_visible()
