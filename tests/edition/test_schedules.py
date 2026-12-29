@@ -456,3 +456,48 @@ def test_a_schedules_number_used_again_carries_no_permission(books, smtp):
     assert again == first, "SQLite gives the number out again"
     schedules.run()
     assert smtp.mail == [] and "changed after this was allowed" in inbox(books)[0]["note"]
+
+
+# -- cards a person asked the assistant for ------------------------------------
+
+
+def _in(days):
+    return (date.today() + timedelta(days=days)).isoformat()
+
+
+def test_a_card_asked_for_ahead_outlives_the_run(books):  # noqa: F811
+    """The run every 15 minutes took back each card of a date to come, and
+    a schedule without a choice had no address to send to."""
+    from app.edition import wishes
+
+    asks, press, now = schedule(books, start=_in(5)), schedule(books, start=_in(5)), schedule(books, start=date.today().isoformat())
+    choose(books, asks, "ask")
+    choose(books, now, "ask")
+    wish = wishes.begin("pat", "Prepare next month's invoices")
+    assert [r["recurring_id"] for r in schedules.ahead(date.fromisoformat(_in(5)))] == [now, asks, press]
+    made = {rid: schedules.make_one(rid, on, "pat", wish)[0] for rid, on in ((asks, _in(5)), (press, _in(5)), (now, date.today().isoformat()))}
+    second = schedules.make_one(asks, [r["occurrence"] for r in schedules.ahead(date.fromisoformat(_in(60))) if r["recurring_id"] == asks][1], "pat", wish)[0]
+    for _ in range(2):
+        schedules.run()
+    items = {rid: proposals.get(ref) for rid, ref in made.items()}
+    assert {i["state"] for i in items.values()} == {"needs_you", "ready"} and len(inbox(books)) == 4, "none is taken back, and none is made twice"
+    assert (items[now]["state"], items[now]["tier"]) == ("ready", "batch")
+    for item in (items[asks], items[press], proposals.get(second)):
+        assert item["tier"] == "single" and item["state"] == "needs_you" and "early" in [c["code"] for c in item["checks"]], item["checks"]
+        assert [s["template"].rsplit("/", 1)[1] for s in item["steps"]] == ["generate", "email", "send"], "with the customer's own address"
+    # the schedule moved on, in whatever way: then it is over
+    sql("UPDATE recurring_invoices SET next_due = :d WHERE id = :i", d=_in(20), i=asks)
+    schedules.run()
+    assert proposals.get(made[asks])["state"] == "rejected" and proposals.get(second)["state"] == "needs_you"
+    # and the choice made anew takes the rest back, as before
+    choose(books, asks, "press")
+    assert proposals.get(second)["state"] == "rejected"
+
+
+def test_what_is_named_and_not_made(books):  # noqa: F811
+    by_itself, there = schedule(books, start=_in(1)), schedule(books, start=_in(1))
+    choose(books, by_itself, "auto")
+    ref = schedules.make_one(there, _in(1), "pat", None)[0]
+    rows = {r["recurring_id"]: r for r in schedules.ahead(date.today() + timedelta(days=1))}
+    assert rows[by_itself]["why"] == "It goes out by itself on that day." and rows[there]["ref"] == ref and "already" in rows[there]["why"]
+    assert schedules.ahead(date.today()) == []
