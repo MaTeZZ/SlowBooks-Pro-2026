@@ -207,3 +207,50 @@ Edition.install('Settings, AI assistant', () => Edition.afterRender(SettingsPage
 }));
 // The page asks for its connection's state here; ours is the one it shows.
 Edition.install('the AI assistant state', () => { SettingsPage.loadSwitchboard = () => EditionAI.load(); });
+
+/* Interoperability: the balances of the QuickBooks lists and the transactions
+   behind them, both in the books (app/edition/quickbooks.py). Said above what
+   the file brings, and asked again at Import: that button sits above the
+   result, and below the list of problems. */
+const EditionQuickBooks = {
+    BEFORE: 'This would count the same money twice.',  // how the server's two sentences begin
+    AFTER: 'The same money is in your books twice now.',
+    _ask: {},  // per place: the last look at this file said so
+
+    said(result) {
+        return (result.warnings || []).find(w => w.startsWith(EditionQuickBooks.BEFORE) || w.startsWith(EditionQuickBooks.AFTER)) || '';
+    },
+
+    // `show` draws a result into the box `out`; the sentence goes on top of it.
+    draws(show, out, place) {
+        return function (result, ...rest) {
+            const said = EditionQuickBooks.said(result);
+            EditionQuickBooks._ask[place] = said.startsWith(EditionQuickBooks.BEFORE);
+            if (place === 'lists') document.querySelector('#iif-validation-result .ed-twice')?.remove();  // it speaks of before
+            const answer = show.call(this, said ? { ...result, warnings: result.warnings.filter(w => w !== said) } : result, ...rest);
+            if (said) $(out)?.insertAdjacentHTML('afterbegin', `<p class="ed-twice" role="alert">${escapeHtml(said)}</p>`);
+            return answer;
+        };
+    },
+
+    asks(send, place) {
+        return async function (...args) {
+            if (EditionQuickBooks._ask[place] && !await askConfirm(
+                place === 'lists'
+                    ? 'The balances in this file are in your books already, as transactions. Import anyway? Then void "Opening balances (IIF import)" on Journal Entries right after.'
+                    : 'The opening balances from your QuickBooks lists are still in your books, so this money would count twice. Import anyway? Then void "Opening balances (IIF import)" on Journal Entries right after.',
+                { danger: true })) return undefined;
+            return send.apply(this, args);
+        };
+    },
+};
+Edition.install('the QuickBooks import warning', () => {
+    const { draws, asks } = EditionQuickBooks;
+    IIFPage._showQbResult = draws(IIFPage._showQbResult, '#qbcsv-import-result', 'report');
+    IIFPage._showProblems = draws(IIFPage._showProblems, '#qbcsv-import-result', 'report');
+    IIFPage._showValidationReport = draws(IIFPage._showValidationReport, '#iif-validation-result', 'lists');
+    IIFPage._showImportResult = draws(IIFPage._showImportResult, '#iif-import-result', 'lists');
+    IIFPage.importQbReportCsv = asks(IIFPage.importQbReportCsv, 'report');
+    IIFPage.importReviewed = asks(IIFPage.importReviewed, 'report');
+    IIFPage.importFile = asks(IIFPage.importFile, 'lists');
+});
