@@ -33,6 +33,7 @@ def test_one_of_the_two_has_it(office):
     token = [c for c in person.get("/api/tokens").json() if c["is_active"]][-1]["id"]
     assert person.put(f"/api/edition/connections/{token}", json={"scope": "propose"}).status_code == 200
     body = office.expense("x")
+    assert person.post("/api/expenses", json=body).status_code == 201  # by now it knows which account usually pays
     for n in range(ROUNDS):
         name = f"SHOP {'ABCDEFGH'[n]}{'ABCDEFGH'[n]}{'ABCDEFGH'[n]}"
         ref = _drop(person, shell(DAY, shell=name), f"{n}.pdf")
@@ -42,9 +43,9 @@ def test_one_of_the_two_has_it(office):
         key = next(f["key"] for f in half["card"]["fields"] if f["key"].endswith(".body.memo"))
         ready = Barrier(2)
 
-        def changes(half=half, key=key, ready=ready):
+        def changes(half=half, key=key, ready=ready, n=n):
             ready.wait()
-            time.sleep(0.02 * (n % 3))  # Claude's way in is the longer one
+            time.sleep(0.05 * n)  # Claude's way in is the longer one, by how much depends on the computer
             return person.post(f"/api/edition/proposals/{half['ref']}/change", json={"content_hash": half["content_hash"], "fields": {key: "Van 2"}})
 
         def completes(steps=steps, ref=ref, ready=ready):
@@ -62,5 +63,5 @@ def test_one_of_the_two_has_it(office):
             assert left["ref"] == half["ref"] and "Van 2" in said and its.status_code == 409
         else:
             won["claude"] += 1
-            assert left["ref"] == its.json()["item"] and "Van 2" not in (said or "") and mine.status_code == 409
-    print(won)
+            assert left["ref"] == its.json()["item"] and "Van 2" not in (said or "") and mine.status_code == 409, mine.text
+    assert sum(won.values()) == ROUNDS, won
