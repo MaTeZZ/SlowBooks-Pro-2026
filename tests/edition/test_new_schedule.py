@@ -110,6 +110,30 @@ def test_what_the_person_said_is_theirs(shop):  # noqa: F811
 
 # (the same, and a word of what the card has to say)
 NOT_THEIRS = [
+    # one amount for a longer time, or for more than one of them
+    ("Invoice Miller $1,200 in 12 monthly payments from January 1", "miller", MONTH, JAN1, "2027-12-01", [(None, "1", "1200")], "This is $1,200.00 each time, and $14,400.00 in all."),
+    ("Invoice Miller $1,200 in 12 instalments from January 1, monthly", "miller", MONTH, JAN1, "2027-12-01", [(None, "1", "1200")], "This is $1,200.00 each time, and $14,400.00 in all."),
+    ("Invoice Miller $1,500 for the quarter, monthly from January 1", "miller", MONTH, JAN1, None, [(None, "1", "1500")], "You wrote \"for the quarter\". This is $1,500.00 every month."),
+    ("Invoice Miller $1,200 for the year, monthly from January 1 for 12 months", "miller", MONTH, JAN1, "2027-12-01", [(None, "1", "1200")], "You wrote \"for the year\". This is $1,200.00 every month."),
+    ("Invoice Miller $500 every month for 2 signs from January 1", "miller", MONTH, JAN1, None, [("Signs", "2", "500")], "This bills $500.00 each, $1,000.00 in all."),
+    ("Invoice Miller 90 minutes of consulting every month from January 1", "miller", MONTH, JAN1, None, [("Consulting", "90", "150", "consulting")], "You wrote \"90 minutes\". This bills 90 of Consulting."),
+    # billed once, and somebody else's bill
+    ("Invoice Miller $500 every month from January 1 and $200 once for setup", "miller", MONTH, JAN1, None, [(None, "1", "500"), ("Setup", "1", "200")], "You wrote \"once\". Every invoice of this bills the same."),
+    ("We owe Miller $500 every month from January 1", "miller", MONTH, JAN1, None, [], "You wrote \"We owe\". This makes invoices"),
+    ("Miller invoices us $500 every month from January 1", "miller", MONTH, JAN1, None, [], "You wrote \"invoices us\". This makes invoices"),
+    ("Pay Miller $500 every month from January 1", "miller", MONTH, JAN1, None, [], "You wrote \"Pay\". This makes invoices"),
+    # an end that is no day
+    ("Invoice Miller $500 every month from January 1 for a few months", "miller", MONTH, JAN1, None, [], "You wrote \"for a few months\", and this card does not say when it ends."),
+    ("Invoice Miller $500 every month from January 1 for a couple of months", "miller", MONTH, JAN1, None, [], "You wrote \"for a couple of months\", and this card does not say when it ends."),
+    ("Invoice Miller $500 every month from January 1 until he has paid it off", "miller", MONTH, JAN1, None, [], "and this card does not say when it ends."),
+    ("Invoice Miller $500 every month from January 1 until spring", "miller", MONTH, JAN1, None, [], "You wrote \"until spring\", and this card does not say when it ends."),
+    ("Invoice Miller $500 every month from January 1 while the job lasts", "miller", MONTH, JAN1, None, [], "and this card does not say when it ends."),
+    ("Invoice Miller $500 every month but July from January 1", "miller", MONTH, JAN1, None, [], "Every invoice of this is the same, and none is left out."),
+    # whatever else was said
+    ("Invoice Miller $500 including tax every month from January 1", "miller", MONTH, JAN1, None, [], "You wrote \"including tax\". This card adds no tax"),
+    ("Invoice Miller $500 every month from January 1, he gets two weeks to pay", "miller", MONTH, JAN1, None, [], "which is not on this card."),
+    ("Invoice Miller $500 every month from January 1, send them by post", "miller", MONTH, JAN1, None, [], "You also wrote \"send them by post\", which is not on this card."),
+    ("Miller now wants $600 every month from January 1", "miller", MONTH, JAN1, None, [(None, "1", "600")], "it changes none that you have"),
     # how often
     ("Invoice Miller $500 every other Friday", "miller", WEEK, JAN1, None, [], "You wrote \"every other Friday\". This is every week."),
     ("Invoice Miller $500 every 2 weeks from January 1", "miller", HALF, JAN1, None, [], "You wrote \"every 2 weeks\". This is twice a month."),

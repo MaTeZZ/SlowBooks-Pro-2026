@@ -61,10 +61,10 @@ _PATTERNS = (
 _FOR_ONE = re.compile(r"(?<!\w)(?:/\s?|\bper\s+|(?<!for )(?<!in )(?<!within )(?<!after )(?<!half )\ba\s+)(?P<unit>month|week|year|quarter|mo|wk|yr|qtr)\b\.?(?!\s+(?:ago|from\s+(?:now(?!\s+on)|today)|later|or|early|late))|(?<=\d)/(?P<short>mo|wk|yr|qtr|month|week|year|quarter)\b\.?", re.I)
 _LONG = {"mo": "month", "wk": "week", "yr": "year", "qtr": "quarter"}
 
-_NO_END = re.compile(r"\b(?:until|till)\s+(?:further notice|i\s+\w+(?:\s+\w+){0,3}|we\s+\w+(?:\s+\w+){0,3}|(?:he|she|they)\s+\w+(?:\s+\w+){0,2}|cancel\w*|stopped)\b|\b(?:indefinitely|forever|without (?:an? )?end(?: date)?|(?:with )?no end(?: date)?|open[ -]ended)\b", re.I)
+_NO_END = re.compile(r"\b(?:until|till)\s+(?:further notice|(?:i|we|he|she|they)\s+(?:(?:want|decide|choose|ask|tell|write)\w*\s+(?:you\s+)?to\s+(?:stop|end|cancel)\w*|say|says|tell|tells|cancel\w*|stops?|quits?|objects?|complains?|change\w*|end|turn)\b(?:\s+(?:so|you|it|otherwise|stop|to\s+stop|it\s+off|my\s+mind)\b)*|cancel\w*|stopped)|\b(?:indefinitely|forever|without (?:an? )?end(?: date)?|(?:with )?no end(?: date)?|open[ -]ended)\b", re.I)
 _RUNS = (
     ("runs", re.compile(rf"\b(?:for|over|during|across)\s+(?:a\s+total\s+of\s+)?(?:the\s+)?(?:next\s+|first\s+|coming\s+|following\s+|only\s+)?(?P<n>{_N}|an?)\s+(?:more\s+)?(?:(?P<how>daily|weekly|monthly|quarterly|yearly|equal)\s+)?(?P<unit>{_UNIT}s?|times|{_INVOICES})\b", re.I)),
-    ("runs", re.compile(rf"\b(?:in\s+|as\s+)?(?P<n>{_N})\s+(?:(?P<how>daily|weekly|monthly|quarterly|yearly|equal)\s+)?(?P<unit>times|{_INVOICES})\b(?!\s+(?:a|an|per|every|each)\b)", re.I)),
+    ("runs", re.compile(rf"\b(?:in(?:to)?\s+|as\s+)?(?P<n>{_N})\s+(?:(?P<how>daily|weekly|monthly|quarterly|yearly|equal)\s+)?(?P<unit>times|{_INVOICES})\b(?!\s+(?:a|an|per|every|each)\b)", re.I)),
     ("runs", re.compile(rf"\b(?P<n>{_N})\s+(?P<unit>months|weeks|years|quarters)\s+(?:long|only|in a row|running)\b", re.I)),
     ("half", re.compile(r"\bfor\s+(?:the\s+(?:next|first)\s+)?half\s+a\s+year\b", re.I)),
     ("year", re.compile(r"\b(?:until|till|through|thru|to|for)\s+(?:the\s+)?(?:end|rest|remainder|last day)\s+of\s+(?:the\s+|this\s+)?(?:year\b|(?P<year>20\d\d))|\b(?:until|till|through|thru)\s+year[ -]?end\b|\bthrough\s+(?P<in>20\d\d)\b|\b(?:until|till)\s+(?P<before>20\d\d)\b", re.I)),
@@ -81,10 +81,18 @@ _ALONE = re.compile(
     re.I,
 )
 _AGAIN = re.compile(r"\b(?:from now on|going forward|recurring|repeating|repeats?|recurs?|standing\s+(?:invoice|order|bill)|on a schedule|schedule|ongoing|regular(?:ly)?|again and again|each time|subscription)\b", re.I)
-_BUT = re.compile(r"\b(?:except(?:ing)?(?: for| in)?|excluding|but not|other than|apart from|skipping|leaving out)\b(?:\s+[^\W\d_]+)?|\b(?:first|last|second)\s+(?:\w+\s+){0,3}(?:is\s+|are\s+)?(?:for\s+)?free\b|\bfree\s+(?:first|for|in)\b|\bhalf\s+price\b", re.I)
+_VAGUE_END = re.compile(
+    rf"\bfor\s+(?:about\s+|the\s+next\s+)?(?:a\s+few|a\s+couple(?:\s+of)?|several|some|a\s+while|the\s+(?:season|summer|winter|spring|fall|autumn|duration|time being|project|job))\b(?:\s+{_UNIT}s?\b)?|\b(?:until|till|while|as long as|up to|ending(?: with)?)\b(?!\s+(?:the\s+)?\d)(?!\s+{_MONTH}\s+(?:the\s+)?\d)[^,.;:\n]{{0,40}}",
+    re.I,
+)
+# one amount for a longer time than from one invoice to the next
+_FOR_THE_WHOLE = re.compile(r"\bfor\s+(?:the|this)\s+(?:whole\s+|full\s+|entire\s+)?(?P<unit>half[- ]year|year|quarter|month|week)\b|\b(?P<adj>yearly|annual|quarterly|monthly)\s+(?:fee|amount|price|cost|rate|total|charge)\b", re.I)
+_ADJ = {"yearly": "year", "annual": "year", "quarterly": "quarter", "monthly": "month"}
+_BUT = re.compile(rf"\bbut\s+(?:in\s+|for\s+)?{_MONTH}|\b(?:in\s+)?(?:summer|winter|spring|fall|autumn)\s+only\b|" r"\b(?:except(?:ing)?(?: for| in)?|excluding|but not|other than|apart from|skipping|leaving out)\b(?:\s+[^\W\d_]+)?|\b(?:first|last|second)\s+(?:\w+\s+){0,3}(?:is\s+|are\s+)?(?:for\s+)?free\b|\bfree\s+(?:first|for|in)\b|\bhalf\s+price\b", re.I)
 _BEGINS = re.compile(r"\b(?:starting|starts?|beginning|begins?|commencing|effective)\b(?:\s+(?:on|from|with)\b)?", re.I)
 # words about one that is there already
 _CHANGES = re.compile(r"(?:(?<![^\n.;,!?])\s*|\b(?:please|you|and|then|to|also)\s+)(?:stop(?!\s+(?:after|on|in|at|when|by|with)\b)|pause|resume|raise|increase|lower|reduce|decrease|change|switch|update|adjust|skip|cancel|extend|end\s+(?:the|his|her|their|our|that|this))\b|\b(?:no longer|not any ?more|instead)\b", re.I)
+_CHANGES_NOW = re.compile(r"\bnow\s+(?:wants|pays|gets|costs|is|has)\b|\bnew\s+(?:price|rate|amount|fee)\b", re.I)
 
 
 @dataclass
@@ -120,6 +128,7 @@ class Rhythm:
     again: list = field(default_factory=list)
     in_all: list = field(default_factory=list)
     changes: list = field(default_factory=list)
+    vague_end: list = field(default_factory=list)  # "for a few months", "until spring"
     but: list = field(default_factory=list)  # "except December": no two of its invoices differ
 
 
@@ -163,7 +172,7 @@ def read(texts: list) -> Rhythm:
 
 def _read(text: str, at: int) -> tuple[dict, str]:
     left = text
-    out = {name: [] for name in ("often", "pattern", "runs", "no_end", "floors", "now", "alone", "again", "in_all", "changes", "but")}
+    out = {name: [] for name in ("often", "pattern", "runs", "no_end", "floors", "now", "alone", "again", "in_all", "changes", "vague_end", "but")}
 
     def take(name: str, m, keep: bool = False, **more) -> None:
         nonlocal left
@@ -178,6 +187,11 @@ def _read(text: str, at: int) -> tuple[dict, str]:
             yield m
             a = max(m.end(), a + 1)
 
+    for m in each(_CHANGES_NOW):  # before the "now" of "from now on" is taken
+        take("changes", m, keep=True)
+    for m in each(_FOR_THE_WHOLE):
+        unit = (m["unit"] or _ADJ[m["adj"].lower()]).lower().replace(" ", "-")
+        take("in_all", m, keep=True, unit=unit)
     for m in each(_ALONE):
         take("alone", m)
     for m in each(_NO_END):
@@ -203,6 +217,8 @@ def _read(text: str, at: int) -> tuple[dict, str]:
         take("now", m)
     for m in each(_CHANGES):
         take("changes", m, keep=True)
+    for m in each(_VAGUE_END):
+        take("vague_end", m)
     for m in each(_BUT):
         take("but", m, keep=True)
     if any(f.strong for f in out["often"]):  # "the monthly retainer every quarter", and Weekly Planet every month
@@ -221,6 +237,9 @@ def _run(how: str, m, take, out: dict) -> None:
             return  # "one invoice every month"
         if re.fullmatch(_UNIT, unit) and _OVER.match(m[0]):
             out["in_all"].append(Found(m.start(), m.end(), " ".join(m[0].split())))  # "$6,000 over 12 months"
+        elif re.match(r"(?i)in(?:to)?\s", m[0]) or re.search(r"(?i)\binto\s+$", m.string[: m.start()]):
+            if not re.match(r"(?i)\s+(?:of|at)\s", m.string[m.end() :]):
+                out["in_all"].append(Found(m.start(), m.end(), " ".join(m[0].split())))  # "$1,200 in 12 monthly payments"
         if unit == "fortnight":
             n, unit = 2 * n, "week"
         if (often := (m.groupdict().get("how") or "").lower()) in OFTEN:  # "12 monthly payments"

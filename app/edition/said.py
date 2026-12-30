@@ -39,7 +39,10 @@ _TENS = {w: 10 * n for n, w in enumerate("twenty thirty forty fifty sixty sevent
 _WORDY = "|".join([*_SMALL, *_TENS, "hundred", "thousand"])
 _SPELLED = re.compile(rf"\b(?:{_WORDY})(?:(?:[ -]| and )(?:{_WORDY}))*\b(?P<money>\s(?:dollars?|bucks?)\b)?(?P<half>\sand a half\b)?", re.I)
 _HALF = re.compile(r"\b(?:(?P<whole>\d+)\s(?:and a half|1/2)|(?P<one>an? \w+ and a half)|(?P<part>[123])/(?P<of>[248])|half an?|half)\b", re.I)
-_DOZEN = re.compile(r"\ba dozen\b", re.I)
+_DOZEN = re.compile(rf"\b(?P<n>half a|an?|\d+|{'|'.join(w for w in _SMALL if w != 'zero')})\s+dozens?\b(?:\s+of\b)?", re.I)
+# "1 hour 30 minutes" is one figure, and so is "a quarter of an hour"
+_HOURS = re.compile(r"\b(?P<h>\d+|an?|one|two|three|four|five|six|seven|eight)\s?(?:h|hrs?|hours?)\b\.?\s?(?:and\s+|,\s?)?(?P<m>[1-5]?\d)\s?(?:m|mins?|minutes?)\b|\b(?P<h2>\d+)h(?P<m2>[0-5]\d)\b|\b(?P<q>an?|one|three)\s+quarters?\s+(?:of\s+)?(?:an\s+)?hours?\b|\b(?P<q1>quarter)\s+hours?\b", re.I)
+_MINUTES = re.compile(r"(?i)min(?:ute)?s?")
 _ONE = re.compile(r"\ban?\b(?!\s+(?:bit|lot|few|couple|bunch|little|good|number|total|rate|discount)\b)", re.I)
 # "$150 an hour", "150/h": a price for one, which says nothing of how many
 _EACH = re.compile(r"\s*(?:/\s?[a-z]+|per\s+[a-z]+|an?\s+(?:hour|hr|h|day|week|month|year|night|piece|unit|head|person|box|bag|jar|lb|pound|kg|mile|foot|page|visit|session)\b|each\b|apiece\b)", re.I)
@@ -58,6 +61,7 @@ _MONTH = r"(?P<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 _TH = r"(?:st|nd|rd|th)"
 _YEAR = r"(?:,?\s+(?P<year>20\d\d))?(?!\d)"
 _WEEK = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_HOLIDAY = r"(?:christmas|xmas|x-mas|new year(?:['\u2019]?s)?|thanksgiving|black friday|cyber monday|easter|halloween|independence|labor|memorial|veterans|presidents|columbus|valentine(?:['\u2019]?s)?|mother(?:['\u2019]?s)?|father(?:['\u2019]?s)?|boxing|good friday|hanukkah|holidays?)(?: (?:eve|day|monday|weekend))?"
 _DAYS = (
     ("iso", re.compile(r"(?<![\d-])(?P<year>20\d\d)-(?P<m>\d\d?)-(?P<d>\d\d?)(?![\d-])")),
     ("us", re.compile(r"(?<![\d$€£.,/-])(?P<m>\d\d?)/(?P<d>\d\d?)(?:/(?P<year>20\d\d|\d\d))?(?![\d/])(?!\s*(?:hours?|hrs?|h|days?|an? hour|of)\b)", re.I)),
@@ -65,21 +69,24 @@ _DAYS = (
     ("named", re.compile(rf"\b{_MONTH}\s+(?:the\s+)?(?P<d>\d\d?){_TH}?(?![\d]|[.,]\d){_YEAR}", re.I)),
     ("named", re.compile(rf"(?<![\d$€£.,/-])(?P<d>\d\d?)(?:{_TH}|\.)?\s+(?:of\s+)?{_MONTH}{_YEAR}", re.I)),
     ("nth", re.compile(rf"(?<![\d$€£.,/-])(?P<d>\d\d?){_TH}\b", re.I)),
-    ("ago", re.compile(r"\b(?P<n>\d\d?|an?|one|two|three|four|five|six|seven)\s+(?P<what>days?|weeks?)\s+ago\b", re.I)),
+    ("ago", re.compile(rf"\b(?P<n>\d\d?|an?|{'|'.join([*_SMALL][1:])})\s+(?P<what>days?|weeks?)\s+ago\b", re.I)),
     ("hence", re.compile(r"\b(?:net|(?:due\s+)?(?:in|within))\s+(?P<n>\d{1,3})(?:\s+days)?\b(?!\s*(?:hours?|weeks?|months?|minutes?|[.,]\d))", re.I)),
     ("before", re.compile(r"\bthe day before yesterday\b|\bvorgestern\b", re.I)),
     ("yesterday", re.compile(r"\byesterday(?:'s|\u2019s)?\b|\bgestern\b|\bayer\b|\blast night\b", re.I)),
     ("today", re.compile(r"\btoday(?:'s|\u2019s)?\b|\btonight\b|\bthis (?:morning|afternoon|evening)\b|\bheute\b|\bhoy\b", re.I)),
     ("tomorrow", re.compile(r"\btomorrow\b", re.I)),
-    ("weekday", re.compile(rf"\b(?:(?P<which>last|this|next|past)\s+)?(?P<day>{'|'.join(_WEEK)}|mon|tues?|wed|thu(?:rs?)?|fri)\b\.?", re.I)),
+    ("weekday", re.compile(rf"\b(?:(?P<which>last|this|next|past)\s+)?(?P<day>{'|'.join(_WEEK)}|mon|tues?|wed|thu(?:rs?)?|fri|(?<=\bon )(?:sat|sun)|(?-i:Sat|Sun))\b\.?", re.I)),
     ("end", re.compile(r"\b(?:the )?(?:end|last day) of (?:the|this) month\b|\bmonth[ -]end\b", re.I)),
-    ("vague", re.compile(r"\b(?:last|next|this past|previous|the other) (?:week|weekend|month|year|quarter|day)\b|\ba (?:few|couple(?: of)?) (?:days|weeks) ago\b|\bearlier\b|\brecently\b|\bnext time\b", re.I)),
+    ("vague", re.compile(r"\b(?:last|next|this past|previous|the other) (?:week|weekend|month|year|quarter|day)\b|\ba (?:few|couple(?: of)?) (?:days|weeks) ago\b|\bearlier\b|\brecently\b|\bnext time\b"
+        # days that are named, and which one it is has to be looked up
+        rf"|\b(?:\w+\s+)?(?:days?|weeks?|months?|years?)\s+ago\b|\b(?:(?:in|during|since|late|early|mid)[ -]|(?:the\s+)?(?:end|beginning|start|middle)\s+of\s+){_MONTH.replace('?P<month>', '?:')}(?!\s+(?!20\d\d\b)\d)(?:\s+20\d\d)?"
+        rf"|\b(?:(?:at|on|over|during|this)\s+)?(?:the\s+)?weekend\b|\b(?:on|at|over|before|after|since|until|by|for)\s+(?:the\s+)?{_HOLIDAY}\b|\b{_HOLIDAY}\s+(?:eve|day)\b|\bpayday\b", re.I)),
 )
 _DUE = re.compile(r"\b(?:due|by|until|till|before|payable|pay(?:able)? (?:by|on))\b[^.;\n]{0,12}$", re.I)
 _CLOCK = re.compile(r"(?<![\d$])\d{1,2}:\d\d(?:\s?[ap]\.?m\b\.?)?|(?<![\d$.,])\d{1,2}\s?[ap]\.?m\b\.?", re.I)
 _NUMBERED = re.compile(
     r"(?:\b(?P<doc>invoices?|inv|bills?|orders?|checks?|cheques?|chk|receipts?)|\b(?:ref(?:erence)?|p\.?o\.?|ticket|account|acct|ending(?: in| with)?|suite|ste|apt|room|unit|phone|tel|zip|number|num|no|nr|code|route|highway)|#)"
-    r"\.?\s*(?:number|num|no\.?|nr\.?|#)?\s*[:#]?\s*(?P<number>\d[\w-]*)(?![.,]\d|\w)",
+    r"\.?[ \t]*(?:number|num|no\.?|nr\.?|#)?[ \t]*[:#]?[ \t]*(?P<number>\d[\w-]*)(?![.,]\d|\w)",
     re.I,
 )
 _GLUED = re.compile(r"(?<![\w.,-])(?=[\w-]*\d)(?=[\w-]*[^\W\d_])[^\W_][\w-]*", re.I)
@@ -100,6 +107,9 @@ class Figure:
     foreign: str | None = None  # the currency it names, when it names one
     marked: bool = False  # it says itself that it is money
     each: bool = False  # the price of one
+    per: str = ""  # of one what: "hour" in "$150 an hour"
+    unit: str = ""  # what it counts: "minutes", and what stands behind a quantity
+    bare: frozenset = frozenset()  # the number as it stands there, where it means another one: 90 of "90 minutes"
 
 
 @dataclass
@@ -137,6 +147,16 @@ def _decimal(number: str) -> frozenset:
     return frozenset(out)
 
 
+def _in_order(text: str) -> bool:
+    """Not "forty two fifty", which is 42.50 and never 92."""
+    last = None
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if w in _TENS and last in ("small", "tens") or w in _SMALL and last == "small":
+            return False
+        last = "small" if w in _SMALL else "tens" if w in _TENS else None
+    return True
+
+
 def _spelled(text: str) -> Decimal:
     total = part = 0
     for w in re.findall(r"[a-z]+", text.lower()):
@@ -168,6 +188,12 @@ class Said:
         self._read()
         self.pieces = self._cut()
 
+    @property
+    def left(self) -> str:
+        """The words, with \\x01 for each letter that was read as a figure or
+        a day."""
+        return self._left
+
     def _take(self, a: int, b: int) -> None:
         self._left = self._left[:a] + "\x01" * (b - a) + self._left[b:]
 
@@ -191,6 +217,7 @@ class Said:
                     due = how == "hence" or bool(_DUE.search(self.whole[: m.start()]))
                     self.days.append(Day(*m.span(), m[0].strip(), due, lambda x, fits=fits, due=due: fits(x, due), how, m.groupdict()))
                     self._take(*m.span())
+        self._hours()
         for m in _CLOCK.finditer(self._left):
             self._take(*m.span())
         for m in _NUMBERED.finditer(self._left):
@@ -216,11 +243,13 @@ class Said:
                 value = _spelled(m[0].lower().replace("and a half", "")) + Decimal("0.5")
             else:
                 value = _spelled(m[0])
-            self._add(*m.span(), "money" if m["money"] else self._thing_or_plain(m.end(), m.start()), {value}, marked=bool(m["money"]))
+            self._add(*m.span(), "money" if m["money"] else self._thing_or_plain(m.end(), m.start()), {value} if _in_order(m[0]) else (), marked=bool(m["money"]))
         for m in re.finditer(r"\bx(\d+)\b", self._left, re.I):
             self._add(*m.span(), "quantity", {Decimal(m[1])})
         for m in _ONE.finditer(self._left):
             self._add(*m.span(), "one", {Decimal(1)})
+        for f in self.figures:
+            self._counts(f)
         self.figures.sort(key=lambda f: f.a)
         self.priced_each = any(f.each for f in self.figures) or bool(_HOURLY.search(self.whole))
 
@@ -237,8 +266,30 @@ class Said:
             part = Decimal(m["part"]) / Decimal(m["of"]) if m["part"] else Decimal("0.5")
             value = Decimal(m["whole"]) + part if m["whole"] else Decimal("1.5") if m["one"] else part
             self._add(*m.span(), "quantity", {value})
+
+    def _hours(self) -> None:
         for m in _DOZEN.finditer(self._left):
-            self._add(*m.span(), "quantity", {Decimal(12)})
+            n = m["n"].lower()
+            n = Decimal("0.5") if n.startswith("half") else Decimal(n) if n.isdigit() else Decimal(_SMALL.get(n, 1))
+            self._add(*m.span(), "quantity", {12 * n}, unit="dozen", bare=frozenset({n} if n > 1 else ()))
+        for m in _HOURS.finditer(self._left):
+            if m["q"] or m["q1"]:
+                value = Decimal("0.75" if (m["q"] or "").lower() == "three" else "0.25")
+            else:
+                h = (m["h"] or m["h2"]).lower()
+                value = Decimal(h if h.isdigit() else _SMALL.get(h, 1)) + Decimal(m["m"] or m["m2"]) / 60
+            self._add(*m.span(), "quantity", {value}, unit="hours")
+
+    def _counts(self, f) -> None:
+        """What a quantity is of. Minutes are sixtieths of an hour: nothing
+        is priced by the minute."""
+        if f.kind != "quantity" or f.unit:
+            return
+        inside = re.search(r"(?<=[\d\s])([^\W\d_]+)\s*$", f.text) if f.text[:1].isdigit() else None
+        after = re.match(r"\s?([^\W\d_]+)", self.whole[f.b :])
+        f.unit = (inside or after)[1].lower() if inside or after else ""
+        if _MINUTES.fullmatch(f.unit):
+            f.bare, f.values = f.values, frozenset(v / 60 for v in f.values)
 
     def _amount(self, m) -> None:
         a, b = m.start(), m.end()
@@ -267,10 +318,11 @@ class Said:
             b = m.start("unit")
         each = _EACH.match(self._left[b:])
         two_places = bool(re.search(r"[.,]\d\d$", m["number"]))
+        per = re.sub(r"(?i)^\s*(?:/|per\b|an?\b)?\s*", "", each[0]).lower() if each else ""
         if marked or two_places and not self._thing(b) or "," in m["number"] and not two_places:
-            self._add(a, b, "money", values, foreign=foreign, marked=True, each=bool(each))
+            self._add(a, b, "money", values, foreign=foreign, marked=True, each=bool(each), per=per)
         elif each or _PRICE_BEFORE.search(self.whole[:a]) and not self._thing(b):
-            self._add(a, b, "money", values, each=bool(each))
+            self._add(a, b, "money", values, each=bool(each), per=per)
         else:
             self._add(a, b, self._thing_or_plain(b, a), values)
         if each:

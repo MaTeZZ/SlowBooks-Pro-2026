@@ -62,6 +62,14 @@ def said_words(text) -> set:
     return found | {w[:-1] for w in found if len(w) > 3 and w.endswith("s")}
 
 
+def one_of(word: str) -> str:
+    """"hours" as "hour", "boxes" as "box"."""
+    word = (word or "").lower()
+    if len(word) > 4 and word.endswith(("xes", "ches", "shes", "sses")):
+        return word[:-2]
+    return word[:-1] if len(word) > 2 and word.endswith("s") and not word.endswith("ss") else word
+
+
 def telling(name) -> tuple:
     """The words of a name that say who it is; () for a name of plain words
     and numbers alone ("Office Supply Co", "84 Lumber")."""

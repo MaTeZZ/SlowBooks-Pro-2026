@@ -57,7 +57,9 @@ _ITEM = {
     "description": _said("string", "What the customer reads, in the person's own words."),
     "quantity": _said("number", "How many."),
     "rate": _said("number", "The price of one. Left out: the item's price."),
+    "price_for_all": _said("number", "In place of rate, when the person gave one price for the whole quantity ($400 for 3 hours: 400)."),
 }
+_TAX = _said("string", "none, or included (the person's amounts have the tax in them). Only when the person said so. Left out: PraxeumBooks adds the usual sales tax.")
 # as the model writes them: what the books call them
 HOW_OFTEN = {"every week": "weekly", "twice a month": "semimonthly", "every month": "monthly", "every 3 months": "quarterly", "every year": "yearly"}
 
@@ -90,6 +92,7 @@ TOOLS = {
         "date": _said("string", _DATE),
         "due_date": _said("string", "YYYY-MM-DD, if the person gave one. Left out: the customer's terms."),
         "lines": {"type": "array", "description": "What is sold, one line each.", "items": {"type": "object", "properties": _ITEM, "required": ["description", "quantity"]}},
+        "tax": _TAX,
         "email": _said("boolean", "true only when the person asked to send it: it then goes to the customer's address with the company's own text, once the person says yes."),
         "new_customer": _said("boolean", "true: add the customer, who is not in the books yet."),
     }, ["customer", "lines"]),
@@ -104,6 +107,7 @@ TOOLS = {
         "times": _said("number", "How many invoices in all, if the person said so (for 6 months, every month: 6)."),
         "lines": {"type": "array", "description": "What each invoice bills, one line each. Leave the description out if the person did not say what it is for.", "items": {"type": "object", "properties": _ITEM, "required": []}},
         "amount_for_all": _said("number", "Only when the person gave one amount for all invoices together: that amount. Then give one line without a rate, and times or last_date. PraxeumBooks divides it."),
+        "tax": _TAX,
         "due_in_days": _said("number", "In how many days each invoice is due, if the person said so; 0: on receipt."),
         "new_customer": _said("boolean", "true: add the customer, who is not in the books yet."),
     }, ["customer", "how_often", "lines"]),
@@ -174,6 +178,9 @@ def run(name: str, args: dict, who: dict, wish) -> dict:
     except Exception as exc:
         log.warning("The assistant's tool %s failed (%s)", name, type(exc).__name__, exc_info=True)
         told = {"error": "This could not be prepared. Tell the person, and do not try it again."}
+    if name != "ask_the_person":
+        whom = next((args[k] for k in ("customer", "payee", "vendor") if isinstance(args.get(k), str)), "")
+        wish.tried.append((whom, "error" not in told))
     return masking.hide(json.loads(json.dumps(told, default=str)))
 
 
@@ -261,7 +268,7 @@ def _number(key: str, value) -> Decimal:
         number = Decimal(plain)
     except InvalidOperation:
         raise BadRequest(wrong) from None
-    places = 2 if key.startswith("amount") else 4
+    places = 2 if key.startswith(("amount", "price")) else 4
     if not number.is_finite() or number <= 0 or number >= Decimal(10) ** 12:
         raise BadRequest(wrong)
     if number != number.quantize(Decimal(1).scaleb(-places)):
@@ -382,6 +389,9 @@ def _billed(db, given: list, place: str, guessed: dict) -> list:
     lines = []
     for n, ln in enumerate(given):
         text = ln.get("description")
+        if ln.get("price_for_all"):
+            ln = _priced_in_all(db, ln)
+            text = ln.get("description")
         item = names.find(db, "item", ln.get("item") or (text if ln.get("rate") is None else ""))
         if ln.get("item") and item.how == "several":
             raise BadRequest(f"Several items could be meant by {ln['item']}: {', '.join(item.others)}. Ask the person which one.")
@@ -400,6 +410,49 @@ def _billed(db, given: list, place: str, guessed: dict) -> list:
     return lines
 
 
+def _priced_in_all(db, ln: dict) -> dict:
+    """"$400 for 3 hours" is not $400 an hour. Where the price of one does not
+    come out even, it is one line of $400 that says for how much."""
+    whole, many = ln["price_for_all"], ln.get("quantity") or Decimal(1)
+    if ln.get("rate") is not None:
+        raise BadRequest("Send rate (the price of one) or price_for_all (the price of the whole quantity), not both.")
+    ln = {k: v for k, v in ln.items() if k != "price_for_all"}
+    each = (whole / many).quantize(Decimal("0.0001"))
+    if each * many == whole:
+        return ln | {"rate": each}
+    item, text = names.find(db, "item", ln.get("item") or ""), ln.get("description") or ln.get("item") or ""
+    if item.id and db.get(Item, item.id).track_inventory:
+        raise BadRequest(f"{cards.money_text(whole)} cannot be divided by {many.normalize():f} to the cent, and the stock of {item.name} is counted. Ask the person for the price of one.")
+    number = f"{many.normalize():f}"
+    return ln | {"quantity": Decimal(1), "rate": whole, "description": text if number in names.words_of(text) else f"{number} x {text}"}
+
+
+def _taxed(db, said: str | None, customer, lines: list) -> Decimal | None:
+    """The tax rate to send, where the person spoke of tax; the lines' rates
+    without what is in them already, when they said it is."""
+    from app.services.accounting import compute_line_totals
+    from app.services.settings_service import default_sales_tax_rate
+
+    if said is None:
+        return None
+    if said not in ("none", "included"):
+        raise BadRequest("tax is none or included. Leave it out when the person said nothing of tax.")
+    if said == "none":
+        return Decimal(0)
+    rate = Decimal(str(default_sales_tax_rate(db)))
+    if not rate or customer is not None and customer.is_taxable is False:
+        return None  # the card then says that it adds none
+    from types import SimpleNamespace
+
+    whole = sum(Decimal(ln["quantity"]) * Decimal(ln["rate"]) for ln in lines).quantize(Decimal("0.01"))
+    for ln in lines:
+        ln["rate"] = f"{(Decimal(ln['rate']) / (1 + rate)).quantize(Decimal('0.0001')).normalize():f}"
+    made = [SimpleNamespace(quantity=Decimal(ln["quantity"]), rate=Decimal(ln["rate"]), is_taxable=True) for ln in lines]
+    if compute_line_totals(made, rate)[2] != whole:
+        raise BadRequest(f"The tax in {cards.money_text(whole)} cannot be taken out to the cent. Ask the person for the amount without tax.")
+    return None
+
+
 def _propose_invoice(given: dict, who: dict, wish) -> dict:
     from app.services.contacts import send_addresses
 
@@ -413,10 +466,12 @@ def _propose_invoice(given: dict, who: dict, wish) -> dict:
         steps = [] if customer else [_step("/api/customers", {"name": given["customer"]})]
         at = len(steps) + 1
         lines = _billed(db, given["lines"], f"{at}.body", guessed)
+        tax = _taxed(db, given.get("tax"), customer, lines)
         steps.append(_step("/api/invoices", {
             "customer_id": customer.id if customer else "$1.id", "date": on, "due_date": given.get("due_date"),
             # the app's own form starts with the customer's terms, and its API with Net 30
             "terms": customer and (customer.terms or "").strip() or None,
+            "tax_rate": tax if tax is None else str(tax),
             "lines": lines,
         }))  # fmt: skip
         if given.get("email"):
@@ -452,10 +507,12 @@ def _propose_schedule(given: dict, who: dict, wish) -> dict:
         customer = db.get(Customer, found.id) if found.id else None
         steps = [] if customer else [_step("/api/customers", {"name": given["customer"]})]
         at, days = len(steps) + 1, given.get("due_in_days")
+        lines = _billed(db, lines, f"{at}.body", guessed)
+        tax = _taxed(db, given.get("tax"), customer, lines)
         steps.append(_step("/api/recurring", {
             "customer_id": customer.id if customer else "$1.id", "frequency": often, "start_date": first.isoformat(), "end_date": last and last.isoformat(),
             "terms": (f"Net {days}" if days else "Due on Receipt") if days is not None else customer and (customer.terms or "").strip() or None,
-            "lines": _billed(db, lines, f"{at}.body", guessed),
+            "tax_rate": tax if tax is None else str(tax), "lines": lines,
         }))  # fmt: skip
     if found.how == "guess":
         guessed[f"{at}.body.customer_id"] = given["customer"]

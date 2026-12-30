@@ -261,6 +261,7 @@ wishes = sa.Table(
     sa.Column("words", sa.Text, nullable=False),  # JSON list, in the order typed
     sa.Column("known", sa.Text),  # JSON: the numbers that were looked up
     sa.Column("asked", sa.Integer, nullable=False, default=0),  # questions asked back
+    sa.Column("question", sa.Text),  # that one, for what a bare number in the answer means
 )
 # Payment reminders. The letters are worked out anew each time; only a changed
 # text and what became of a sending are kept

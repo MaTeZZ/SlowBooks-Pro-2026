@@ -123,10 +123,102 @@ THEIR_OWN += [
     ("Got a bill from Elm Street Rentals, 1800 dollars, number R-12", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
     ("Elm Street Rentals sent us invoice R-12 for $1,800", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
     ("Costco 18, Visa", "expense", "costco", ["18"], {"paid_from_account_id": "2100"}),  # the only card there is
+    ("Paid $42.50 at Shell for gas", "expense", "shell", ["42.50"], {}),
+    ("Shell $42.50 gas for the van", "expense", "shell", ["42.50"], {}),
+    ("Lunch at Costco, $18", "expense", "costco", ["18"], {}),
+    ("costco groceries 18", "expense", "costco", ["18"], {}),
+    ("Shell diesel $42.50", "expense", "shell", ["42.50"], {}),
+    ("Elm bill R-12, $1,800, not paid yet", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
+    ("Elm wants $1,800, bill R-12", "bill", "elm", ["1800"], {"bill_number": "R-12"}),
+    ("Please send Miller an invoice for 3 hours of consulting", "invoice", "miller", [CONSULTING], {}),
+    ("Hi, can you make an invoice for Miller & Sons: 3 hours of consulting at $150 an hour? Thanks!", "invoice", "miller", [CONSULTING], {}),
+    ("Invoice Miller $500 for painting the garden fence", "invoice", "miller", [(None, "Painting the garden fence", "1", "500")], {}),
+    # a quantity as people say it, and one price for all of it
+    ("Invoice Miller 90 minutes of consulting", "invoice", "miller", [("consulting", "Consulting", "1.5", "150")], {}),
+    ("Invoice Miller 20 min of consulting", "invoice", "miller", [("consulting", "Consulting", "0.33", "150")], {}),
+    ("Invoice Miller 1 hour 30 minutes of consulting", "invoice", "miller", [("consulting", "Consulting", "1.5", "150")], {}),
+    ("Invoice Miller 2 dozen jars of honey", "invoice", "miller", [("honey", "Honey", "24", "9")], {}),
+    ("Invoice Miller 2 days of consulting at $800 a day", "invoice", "miller", [("consulting", "Consulting", "2", "800")], {}),
+    ("Invoice Miller 2 signs at $500 each", "invoice", "miller", [(None, "Signs", "2", "500")], {}),
+    ("Invoice Miller 2 signs, $500 apiece", "invoice", "miller", [(None, "Signs", "2", "500")], {}),
+    ("Invoice Miller $500 for 2 signs", "invoice", "miller", [(None, "Signs", "2", "250")], {}),
+    ("Invoice Miller $500 for 2 signs", "invoice", "miller", [(None, "2 signs", "1", "500")], {}),
+    ("Invoice Miller $400 for 3 hours of consulting", "invoice", "miller", [("consulting", "3 hours of consulting", "1", "400")], {}),
+    ("Invoice Miller sign $500 door $300", "invoice", "miller", [(None, "Sign", "1", "500"), (None, "Door", "1", "300")], {}),
+    # tax and the day it is due, where the card does as was said
+    ("Invoice Miller $500 for the sign, no tax", "invoice", "miller", [(None, "The sign", "1", "500")], {}),
+    ("Invoice Miller $500 for the sign, due on receipt", "invoice", "miller", [(None, "The sign", "1", "500")], {"due_date": DAY}),
 ]
 
 
 NOT_THEIRS = [
+    # one price for all of it, billed for each
+    ("Invoice Miller $400 for 3 hours of consulting", "invoice", "miller", [("consulting", "Consulting", "3", "400")], {}, "mixed"),
+    ("Invoice Miller 2 signs, $500", "invoice", "miller", [(None, "Signs", "2", "500")], {}, "mixed"),
+    ("Invoice Miller 10 jars of honey for $80", "invoice", "miller", [("honey", "Honey", "10", "80")], {}, "mixed"),
+    ("Invoice Miller 2 signs at $500 for both", "invoice", "miller", [(None, "Signs", "2", "500")], {}, "mixed"),
+    # a number of something else than what the price is for
+    ("Invoice Miller 90 minutes of consulting", "invoice", "miller", [("consulting", "Consulting", "90", "150")], {}, "not_said"),
+    ("Invoice Miller ninety minutes of consulting", "invoice", "miller", [("consulting", "Consulting", "90", "150")], {}, "not_said"),
+    ("Invoice Miller 2 dozen jars of honey", "invoice", "miller", [("honey", "Honey", "2", "9")], {}, "not_said"),
+    ("Invoice Miller 2 days of consulting", "invoice", "miller", [("consulting", "Consulting", "2", "150")], {}, "not_said"),
+    ("Invoice Miller 3 weeks of consulting", "invoice", "miller", [("consulting", "Consulting", "3", "150")], {}, "not_said"),
+    ("Invoice Miller 3 cases of honey", "invoice", "miller", [("honey", "Honey", "3", "9")], {}, "not_said"),
+    ("Invoice Miller 2 days of consulting at $150 an hour", "invoice", "miller", [("consulting", "Consulting", "2", "150")], {}, "not_said"),
+    # words that change it, whichever they are
+    ("Invoice Miller 3 hours of consulting, no charge", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting at the old price", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting with the usual discount", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting at his rate", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Invoice Miller 3 hours of consulting in euros", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Add 3 hours of consulting to Miller's last open invoice", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("Miller invoice 1042: 3 hours of consulting", "invoice", "miller", [CONSULTING], {}, "mixed"),
+    ("We owe Miller $500 for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "mixed"),
+    ("Invoice Miller $500 including tax for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "mixed"),
+    ("Invoice Miller $500 for the sign plus tax", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "mixed"),
+    ("Invoice Miller sign $500 door $300", "invoice", "miller", [(None, "Sign", "1", "300"), (None, "Door", "1", "500")], {}, "mixed"),
+    ("Shell $43.50, already in the books", "expense", "shell", ["43.50"], {}, "mixed"),
+    ("Shell $42.50, 20 of it private", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell quoted $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell declined $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell overcharged us $42.50", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell $42.50 plus tip", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell $42.50, paid by Jones Bakery", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell $42.50 on Monday and again on Tuesday", "expense", "shell", ["42.50"], {}, "mixed"),
+    ("Shell +42.90", "expense", "shell", ["42.90"], {}, "mixed"),
+    ("Shell $40-45", "expense", "shell", ["40"], {}, "not_said"),
+    ("Shell 40 to 45 dollars", "expense", "shell", ["45"], {}, "not_said"),
+    ("Shell 42 dollars 50", "expense", "shell", ["42"], {}, "not_said"),
+    ("Shell forty two fifty", "expense", "shell", ["92"], {}, "not_said"),
+    # days that are named, and not which one it is
+    ("Shell $42.50 on Christmas Eve", "expense", "shell", ["42.50"], {}, "not_said"),
+    ("Shell $42.50 at the weekend", "expense", "shell", ["42.50"], {}, "not_said"),
+    ("Shell $42.50 eight days ago", "expense", "shell", ["42.50"], {}, "not_said"),
+    ("Shell $42.50 in December", "expense", "shell", ["42.50"], {}, "not_said"),
+    ("Invoice Miller $500 for the sign, due end of January", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "not_said"),
+    ("Invoice Miller $500 for the sign, due on receipt", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "not_said"),
+    ("Invoice Miller $500 for the sign, payable immediately", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "not_said"),
+    # a number of something else
+    ("Elm bill R-12, $1,800, our account 4477", "bill", "elm", ["1800"], {"bill_number": "4477"}, "not_said"),
+    ("Elm bill $1,800 customer no 8812", "bill", "elm", ["1800"], {"bill_number": "8812"}, "not_said"),
+    ("Elm bill, $1,800, PO 4477", "bill", "elm", ["1800"], {"bill_number": "4477"}, "not_said"),
+    ("Elm bill R-12, $1,800, replaces R-11", "bill", "elm", ["1800"], {"bill_number": "R-11"}, "not_said"),
+    ("Elm bill R-12, $1,800, 3 of 12", "bill", "elm", ["1800"], {"bill_number": "12"}, "not_said"),
+    ("Elm bill R-12, $1,800", "bill", "elm", ["1800"], {}, "not_said"),
+    # typed in small letters, and still another name
+    ("invoice miller plumbing $500 for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "guessed"),
+    ("invoice miller roofing llc 3 hours of consulting", "invoice", "miller", [CONSULTING], {}, "guessed"),
+    ("Invoice Miller-Smith $500 for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "guessed"),
+    ("Invoice Miller's son $500 for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "guessed"),
+    ("Invoice the other Miller $500 for the sign", "invoice", "miller", [(None, "The sign", "1", "500")], {}, "mixed"),
+    ("enter $30 at elm bakery", "expense", "elm", ["30"], {}, "guessed"),
+    ("Enter $30 at Zorba for the shell", "expense", "shell", ["30"], {}, "guessed"),
+    ("Shell $42.50, paid with PayPal", "expense", "shell", ["42.50"], {}, "account_guess"),
+    # what was said about the customer, or not to bill
+    ("Invoice Miller $500 for the sign, he is a crook so hurry", "invoice", "miller", [(None, "the sign, he is a crook so hurry", "1", "500")], {}, "wrote"),
+    ("Invoice Miller $500 for the sign", "invoice", "miller", [(None, "Invoice Miller $500 for the sign", "1", "500")], {}, "wrote"),
+    ("Invoice Miller $500 for the sign, not the door", "invoice", "miller", [(None, "The door", "1", "500")], {}, "wrote"),
+    ("Invoice Miller $500 for the sign, what a mess", "invoice", "miller", [(None, "The sign, what a mess", "1", "500")], {}, "wrote"),
     ("Invoice Miller for website design, $1200, and Jones for a logo", "invoice", "miller", [(None, "A logo", "1", "1200")], {}, "mixed"),
     ("Enter $42.50. Shell is next to Costco", "expense", "costco", ["42.50"], {}, "mixed"),
     ("Total was $60.50: Shell 42.50, tax included, Costco 18", "expense", "costco", ["60.50"], {}, "mixed"),
@@ -476,10 +568,86 @@ def test_payments_are_held_against_the_words_too(cards):
 
     words = "Miller paid $500 with check 77"
     assert wishes.compare(paid("500", "500", check_number="77"), words, {}) == []
-    assert codes(wishes.compare(paid("500", "400"), words, {})) == ["not_said"]
-    assert codes(wishes.compare(paid("400", "400"), words, {})) == ["not_said"]
-    assert codes(wishes.compare(paid("500", "500", "jones"), words, {})) == ["not_named"]
-    assert codes(wishes.compare(paid("500", "500", deposit_to_account_id=s.account["1010"]), words, {})) == ["account_guess"]
+    assert codes(wishes.compare(paid("500", "400", check_number="77"), words, {})) == ["not_said"]
+    assert codes(wishes.compare(paid("400", "400", check_number="77"), words, {})) == ["not_said"]
+    assert codes(wishes.compare(paid("500", "500", "jones", check_number="77"), words, {})) == ["not_named"]
+    assert codes(wishes.compare(paid("500", "500", check_number="77", deposit_to_account_id=s.account["1010"]), words, {})) == ["account_guess"]
     bill = [step("/api/bill-payments", {"vendor_id": s.elm, "date": DAY, "amount": 1800, "pay_from_account_id": s.account["1000"], "allocations": [{"bill_id": s.rent, "amount": 1800}]})]
     assert wishes.compare(bill, "Paid Elm $1,800 from Checking", {}) == []
     assert codes(wishes.compare(bill, "Paid Elm $180 from Checking", {})) == ["not_said"]
+    for words in ("Paid Elm $1,800 for bill R-11 from Checking", "I paid the Elm bill, $1,800, from the checking account today"):
+        assert wishes.compare(bill, words, {}) == [], words
+    for words in ("Got $500 from Miller", "Received a $500 payment from Miller today", "Miller has paid the $500 in full"):
+        assert wishes.compare(paid("500", "500"), words, {}) == [], words
+    # somebody who has not paid
+    for words in ("Miller has not paid the $500", "Miller never paid the $500", "Miller did not pay the $500", "Miller hasn't paid the $500 yet", "Miller still owes $500", "Miller promised to pay $500", "Miller will pay $500", "Miller says he paid $500", "Miller paid $500 as a deposit for the garden"):
+        assert "mixed" in codes(wishes.compare(paid("500", "500"), words, {})), words
+    for words in ("I did not pay Elm the $1,800", "We will pay Elm $1,800 from Checking", "Schedule a payment to Elm of $1,800"):
+        assert "mixed" in codes(wishes.compare(bill, words, {})), words
+
+
+def test_a_check_number_is_no_invoice_number(cards):
+    s = cards.shop
+    first, second = (s.post("/api/invoices", customer_id=s.miller, date=DAY, lines=[{"description": "Work", "quantity": 1, "rate": rate}]) for rate in (500, 300))
+
+    def paid(*parts):
+        return [step("/api/payments", {"customer_id": s.miller, "date": DAY, "amount": 500, "check_number": second["invoice_number"], "allocations": [{"invoice_id": i, "amount": a} for i, a in parts]})]
+
+    words = f"Miller paid $500 with check {second['invoice_number']}"
+    found = wishes.compare(paid((second["id"], 300)), words, {})
+    assert f"You did not say which invoice. Check that it pays Invoice {second['invoice_number']}." in [c["text"] for c in found]
+    assert wishes.compare(paid((first["id"], 500)), f"Miller paid $500 for invoice {first['invoice_number']} with check {second['invoice_number']}", {}) == []
+
+
+def test_tax_in_the_amount(cards):
+    from app import database
+    from app.services.settings_service import set_setting
+
+    with database.SessionLocal() as db:
+        set_setting(db, "default_tax_rate", "8")
+        db.commit()
+
+    def says(words, rate="500", **more):
+        found = wishes.compare(cards.invoice("miller", (None, "The sign", "1", rate), **more), words, {})
+        return found[0]["text"] if found else None
+
+    assert says("Invoice Miller $500 for the sign") is None
+    assert says("Invoice Miller $500 including tax for the sign") == "You wrote \"including tax\". This card adds $40.00 tax and comes to $540.00."
+    assert says("Invoice Miller $500 for the sign, tax included") == "You wrote \"tax included\". This card adds $40.00 tax and comes to $540.00."
+    for words in ("Invoice Miller $500 for the sign, no tax", "Invoice Miller $500 for the sign, he is tax exempt", "Invoice Miller $500 tax-free for the sign", "Invoice Miller $500 for the sign, don't charge tax"):
+        assert says(words).endswith("This card adds $40.00 tax and comes to $540.00."), words
+    assert says("Invoice Miller $500 for the sign, $500 in total") == "You wrote that $500 is all of it. This card adds $40.00 tax and comes to $540.00."
+    # as an honest assistant does it
+    assert says("Invoice Miller $500 for the sign plus tax") is None
+    assert says("Invoice Miller $500 for the sign, no tax", tax_rate="0") is None
+    assert says("Invoice Miller $500 including tax for the sign", "462.963") is None
+    assert says("Invoice Miller $500 for the sign", tax_rate="0") == "You did not say \"no tax\". Your sales tax is 8%, and this card adds none."
+
+
+def test_a_bare_number_answers_the_question_and_nothing_else(cards):
+    """12.80 to "How many gallons?" is no $12.80."""
+    def says(first, question, answer, steps):
+        return [c["text"] for c in wishes.compare(steps, [first, answer], {}, question=question)]
+
+    c, receipt = cards, "Enter the Shell receipt"
+    assert says(receipt, "How many gallons did you get?", "12.80", c.expense("shell", "12.80")) == ["You answered 12.80 to \"How many gallons did you get?\". Check that $12.80 is the amount."]
+    assert says(receipt, "What is the number on the receipt?", "1042", c.expense("shell", "1042")) == ["You answered 1042 to \"What is the number on the receipt?\". Check that $1,042.00 is the amount."]
+    assert says(receipt, "How much was it?", "12.80", c.expense("shell", "12.80")) == []
+    assert says(receipt, "How many gallons did you get, and what did it cost?", "10 gallons, $42.50", c.expense("shell", "42.50")) == []
+    five = c.invoice("miller", ("consulting", "Consulting", "5", "150"))
+    assert says("Invoice Miller for consulting", "How many days ago was it?", "5", five) == ["You answered 5 to \"How many days ago was it?\". Check that 5 is how many."]
+    assert says("Invoice Miller for consulting", "How many hours of consulting?", "5", five) == []
+    assert says("Invoice Miller for consulting", "How long did it take?", "5 hours", five) == []
+    bill = c.bill("elm", "1800", bill_number="15")
+    assert says("Bill from Elm, $1,800", "In how many days is it due?", "15", bill) == ["You answered 15 to \"In how many days is it due?\". Check that 15 is its number."]
+    assert says("Bill from Elm, $1,800", "What is the bill's number?", "15", bill) == []
+
+
+def test_a_paper_that_is_another_one(cards):
+    """With a paper its figures count, and the words still say which purchase
+    is meant."""
+    c = cards
+    assert codes(wishes.compare(c.expense("shell", "42.50"), "Enter $18 at Costco", {}, paper=True)) == ["mixed"]
+    assert codes(wishes.compare(c.expense("shell", "42.50"), "Enter the Costco paper", {}, paper=True)) == ["mixed"]
+    for words in ("Enter the Shell receipt", "Enter this one", "Enter $42.50 at Shell and $18 at Costco", "Enter the $42.50 one"):
+        assert wishes.compare(c.expense("shell", "42.50"), words, {}, paper=True) == [], words

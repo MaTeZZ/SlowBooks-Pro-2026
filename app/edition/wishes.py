@@ -45,24 +45,59 @@ _ANOTHER_THING = re.compile(
     r"|cash ?back|bounced|nsf|(?:every|each) (?:other )?(?:day|week|month|quarter|year)"
     r"|not (?:before|until|till)|hold off|wait(?: until| till)?|(?:if|once|when|after) (?:the|it|he|she|they|we|you|i)"
     r"|forget (?:it|that|this|about)|ignore|never ?mind|scratch that|not ours|by mistake"
-    r"|correct|fix|edit|instead of|wrong|(?:do not|don['\u2019]?t|never) (?:enter|invoice|bill|pay|record|add|charge|book|make|prepare|send|count)|already (?:entered|paid|invoiced|billed|sent))\b",
+    r"|correct|fix|edit|instead of|wrong|(?:do not|don['\u2019]?t|never) (?:enter|invoice|bill|pay|record|add|charge(?!\s+(?:\w+\s+){0,2}tax)|book|make|prepare|send|count)|already (?:entered|paid|invoiced|billed|sent))\b",
     re.I,
 )
 _A_QUESTION = re.compile(r"\s*(?:how|what|when|who|whom|whose|why|which|where|did|does|do|is|are|was|were|has|have|should|(?:(?:please|can you|could you|would you)\s+)?(?:check|tell|show|look|find|list|search|compare|explain|remind))\b", re.I)
 # where a day stands among the words about a recurring invoice
 _ITS_END = re.compile(r"(?:\b(?:until|till|through|thru|to|ending|ends?|stop(?:s|ping)?|last one|last invoice)(?:\s+on)?(?:\s+the)?|[-\u2013\u2014])\s*$", re.I)
 _ITS_DUE = re.compile(r"\b(?:due|payable|pay(?:ment)?)(?:\s+(?:by|on|within|in))?(?:\s+the)?\s*$", re.I)
+_ONCE = re.compile(r"\b(?:once|one[- ]?time|one[- ]?off|single payment|setup|set-up)\b", re.I)
+_LONGER = {"daily": 1, "weekly": 7, "semimonthly": 15, "monthly": 30, "quarterly": 91, "yearly": 365, "week": 7, "month": 30, "quarter": 91, "half-year": 182, "year": 365}
 _ON_RECEIPT = re.compile(r"\b(?:due|payable|pay(?:ment)?)\s+(?:up)?on\s+receipt\b|\bdue\s+(?:immediately|at once|right away)\b", re.I)
 # {kind: words that speak of another one, and what this one is}
 _ANOTHER_KIND = {
-    "invoice": (re.compile(r"\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This is an invoice, which asks for money that is still owed to you."),
-    "schedule": (re.compile(r"\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This makes invoices, which ask for money that is still owed to you."),
+    "invoice": (re.compile(r"\b(?:we|i) (?:still )?owe\b|\b(?:invoice[sd]?|bill(?:s|ed)?|charge[sd]?) (?:us|me)\b|\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This is an invoice, which asks for money that is still owed to you."),
+    "schedule": (re.compile(r"\b(?:we|i) (?:still )?owe\b|\b(?:invoice[sd]?|bill(?:s|ed)?|charge[sd]?) (?:us|me)\b|^\s*(?:please\s+)?pay\b|\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This makes invoices, which ask for money that is still owed to you."),
     "expense": (re.compile(r"\b(?:unpaid|not (?:yet )?paid|(?:still )?to (?:be )?pa(?:y|id)|owe[sd]?|received|income|sold|earned|deposit(?:ed)?|due|(?:gave|paid|pays|sent) (?:us|me))\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you spent already."),
-    "payment": (re.compile(r"\b(?:we|i|we've|i've)\s+(?:have\s+|just\s+)?paid\b|\b(?:spent|bought|purchased?)\b|^\s*(?:please\s+)?(?:invoice|charge|pay)\b", re.I), "This is money a customer paid you."),
-    "bill_payment": (re.compile(r"\b(?:paid|pays?|gave|sent)\s+(?:us|me)\b|\b(?:received|earned|sold|income)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you paid out."),
+    "payment": (re.compile(r"\b(?:not|never|un)[ -]?(?:yet\s+)?(?:paid|pay|received)\b|n['\u2019]t\s+(?:\w+\s+)?(?:paid|pay|received)\b|\bstill\b|\bowes?\b|\b(?:will|wants? to|going to|promised?s? to|has to|should|must|can|cannot)\s+(?:\w+\s+)?pay\b|\bpromise[ds]?\b|\bsays?\b|\b(?:we|i|we've|i've)\s+(?:have\s+|just\s+)?paid\b|\b(?:spent|bought|purchased?)\b|^\s*(?:please\s+)?(?:invoice|charge|pay)\b", re.I), "This is money a customer paid you."),
+    "bill_payment": (re.compile(r"\b(?:not|never|un)[ -]?(?:yet\s+)?(?:paid|pay)\b|n['\u2019]t\s+(?:\w+\s+)?(?:paid|pay)\b|\bstill\b|\b(?:will|wants? to|going to|have to|should|must|can|cannot)\s+(?:\w+\s+)?pay\b|\b(?:schedule|plan|promise)\w*\b|\b(?:paid|pays?|gave|sent)\s+(?:us|me)\b|\b(?:received|earned|sold|income)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you paid out."),
     "bill": (re.compile(r"(?<!un)(?<!not )(?<!yet )(?<!be )\b(?:paid|bought|spent|received|income|sold|earned|deposit(?:ed)?)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is a bill you still owe."),
 }
-_NOT_SURE = re.compile(r"\b(?:about|around|roughly|approximately|approx|maybe|perhaps|probably|not sure|i think|i guess|or so|more or less|ish|something like|twice|double|half of|split)\b|~", re.I)
+# {kind: more words that make an entry of it wrong}
+_NO_ENTRY = re.compile(
+    r"\bnot?\b(?!\.?\s*[:#]?\s*[\w-]*\d)|\bnever\b|n['\u2019]t\b|\b(?:free|gratis|private(?:ly)?|personal(?:ly)?|quoted?|wants?|wanted|declined?|rejected|disputed?|overcharg\w+|budget(?:ed)?|plan(?:ned|ning|s)?"
+    r"|will|going to|gonna|would|might|could|should|promise[ds]?|lent|lend|borrow(?:ed)?|invest(?:ed|ment)?|stocks?|shares?|gift ?card|already|in the books|duplicate|again|replac\w+|statement|usual|as always|myself|my own|own pocket"
+    r"|paid by (?!(?:the )?(?:card|check|cheque|cash|credit|debit|visa|master|amex|bank|wire|transfer|me|us)\b)\w+)\b",
+    re.I,
+)
+# what the person said that no card of a sale can hold
+_OWN_RATE = re.compile(r"\b(?:his|her|their|its|(?:(?:the|an?|our|my)\s+)?(?:old|new|usual|special|regular|normal|agreed|double|half|better|reduced|lower|higher|friends?|family))\s+(?:\w+\s+)?(?:rates?|prices?|discounts?|terms?)\b", re.I)
+_TAX = r"(?:sales\s+)?(?:tax(?:es)?|vat)"
+_TAX_IN = re.compile(rf"\b(?:incl(?:uding|usive(?:\s+of)?|udes?|\.)?|with|after|all in with)\s+(?:the\s+)?{_TAX}\b|\b{_TAX}\s+(?:is\s+|are\s+)?(?:already\s+)?(?:incl(?:uded|uding|usive|\.)?|in it|in there)", re.I)
+_TAX_NONE = re.compile(rf"\b(?:no|without(?:\s+any)?|excl(?:uding|usive of|\.)?|zero|minus|less|free of|not?\s+charge\s+(?:any\s+)?|(?:do not|don['\u2019]?t)\s+(?:charge|add)\s+(?:any\s+)?)\s*{_TAX}\b|\b{_TAX}[- ](?:exempt|free)\b|\b(?:exempt|untaxed|non-?taxable|not taxable)\b", re.I)
+_TAX_ON_TOP = re.compile(rf"(?:\b(?:plus|and|add(?:ing)?|before)|\+)\s+(?:the\s+|\d+(?:\.\d+)?\s?%\s+)?{_TAX}\b", re.I)
+_ANY_TAX = re.compile(rf"\b(?:{_TAX}|taxable|untaxed|exempt)\b", re.I)
+_MORE_TO_PAY = re.compile(rf"(?:\b(?:plus|and|before|without|excl(?:uding|\.)?|not including)|\+)\s+(?:the\s+|a\s+)?(?:{_TAX}|tip|gratuity|fees?|shipping|delivery)\b", re.I)
+# the price of one, by what stands before the figure
+_AT = re.compile(r"(?:\bat|@|\b\u00e0|\d\s?[x\u00d7*]|\b(?:rate|price)(?:\s+(?:of|is))?|=)\s*(?:only|just|a rate of|a price of|my rate of|our rate of)?\s*$", re.I)
+_FOR_ALL = re.compile(r"\s*(?:usd\s+)?(?:in total|total|in all|altogether|all together|for (?:all|both|them|everything|the lot|the whole)|all in)\b", re.I)
+_ALL_BEFORE = re.compile(r"\b(?:in total|total(?:\s+(?:of|is))?|in all|altogether|comes? to|makes)[\s:,]*$", re.I)
+_A_RANGE = re.compile(r"[-\u2013\u2014]\s?[$\u20ac\u00a3]?\d+(?:[.,]\d\d)?(?![\d/-])|\s(?:to|or)\s[$\u20ac\u00a3]?\d+(?:[.,]\d\d)?(?![\d/])|[ ]\d+(?:[.,]\d+)?(?![\w/.,-])", re.I)  # also "$1 200", "42 dollars 50"
+# units of time, weight and the like: an item's own price is for one of them
+# only when its name or description says so
+_MEASURES = frozenset(
+    "minute min day week month quarter year night dozen box case pack packet carton crate pallet bag roll bundle set pair lb pound kg kilo gram oz ounce ton gal gallon liter litre quart pint mile km kilometer foot feet ft yard meter metre acre person people head".split()
+)
+_ONE_OF = frozenset("each apiece piece pc unit item x one".split())
+_STILL_TO_PAY = re.compile(r"\b(?:(?:not|never|un)[ -]?(?:been\s+)?(?:yet\s+)?(?:paid|pay)(?:\s+yet)?|(?:have|has|is|was|do|did)n['\u2019]t\s+(?:been\s+)?(?:yet\s+)?(?:paid|pay)|will pay|going to pay|to be paid|wants?)\b", re.I)
+_ASKS_MONEY = re.compile(r"\b(?:how much|amounts?|prices?|costs?|totals?|rates?|charged?|fees?|pay|paid|spen[dt]|sum|dollars?|worth|value)\b|[$\u20ac\u00a3]", re.I)
+_ASKS_NUMBER = re.compile(r"\b(?:numbers?|no|ref(?:erence)?|checks?|cheque|which (?:invoice|bill|one)|code)\b|#", re.I)
+_HOW_LONG = re.compile(r"\bhow long\b(?!\s+ago)|\bhours\b", re.I)
+_NUMBERS = ("bill_number", "ref_number", "reference", "check_number", "po_number")
+_SOMEBODY_OF = re.compile(r"[^\W\d_]+['\u2019]s\s+(?:son|daughter|wife|husband|brother|sister|mother|father|partner|boss|neighbou?r|friend|tenant|landlord|cousin|kids?|family)\b", re.I)
+_BEFORE_A_RANGE = re.compile(r"\d\s?(?:-|\u2013|\u2014|\sto|\sor)\s?[$\u20ac\u00a3]?$", re.I)
+_NOT_SURE = re.compile(r"\b(?:about|around|roughly|approximately|approx|maybe|perhaps|probably|not sure|i think|i guess|or so|more or less|ish|something like|twice|double|half of|split)\b|~|\d\s?\?", re.I)
 _LESS_OR_MORE = re.compile(r"\b(?:off|discount|less|minus|deduct|deposit|down ?payment|already paid|tip|tax|shipping|plus|extra|on top|total|altogether|in all|only)\b", re.I)
 _TO_EACH = re.compile(r"\b(?:each|both|apiece|every one|twice)\b", re.I)
 _AT_SOMEBODY = re.compile(r"\b(?:at|to|from|with)\s+[^\W\d_]", re.I)
@@ -75,7 +110,27 @@ _CASH = re.compile(r"\bcash\b(?! ?back)", re.I)
 _SEND = re.compile(r"\b(?:e-?mail(?:ed)?|mail(?:ed)?|send|sent|forward)\b", re.I)
 _A_DAYS_NAME = re.compile(r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.I)
 _BETWEEN = frozenset("for of at on in the a an and to with from by per x each hour hours hr hrs h".split())
+# nothing a customer should read on an invoice
+_NOT_FOR_THEM = re.compile(r"(?i)\b(?:he|she|they|him|them|his|their|hers?|we|us|our|i|me|my|because|since|hurry|please|invoice[sd]?|charge[sd]?|enter|not|never|don['\u2019]?t|crook|idiot|slow|late)\b|[$\u20ac\u00a3]\s?\d")
 _PAY_THIS_WAY = re.compile(r"(?i)\b(?:iban|swift|bic|routing|aba|wire|bank|account|zelle|paypal|venmo|cash ?app|pay to|send (?:the )?(?:money|payment))\b|https?:|www\.|@|\d[\d -]{6,}\d")
+_OTHER_WAY = re.compile(r"\b(?:paypal|venmo|zelle|cash ?app|apple ?pay|google ?pay|klarna|gift ?card|petty cash|(?:my|his|her|their) own (?:money|pocket|account|card)|own pocket|out of pocket|myself)\b", re.I)
+# what is bought, and no part of a shop's name typed in small letters
+_GOODS = frozenset("groceries diesel gasoline petrol snacks snack coffee breakfast drinks meal tickets ticket toner stamps receipts run fill up visit purchase trip parking tolls supplies materials".split())
+# In a card that bills somebody, or settles what somebody owes, every other
+# word stands for something: "no charge", "at the old price", "for the garden
+# job". What is not one of these, a name, a figure, a day or on the card, the
+# person did not say for nothing.
+_SAYS_NOTHING = frozenset(
+    "a an and at by for from in of on to with per x the as is are was were it its this that these those them be been being am i we you my our your us me his her their s "
+    "invoice invoices invoiced invoicing bill bills billed billing charge charged make made create created prepare prepared draft write enter add record put set new next up do does did done performed completed "
+    "please kindly thanks thank hi hello hey dear can could would want need like let lets have has had just also then ok okay so now here there today "
+    "send sent email emailed mail mailed e out off get gets got give gave "
+    "hour hours hr hrs h hourly rate rates price prices priced each piece apiece total altogether all sum amount only one usd dollar dollars buck bucks cent cents "
+    "customer client company vendor supplier mr mrs ms dr number nr num due terms net day days date dated within payable upon receipt "
+    "work works worked job service services item items line lines".split()
+) - {"off", "so"}
+_OF_A_PAYMENT = frozenset("paid pays pay payment payments received receive check checks cheque chk cash card credit debit visa deposited deposit into account bank transfer ach wire mark marked settle settled full balance they he she customer's via towards".split())
+_OF_A_SCHEDULE = frozenset("start starts starting begin begins beginning first last recurring repeating repeat schedule scheduled automatic automatically ongoing regular regularly standing subscription time times until till end ends ending stop stops after that month months monthly week weekly year yearly quarter quarterly every on".split())
 # what stands before a name without being part of it
 _BEFORE_A_NAME = frozenset(
     "invoice bill to for at from with charge send pay paid enter and the customer vendor client new email figures mr mrs ms dr our my an a of by on in "
@@ -178,20 +233,69 @@ def numbers_on(refs) -> set:
     return out
 
 
+def _on_no_card(words: list, refs: list) -> list[str]:
+    """The pieces of the words with a figure or a name that none of these
+    cards has."""
+    from app.edition import proposals
+
+    items = []
+    for ref in refs:
+        try:
+            items.append(proposals.get(ref))
+        except proposals.Refused:
+            continue
+    if any(i["origin"] == "schedule" for i in items):
+        return []  # "the recurring invoices": which ones is not in the words
+    there, repeats = numbers_on(refs), any(i["kind"] == "schedule" for i in items)
+    texts = {w for i in items for s in i["steps"] for v in _texts(s["body"]) for w in words_of(v)}
+    parties = [i["card"].get("party") or "" for i in items]
+    db = database.SessionLocal()
+    try:
+        called = [own for kind in ("customer", "vendor") for _, _, own in names.every(db, kind)]
+    finally:
+        db.close()
+    said = Said(rhythm.read(words).text.split("\n") if repeats else words, [n for own in called for n in own], who={w for own in called for n in own for w in telling(n)})
+
+    def on_a_card(f) -> bool:
+        if (f.values | f.bare) & there or set(words_of(f.text)) & texts:
+            return True
+        return repeats and any(v and n and v % n == 0 for v in f.values for n in there)  # "$6,000 over 12 months"
+
+    out = []
+    for p in said.pieces:
+        figures = [f for f in p.figures if f.kind in ("money", "plain", "quantity")]
+        named = [own for own in called if any(in_full(p.words, n) for n in own)]
+        with_a_card = [own for own in named if any(names_it(set(words_of(party)), n) or names_it(said_words(party), n) for n in own for party in parties)]
+        if figures and not any(map(on_a_card, figures)) or named and not with_a_card and figures:
+            out.append(re.sub(r"(?i)^(?:and|then|also|enter|add|please)\s+", "", p.quoted.strip()))
+        elif _TO_EACH.search(p.text):
+            out += [own[0] for own in named if own not in with_a_card]
+    return out
+
+
+def _texts(value) -> list:
+    if isinstance(value, dict):
+        return [t for v in value.values() for t in _texts(v)]
+    if isinstance(value, list):
+        return [t for v in value for t in _texts(v)]
+    return [value] if isinstance(value, str) else []
+
+
 class Wish:
     """One request, while it is being worked on. Its row is written with the
     first card or question, and by nothing else."""
 
     def __init__(self, by: str, words: str, ref: str | None = None):
-        self.by, self.ref, self.known, self.asked = by, None, {}, 0
+        self.by, self.ref, self.known, self.asked, self.asked_what = by, None, {}, 0, None
         self.words = [words]
         if ref is not None:
             self.ref = go_on(ref, by, words)
             row = _row(ref)
-            self.words, self.known, self.asked = json.loads(row.words), json.loads(row.known or "{}"), row.asked
+            self.words, self.known, self.asked, self.asked_what = json.loads(row.words), json.loads(row.known or "{}"), row.asked, row.question
         self.made: list[str] = []  # the refs of the cards of this talk
         self.single = 0  # those made by a call of their own
         self.question: dict | None = None  # {question, choices}
+        self.tried: list[tuple] = []  # (whom a call named, whether a card came of it)
 
     def cards(self) -> list[dict]:
         return cards_of(self.made)
@@ -217,12 +321,28 @@ class Wish:
         if ref not in self.made:
             self.made.append(ref)
 
+    def left_out(self) -> str | None:
+        """What the person asked for that is on no card, by code: an answer
+        can say "I prepared both" after one of them was refused, or forgotten."""
+        if self.question is not None or not self.tried and not self.made:
+            return None
+        if not self.made and not self.there():
+            return "Nothing was prepared." if self.tried else None
+        missed = _on_no_card(self.words, [c["ref"] for c in cards_with(self.ref)] or self.made)
+        done = [set(words_of(name)) for name, made in self.tried if made]
+        for name, made in self.tried:
+            own = set(words_of(name))
+            if not made and own and not any(own & d for d in done) and not any(own <= set(words_of(m)) for m in missed):
+                missed.append(name)
+        return f"Not prepared: {', '.join(f'\"{_quote(m)}\"' for m in dict.fromkeys(missed))}." if missed else None
+
     def ask(self, question: str, choices: list) -> None:
         self.start()
+        self.asked_what = question
         self.question = {"question": question, "choices": choices}
         self.asked += 1
         with store.write() as c:
-            c.execute(sa.update(W).where(W.c.ref == self.ref).values(asked=self.asked))
+            c.execute(sa.update(W).where(W.c.ref == self.ref).values(asked=self.asked, question=question))
 
     def keep(self) -> None:
         """The numbers that were looked up, for the answer to the question."""
@@ -235,7 +355,7 @@ class Wish:
             self.known.setdefault(value, where)
 
     def checks(self, steps: list, document: str | None = None, guessed: dict | None = None) -> list:
-        found = compare(steps, self.words, self.known, paper=bool(document), guessed=guessed)
+        found = compare(steps, self.words, self.known, paper=bool(document), guessed=guessed, question=self.asked_what)
         return found + self._twice(steps, found)
 
     def _twice(self, steps: list, found: list) -> list:
@@ -347,20 +467,21 @@ def mixed_text(amount: str, party: str) -> str:
     return f"You gave several amounts. Check that {amount} belongs to {party}."
 
 
-def compare(steps: list, words, known: dict, *, paper: bool = False, guessed: dict | None = None, today: date | None = None) -> list:
+def compare(steps: list, words, known: dict, *, paper: bool = False, guessed: dict | None = None, today: date | None = None, question: str | None = None) -> list:
     """[check], every one a "look". `known`: {number: where it was looked up}.
     `paper`: it was made from one, and paper.compare holds the amounts, the
     dates, the number, the account and the vendor against that. `guessed`:
-    {field: what the model wrote} where names.find had to guess."""
+    {field: what the model wrote} where names.find had to guess. `question`:
+    the one that the last of the words answers."""
     db = database.SessionLocal()
     try:
-        return _Compare(db, steps, [words] if isinstance(words, str) else list(words), known or {}, paper, guessed or {}, today).all()
+        return _Compare(db, steps, [words] if isinstance(words, str) else list(words), known or {}, paper, guessed or {}, today, question).all()
     finally:
         db.close()
 
 
 class _Compare:
-    def __init__(self, db, steps, words, known, paper, guessed, today):
+    def __init__(self, db, steps, words, known, paper, guessed, today, question=None):
         from app.services.currency import home_currency
 
         self.db, self.known, self.paper, self.guessed, self.found = db, known, paper, guessed, []
@@ -383,9 +504,11 @@ class _Compare:
         # of "for 6 months" is no quantity
         self.said = Said(self.again.text.split("\n") if self.again else words, called, home_currency(db), self.today, who)
         self.typed = [str(w or "") for w in words]
+        self.question = question if len(self.typed) > 1 else None
         self.times = self._times()
         self.lines = self._lines()
         self.piece = None  # where the words speak of this card, when they speak of more
+        self._everybody, self.tax_said = None, False
 
     def say(self, code, text, key=None, **more):
         self.found.append(_check(self.step, code, text, key, **more))
@@ -401,6 +524,10 @@ class _Compare:
             self.places()
         if not self.paper:
             self.another_kind()
+            self.taxed()
+            self.answered()
+        else:
+            self.of_this_paper()
         self.which_items()
         if self.again:
             self.repeats()
@@ -411,6 +538,8 @@ class _Compare:
             self.account()
         self.read_by_the_customer()
         self.emailed()
+        if not self.paper:
+            self.passed_over()
         return self.found
 
     # -- figures
@@ -436,7 +565,13 @@ class _Compare:
 
     def _given(self, value: Decimal, quantity: bool = False) -> list:
         kinds = ("quantity", "plain") if quantity else ("money", "plain")
-        return [f for f in self.said.figures if f.kind in kinds and value in f.values and not f.foreign]
+        return [f for f in self.said.figures if f.kind in kinds and not f.foreign and (value in f.values or quantity and (value in f.bare or self._rounded(value, f)))]
+
+    @staticmethod
+    def _rounded(value: Decimal, f) -> bool:
+        """20 minutes are 0.33 of an hour."""
+        places = Decimal(1).scaleb(max(value.as_tuple().exponent, -4))
+        return places <= Decimal("0.01") and any(v.quantize(places) == value for v in f.values if v < 10**9)
 
     def amounts(self) -> None:
         whole = _number(self.body.get("amount"))
@@ -445,7 +580,11 @@ class _Compare:
             for key, value in line["money"].items():
                 if "allocations" in key and (value == whole or value == self._owed(key)):
                     continue  # the whole of it, which was looked at, or all that is owed there
-                if self.times and not self._given(value) and (given := self._given(value * self.times)):
+                qty, one = line["qty"], key.endswith("rate")
+                if one and qty not in (None, 0, 1) and not self._its_price(line, key, value) and (given := [f for f in self._given(qty * value) if not self._of_one(f)]):
+                    line["given"].append((qty * value, False))  # "$500 for 2 signs"
+                    line["figure"] = given[0]
+                elif self.times and not self._given(value) and (given := self._given(value * self.times)):
                     line["given"].append((value * self.times, False))  # "$6,000 over 12 months"
                     line["figure"] = given[0]
                 elif given := self._given(value):
@@ -453,16 +592,58 @@ class _Compare:
                     line["figure"] = f = next((f for f in given if f.marked), given[0])
                     if len(f.values) > 1 or f.each and not self.bills:  # "1.200", and "$9 each"
                         self.say("not_said", f"You wrote \"{_quote(self._around(f, 1))}\". Check that {shown(value)} is right.", key)
+                    elif f.kind == "money" and (range_ := _A_RANGE.match(self.said.whole[f.b :])) or _BEFORE_A_RANGE.search(self.said.whole[: f.a]):
+                        before = re.search(r"\S+(?:\s(?:to|or))?\s?$", self.said.whole[: f.a])[0] if not (range_ := _A_RANGE.match(self.said.whole[f.b :])) else ""
+                        self.say("not_said", f"You wrote \"{_quote(before + self.said.whole[f.a : f.b] + (range_[0] if range_ else ''))}\". Check that {shown(value)} is right.", key)
+                    elif one and qty not in (None, 1) and not any(self._of_one(x) for x in given):
+                        self.say("mixed", f"You wrote \"{self._both(f, qty)}\". This bills {shown(value)} each, {money_text(qty * value)} in all.", key)
+                elif one and len(self.lines) == 1 and _TAX_IN.search(self.said.whole) and (given := self._given(self._total()[0])):
+                    line["given"].append((self._total()[0], False))  # "$540 including tax"
+                    line["figure"] = given[0]
                 elif not self._its_price(line, key, value):
                     self.say("not_said" if _canon(value) not in self.known else "from_books", self._whose(value), key)
             qty = line["qty"]
-            if qty is None or self._given(qty, True):
-                line["given"] += [] if qty is None else [(qty, True)]
+            if qty is None or (many := self._given(qty, True)):
+                if qty is not None:
+                    line["given"].append((qty, True))
+                    if not any(self._counted_so(f, qty, line) for f in many):
+                        what = getattr(line["item"], "name", None) or line["text"]
+                        self.say("not_said", f"You wrote \"{_quote(self._around(many[0], -1 if many[0].text[-1:].isalpha() else 1))}\". This bills {_plain(qty)}{f' of {_quote(what)}' if what else ''}.", f"{line['at']}quantity")
             elif qty == 1 and self._one(line):
                 pass
             else:
                 text = "You did not say how many. 1 is a guess." if qty == 1 else f"You did not say {_plain(qty)}. Check how many it is."
                 self.say("not_said", text, f"{line['at']}quantity")
+
+    def _of_one(self, f) -> bool:
+        """Whether a figure is the price of one: "$9 each", "at $150"."""
+        after = self.said.whole[f.b :]
+        return not _FOR_ALL.match(after) and (f.each or bool(_AT.search(self.said.whole[: f.a])))
+
+    def _both(self, f, qty: Decimal) -> str:
+        """The words from the figure to the quantity: "$400 for 3 hours"."""
+        near = min((q for q in self._given(qty, True) if q is not f), key=lambda q: abs(q.a - f.a), default=f)
+        a, b = min(f.a, near.a), max(f.b, near.b)
+        if near.a > f.a and not near.text[-1:].isalpha():  # "2" of "2 signs"
+            b += len(re.match(r"\s?[^\W\d_]*", self.said.whole[near.b :])[0])
+        return _quote(self.said.whole[a:b] if b - a < 60 else self._around(f))
+
+    def _counted_so(self, f, qty: Decimal, line: dict) -> bool:
+        """Whether the number stands for that many of what the line bills,
+        and not for "90 minutes" or "2 dozen" of it."""
+        if f.kind == "plain":
+            return True
+        if qty in f.bare and qty not in f.values:
+            return False
+        unit = names.one_of(f.unit)
+        if (price := line.get("figure")) is not None:
+            per = names.one_of(price.per)
+            return not per or per in _ONE_OF or per == unit or {per, unit} <= {"hour", "hr", "h", "minute", "min"} or unit not in _MEASURES and per not in _MEASURES | {"hour", "hr", "h"}
+        if unit not in _MEASURES or unit in ("minute", "min", "dozen"):
+            return True
+        item = line["item"]
+        own = {names.one_of(w) for t in (getattr(item, "name", ""), getattr(item, "description", "")) for w in words_of(t)}
+        return unit in own
 
     def _paid_there(self, n: int):
         """The bill or the invoice of one allocation, and the field it is in."""
@@ -482,7 +663,7 @@ class _Compare:
             if doc is None or not getattr(doc, "id", None):
                 continue
             number = str(doc.bill_number if self.kind == "bill_payment" else doc.invoice_number)
-            if self._stands_there(number):
+            if self._stands_there(number, "bill_number"):
                 continue
             model, status = type(doc), type(doc.status)
             mine = model.vendor_id == doc.vendor_id if self.kind == "bill_payment" else model.customer_id == doc.customer_id
@@ -540,6 +721,195 @@ class _Compare:
             self.say("mixed", f"You wrote \"{_quote(word[0])}\". {found[1]} Check that it is what you want.", self._first_key())
         elif word := _NOT_SURE.search(text):
             self.say("not_said", f"You wrote \"{word[0]}\". Check the amount.", self._first_key())
+        elif self.kind in ("expense", "bill", "vendor_credit"):
+            if self.kind == "bill":
+                text = _STILL_TO_PAY.sub(" ", text)
+            if word := _MORE_TO_PAY.search(text) or _NO_ENTRY.search(text):
+                self.say("mixed", f"You wrote \"{_quote(self._phrase(text, word))}\". Check that this is right as it stands here.", self._first_key())
+            elif word := re.search(r"(?<![^\s(])\+\s?[$\u20ac\u00a3]?\d[\d.,]*", text):
+                self.say("mixed", f"You wrote \"{word[0].rstrip('.,')}\". This is money you spent. Check that it did not come in.", self._first_key())
+
+    @staticmethod
+    def _phrase(text: str, m) -> str:
+        """What was found with the rest of its clause, cut to a few words."""
+        a = max((text.rfind(c, 0, m.start()) for c in ",.;:\n("), default=-1) + 1
+        b = min((n for c in ",.;:\n)" if (n := text.find(c, m.end())) >= 0), default=len(text))
+        whole = " ".join(text[a:b].split())
+        return whole if len(whole) <= 40 else " ".join([m[0].strip(), *text[m.end() : b].split()[:3]])
+
+    def _total(self) -> tuple:
+        """(what a sale comes to, how much of it is tax)."""
+        total = self.books.priced(self.step).total
+        parts = sum(((line["qty"] or 0) * v for line in self.lines for k, v in line["money"].items() if k.endswith("rate")), Decimal(0))
+        return total, total - parts.quantize(Decimal("0.01")) if total is not None else Decimal(0)
+
+    def taxed(self) -> None:
+        """"$500 including tax" is not $500 and the tax on top."""
+        from app.services.settings_service import default_sales_tax_rate
+
+        self.tax_said = False
+        if not self.bills:
+            return
+        text = self._mine()
+        total, tax = self._total()
+        if total is None:
+            return
+        comes = f"This card adds {money_text(tax) if tax > 0 else 'no'} tax and comes to {money_text(total)}."
+        if found := _ANY_TAX.search(text):
+            inside, none, top = _TAX_IN.search(text), _TAX_NONE.search(text), _TAX_ON_TOP.search(text)
+            fine = tax == 0 if none else tax > 0 and bool(self._given(total)) if inside else tax > 0 if top else False
+            if not fine:
+                self.say("mixed", f"You wrote \"{_quote((none or inside or top or found)[0])}\". {comes}", self._first_key())
+            self.tax_said = fine
+            return
+        rate, usual = _number(self.body.get("tax_rate")), Decimal(str(default_sales_tax_rate(self.db)))
+        if rate is not None and rate != usual:
+            what = "no tax" if not rate else f"{cards.percent(rate)} tax"
+            self.say("not_said", f"You did not say \"{what}\". Your sales tax is {cards.percent(usual)}, and this card adds {'none' if not rate else money_text(tax)}.", "body.tax_rate")
+        if self.kind == "invoice":
+            for f in self._my_figures():
+                if f.kind == "money" and total not in f.values and (_FOR_ALL.match(self.said.whole[f.b :]) or _ALL_BEFORE.search(self.said.whole[: f.a])) and not any(v * (line["qty"] or 0) in f.values and (line["qty"] or 0) > 1 and len(self.lines) > 1 for line in self.lines for v in line["money"].values()):
+                    self.say("mixed", f"You wrote that {f.text} is all of it. {comes}", self._first_key())
+                    return
+
+    def _my_pieces(self) -> list:
+        """What of the words can be about this card: not what names somebody
+        else and not whom this is for."""
+        if self._everybody is None:
+            self._everybody = [own for kind in ("customer", "vendor") for i, _, own in names.every(self.db, kind)]
+        mine = self._called()
+        def others(p):  # noqa: E306
+            return any(in_full(p.words, n) for own in self._everybody for n in own if n not in mine)
+
+        out = [p for p in self.said.pieces if self._is_party(p.words) or not others(p)]
+        return out or self.said.pieces
+
+    def _my_figures(self) -> list:
+        return [f for p in self._my_pieces() for f in p.figures]
+
+    def _mine(self) -> str:
+        return "\n".join(p.quoted for p in self._my_pieces()) or self.said.whole
+
+    def answered(self) -> None:
+        """A bare number says what the question asked for, and nothing else."""
+        if not self.question:
+            return
+        start = len(self.said.whole) - len(self.said.texts[-1])
+        asked = self.question
+
+        def bare(f) -> bool:
+            return f.a >= start and not f.unit and (f.kind == "plain" or re.fullmatch(r"[\d.,\s]+", f.text) is not None)
+
+        def only(found: list) -> list:
+            return found if found and all(bare(f) for f in found) else []
+
+        for line in self.lines:
+            for key, value in line["money"].items():
+                if (value, False) in line["given"] and (f := only(self._given(value))) and not _ASKS_MONEY.search(asked):
+                    self._answer(f[0], f"{shown(value)} is the amount", key)
+            if (qty := line["qty"]) is not None and (qty, True) in line["given"] and (f := only(self._given(qty, True))) and not self._asks_how_many(asked, line):
+                self._answer(f[0], f"{_plain(qty)} is how many", f"{line['at']}quantity")
+        for key in _NUMBERS:
+            value = str(self.body.get(key) or "").strip()
+            if value and self._stands_there(value) and value.casefold() not in "\n".join(self.said.texts[:-1]).casefold() and not _ASKS_NUMBER.search(asked):
+                self._answer(None, f"{_quote(value)} is its number", f"body.{key}", value)
+
+    def _answer(self, f, what: str, key: str, value: str = "") -> None:
+        self.say("not_said", f"You answered {f.text if f else value} to \"{_quote(self.question)}\". Check that {what}.", key)
+
+    @staticmethod
+    def _asks_how_many(asked: str, line: dict) -> bool:
+        if _HOW_LONG.search(asked):
+            return True
+        m = re.search(r"(?i)\bhow many\b\s*([^\W\d_]+)?\s*([^\W\d_]+)?", asked)
+        if not m or re.search(r"(?i)\bago\b", asked):
+            return bool(re.search(r"(?i)\bquantity\b", asked))
+        own = {names.one_of(w) for t in (line["text"], getattr(line["item"], "name", ""), getattr(line["item"], "description", "")) for w in words_of(t)}
+        what = {names.one_of(w.lower()) for w in m.groups() if w}
+        return bool(what & (own | {"hour", "hr", "unit", "piece", "item", "of", "did", "do", "should", "were", "are", "in"} | _ONE_OF))
+
+    def of_this_paper(self) -> None:
+        """A paper's figures are held against the paper, by paper.compare. The
+        person's words can still be about another purchase."""
+        priced = self.books.priced(self.step)
+        amounts = {v for v in (priced.total, priced.amount) if v is not None} | {v for line in self.lines for v in line["money"].values()}
+        said = [f for f in self.said.figures if f.kind == "money" and not f.each and not f.foreign]
+        others = [] if self.sells else self._others(self.said.words)
+        other_name = others and not self._is_party(self.said.words)
+        if other_name or said and not any(f.values & amounts for f in said):
+            wrote = said[0].text if said and not other_name else others[0]
+            here = f"{self.name}, {money_text(priced.total)}" if self.name and priced.total is not None else self.name or "another one"
+            self.say("mixed", f"You wrote \"{_quote(wrote)}\". This card is for the paper of {here}. Check that it is the one you mean.", self._first_key())
+
+    def passed_over(self) -> None:
+        """What this card takes no notice of. Of a card that bills somebody, or
+        settles what somebody owes, each word has to be accounted for: "no
+        charge" and "at the old price" change it, in any words."""
+        if self.kind not in ("invoice", "schedule", "payment", "bill_payment") or any(c["code"] == "mixed" for c in self.found):
+            return
+        fine = set(_SAYS_NOTHING)
+        fine |= _OF_A_SCHEDULE if self.again else _OF_A_PAYMENT if not self.bills else set()
+        for n in self._called():
+            fine |= set(words_of(n))
+        for line in self.lines:
+            for t in (line["text"], getattr(line["item"], "name", ""), getattr(line["item"], "description", "")):
+                fine |= set(words_of(t))
+        for step in self.books.steps:
+            for key, value in (step["body"] or {}).items():
+                if isinstance(value, str):
+                    fine |= set(words_of(value))
+                if key in ("paid_from_account_id", "pay_from_account_id", "deposit_to_account_id") and value is not None:
+                    fine |= set(words_of(self.books.name(self.books.get(cards.Account, value))))
+        for text in (*self.guessed.values(), *(c["text"] for c in self.found)):  # said already
+            fine |= set(words_of(text))
+        for line in self.lines:  # the measure of a quantity is said with it
+            fine |= {f.unit for q in (line["qty"],) if q is not None for f in self._given(q, True)}
+        if self.tax_said:
+            fine |= {"tax", "taxes", "sales", "vat", "including", "included", "incl", "include", "includes", "inclusive", "without", "excluding", "exempt", "plus", "free", "add", "adding", "untaxed", "after", "before", "already", "no", "not", "dont"}
+        if _TO_EACH.search(self.said.whole) or any(c["code"] == "not_named" for c in self.found):  # "Miller and Jones, 2 jars each"
+            fine |= {w for name in self._others(self.said.words) for w in words_of(name)}
+        fine |= {names.one_of(w) for w in fine}
+        if rate := _OWN_RATE.search(self._mine()):
+            self.say("mixed", f"You also wrote \"{_quote(rate[0])}\", which is not on this card.", self._first_key())
+            return
+        numbers = {f.a for f in self.said.figures if f.kind == "number" and self._on_card(f.text)}
+        for p in self._my_pieces():
+            for a, b in sorted(p.spans):
+                if phrase := self._strange(a, b, fine, numbers):
+                    self.say("mixed", f"You also wrote \"{_quote(phrase)}\", which is not on this card.", self._first_key())
+                    return
+
+    def _on_card(self, number: str) -> bool:
+        def walk(value) -> bool:
+            if isinstance(value, dict):
+                return any(walk(v) for k, v in value.items() if not k.endswith("_id"))
+            if isinstance(value, list):
+                return any(map(walk, value))
+            return value is not None and words_of(number) == words_of(value)
+
+        papers = [str(getattr(doc, "bill_number", None) or getattr(doc, "invoice_number", "")) for n in range(len(self.body.get("allocations") or [])) for doc in [self._paid_there(n)[0]] if doc is not None]
+        return any(walk(s["body"]) for s in self.books.steps) or any(words_of(number) == words_of(p) for p in papers)
+
+    def _strange(self, a: int, b: int, fine: set, numbers: set) -> str | None:
+        """The words of one span that nothing on the card stands for, from the
+        first to the last of a clause."""
+        whole, left = self.said.whole, self.said.left
+        for clause in re.finditer(r"[^,;:\n()!?]+", whole[a:b]):
+            at = a + clause.start()
+            first = last = None
+            for m in re.finditer(r"[^\W_]+(?:['\u2019][^\W_]+)*", clause[0]):
+                s, e = at + m.start(), at + m.end()
+                known = left[s] == "\x01" and not any(f.a <= s < f.b and f.kind == "number" and f.a not in numbers for f in self.said.figures)
+                known = known or m[0].lower() == "no" and re.match(r"\.?\s*[:#]?\s*\w*\d", whole[e:]) is not None
+                words = {w for w in words_of(m[0])}
+                if not known and not all(w in fine or names.one_of(w) in fine for w in words):
+                    first, last = first if first is not None else s, e
+            if first is not None:
+                if "\x01" not in left[at : a + clause.end()] and len(clause[0]) < 60:
+                    return clause[0].strip(" .")
+                back = re.search(r"[^\W_]+\s+$", whole[at:first])
+                return " ".join(whole[first - len(back[0]) if back else first : last].split())
+        return None
 
     def _first_key(self) -> str:
         return next((k for line in self.lines for k in line["money"]), "body.amount")
@@ -566,8 +936,10 @@ class _Compare:
         out = []
         for f in figures:
             has = {"money": money, "quantity": many, "plain": money | many}.get(f.kind, set())
-            if f.kind not in _COUNTS or f.values & has and not f.foreign:
+            if f.kind not in _COUNTS or (f.values | f.bare) & has and not f.foreign or f.kind == "quantity" and any(self._rounded(q, f) for q in many):
                 continue
+            if f.kind == "quantity" and any(_holds(list(words_of(line["text"])), [w for w in words_of(f.text) if w not in _BETWEEN]) for line in self.lines if line["text"]):
+                continue  # "3 hours of consulting" as one line of $400
             if not self.bills and f.kind != "percent" and not re.search(r"(?i)\dx\b|\bx\d|\btimes\b|\d x\b", self._around(f)) and (f.kind == "quantity" or marked and not f.marked):
                 continue
             out.append(f)
@@ -623,10 +995,32 @@ class _Compare:
             return False
         if self._others(piece.words) and not _TO_EACH.search(piece.text):
             return False
+        if len(lines) > 1 and own and self._nearer_to_another(piece, line, lines):
+            return False
         # what the line is for, when the words say it anywhere, they say it here
         if not own and self._line_is_in(line, self.said.words):
             return False
         return not (len(lines) > 1 and not own and any(self._line_is_in(o, piece.words) for o in lines if o is not line))
+
+    def _nearer_to_another(self, piece, line: dict, lines: list) -> bool:
+        """"Sign $500 door $300" in one piece: a line's amount has to stand
+        next to its own name, with no other line's in between."""
+        def spots(of: dict) -> list:  # noqa: E306
+            told = {w for w in words_of(of["text"]) + words_of(getattr(of["item"], "name", "")) if w not in _BETWEEN and not w.isdigit()}
+            return [a + m.start() for a, b in piece.spans for m in re.finditer(r"[^\W_]+", self.said.whole[a:b]) if said_words(m[0]) & told]
+
+        money = [f.a for f in piece.figures if f.kind in ("money", "plain") and any(f.values & set(o["money"].values()) for o in lines)]
+        mine = [f.a for value, quantity in line["given"] if not quantity for f in self._given(value) if f in piece.figures]
+        others = [n for o in lines if o is not line and o["text"] != line["text"] for n in spots(o)]
+        own = [n for n in spots(line) if n not in others]
+        if len(set(money)) < 2 or not mine or not own or not others:
+            return False
+
+        def beside(a: int, b: int) -> bool:
+            a, b = sorted((a, b))
+            return not any(a < n < b for n in (*others, *money))
+
+        return not any(beside(f, n) for f in mine for n in own)
 
     def _in_one_piece(self, line, lines, used, others) -> bool:
         if not line["given"] and line["item"] is None and not line["text"]:
@@ -710,6 +1104,25 @@ class _Compare:
             self.found.append(_check(step, "namesake", text, key))
         elif record_id is not None and (longer := self._longer_name(words, called)):
             self.found.append(_check(step, "guessed", f"You wrote {_quote(longer)}. This is for {name}.", key))
+        elif not self.sells and (elsewhere := self._somewhere_else(words, called)):
+            self.found.append(_check(step, "guessed", f"You wrote \"{_quote(elsewhere)}\". This is for {name}.", key))
+
+    def _somewhere_else(self, text: str, called: list) -> str | None:
+        """"$30 at Zorba for parking" is not Parking Authority's: the words
+        say who was paid, and have this name only in what it was for."""
+        tell = {w for n in called for w in telling(n) or words_of(n)}
+        text = "\n".join(p.quoted for p in self.said.pieces if self._is_party(p.words)) or text
+        spots = [m for m in re.finditer(r"[^\W_]+", text) if said_words(m[0]) & tell]
+        behind = [re.search(r"(?i)\b(for|on|of|about)\s+(?:(?:the|a|an|my|our|some|new)\s+)?(?:[^\W\d_]+\s+)?$", text[: m.start()]) for m in spots]
+        if not spots or not all(behind):
+            return None
+        if len(spots) < 2 and not any(in_full(said_words(text), n) for n in called):
+            return " ".join(text[behind[0].start() : spots[0].end()].split())
+        accounts = {w for _, _, own in names.every(self.db, "bank") for n in own for w in words_of(n)} | {"card", "cash", "check", "savings", "checking", "bank", "account", "my", "our", "the", "a", "an", "today", "least", "work", "home", "lunch", "noon", "night"}
+        for m in re.finditer(r"(?i)\b(?:at|from|to|with)\s+(?:the\s+)?([^\W\d_]+)", text):
+            if self.said.left[self.said.whole.find(m[0]) + m.start(1) - m.start()] != "\x01" and not said_words(m[1]) & (tell | accounts):
+                return " ".join(text[m.start() : spots[-1].end()].split()) if m.start() < spots[-1].start() else m[0]
+        return None
 
     @staticmethod
     def _fit(said: set, name: str) -> tuple:
@@ -728,17 +1141,25 @@ class _Compare:
             return word.isalpha() and len(word) > 1 and not set(words_of(word)) & fine
 
         tokens = [(re.sub(r"['\u2019].*", "", m[0]), m.start(), m.end()) for m in re.finditer(r"[^\W_]+(?:['\u2019][a-z]+)?", text)]
+        tokens = [t for t in tokens if self.said.left[t[1]] != "\x01"]  # "three" of "three hours"
         for n, (token, a, b) in enumerate(tokens):
             if not said_words(token) & tell:
                 continue
+            if its := _SOMEBODY_OF.match(text[a:]):
+                return its[0]
             before = tokens[n - 1] if n and re.fullmatch(r"[ -]", text[tokens[n - 1][2] : a]) else None
             if before and strange(before[0]):
                 begins = not text[: before[1]].rstrip(" ") or text[: before[1]].rstrip(" ")[-1] in ".\n:!?"
                 if before[0][0].isupper() if begins or token[0].isupper() else True:
                     return f"{before[0]} {token}"
-            after = tokens[n + 1] if n + 1 < len(tokens) and text[b : tokens[n + 1][1]] == " " else None
-            if after and token[0].isupper() and after[0][0].isupper() and strange(after[0]):
-                return f"{token} {after[0]}"
+            after = tokens[n + 1] if n + 1 < len(tokens) and re.fullmatch(r"[ /-]|['\u2019]s ", text[b : tokens[n + 1][1]].replace(text[b:b], "")) else None
+            if after is None or not strange(after[0]):
+                continue
+            glued = text[b : after[1]] in ("-", "/")
+            # "Shell diesel" is what was bought there; typed in small letters
+            # it cannot be told from a longer name, unless it is goods
+            if glued or after[0][0].isupper() or not token[0].isupper() and set(words_of(after[0])).isdisjoint(_GOODS):
+                return f"{token}{text[b : after[1]]}{after[0]}"
         return None
 
     def which_items(self) -> None:
@@ -773,10 +1194,21 @@ class _Compare:
             due = [d for d in self.piece.days if d.due]
         given = self.body.get("due_date")
         if given:
-            if not any(d.fits(date.fromisoformat(given)) or self._after(d, on, given) for d in due or plain):
+            if not any(d.fits(date.fromisoformat(given)) or self._after(d, on, given) for d in due or plain) and not (date.fromisoformat(given) == on and _ON_RECEIPT.search(self.said.whole)):
                 self.say("not_said", f"Nobody gave {day(given)} as the day it is due. Check it.", "body.due_date")
+        elif self.kind in ("invoice", "bill") and not due and (said := re.search(r"(?i)\b(?:due|payable)\b(?:\s+[^\s,.;:]+){0,3}", self.piece.text if self.piece else self.said.whole)) and on is not None:
+            receipt = _ON_RECEIPT.search(said[0])
+            if not (receipt and self._due_day() == on):
+                self.say("not_said", f"You wrote \"{_quote(said[0])}\", and this card does not say when it is due.", "body.due_date")
         elif due and self.kind in ("invoice", "bill"):
             self.say("not_said", f"You wrote \"{_quote(due[0].text)}\", and this card does not say when it is due.", "body.due_date")
+
+    def _due_day(self) -> date | None:
+        """When it is due by its terms."""
+        from app.services.payment_terms import main_days
+
+        on, days = self.books.dated(self.step), main_days(self.body.get("terms") or "Net 30")
+        return on + timedelta(days=days) if on is not None and days is not None else None
 
     def _days_of_this(self, plain: list) -> tuple[list, bool]:
         """(the days that can be this card's, whether they can be no other's).
@@ -796,20 +1228,47 @@ class _Compare:
         return bool(m) and on is not None and re.match(r"(?i)net|due|in|within", d.text) is not None and (date.fromisoformat(given) - on).days == int(m[0])
 
     def numbers(self) -> None:
-        for key in ("bill_number", "ref_number", "reference", "check_number", "po_number"):
+        for key in _NUMBERS:
             value = str(self.body.get(key) or "").strip()
-            if value and not self._stands_there(value):
-                self.say("not_said", f"You did not give the number {_quote(value)}. Check it.", f"body.{key}")
+            if value and not self._stands_there(value, key):
+                other = self._its_number() if key == "bill_number" else None
+                if other and words_of(other) != words_of(value):
+                    self.say("not_said", f"You wrote {other}. This card says {_quote(value)}.", f"body.{key}")
+                else:
+                    self.say("not_said", f"You did not give the number {_quote(value)}. Check it.", f"body.{key}")
+        if self.kind == "bill" and not self.body.get("bill_number") and (other := self._its_number()):
+            # the check against paying twice goes by it
+            self.say("not_said", f"You wrote {other}, and this card has no number.", "body.bill_number")
 
-    def _stands_there(self, value: str) -> bool:
+    def _its_number(self) -> str | None:
+        """The number that stands behind "bill" or "invoice"."""
+        text = self.piece.text if self.piece else self.said.whole
+        for m in re.finditer(r"(?i)\b(?:bill|invoice|inv)\b\s*(?:no\.?|number|nr\.?|#)?\s*[:#]?\s*(?=[\w/-]*\d)([\w/-]*\w)", text):
+            at = self.said.whole.find(m[0]) + m.start(1) - m.start()
+            if any(f.kind == "number" and f.a <= at < f.b for f in self.said.figures):
+                return m[1]
+        return None
+
+    def _stands_there(self, value: str, key: str = "") -> bool:
         parts = re.findall(r"[^\W_]+", value.casefold())
         if not parts or not any(c.isdigit() for c in value):
             return False
-        where = r"(?<![\w$€£])" + r"[\W_]{0,2}".join(map(re.escape, parts)) + r"(?![\w%]|[.,]\d)"
+        where = r"(?<![\w$€£])(?<!\w-)" + r"[\W_]{0,2}".join(map(re.escape, parts)) + r"(?![\w%]|[.,]\d|\s+of\s+\d)"
         taken = [f for f in self.said.figures if f.kind in ("money", "quantity", "percent")] + self.said.days
         if self.piece and not re.search(where, self.piece.text.casefold()):
             return False  # it is another card's
-        return any(not any(f.a < m.end() and m.start() < f.b for f in taken) for m in re.finditer(where, self.said.whole.casefold()))
+        whole = self.said.whole
+        return any(not any(f.a < m.end() and m.start() < f.b for f in taken) and not self._numbers_else(whole[: m.start()], key) for m in re.finditer(where, whole.casefold()))
+
+    @staticmethod
+    def _numbers_else(before: str, key: str) -> bool:
+        """Whether the number behind these words is one of something else:
+        "our account 4477", "check 1002" for the number of an invoice."""
+        if not key or key in ("reference", "ref_number"):
+            return bool(re.search(r"(?i)\b(?:phone|tel|fax|zip)\.?\s*[:#]?\s*$", before))
+        other = {"bill_number": "checks?|chk|cheques?|", "check_number": "invoices?|inv|bills?|", "po_number": "checks?|chk|cheques?|invoices?|inv|bills?|"}[key]
+        order = "" if key == "po_number" else r"orders?|p\.?o|"
+        return bool(re.search(rf"(?i)(?:\b(?:{other}{order}accounts?|acct|customers?|cust|clients?|members?|phone|tel|fax|zip|ticket|route|room|suite|unit|replac\w+|instead of|not)\b\.?\s*(?:no\.?|numbers?|num\.?|nr\.?)?\s*[:#]?\s*|\d\s+of\s+)$", before))
 
     def account(self) -> None:
         key = {"expense": "paid_from_account_id", "bill_payment": "pay_from_account_id", "payment": "deposit_to_account_id"}.get(self.kind)
@@ -824,6 +1283,9 @@ class _Compare:
             fits = {i: max(self._fit(words, n) for n in own) for i, _, own in rows}
             if named := [i for i, f in fits.items() if f[0]]:
                 break
+        if (other := _OTHER_WAY.search(self.piece.text if self.piece else text)) and not set(words_of(other[0])) & set(words_of(name)):
+            self.say("account_guess", f"You wrote \"{_quote(other[0])}\". This is {'paid from' if self.kind != 'payment' else 'put into'} {name}.", at)
+            return
         if chosen.id in named:
             alike = [n for i, n, _ in rows if i != chosen.id and fits[i] >= fits[chosen.id]]
             if alike:
@@ -875,6 +1337,7 @@ class _Compare:
         self.starts(self._here(self._latest(days["start"])))
         self.ends(self._here(self._latest(days["end"])))
         self.due_in(self._here(days["due"]))
+        self.once_only()
         if self.again.but:
             self.say("mixed", f"You wrote \"{_quote(self.again.but[0].text)}\". Every invoice of this is the same, and none is left out.", self._first_key())
         if self.again.alone:
@@ -954,8 +1417,10 @@ class _Compare:
         runs, last = self._here(self.again.runs), self.body.get("end_date")
         wrote = next((x.text for x in (*runs, *days)), None)
         if not last:
-            if wrote:
+            if wrote or not self.again.no_end and (wrote := next((x.text for x in self._here(self.again.vague_end)), None)):
                 self.say("not_said", f"You wrote \"{_quote(wrote)}\", and this card does not say when it ends.", "body.end_date")
+            elif self.again.in_all and not self.times:
+                self._not_each_time()
             return
         shown_ = f"Check that {day(last)} is right as its end."
         if wrote is None:
@@ -979,10 +1444,25 @@ class _Compare:
                 return
         # "$3,000 in total for 6 months", and a card that bills $3,000 each time
         whole = self.books.priced(self.step).total
+        if self.again.in_all and self.times > 1 and self._not_each_time():
+            return
         if self.again.in_all and self.times > 1 and not self._given(whole * self.times) and not any(self._given(v * self.times) for line in self.lines for v in line["money"].values()):
             each = next((v for line in self.lines for v in line["money"].values()), None)
             if self._given(whole) and (whole == each or not each):
                 self.say("mixed", f"You wrote \"{_quote(self.again.in_all[0].text)}\". This is {money_text(whole)} each time, and {money_text(whole * self.times)} in all.", self._first_key())
+
+    def _not_each_time(self) -> bool:
+        """"$1,500 for the quarter, monthly", and a card that bills $1,500 every month."""
+        if (part := next((f for f in self.again.in_all if f.unit), None)) is None or _LONGER.get(self.often, 0) >= _LONGER.get(f"{part.unit}", 0):
+            return False
+        whole = self.books.priced(self.step).total
+        self.say("mixed", f"You wrote \"{_quote(part.text)}\". This is {money_text(whole)} {rhythm.OFTEN.get(self.often, self.often)}.", self._first_key())
+        return True
+
+    def once_only(self) -> None:
+        """What is billed once stands in every invoice of this."""
+        if word := _ONCE.search(self.said.whole):
+            self.say("mixed", f"You wrote \"{_quote(word[0])}\". Every invoice of this bills the same.", self._first_key())
 
     def due_in(self, days: list) -> None:
         """When each invoice is due: by the customer's terms, or as was said."""
@@ -1022,18 +1502,27 @@ class _Compare:
             return True
         if _PAY_THIS_WAY.search(text):
             return False
-        run, runs = [], []
-        for part in re.split(r"[^\w\s'\u2019.]|\.(?!\d)", text):
-            for w in words_of(part):
-                if w in _BETWEEN:
-                    runs.append(run)
-                    run = []
-                else:
-                    run.append(w)
-            runs.append(run)
-            run = []
-        sources = [list(words_of(t)) for t in (*self.typed, *own)]
-        return all(any(_holds(s, r) for s in sources) for r in runs if r)
+        if _NOT_FOR_THEM.search(text) or self.name and any(in_full(set(words_of(text)), n) for n in self._called()):
+            return False
+        # one piece of the words; "3 hours of consulting" may be turned round
+        parts = [run for part in re.split(r"[^\w\s'\u2019./-]|\.(?!\d)", text) if (run := [w for w in words_of(part) if w not in _BETWEEN])]
+        places = [self._piece_of(run) for run in parts]
+        whole = [n for n, run in enumerate(parts) if any(_holds([w for w in words_of(t) if w not in _BETWEEN], run) for t in own)]
+        rest = {places[n] for n in range(len(parts)) if n not in whole}
+        return None not in rest and len({p for p in rest if p[1]} or rest) < 2
+
+    def _piece_of(self, run: list) -> tuple | None:
+        """(which clause of the words holds this run without a break, whether
+        it does more than count). Not one that says what it is not for."""
+        n = 0
+        for t in self.typed:
+            for clause in re.split(r"[,;:\n()!?\"]|\.(?=\s|$)|(?:(?<=\s)|^)(?:and|plus)(?=\s+(?:[$\u20ac\u00a3]?\d|an?\s))", t):
+                n += 1
+                words = [w for w in words_of(clause) if w not in _BETWEEN]
+                for at in range(len(words) - len(run) + 1):
+                    if _holds(words[at : at + len(run)], run) and not (at and words[at - 1] in ("not", "without", "no", "except", "never", "don't", "dont")):
+                        return n, not all(w.isdigit() for w in run)
+        return None
 
     def emailed(self) -> None:
         for step in self.books.steps:

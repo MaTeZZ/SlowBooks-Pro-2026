@@ -98,7 +98,7 @@ NOBODY = {"actor": "", "role": "", "may": False, "why_not": "", "request": None}
 
 
 def answer(question: str, history: list[dict], who: dict | None = None, wish: str | None = None) -> dict:
-    """{answer, used, where_text, as_of, wish, cards, asks, stopped}; an
+    """{answer, used, where_text, as_of, wish, cards, asks, stopped, left}; an
     HTTPException with a sentence for whatever goes wrong before there is a
     card or a question to show.
 
@@ -140,7 +140,17 @@ def answer(question: str, history: list[dict], who: dict | None = None, wish: st
         "cards": request.cards() if request else [],
         "asks": request.question if request else None,
         "stopped": stopped,
+        "left": _left_out(request),
     }  # fmt: skip
+
+
+def _left_out(wish) -> str | None:
+    """Only a sentence beside the cards: a fault in it must not cost them."""
+    try:
+        return wish and wish.left_out()
+    except Exception as exc:
+        log.warning("The question box: what was left out is not known (%s)", type(exc).__name__, exc_info=True)
+        return None
 
 
 def _prepares(local: bool) -> str:

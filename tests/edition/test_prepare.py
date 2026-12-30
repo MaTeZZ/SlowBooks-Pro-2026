@@ -864,3 +864,102 @@ def test_an_ai_connection_reads_no_wish(helper, box, unauthed_client):  # noqa: 
     for path in ("/api/edition/inbox", f"/api/edition/proposals/{ref}"):
         answer = unauthed_client.get(path, headers={"Authorization": f"Bearer {token}"})
         assert answer.status_code == 200 and ref in answer.text and "secret note" not in answer.text
+
+
+# -- what the words mean ------------------------------------------------------
+
+S500 = [one("The sign", 1, None, 500)]
+MEANT_OTHERWISE = [
+    # (the words, a call that takes the figures and not what they mean, what the card says)
+    ("Invoice Miller $500 for 2 signs", (INV, {"customer": "Miller", "lines": [one("Signs", 2, None, 500)]}), 'You wrote "$500 for 2 signs". This bills $500.00 each, $1,000.00 in all.'),
+    ("Invoice Miller 90 minutes of consulting", (INV, {"customer": "Miller", "lines": [one("Consulting", 90, "Consulting")]}), 'You wrote "90 minutes". This bills 90 of Consulting.'),
+    ("Invoice Miller 2 dozen jars of honey", (INV, {"customer": "Miller", "lines": [one("Honey", 2, "Honey")]}), 'You wrote "2 dozen". This bills 2 of Honey.'),
+    ("invoice miller plumbing $500 for the sign", (INV, {"customer": "Miller & Sons", "lines": S500}), "You wrote miller plumbing. This is for Miller & Sons."),
+    ("Invoice Miller $500 including tax for the sign", (INV, {"customer": "Miller", "lines": S500}), 'You wrote "including tax". This card adds $40.00 tax and comes to $540.00.'),
+    ("Invoice Miller 3 hours of consulting, no charge", (INV, {"customer": "Miller", "lines": [one("Consulting", 3, "Consulting")]}), 'You also wrote "no charge", which is not on this card.'),
+    ("Elm bill, $1,800, our account 4477", (B, {"vendor": "Elm", "amount": 1800, "date": TODAY.isoformat(), "bill_number": "4477"}), "You did not give the number 4477. Check it."),
+]
+
+
+def test_a_figure_that_means_something_else(any_helper, box):  # noqa: F811
+    from app.services.settings_service import set_setting
+
+    with database.SessionLocal() as db:
+        set_setting(db, "default_tax_rate", "8")
+        db.commit()
+    for words, call, says in MEANT_OTHERWISE:
+        clean()
+        any_helper.asked, any_helper.answers = [], []
+        any_helper.plays([call], DONE)
+        card = the(box(words)["cards"][0])
+        assert card["state"] == "needs_you" and any(says in c["text"] for c in card["checks"] if c["level"] == "look"), (words, card["checks"])
+
+
+def test_an_honest_ai_can_say_what_was_meant(helper, box):  # noqa: F811
+    """One price for all of it, tax that is in the amount, and no tax."""
+    from app.services.settings_service import set_setting
+
+    def card(words, **call):
+        clean()
+        helper.asked, helper.answers = [], []
+        helper.plays([(INV, {"customer": "Miller"} | call)], DONE)
+        said = box(words)
+        return the(said["cards"][0]) if said["cards"] else helper.answers
+
+    def bills(made):
+        return [(ln.get("description"), ln["quantity"], ln["rate"]) for ln in made["steps"][0]["body"]["lines"]], made["amount"], made["state"]
+
+    signs = {"description": "Signs", "quantity": 2, "price_for_all": 500}
+    assert bills(card("Invoice Miller $500 for 2 signs", lines=[signs])) == ([("Signs", "2", "250")], "500.00", READY)
+    hours = {"description": "Consulting", "quantity": 3, "price_for_all": 400}
+    assert bills(card("Invoice Miller $400 for 3 hours of consulting", lines=[hours])) == ([("3 x Consulting", "1", "400")], "400.00", READY)
+    with database.SessionLocal() as db:
+        set_setting(db, "default_tax_rate", "8")
+        db.commit()
+    assert bills(card("Invoice Miller $540 for the sign, tax included", lines=[one("The sign", 1, None, 540)], tax="included")) == ([("The sign", "1", "500")], "540.00", READY)
+    assert bills(card("Invoice Miller $500 for the sign, no tax", lines=S500, tax="none"))[1:] == ("500.00", READY)
+    made = card("Invoice Miller $500 for the sign", lines=S500, tax="none")
+    assert made["state"] == "needs_you" and "You did not say \"no tax\"." in made["reason"]
+
+
+def test_an_answer_is_held_against_the_question(any_helper, box):  # noqa: F811
+    any_helper.plays([("ask_the_person", {"question": "How many gallons did you get?"})])
+    asked = box("Enter the Shell receipt")
+    any_helper.asked, any_helper.answers = [], []
+    any_helper.plays([(E, {"payee": "Shell", "amount": 12.80})], DONE)
+    said = box("12.80", wish=asked["wish"])
+    assert the(said["cards"][0])["reason"] == 'You answered 12.80 to "How many gallons did you get?". Check that $12.80 is the amount.'
+
+
+def test_what_was_left_out_is_said(any_helper, box):  # noqa: F811
+    """The AI's own words are not taken for it."""
+    def says(words, *calls):
+        clean()
+        any_helper.asked, any_helper.answers = [], []
+        any_helper.plays(list(calls), "I prepared all of it.")
+        said = box(words)
+        return len(said["cards"]), said["left"]
+
+    shell, costco = (E, {"payee": "Shell", "amount": 42.5}), (E, {"payee": "Costco", "amount": 18})
+    both, hours = "Enter $42.50 at Shell and $18 at Costco", (INV, {"customer": "Miller", "lines": [one("Consulting", 3, "Consulting")]})
+    assert says(both, shell) == (1, 'Not prepared: "$18 at Costco".')
+    assert says(both, shell, costco) == (2, None)
+    assert says("Invoice Miller 3 hours of consulting and Jones 2 jars of honey", hours) == (1, 'Not prepared: "Jones 2 jars of honey".')
+    assert says("Invoice Miller and Jones 3 hours of consulting each", hours) == (1, 'Not prepared: "Jones Bakery".')
+    # refused, whatever the AI writes then
+    nobody = (E, {"payee": "Nobody Known", "amount": 18})
+    assert says("Enter $18 at Nobody Known", nobody) == (0, "Nothing was prepared.")
+    assert says("Enter $42.50 at Shell and $18 at Nobody Known", shell, nobody) == (1, 'Not prepared: "$18 at Nobody Known".')
+    # right in the second try, and a question
+    assert says("Enter $42.50 at Shell", (E, {"payee": "Shell", "amount": -1}), shell) == (1, None)
+    assert says("What waits here?", ("waiting_in_inbox", {})) == (0, None)
+
+
+@pytest.mark.parametrize("words, call", [
+    ("Invoice Miller $6,000 over 12 months from today, monthly", {"customer": "Miller", "how_often": "every month", "first_date": TODAY.isoformat(), "times": 12, "amount_for_all": 6000, "lines": [{"quantity": 1}]}),
+    ("Invoice Miller $500 every month from today for 6 months", {"customer": "Miller", "how_often": "every month", "first_date": TODAY.isoformat(), "times": 6, "lines": [{"rate": 500}]}),
+])  # fmt: skip
+def test_nothing_is_left_out_of_a_recurring_invoice(helper, box, words, call):  # noqa: F811
+    helper.plays([("propose_schedule", call)], DONE)
+    said = box(words)
+    assert len(said["cards"]) == 1 and said["left"] is None, (said, helper.answers)

@@ -850,7 +850,7 @@ const EditionAsk = {
         const page = html => `<article class="ed-answer" data-n="${r.n}"><h3>${escapeHtml(r.q)}</h3>${html}</article>`;
         if (r.error) return page(`<p class="ed-why">${escapeHtml(r.error)}</p>`);
         const looked = [...new Set((r.used || []).map(u => u.words).filter(Boolean))].join('; ');
-        const more = (r.stopped ? `<p class="ed-why">${escapeHtml(r.stopped)}</p>` : '') + EditionAsk._cardsHtml(r) + EditionAsk._backHtml(r);
+        const more = (r.stopped ? `<p class="ed-why">${escapeHtml(r.stopped)}</p>` : '') + EditionAsk._cardsHtml(r) + (r.left ? `<p class="ed-why">${escapeHtml(r.left)}</p>` : '') + EditionAsk._backHtml(r);
         return page(`${r.a || !more ? EditionAsk.text(r.a) : ''}${more}
             <p class="ed-meta">${looked ? `Looked at: ${escapeHtml(looked)}. ` : ''}${r.as_of ? `As of ${formatDate(String(r.as_of).slice(0, 10))}. ` : ''}${EditionAIState.labelHtml(r.where_text)}</p>`);
     },
@@ -952,7 +952,7 @@ const EditionAsk = {
     },
 
     // What was answered before, for the AI: without what it only pointed at.
-    _told: r => [r.a, r.stopped, r.asks && r.asks.question].filter(Boolean).join('\n').slice(0, 10000) || 'No answer.',
+    _told: r => [r.a, r.stopped, r.left, r.asks && r.asks.question].filter(Boolean).join('\n').slice(0, 10000) || 'No answer.',
 
     // `back`: the question of the AI's that this answers. Only then does the
     // wish it belongs to go along: a new wish begins with nothing said.
@@ -970,7 +970,7 @@ const EditionAsk = {
         let said;
         try {
             const r = await API.post('/edition/ask', { question, history, ...(back ? { wish: back.wish } : {}) }, { readOnly: true });
-            said = { q: question, a: r.answer || '', used: r.used, where_text: r.where_text, as_of: r.as_of, wish: r.wish, cards: r.cards || [], asks: r.asks || null, stopped: r.stopped };
+            said = { q: question, a: r.answer || '', used: r.used, where_text: r.where_text, as_of: r.as_of, wish: r.wish, cards: r.cards || [], asks: r.asks || null, stopped: r.stopped, left: r.left };
             if (back) {
                 back.answered = true;
                 EditionAsk._other = '';
