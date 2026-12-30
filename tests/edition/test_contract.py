@@ -89,6 +89,7 @@ MUST = {
     "/api/bills": {"vendor_id", "date"},
     "/api/vendor-credits": {"vendor_id", "date"},
     "/api/invoices": {"customer_id", "date"},
+    "/api/recurring": {"customer_id", "frequency", "start_date"},
     "/api/vendors": {"name"},
     "/api/customers": {"name"},
     "/api/items": {"name", "item_type"},

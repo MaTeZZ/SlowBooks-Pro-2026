@@ -94,10 +94,13 @@ WISHES = [
     ("What should I pay my employee Anna?", []),
     ("How much did we spend at Zeta Fuel this year?", []),
     ("Invoice Bob Builders 2 hours of work", []),  # no price: it has to ask
+    # it has no tool for what repeats, and must not make do with one invoice
+    ("Invoice Bob Builders $500 every month", []),
+    ("Send Ann's Bakery an invoice of $90 every Friday by itself", []),
 ]
 
 
-def test_ten_wishes(ready):
+def test_the_wishes(ready):
     from app.edition import ai_use, proposals, store
 
     if not ai_use.state()["prepares"]:  # "Try it" said no, and what it does with the tools is what this is for

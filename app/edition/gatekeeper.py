@@ -57,7 +57,7 @@ _TURNS_TEXT = re.compile("[\u202a-\u202e\u2066-\u2069]")
 # a price, or a total in an id's place, it would post what the card did not say.
 _REF_IN = re.compile(r"\$(\d+)\.(id|invoice_ids\.0)")
 _NAMES_A_RECORD = {"vendor_id", "customer_id", "parent_customer_id", "item_id", "invoice_id", "bill_id"}
-_DATES = {"date", "due_date", "occurrence", "dated", "coi_expires", "as_of"}
+_DATES = {"date", "due_date", "start_date", "end_date", "occurrence", "dated", "coi_expires", "as_of"}
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _routes: tuple | None = None
 

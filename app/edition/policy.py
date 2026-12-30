@@ -42,6 +42,8 @@ PROPOSABLE = {
     ("POST", "/api/journal"): Rule("journal", "password", "transactions", ("POST", "/api/journal/{id}/void")),
     ("POST", "/api/payments"): Rule("payment", "password", "payments", ("POST", "/api/payments/{id}/void")),
     ("POST", "/api/bill-payments"): Rule("bill_payment", "password", "bill_payments", ("POST", "/api/bill-payments/{id}/void")),
+    # sets up a recurring invoice, which then asks each time (new_schedule.py)
+    ("POST", "/api/recurring"): Rule("schedule", "single", "recurring_invoices", ("DELETE", "/api/recurring/{id}")),
     ("POST", "/api/recurring/{}/generate"): Rule("recurring", "batch", "invoices", ("POST", "/api/invoices/{id}/void")),
     ("POST", "/api/invoices/{}/email"): Rule("invoice_email", "single"),
     ("POST", "/api/invoices/{}/send"): Rule("invoice_mark_sent", "batch"),

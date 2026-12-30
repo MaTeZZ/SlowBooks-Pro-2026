@@ -109,6 +109,8 @@ class Day:
     text: str
     due: bool
     fits: object  # date -> bool
+    how: str = ""  # which of _DAYS it is, and what stood there
+    got: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -118,6 +120,7 @@ class Piece:
     figures: list = field(default_factory=list)
     days: list = field(default_factory=list)
     words: set = field(default_factory=set)
+    spans: list = field(default_factory=list)  # where it stands
 
 
 def _decimal(number: str) -> frozenset:
@@ -186,7 +189,7 @@ class Said:
             for m in pattern.finditer(self._left):
                 if fits := self._fits(how, m):
                     due = how == "hence" or bool(_DUE.search(self.whole[: m.start()]))
-                    self.days.append(Day(*m.span(), m[0].strip(), due, lambda x, fits=fits, due=due: fits(x, due)))
+                    self.days.append(Day(*m.span(), m[0].strip(), due, lambda x, fits=fits, due=due: fits(x, due), how, m.groupdict()))
                     self._take(*m.span())
         for m in _CLOCK.finditer(self._left):
             self._take(*m.span())
@@ -367,6 +370,7 @@ class Said:
                 # what it was cut at is part of it again: "Miller & Sons"
                 between = self.whole[end:s] if end is not None and (end, s) in beside else " "
                 piece.quoted += between + self.whole[s:e] if piece.text else self.whole[s:e]
+                piece.spans.append((s, e))
                 piece.text += self.whole[s:e] + "\n"
                 end = e
                 piece.figures += [f for f in self.figures if s <= f.a < e]

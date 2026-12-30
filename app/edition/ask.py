@@ -76,6 +76,12 @@ PREPARE = """- You can prepare entries for the person with the propose_ and prep
 - When a name or an amount is missing, or could mean several, prepare what is clear and then ask one short question with ask_the_person. If a tool answers with an error, put it right or ask; do not send the same again.
 - After preparing, say in one or two sentences what you prepared and what the person should look at. The cards are shown below your answer: do not list them.
 - You cannot do the following. Say so, name the page in the menu where the person does it, and prepare nothing in its place: void, change or delete an entry that is in the books, or move it to another category (open the entry itself, or Reclassify Transactions under Reports); journal entries (Journal Entries); payroll, pay rates and what to pay a person (Payroll); employees (Employees); bank details, tax numbers and any change to a vendor or customer (Vendors, Customers); new accounts (Chart of Accounts); credit memos (Credit Memos); estimates (Estimates); deposits (Make Deposits); reconciling and bank feeds (Bank Accounts); tax forms and tax returns (Tax Forms); users, connections, backups and the closing date (Settings)."""
+# An invoice that comes again and again. A small model on the person's own
+# computer has no tool for it (prepare.LOCAL), and must not make do with one.
+AGAIN = """
+- When the person wants the same invoice again and again (every month, weekly, from now on, for 6 months), use propose_schedule and never propose_invoice. It asks the person each time and cannot send by itself: when they want that, prepare it all the same, and say that it will ask them each time and that they can change this under Recurring Invoices. To change, pause or stop a recurring invoice that is there, prepare nothing and name that page. For bills and expenses that repeat, prepare nothing and name Memorized Transactions."""
+AGAIN_LOCAL = """
+- You cannot set up anything that repeats (every month, weekly, from now on). Prepare nothing for it, not even one invoice: say that the person does it under Recurring Invoices, or for bills under Memorized Transactions."""
 NOT_NOW = "\n- Nothing can be prepared here just now. If you are asked to, say why: "
 STOPPED = "The AI stopped before it was finished. What it prepared is below."
 
@@ -107,7 +113,7 @@ def answer(question: str, history: list[dict], who: dict | None = None, wish: st
     request = wishes.Wish(who["actor"], question, wish) if who["may"] else None
     config, instructions = _begin()
     if request is not None:
-        instructions = instructions.replace(_CANNOT, PREPARE)
+        instructions = instructions.replace(_CANNOT, _prepares(config["provider"] == "local"))
         question = _with_what_was_asked(question, request) if wish else question
     elif who.get("why_not"):
         instructions += NOT_NOW + who["why_not"]
@@ -135,6 +141,10 @@ def answer(question: str, history: list[dict], who: dict | None = None, wish: st
         "asks": request.question if request else None,
         "stopped": stopped,
     }  # fmt: skip
+
+
+def _prepares(local: bool) -> str:
+    return PREPARE + (AGAIN_LOCAL if local else AGAIN)
 
 
 def _with_what_was_asked(given: str, wish) -> str:
@@ -269,7 +279,7 @@ def shows_it_prepares(model: str) -> str:
     there: an invented invoice with a list of lines, with the instructions
     and the tools the box really uses."""
     spec, today, tools = ai_service.PROVIDERS["local"], date.today(), tools_for(True, True)
-    instructions = INSTRUCTIONS.format(today=f"{today:%A}, {today}", year=today.replace(month=1, day=1)).replace(_CANNOT, PREPARE)
+    instructions = INSTRUCTIONS.format(today=f"{today:%A}, {today}", year=today.replace(month=1, day=1)).replace(_CANNOT, _prepares(True))
     line = _Line(spec, model, instructions, TRIAL, [], tools, None, ROOM)
     trial, room = _Trial(line), False
     try:

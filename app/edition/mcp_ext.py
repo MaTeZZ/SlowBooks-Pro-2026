@@ -488,7 +488,10 @@ def _propose_entry() -> Tool:
         f"{_EXPENSE}. /api/banking/transactions is only for money that a shop gave back to "
         f"the person's card or account, and takes {_MONEY_BACK}. /api/invoices takes "
         f"{_INVOICE}. /api/recurring/{{id}}/generate takes "
-        "occurrence, the schedule's next_due. An unknown field is refused; "
+        "occurrence, the schedule's next_due. /api/recurring sets up a new recurring invoice, for "
+        "the same invoice again and again: customer_id, frequency (weekly, semimonthly, monthly, quarterly "
+        "or yearly), start_date, end_date, terms and lines as an invoice's. It asks the person each time "
+        "and never sends by itself. An unknown field is refused; "
         "describe_operation lists them all. Leave out force and every allow_ field: those "
         "questions are the person's to answer." + _SAID,
         propose_entry, READ_ONLY, {"steps": ""},

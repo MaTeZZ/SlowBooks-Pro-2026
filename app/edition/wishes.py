@@ -20,14 +20,14 @@ them with the card (CARRIED).
 
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 import sqlalchemy as sa
 from fastapi import HTTPException
 
 from app import database
-from app.edition import cards, names, store
+from app.edition import cards, names, new_schedule, rhythm, store
 from app.edition.cards import day, money_text
 from app.edition.names import in_full, names_it, nearly, said_words, telling, words_of
 from app.edition.said import Said
@@ -49,9 +49,14 @@ _ANOTHER_THING = re.compile(
     re.I,
 )
 _A_QUESTION = re.compile(r"\s*(?:how|what|when|who|whom|whose|why|which|where|did|does|do|is|are|was|were|has|have|should|(?:(?:please|can you|could you|would you)\s+)?(?:check|tell|show|look|find|list|search|compare|explain|remind))\b", re.I)
+# where a day stands among the words about a recurring invoice
+_ITS_END = re.compile(r"(?:\b(?:until|till|through|thru|to|ending|ends?|stop(?:s|ping)?|last one|last invoice)(?:\s+on)?(?:\s+the)?|[-\u2013\u2014])\s*$", re.I)
+_ITS_DUE = re.compile(r"\b(?:due|payable|pay(?:ment)?)(?:\s+(?:by|on|within|in))?(?:\s+the)?\s*$", re.I)
+_ON_RECEIPT = re.compile(r"\b(?:due|payable|pay(?:ment)?)\s+(?:up)?on\s+receipt\b|\bdue\s+(?:immediately|at once|right away)\b", re.I)
 # {kind: words that speak of another one, and what this one is}
 _ANOTHER_KIND = {
     "invoice": (re.compile(r"\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This is an invoice, which asks for money that is still owed to you."),
+    "schedule": (re.compile(r"\b(?:paid|pays|payment|received|deposit(?:ed)?|sent us|gave us|bought|spent|purchased?)\b", re.I), "This makes invoices, which ask for money that is still owed to you."),
     "expense": (re.compile(r"\b(?:unpaid|not (?:yet )?paid|(?:still )?to (?:be )?pa(?:y|id)|owe[sd]?|received|income|sold|earned|deposit(?:ed)?|due|(?:gave|paid|pays|sent) (?:us|me))\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you spent already."),
     "payment": (re.compile(r"\b(?:we|i|we've|i've)\s+(?:have\s+|just\s+)?paid\b|\b(?:spent|bought|purchased?)\b|^\s*(?:please\s+)?(?:invoice|charge|pay)\b", re.I), "This is money a customer paid you."),
     "bill_payment": (re.compile(r"\b(?:paid|pays?|gave|sent)\s+(?:us|me)\b|\b(?:received|earned|sold|income)\b|^\s*(?:please\s+)?(?:invoice|charge)\b", re.I), "This is money you paid out."),
@@ -68,6 +73,7 @@ _BRAND = re.compile(r"\b(?:visa|master ?card|amex|american express|discover)\b(?
 _CORRECTED = re.compile(r"\b(?:but|only|actually|instead|rather|minus|less|off|back|no)\b", re.I)
 _CASH = re.compile(r"\bcash\b(?! ?back)", re.I)
 _SEND = re.compile(r"\b(?:e-?mail(?:ed)?|mail(?:ed)?|send|sent|forward)\b", re.I)
+_A_DAYS_NAME = re.compile(r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.I)
 _BETWEEN = frozenset("for of at on in the a an and to with from by per x each hour hours hr hrs h".split())
 _PAY_THIS_WAY = re.compile(r"(?i)\b(?:iban|swift|bic|routing|aba|wire|bank|account|zelle|paypal|venmo|cash ?app|pay to|send (?:the )?(?:money|payment))\b|https?:|www\.|@|\d[\d -]{6,}\d")
 # what stands before a name without being part of it
@@ -361,7 +367,8 @@ class _Compare:
         self.books = cards.Books(db, steps)
         self.step = self.books.main
         self.kind, self.body = self.books.kind(self.step), self.step["body"] or {}
-        self.sells = self.kind in ("invoice", "payment")
+        self.bills = self.kind in ("invoice", "schedule")
+        self.sells = self.bills or self.kind == "payment"
         self.who = names.every(db, "customer" if self.sells else "vendor")
         self.items = names.every(db, "item") if self.sells else []
         called = [n for rows in (self.who, self.items) for _, _, own in rows for n in own]
@@ -371,7 +378,12 @@ class _Compare:
             called.append(self.name)
         self.today = today or date.today()
         who = {w for _, _, own in self.who for n in own for w in telling(n)} | set(telling(self.name))
-        self.said = Said(words, called, home_currency(db), self.today, who)
+        self.again = rhythm.read(words) if self.kind == "schedule" else None
+        # of a recurring invoice, how often and how long are read apart: the 6
+        # of "for 6 months" is no quantity
+        self.said = Said(self.again.text.split("\n") if self.again else words, called, home_currency(db), self.today, who)
+        self.typed = [str(w or "") for w in words]
+        self.times = self._times()
         self.lines = self._lines()
         self.piece = None  # where the words speak of this card, when they speak of more
 
@@ -379,7 +391,7 @@ class _Compare:
         self.found.append(_check(self.step, code, text, key, **more))
 
     def all(self) -> list:
-        if self.kind not in ("expense", "bill", "vendor_credit", "invoice", "payment", "bill_payment", "journal"):
+        if self.kind not in ("expense", "bill", "vendor_credit", "invoice", "schedule", "payment", "bill_payment", "journal"):
             return []
         if not self.paper:
             self.amounts()
@@ -390,7 +402,9 @@ class _Compare:
         if not self.paper:
             self.another_kind()
         self.which_items()
-        if not self.paper:
+        if self.again:
+            self.repeats()
+        elif not self.paper:
             self.dates()
             self.numbers()
             self.pays()
@@ -408,7 +422,7 @@ class _Compare:
             at = f"body.{name}.{n}."
             item = self.books.get(cards.Item, ln.get("item_id")) if ln.get("item_id") is not None else None
             money = {f"{at}{k}": v for k in ("amount", "rate", "debit", "credit", "discount") if (v := _number(ln.get(k))) is not None and (v or k == "rate")}
-            if self.kind == "invoice" and f"{at}rate" not in money:
+            if self.bills and f"{at}rate" not in money:
                 money[f"{at}rate"] = Decimal(0)
             qty = _number(ln.get("quantity"))
             if qty is None and any(k.endswith("rate") for k in money):
@@ -431,10 +445,13 @@ class _Compare:
             for key, value in line["money"].items():
                 if "allocations" in key and (value == whole or value == self._owed(key)):
                     continue  # the whole of it, which was looked at, or all that is owed there
-                if given := self._given(value):
+                if self.times and not self._given(value) and (given := self._given(value * self.times)):
+                    line["given"].append((value * self.times, False))  # "$6,000 over 12 months"
+                    line["figure"] = given[0]
+                elif given := self._given(value):
                     line["given"].append((value, False))
                     line["figure"] = f = next((f for f in given if f.marked), given[0])
-                    if len(f.values) > 1 or f.each and self.kind != "invoice":  # "1.200", and "$9 each"
+                    if len(f.values) > 1 or f.each and not self.bills:  # "1.200", and "$9 each"
                         self.say("not_said", f"You wrote \"{_quote(self._around(f, 1))}\". Check that {shown(value)} is right.", key)
                 elif not self._its_price(line, key, value):
                     self.say("not_said" if _canon(value) not in self.known else "from_books", self._whose(value), key)
@@ -481,6 +498,8 @@ class _Compare:
         ones = [f for f in self.said.figures if f.kind == "one"]
         if not self.said.priced_each:
             return bool(ones) or line.get("figure") is not None
+        if self.again and line["item"] is None and line.get("figure") and _TO_EACH.search(self.said.whole) and self._others(self.said.words):
+            return True  # "Miller and Jones $500 each"
         about = {*words_of(line["text"]), *words_of(getattr(line["item"], "name", "")), "hour", "day", "piece"} - _BETWEEN | {"hour"}
         return any((m := re.match(r"\s+(\w+)", self.said.whole[f.b :])) and m[1].lower() in about for f in ones)
 
@@ -503,7 +522,13 @@ class _Compare:
 
     def asks_for_this(self) -> None:
         first = self.said.texts[0]
-        if other := _ANOTHER_THING.search(self.said.whole):
+        # "Miller $500 every month, and Jones $300 for the sign": Jones's is one
+        near = [p.text for p in self.said.pieces if self._is_party(p.words)] if self._others(self.said.words) else []
+        if self.kind == "invoice" and (many := rhythm.again_and_again("\n".join(near) or self.said.whole)):
+            self.say("mixed", f"You wrote \"{_quote(many)}\". This is one invoice, and no more. One that comes again and again is set up under Recurring Invoices.", self._first_key())
+        elif self.again and self.again.changes:
+            self.say("mixed", f"You wrote \"{_quote(self.again.changes[0].text)}\". This is a new recurring invoice, and it changes none that you have. Those are under Recurring Invoices.", self._first_key())
+        elif other := _ANOTHER_THING.search(rhythm.read([self.said.whole]).text if self.kind == "invoice" else self.said.whole):
             self.say("mixed", f"You wrote \"{_quote(other[0])}\". This is a new entry. Check that it is what you want.", self._first_key())
         elif _A_QUESTION.match(first):
             self.say("mixed", "You asked a question. Check that you want this entered.", self._first_key())
@@ -529,6 +554,8 @@ class _Compare:
             if (qty := line["qty"]) is not None:
                 many.add(qty)
                 money |= {(qty * v).quantize(Decimal("0.01")) for k, v in line["money"].items() if k.endswith("rate")}
+        if self.times:
+            money |= {v * self.times for v in money}
         return money, many
 
     def _not_used(self, figures, used: tuple) -> list:
@@ -541,7 +568,7 @@ class _Compare:
             has = {"money": money, "quantity": many, "plain": money | many}.get(f.kind, set())
             if f.kind not in _COUNTS or f.values & has and not f.foreign:
                 continue
-            if self.kind != "invoice" and f.kind != "percent" and not re.search(r"(?i)\dx\b|\bx\d|\btimes\b|\d x\b", self._around(f)) and (f.kind == "quantity" or marked and not f.marked):
+            if not self.bills and f.kind != "percent" and not re.search(r"(?i)\dx\b|\bx\d|\btimes\b|\d x\b", self._around(f)) and (f.kind == "quantity" or marked and not f.marked):
                 continue
             out.append(f)
         return out
@@ -635,12 +662,12 @@ class _Compare:
             if _LESS_OR_MORE.search(p.text) or any(f.kind == "percent" for f in left):
                 return p.quoted
             if self._is_party(p.words):
-                if self.kind == "invoice":
+                if self.bills:
                     return p.quoted
                 continue  # a second visit to the same shop
             if not self.sells and self._bills_somebody(p):
                 continue  # "and invoice Miller 3 hours at $95": the invoice's own card
-            elsewhere = _AT_SOMEBODY.search(p.text) if not self.sells else re.search(r"\bto\s+[^\W\d_]|(?:^ +|[^\n.:!?] +)[A-Z][a-z]", p.text)
+            elsewhere = _AT_SOMEBODY.search(p.text) if not self.sells else re.search(r"\bto\s+[^\W\d_]|(?:^ +|[^\n.:!?] +)[A-Z][a-z]", _A_DAYS_NAME.sub("", p.text))  # "and $600 in June" is nobody else's
             if not elsewhere:
                 return p.quoted
         return None
@@ -819,10 +846,164 @@ class _Compare:
             return
         self.say("account_guess", f"You did not say {'what paid for this' if self.kind != 'payment' else 'where the money went'}. {name} is a guess.", at)
 
+    # -- a recurring invoice: how often, from when, until when
+
+    def _times(self) -> int | None:
+        """How many invoices it makes, where it has an end."""
+        try:
+            self.first, self.often = date.fromisoformat(self.body["start_date"]), self.body["frequency"]
+            last = self.body.get("end_date")
+            return len(rhythm.days(self.first, self.often, date.fromisoformat(last))) if last else None
+        except (KeyError, TypeError, ValueError):
+            self.first = self.often = None
+            return None
+
+    def _here(self, found: list) -> list:
+        """Those that stand with this card's figure; all of them, when none does."""
+        spans = self.piece.spans if self.piece else ()
+        return [f for f in found if any(a <= f.a < b for a, b in spans)] or found
+
+    def repeats(self) -> None:
+        if self.first is None:
+            return
+        self.how_often()
+        days = {"start": [], "end": [], "due": []}
+        for d in self.said.days:
+            before = self.said.whole[: d.a]
+            role = "end" if _ITS_END.search(before) else "due" if _ITS_DUE.search(before) or re.match(r"(?i)net|due|within", d.text) else "start"
+            days[role].append(d)
+        self.starts(self._here(self._latest(days["start"])))
+        self.ends(self._here(self._latest(days["end"])))
+        self.due_in(self._here(days["due"]))
+        if self.again.but:
+            self.say("mixed", f"You wrote \"{_quote(self.again.but[0].text)}\". Every invoice of this is the same, and none is left out.", self._first_key())
+        if self.again.alone:
+            self.say("mixed", f"You wrote \"{_quote(self.again.alone[0].text)}\". {new_schedule.ASKS}")
+
+    def _latest(self, days: list) -> list:
+        """What the answer to the question says counts for more."""
+        at = len(self.said.whole) - len(self.said.texts[-1])
+        return [d for d in days if d.a >= at] or days
+
+    def how_often(self) -> None:
+        said, words = self._here(self.again.often), rhythm.OFTEN.get(self.often, self.often)
+        if not said:
+            self.say("not_said", f"You did not say how often. {words.capitalize()} is a guess.", "body.frequency")
+        elif other := next((f for f in said if f.often != self.often), None):
+            self.say("not_said", f"You wrote \"{_quote(other.text)}\". This is {words}. Check that it is right.", "body.frequency")
+        elif self.often == "semimonthly" and (two := next((p for p in self._here(self.again.pattern) if len(p.days) == 2), None)):
+            one = self.first.day - 15 if self.first.day > 15 else self.first.day
+            if sorted(two.days) != [one, one + 15]:
+                self.say("not_said", f"You wrote \"{_quote(two.text)}\". This is on day {one} and day {one + 15} of each month.", "body.start_date")
+
+    def _dated(self, d) -> tuple | None:
+        """(year or None, month, day) of a day that names its month."""
+        if d.how not in ("iso", "us", "dots", "named"):
+            return None
+        month, on, year = d.got.get("month"), int(d.got["d"]), d.got.get("year")
+        month = rhythm._month(month) if month else int(d.got["m"])
+        if month > 12:
+            month, on = on, month
+        return year and int(year) + (2000 if len(year) == 2 else 0), month, on
+
+    def _can_be(self, d) -> list[date]:
+        """The days a first invoice "from March 1" or "from Friday" can have."""
+        now, dated = self.today, self._dated(d)
+        if dated:
+            year, month, on = dated
+            years = [year] if year else [now.year, now.year + 1]
+            found = [x for y in years if (x := _a_date(y, month, on)) and (year or x >= now - timedelta(days=45))]
+            return found[:1]
+        if d.how == "weekday" and (d.got.get("which") or "").lower() not in ("last", "past"):
+            wanted = rhythm._which(d.got["day"])
+            first = now + timedelta(days=(wanted - now.weekday()) % 7)
+            return [first, first + timedelta(days=7)] if first == now else [first]
+        return [x for n in range(-45, 366) if d.fits(x := now + timedelta(days=n))]
+
+    def starts(self, days: list) -> None:
+        on, again = self.first, self.again
+        patterns = list(self._here(again.pattern))
+        # "every month on the 1st": which day it is, and not which month
+        patterns += [rhythm.Found(d.a, d.b, d.text, days=(int(d.got["d"]),)) for d in days if d.how == "nth"]
+        patterns += [rhythm.Found(d.a, d.b, d.text, days=(rhythm.LAST_DAY,)) for d in days if d.how == "end"]
+        named = [d for d in days if d.how not in ("nth", "end")]
+        floors = self._here(again.floors)
+        if named:
+            bases = [x for d in named for x in self._can_be(d)]
+        elif floors:
+            bases = [f.floor(self.today) for f in floors]
+        else:
+            bases = [self.today] if patterns or again.now else []
+        if patterns:
+            right = {rhythm.first_on(patterns, x, self.often) for x in bases}
+            if not named and not floors and self.today in right:  # today, or the next one
+                right.add(rhythm.first_on(patterns, self.today + timedelta(days=1), self.often))
+        else:
+            right = set(bases) if named or not floors else set()
+        if on in right:
+            return
+        wrote = next((x.text for x in (*named, *patterns, *floors, *again.now)), None)
+        if wrote is None:
+            self.say("not_said", f"You did not say from when. Check that the first one is right: {day(on)}.", "body.start_date")
+        elif any(p.days == (rhythm.LAST_DAY,) for p in patterns) and on.day < 31 and (on + timedelta(days=1)).day == 1:
+            self.say("not_said", f"You wrote \"{_quote(wrote)}\". From {day(on)} on, it is on day {on.day} of each month.", "body.start_date")
+        else:
+            self.say("not_said", f"You wrote \"{_quote(wrote)}\". Check that the first one is right: {day(on)}.", "body.start_date")
+
+    def ends(self, days: list) -> None:
+        runs, last = self._here(self.again.runs), self.body.get("end_date")
+        wrote = next((x.text for x in (*runs, *days)), None)
+        if not last:
+            if wrote:
+                self.say("not_said", f"You wrote \"{_quote(wrote)}\", and this card does not say when it ends.", "body.end_date")
+            return
+        shown_ = f"Check that {day(last)} is right as its end."
+        if wrote is None:
+            self.say("not_said", f"You did not say when it ends. {shown_}", "body.end_date")
+            return
+        for run in runs:
+            if not run.sure or rhythm.last_by(run, self.first, self.often) != self.times:
+                self.say("not_said", f"You wrote \"{_quote(run.text)}\". {shown_}", "body.end_date")
+                return
+        for d in days:
+            if (dated := self._dated(d)) is None:
+                fits = d.fits(date.fromisoformat(last))
+            else:
+                year, month, on = dated
+                stop = _a_date(year or self.first.year, month, on)
+                if stop and stop < self.first and not year:
+                    stop = _a_date(self.first.year + 1, month, on)
+                fits = stop is not None and len(rhythm.days(self.first, self.often, stop)) == self.times
+            if not fits:
+                self.say("not_said", f"You wrote \"{_quote(d.text)}\". {shown_}", "body.end_date")
+                return
+        # "$3,000 in total for 6 months", and a card that bills $3,000 each time
+        whole = self.books.priced(self.step).total
+        if self.again.in_all and self.times > 1 and not self._given(whole * self.times) and not any(self._given(v * self.times) for line in self.lines for v in line["money"].values()):
+            each = next((v for line in self.lines for v in line["money"].values()), None)
+            if self._given(whole) and (whole == each or not each):
+                self.say("mixed", f"You wrote \"{_quote(self.again.in_all[0].text)}\". This is {money_text(whole)} each time, and {money_text(whole * self.times)} in all.", self._first_key())
+
+    def due_in(self, days: list) -> None:
+        """When each invoice is due: by the customer's terms, or as was said."""
+        from app.services.payment_terms import main_days
+
+        given = self.body.get("terms") or "Net 30"
+        receipt = _ON_RECEIPT.search(self.said.whole)
+        if not days and not receipt:
+            own = (getattr(self.party, "terms", None) or "").strip() or "Net 30"
+            if main_days(given) != main_days(own) or main_days(given) is None and given.strip().casefold() != own.casefold():
+                self.say("not_said", f"You did not say when each invoice is due. Check the terms: {_quote(given)}.", "body.terms")
+            return
+        wrote = receipt[0] if receipt else days[0].text
+        wanted = 0 if receipt else int(days[0].got["n"]) if days[0].how == "hence" else None
+        if wanted is None or main_days(given) != wanted:
+            self.say("not_said", f"You wrote \"{_quote(wrote)}\". Each invoice is due by these terms: {_quote(given)}. Check them.", "body.terms")
+
     # -- what the customer gets to read
 
     def read_by_the_customer(self) -> None:
-        if self.kind != "invoice":
+        if not self.bills:
             return
         for line in self.lines:
             text = " ".join(str(line["text"]).split())
@@ -830,7 +1011,7 @@ class _Compare:
                 self.say("wrote", f"The assistant wrote, and your customer reads: \"{_quote(text)}\"", f"{line['at']}description")
         customer = self.party if isinstance(self.party, cards.Customer) else None
         for key, value in self.body.items():
-            if key in cards._PRINTED and value and key not in ("notes", "po_number") and value != getattr(customer, key, None) and not self._own_words(str(value), None):
+            if key in cards._PRINTED and value and key not in ("notes", "po_number", *(("terms",) if self.again else ())) and value != getattr(customer, key, None) and not self._own_words(str(value), None):
                 self.say("wrote", f"The assistant wrote, and your customer reads: \"{_quote(value)}\"", f"body.{key}")
 
     def _own_words(self, text: str, item) -> bool:
@@ -851,7 +1032,7 @@ class _Compare:
                     run.append(w)
             runs.append(run)
             run = []
-        sources = [list(words_of(t)) for t in (*self.said.texts, *own)]
+        sources = [list(words_of(t)) for t in (*self.typed, *own)]
         return all(any(_holds(s, r) for s in sources) for r in runs if r)
 
     def emailed(self) -> None:
@@ -863,6 +1044,13 @@ class _Compare:
             for key in ("subject", "message", "bcc"):
                 if (step["body"] or {}).get(key):
                     self.found.append(_check(step, "wrote", f"The assistant wrote, and your customer reads: \"{_quote(step['body'][key])}\"", f"body.{key}"))
+
+
+def _a_date(year: int, month: int, on: int) -> date | None:
+    try:
+        return date(year, month, on)
+    except ValueError:
+        return None
 
 
 def name_of_list(body: dict) -> str | None:

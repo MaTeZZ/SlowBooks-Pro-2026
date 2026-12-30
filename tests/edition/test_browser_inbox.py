@@ -457,6 +457,29 @@ def test_a_yes_or_no_that_was_not_sent_is_not_shown_as_no(open_inbox, sent, show
     assert [c[2]["fields"] for c in inbox.calls] == ([fields] if fields else [])
 
 
+def test_how_often_is_chosen_and_the_done_card_leads_to_the_page(open_inbox):
+    """A new recurring invoice: how often is one of a list, and what it made
+    is no invoice."""
+    field = {"key": "1.body.frequency", "label": "How often", "type": "often", "value": "monthly", "required": True, "choices": [["weekly", "Every week"], ["monthly", "Every month"], ["yearly", "Every year"]]}
+    title = "New recurring invoice: Miller, $500.00 every month"
+    waits = item("SCHED2", title, None, [], state="needs_you", kind="schedule", tier="single", card={"fields": [field]}, steps=[step(1, "/api/recurring")])
+    done = item("SCHED3", title, None, [], state="applied", kind="schedule", steps=[step(1, "/api/recurring", state="applied", records=[["recurring_invoices", 7]])])
+    inbox = Inbox([waits, done])
+    page = open_inbox(inbox)
+    _look(page, "SCHED2").get_by_role("button", name="Change").click()
+    page.wait_for_selector("#ed-change")
+    often = page.get_by_label("How often")
+    assert often.locator("option:checked").inner_text() == "Every month" and often.locator("option").all_inner_texts() == ["Every week", "Every month", "Every year"]
+    often.select_option(label="Every year")
+    page.click("#ed-change [type=submit]")
+    page.wait_for_selector("#ed-item")
+    assert inbox.calls[0][2]["fields"] == {"1.body.frequency": "yearly"}
+    page.keyboard.press("Escape")
+    page.evaluate("App.navigate('#/inbox/SCHED3')")
+    page.wait_for_selector(".ed-links")
+    assert page.locator(".ed-links a").evaluate_all("all => all.map(a => [a.getAttribute('href'), a.textContent])") == [["#/recurring", "Open the recurring invoices"]]
+
+
 def test_the_password_is_asked_when_the_server_wants_it(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
