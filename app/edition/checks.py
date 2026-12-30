@@ -47,6 +47,7 @@ from app.services.voids import voided_transaction_ids
 NEAR = timedelta(days=7)
 PAID_LATER = timedelta(days=60)  # how long after its date a bill may have been paid by card or bank
 OLD = timedelta(days=365)
+LATE_ALREADY = timedelta(days=3)  # a weekend: an invoice due on receipt, looked at on Monday
 ZERO = Decimal("0")
 OWED_AGAIN = "owed_again"  # passed only because an earlier step voids the old payment
 MATCHED = ("auto", "manual", "added", "in_books")
@@ -141,14 +142,15 @@ class _Check:
         if on is None:
             return
         closed, today = get_closing_date(self.db), date.today()
+        field = "body.dated" if self.books.kind(step) == "recurring" else "body.date"
         if closed and on <= closed:
-            self.say("stop", "closed", f"{day(on)} is in a closed period: the books are closed through {day(closed)}.", step, "body.date")
+            self.say("stop", "closed", f"{day(on)} is in a closed period: the books are closed through {day(closed)}.", step, field)
         elif self.books.kind(step) == "void" or self.books.kind(step) == "recurring" and on == self.books.occurrence(step):
             pass  # the original's date, or the schedule's own
         elif on > today + timedelta(days=1):  # the person's evening can be the server's tomorrow, or the other way round
-            self.say("look", "future", f"The date, {day(on)}, is in the future.", step, "body.date")
+            self.say("look", "future", f"The date, {day(on)}, is in the future.", step, field)
         elif on < today - OLD:
-            self.say("look", "old", f"The date, {day(on)}, is more than a year ago.", step, "body.date")
+            self.say("look", "old", f"The date, {day(on)}, is more than a year ago.", step, field)
         else:
             self.say("ok", "date", f"{day(on)} is in an open period.")
 
@@ -272,6 +274,7 @@ class _Check:
         self.say("ok", "number", f"No other bill from this vendor has the number {given}.")
 
     def _invoice(self, step):
+        from app.edition import schedules
         from app.routes.invoices.helpers import negative_sale_sentence, refuse_due_before_date, refuse_negative_lines, warn_or_refuse_oversell
         from app.services.job_cost_billing import check_links
 
@@ -295,6 +298,8 @@ class _Check:
         if self.origin in ("ai", "document") and (note := " ".join((data.notes or "").split())):
             self.say("look", "note", f"The AI wrote a note your customer will read: \"{note[:120]}{'…' if len(note) > 120 else ''}\"", step, "body.notes")
         self.same_document(step, Invoice, Invoice.total, Invoice.status != InvoiceStatus.VOID, data.customer_id, data.date, money.total, "invoices")
+        if not money.currency and (bills := schedules.running_for(self.db, books.id(data.customer_id), money.total)):
+            self.say("look", "recurring", schedules.runs(bills, money.total), links=[{"text": "Recurring Invoices", "hash": "#/recurring"}])
         if not any(c["code"] == "credit_limit" for c in self.found) and books.get(Customer, data.customer_id).credit_limit:
             self.say("ok", "credit_limit", "The customer stays within their credit limit.")
 
@@ -331,6 +336,8 @@ class _Check:
             self.say("stop", "not_next", f"This installment was made already: the schedule's next one is {day(rec.next_due)}.")
         elif on > rec.next_due and self.origin == "schedule" and self.said_no(rec):
             self.say("stop", "not_next", f"You said not this to the one of {day(rec.next_due)}, and it still comes first. To go on without it, open Recurring Invoices, press \"Prepare and ask me\" beside this schedule and choose \"Skip this one\".")
+        elif on > rec.next_due and self.origin == "schedule" and (why := self.held_up(rec)):
+            self.say("stop", "not_next", f"The one of {day(rec.next_due)} comes first, and it cannot be made as it is: {why}")
         elif on > rec.next_due and self.origin == "schedule":  # its own claim keeps the order, and a batch goes by date
             self.say("ok", "later", f"Due {day(on)}. The one of {day(rec.next_due)} comes first.")
         elif on > rec.next_due:
@@ -347,10 +354,42 @@ class _Check:
         made = self.db.query(Invoice).filter(Invoice.recurring_invoice_id == rec.id, Invoice.date == self.books.dated(step), Invoice.status != InvoiceStatus.VOID).order_by(Invoice.id).first()
         if made is not None:
             self.say("look", "made", f"This schedule already made invoice {made.invoice_number} for that date.", links=[_link(f"Invoice {made.invoice_number}", "invoices", made.id)])
+        elif not any(c["level"] == "stop" for c in self.found):
+            # billed by hand meanwhile. What a schedule made, this one or another of theirs, is an invoice of its own
+            by_hand = sa.and_(Invoice.status != InvoiceStatus.VOID, Invoice.recurring_invoice_id.is_(None))
+            for near in dict.fromkeys((on or rec.next_due, self.books.dated(step) or rec.next_due)):  # its own date still counts when it is given another
+                if not any(c["code"] == "same_amount" for c in self.found):
+                    self.same_document(step, Invoice, Invoice.total, by_hand, rec.customer_id, near, money.total, "invoices")
+        if (dated := self.books.dated(step)) and (due := schedules.owed_by(self.db, rec, dated)) < date.today() - LATE_ALREADY:
+            self.say("look", "late_already", f"{schedules.late_already(dated, due)} To give them the usual time, change the invoice date.", step, "body.dated")
+        with store.read() as c:
+            rule = c and c.execute(sa.select(store.schedule_rules).where(store.schedule_rules.c.recurring_id == rec.id)).first()
+        if why := schedules.other_tax(self.db, rule, rec):
+            self.say("look", "tax_rate", why)
+            self.found[-1]["rate"] = str(schedules.company_rate(self.db))  # a yes to this card answers it (schedules.concluded)
+        self.item_prices(rec)
         if customer.is_active is False:
             self.say("look", "inactive", f"{customer.name} is not an active customer any more. Is this schedule still wanted?")
         if over := self.books.over_limit(customer, money.amount):  # upstream makes it without asking
             self.say("look", "credit_limit", over)
+
+    def held_up(self, rec) -> str | None:
+        """Why the installment that comes first cannot have a yes as it waits
+        now, a closed period for one. Those behind it wait for it."""
+        from app.edition import proposals, schedules
+
+        P, first = store.proposals, rec.next_due.isoformat()
+        with store.read() as c:
+            ref = c and c.execute(sa.select(P.c.ref).where(P.c.subject == schedules.key_of(rec.id, first), P.c.state.in_(proposals.WAITING))).scalar()
+        steps = proposals.get(ref)["steps"] if ref else [schedules.generate(rec.id, first)]
+        return next((c["text"] for c in _Check(self.db, steps, self.origin).all() if c["level"] == "stop"), None)
+
+    def item_prices(self, rec) -> None:
+        """Said and no more: a price agreed with one customer is normal."""
+        for line in rec.lines:
+            item = line.item_id and self.db.get(Item, line.item_id)
+            if item and item.rate and item.rate != line.rate:
+                self.say("ok", "price", f"{item.name} costs {cards.price_text(item.rate)} now. This schedule bills {cards.price_text(line.rate)}.")
 
     def said_no(self, rec) -> bool:
         """Whether a person has turned down the card of the schedule's next
@@ -670,9 +709,10 @@ class _Check:
         """Another item in the Inbox that says the same in other words. One
         that says exactly the same is never saved twice."""
         books, kind, on, amount = self.books, self.books.kind(step), self.books.dated(step), self.books.amount()
-        if amount is None or on is None or kind in ("recurring", "void"):
+        if amount is None or on is None or kind == "void":
             return
-        kinds = ("expense", "bill") if kind in ("expense", "bill") else (kind,)
+        # a schedule's own cards are one for each of its dates: only an invoice somebody prepared beside them
+        kinds = {"expense": ("expense", "bill"), "bill": ("expense", "bill"), "recurring": ("invoice",)}.get(kind, (kind,))
         P, T, mine = store.proposals, store.steps, [s["id"] for s in books.steps if s.get("id")]
         with store.read() as c:
             if c is None:

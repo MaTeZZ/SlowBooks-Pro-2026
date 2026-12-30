@@ -117,6 +117,9 @@ schedule_rules = sa.Table(
     sa.Column("cc", sa.Text),
     sa.Column("base_url", sa.Text),
     sa.Column("content_hash", sa.String(64)),
+    # the company's own sales tax rate when it was last the schedule's as
+    # well, or when the choice was saved; none in a choice of an older version
+    sa.Column("company_rate", sa.String(24)),
     # JSON [address, copies]: where the invoices went when "auto" was chosen
     # or last said yes to, and the new ones a card is asking about
     sa.Column("agreed", sa.Text),
@@ -134,11 +137,14 @@ sent_ledger = sa.Table(
     sa.Column("key", sa.String(80), primary_key=True),  # recurring:12:2026-12-31
     sa.Column("recurring_id", sa.Integer, nullable=False),
     sa.Column("occurrence", sa.String(10), nullable=False),
-    # making -> made -> sending -> sent | failed | unclear
+    # making -> made -> sending -> sent | failed | unclear; void: the invoice
+    # was voided before its email had gone out
     sa.Column("state", sa.String(10), nullable=False),
     sa.Column("invoice_id", sa.Integer),
     sa.Column("recipient", sa.Text),
-    sa.Column("origin", sa.String(8), nullable=False),  # card | auto
+    # card | auto | stopped: an "auto" one whose email stopped them all, and
+    # which waits for a person
+    sa.Column("origin", sa.String(8), nullable=False),
     sa.Column("day", sa.String(10), nullable=False),  # the local date, for the daily limit
     sa.Column("amount", sa.String(24)),
     sa.Column("detail", sa.Text),

@@ -7,6 +7,7 @@ const EditionSchedules = {
     // upstream's pages stay as they are
     _rules: null,
     _open: null,
+    _aDay: null,  // how many go out by themselves on one day, as the server counts
 
     MODES: {
         press: ['Only when I press', () => `Nothing happens by itself. You make each ${T('invoice')} with Enter now or Generate.`],
@@ -15,7 +16,10 @@ const EditionSchedules = {
     },
 
     async _load() {
-        EditionSchedules._rules = await API.get('/edition/schedules').then(r => r.rules || {}, () => null);
+        EditionSchedules._rules = await API.get('/edition/schedules').then(r => {
+            EditionSchedules._aDay = Number(r.a_day) || null;
+            return r.rules || {};
+        }, () => null);
     },
 
     _rule(id) { return (EditionSchedules._rules || {})[id] || { mode: 'press' }; },
@@ -78,6 +82,7 @@ const EditionSchedules = {
                     ${field('password', 'Your password *', 'password', '', 'required autocomplete="current-password"')}
                 </div>
                 <p class="ed-meta">Each one is recorded under your name. A changed schedule, a larger amount or an email that does not go out makes it ask you again.</p>
+                ${EditionSchedules._aDay ? `<p class="ed-meta">At most ${EditionSchedules._aDay} ${T('invoices')} a day go out by themselves, all schedules together. The others wait in your Inbox.</p>` : ''}
             </fieldset>
             <p id="ed-error" class="ed-error" role="alert"></p>
             <div class="form-actions ed-actions">
@@ -151,6 +156,8 @@ const EditionSchedules = {
         if (await EditionSchedules.skipOne(id, next_due, button)) await EditionSchedules._again(id);
     },
 
+    _wentOut: null,
+
     // Asked, then sent. True when it was skipped. The Inbox uses it too.
     async skipOne(id, occurrence, button) {
         if (!await askConfirm(`Skip the ${T('invoice')} of ${formatDate(occurrence)}? It is not made, and the schedule goes on to its next date.`)) return false;
@@ -164,6 +171,49 @@ const EditionSchedules = {
             toast(err.message, 'error');
             return false;
         }
+    },
+
+    // ------------------------------------------------- lines in the Inbox
+
+    // What is due and nobody was told of. It opens the page with the buttons.
+    dueHtml(v) {
+        const said = r => `${r.name}, ${formatCurrency(r.amount)} (${formatDate(r.date)})`;
+        const more = Number(v.count) - Math.min(v.rows.length, 5);
+        const text = `Due and waiting for you: ${v.rows.slice(0, 5).map(said).join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
+        const stuck = v.rows.filter(r => r.why);
+        const invoices = v.rows.some(r => r.kind === 'invoice');
+        return `<section class="ed-group" aria-labelledby="ed-h-due"><h3 id="ed-h-due">Due</h3><ul class="ed-cards"><li class="ed-card ed-card--look" data-due>
+            <div class="ed-card__what"><a class="ed-title" href="#/memorized">${escapeHtml(text)}</a>
+                ${stuck.map(r => `<div class="ed-why">${escapeHtml(`${r.name} could not be entered: ${r.why}`)}</div>`).join('')}
+                <div class="ed-meta">Nothing is made or entered until you press Enter now there.${invoices ? ` To find your recurring ${T('invoices')} here on their dates, choose "Prepare and ask me" beside them.` : ''}</div></div>
+            <div class="ed-card__do"><a class="btn btn-primary" href="#/memorized" aria-label="Open what is due">Open</a></div></li></ul></section>`;
+    },
+
+    // To be read, not to be done: it counts for nothing.
+    wentOutHtml(v) {
+        EditionSchedules._wentOut = v;
+        const n = Number(v.count);
+        return `<p class="ed-meta" id="ed-went-out">Went out by ${n === 1 ? 'itself' : 'themselves'} this week: ${n} ${n === 1 ? T('invoice') : T('invoices')}, ${formatCurrency(v.amount)}.
+            <button type="button" class="tx-plain" onclick="EditionSchedules.showWentOut()">${n === 1 ? 'Show it' : 'Show them'}</button></p>`;
+    },
+
+    showWentOut() {
+        const v = EditionSchedules._wentOut;
+        const left = Number(v.count) - v.rows.length;
+        openModal('Went out by themselves this week', `<ul class="ed-cards">${v.rows.map(r => `<li class="ed-card"><div class="ed-card__what">
+                <a class="ed-title" href="#/invoices/${Number(r.id)}">${escapeHtml(`${T('Invoice')} ${r.number}: ${r.customer}, ${formatCurrency(r.amount)}`)}</a>
+                <div class="ed-meta">Emailed${r.to ? ` to ${escapeHtml(r.to)}` : ''}, ${EditionInbox._when(r.at)}</div></div></li>`).join('')}</ul>
+            ${left > 0 ? `<p class="ed-meta">And ${left} more. The ${T('invoices')} page has them all.</p>` : ''}
+            <div class="form-actions"><button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button></div>`);
+    },
+
+    // An invoice typed on its form for what a schedule bills as well: asked
+    // before it is saved. Upstream asks about the credit limit at that moment.
+    async _both(customer, amount) {
+        let said;
+        try { said = await API.get(`/edition/schedules/same?customer_id=${Number(customer.id)}&amount=${(Number(amount) || 0).toFixed(2)}`); } catch (err) { return true; }
+        if (!said || !said.text) return true;
+        return await askConfirm(`${said.text} Press OK to make this one too.`);
     },
 
     async _again(id) {
@@ -185,6 +235,10 @@ Edition.install('the choice of a recurring invoice', () => {
     const draw = window.listViewHtml;
     window.listViewHtml = function (opts) {
         return draw.call(this, opts && opts.id === 'rec-list' && EditionSchedules._rules ? EditionSchedules._withColumn(opts) : opts);
+    };
+    const limit = InvoicesPage.creditLimitOk;
+    InvoicesPage.creditLimitOk = async function (customer, owed, editingId = null, ...rest) {
+        return await limit.call(this, customer, owed, editingId, ...rest) && (!!editingId || !customer || await EditionSchedules._both(customer, owed));
     };
     const mode = MemorizedPage.modeHtml;
     MemorizedPage.modeHtml = function (r) {

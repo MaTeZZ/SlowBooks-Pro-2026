@@ -60,6 +60,12 @@ def money_text(value, currency: str | None = None) -> str:
     return f"{sign}{currency + ' ' if currency else '$'}{abs(value):,.2f}"
 
 
+def price_text(rate) -> str:
+    """A price for one: bulk goods are priced like $0.045."""
+    rate = Decimal(str(rate)).normalize()
+    return money_text(rate) if rate == _q(rate) else f"${rate:f}"
+
+
 def day(value) -> str:
     """Dec 5, 2026."""
     if isinstance(value, str):
@@ -142,6 +148,7 @@ _FIELDS = {
     "journal": (("date", "date", 1), ("description", _TEXT, 1), ("reference", _TEXT, 0)),
     "payment": (("date", "date", 1), ("amount", "money", 1), ("deposit_to_account_id", "account", 0), ("method", _TEXT, 0), ("check_number", _TEXT, 0), ("reference", _TEXT, 0), ("notes", "longtext", 0)),
     "bill_payment": (("date", "date", 1), ("amount", "money", 1), ("pay_from_account_id", "account", 0), ("method", _TEXT, 0), ("check_number", _TEXT, 0), ("notes", "longtext", 0)),
+    "recurring": (("dated", "date", 0),),
     "invoice_email": (("recipient", _TEXT, 0), ("cc", _TEXT, 0), ("subject", _TEXT, 0), ("message", "longtext", 0)),
 }
 _LINE_FIELDS = {
@@ -791,9 +798,7 @@ class Books:
             out.append(("Schedule", f"{self.party_name(self.party(step))}, {frequency_label(target.frequency).lower()}"))
             for n, ln in enumerate(target.lines, 1):
                 what = ln.description or getattr(self.get(Item, ln.item_id), "name", None) or "No description"
-                rate = Decimal(str(ln.rate)).normalize()
-                price = money_text(rate) if rate == _q(rate) else f"${rate:f}"  # bulk goods are priced like $0.045
-                out.append((f"Line {n}", f"{what}, {Decimal(str(ln.quantity)).normalize():f} x {price}"))
+                out.append((f"Line {n}", f"{what}, {Decimal(str(ln.quantity)).normalize():f} x {price_text(ln.rate)}"))
             if target.tax_rate:
                 out.append(("Tax rate", percent(target.tax_rate)))
         elif self.kind(step) in ("void", "invoice_email", "invoice_mark_sent"):
@@ -882,6 +887,10 @@ class Books:
             text = f"Line {line}, {label(key).lower()}" if line else label(key)
             out.append({"key": f"{n}.body.{path}{key}", "label": text, "type": type_, "value": value, "required": bool(required)})
 
+        if kind == "recurring":  # the date it carries now, unless it was sent where a change does not reach it
+            if "dated" in dict(map(tuple, step["query"] or [])):
+                return out
+            body = {"dated": on.isoformat() if (on := self.dated(step)) else None}
         for key, type_, required in _FIELDS.get(kind, ()):
             if kind == "expense" and "lines" in body and key in ("expense_account_id", "amount") and key not in body:
                 continue  # split: each line has its own

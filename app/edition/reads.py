@@ -107,6 +107,7 @@ LOOKED_AT = frozenset(
 /api/edition/inbox
 /api/edition/proposals/{}
 /api/edition/schedules
+/api/edition/schedules/same
 /api/edition/settings
 /api/email-log
 /api/email-templates

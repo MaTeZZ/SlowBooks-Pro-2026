@@ -80,6 +80,7 @@ class Inbox:
         self.items = usual() if items is None else items
         self.settings = {"paused": False, "batch_total": "10000", "password_from": None}
         self.rules = {}
+        self.same, self.asked_about = None, []  # what a schedule bills this customer as well, for the invoice form
         self.connections = {}
         self.password = "right-pass"
         self.approve = lambda it, body: self._decided(it, "applied")
@@ -130,7 +131,10 @@ class Inbox:
             self.connections[parts[1]] = body["scope"]
             return 200, {"id": int(parts[1]), "scope": body["scope"]}
         if path == "/schedules":
-            return 200, {"rules": self.rules}
+            return 200, {"rules": self.rules, "a_day": 50}
+        if path == "/schedules/same":
+            self.asked_about.append(query)
+            return 200, {"text": self.same}
         if parts[0] == "schedules":
             if parts[-1] == "skip":
                 return 200, {}

@@ -79,7 +79,8 @@ def test_what_was_missed_waits_together(books, smtp, start, frequency, said, car
     schedules.run()
     found = inbox(books)
     assert len(found) == cards and all(c["tier"] == "batch" and said in c["note"] for c in found)
-    assert found[-1]["state"] == "ready", "nothing about the oldest is unusual"
+    late = start == DAYS[40]  # due ten days ago
+    assert found[-1]["state"] == ("needs_you" if late else "ready") and ("late already" in (found[-1]["reason"] or "")) == late, "nothing else about the oldest is unusual"
     assert smtp.mail == []
 
 
@@ -813,9 +814,10 @@ def test_stopped_in_the_middle_nothing_goes_twice(books, smtp, at, invoices, mai
         assert inbox(books) == [] and books.get("/api/invoices").json()[0]["status"] == "sent"
     else:
         (card,) = inbox(books)
-        assert card["kind"] == "invoice_email" and row["origin"] == "card"
+        assert card["kind"] == "invoice_email" and row["origin"] == ("stopped" if state == "unclear" else "card")
         assert any(suspended()) == (state == "unclear")
         assert approve(books, card).json()["state"] == "applied" and len(smtp.mail) == 1
+        assert not any(suspended()), "seen to"
 
 
 # -- each company its own ------------------------------------------------------

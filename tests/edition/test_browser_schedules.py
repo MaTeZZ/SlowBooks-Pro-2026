@@ -7,6 +7,7 @@ pytest.importorskip("playwright.sync_api")
 
 from tests.app_questions import on_question, questions_answered  # noqa: E402
 from tests.edition.inbox_fake import Inbox  # noqa: E402
+from tests.edition.test_browser_inbox import SETTLE, WithMore, open_inbox_fixture  # noqa: E402,F401  (the fixture)
 from tests.test_browser_ui import _open  # noqa: E402
 from tests.test_theme_contrast import browser_fixture  # noqa: E402,F401  (the fixture)
 
@@ -130,6 +131,7 @@ def test_without_asking_needs_a_maximum_an_end_an_address_and_the_password(open_
     save = dialog.get_by_role("button", name="Save")
     for needed in ("to", "max", "until", "password"):
         assert page.evaluate("n => document.getElementById(`ed-auto-${n}`).required", needed), needed
+    assert "At most 50 invoices a day go out by themselves, all schedules together. The others wait in your Inbox." in dialog.inner_text()
     save.click()
     assert fake.calls == [], "nothing is sent without the password"
     page.fill("#ed-auto-until", "2027-06-30")
@@ -230,3 +232,99 @@ def test_the_lists_stay_upstreams_when_the_server_does_not_say(open_page, at, wo
     page = open_page(at, fake)
     assert page.locator("[data-schedule]").count() == 0
     assert words in page.inner_text("#page-content")
+
+
+# -- what the Inbox says of them -----------------------------------------------
+
+DUE = {"n": 1, "count": 7, "rows": [
+    {"kind": "invoice", "id": 3, "name": "Helm & <b>Co</b>", "amount": "100.00", "date": "2026-06-09", "why": None},
+    {"kind": "bill", "id": 3, "name": "Rent", "amount": "1800.00", "date": "2026-06-10", "why": "The books are closed through June 30."},
+    *({"kind": "bill", "id": n, "name": f"Bill {n}", "amount": "5.00", "date": "2026-06-11", "why": None} for n in range(4, 9)),
+]}  # fmt: skip
+WENT = {"n": 0, "count": 3, "amount": "4500.00", "rows": [
+    {"id": n, "number": str(1000 + n), "customer": who, "amount": "1500.00", "at": "2026-12-28T09:00:00+00:00", "to": f"ap{n}@acme.test"} for n, who in ((1, "Quarry"), (2, "<i>Oxford</i>"), (3, "Helm"))
+]}  # fmt: skip
+
+
+def test_what_is_due_and_what_went_out_stand_in_the_inbox(open_inbox):  # noqa: F811
+    inbox = WithMore([])
+    inbox.more = {"due": DUE, "went_out": WENT}
+    page = open_inbox(inbox, width=390, height=800)
+    card = page.locator("[data-due]")
+    assert card.locator(".ed-title").inner_text() == (
+        "Due and waiting for you: Helm & <b>Co</b>, $100.00 (Jun 9, 2026); Rent, $1,800.00 (Jun 10, 2026); Bill 4, $5.00 (Jun 11, 2026); Bill 5, $5.00 (Jun 11, 2026); Bill 6, $5.00 (Jun 11, 2026); and 2 more")
+    assert "Rent could not be entered: The books are closed through June 30." in card.inner_text()
+    assert page.get_attribute("#ed-open", "data-waiting") == "1", "what went out counts for nothing"
+    assert "Nothing is waiting" not in page.inner_text("#ed-open")
+    assert page.inner_text("#ed-went-out").startswith("Went out by themselves this week: 3 invoices, $4,500.00.")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Show them").click()
+    page.wait_for_selector("#modal .ed-title")
+    assert page.locator("#modal .ed-title").all_inner_texts()[1] == "Invoice 1002: <i>Oxford</i>, $1,500.00"
+    assert page.get_attribute("#modal .ed-title", "href") == "#/invoices/1" and "Emailed to ap1@acme.test" in page.inner_text("#modal")
+    page.keyboard.press("Escape")
+    inbox.more = {"went_out": {**WENT, "count": 1, "amount": "1500.00", "rows": WENT["rows"][:1]}}
+    page.evaluate("() => App.navigate(location.hash)")
+    page.wait_for_function("() => document.querySelector('#ed-went-out').textContent.includes('Went out by itself this week: 1 invoice,')")
+    assert "Nothing is waiting for you." in page.inner_text("#ed-open")
+
+
+def test_a_reason_is_said_once(open_inbox):  # noqa: F811
+    from tests.edition.inbox_fake import item
+
+    why = "Your sales tax rate is 9.5% now. This schedule still bills 8%."
+    page = open_inbox(Inbox([
+        item("TAXAA2", "Recurring invoice: Miller, $108.00", "108.00", [], origin="schedule", state="needs_you", tier="single", reason=why, note=why),
+        item("TAXBB3", "Recurring invoice: Swift, $108.00", "108.00", [], origin="schedule", state="needs_you", tier="single", reason="Look at this.", note=why),
+    ]))  # fmt: skip
+    assert [page.inner_text(f'[data-ref="{ref}"]').count(why) for ref in ("TAXAA2", "TAXBB3")] == [1, 1]
+    page.evaluate("() => App.navigate('#/inbox/TAXAA2')")
+    page.wait_for_selector("#ed-item")
+    assert page.inner_text("#ed-item").count(why) == 1
+
+
+# -- typed on the invoice form as well -----------------------------------------
+
+
+def test_the_invoice_form_asks_before_it_bills_what_a_schedule_bills(open_page):
+    fake, posted, asked = Inbox(), [], []
+    page = open_page("#/recurring", fake)
+
+    def saved(route):
+        if route.request.method != "POST":
+            return route.fallback()
+        posted.append(route.request.post_data_json)
+        return route.fulfill(status=201, json={"id": 9, "invoice_number": "1009"})
+
+    page.route("**/api/invoices", saved)
+    on_question(page, lambda q: (asked.append(q.message), q.dismiss() if len(asked) == 1 else q.accept()))
+    page.evaluate("() => InvoicesPage.showForm()")
+    page.wait_for_selector("#invoice-form")
+    page.evaluate("""() => {
+        const form = document.getElementById('invoice-form');
+        form.customer_id.innerHTML = '<option value="1" selected>Miller</option>';
+        InvoicesPage._customers = [{ id: 1, name: 'Miller' }];
+        const row = document.querySelector('#inv-lines tr');
+        row.querySelector('.line-qty').value = '1';
+        row.querySelector('.line-rate').value = '500';
+        form.tax_rate.value = '0';
+        InvoicesPage.recalc();
+    }""")
+    page.route("**/api/edition/schedules/same**", fake.handle)
+    fake.same = "Miller has a recurring invoice of $500.00, next on Jan 31, 2027. Do you want both?"
+    send = "() => document.getElementById('invoice-form').requestSubmit()"
+    page.evaluate(send)
+    for _ in range(200):  # the server is asked first
+        if asked:
+            break
+        page.wait_for_timeout(50)
+    questions_answered(page)
+    assert asked == [fake.same + " Press OK to make this one too."] and posted == [], "Cancel goes back to the form"
+    assert fake.asked_about == [{"customer_id": "1", "amount": "500.00"}]
+    page.evaluate(send)
+    page.wait_for_function("() => !document.getElementById('invoice-form') || document.querySelector('#modal-overlay.hidden')")
+    assert len(posted) == 1 and len(asked) == 2
+    # a server that does not answer, and an invoice that is only changed, are not held up
+    assert page.evaluate("async () => InvoicesPage.creditLimitOk({ id: 1, name: 'Miller' }, 500, 9)") is True and len(asked) == 2
+    page.route("**/api/edition/schedules/same**", lambda r: r.fulfill(status=500, json={"detail": "no"}))
+    assert page.evaluate("async () => InvoicesPage.creditLimitOk({ id: 1, name: 'Miller' }, 500, null)") is True and len(asked) == 2
