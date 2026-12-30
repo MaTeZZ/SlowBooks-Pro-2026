@@ -279,7 +279,7 @@ def test_the_rent_that_is_there_already(open_inbox):  # noqa: F811
                 return 200, {"next_date": "2026-12-01"}
             return super()._answer(method, path, query, body)
 
-    inbox, why = Books([]), 'Oakview Realty has bill INV-11 for $2,000.00, dated Oct 15, 2026, already. If that is the same one, press "It is the same one" in your Inbox, and the next one goes on. If you want both, press Enter now.'
+    inbox, why = Books([]), 'Oakview Realty has bill INV-11 for $2,000.00, dated Oct 15, 2026, already.'
     inbox.more = {"due": {"n": 1, "count": 1, "rows": [{"kind": "bill", "id": 9, "name": "Rent", "amount": "2000.00", "date": "2026-11-01", "why": why, "same": True}]}}
     page = open_inbox(inbox, width=390, height=800)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

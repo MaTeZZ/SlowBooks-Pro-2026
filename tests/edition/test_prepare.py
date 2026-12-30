@@ -239,7 +239,7 @@ def test_money_received_and_a_bill_paid(helper, box):  # noqa: F811
         (f"Miller paid $200 for invoice {there[200][1]}, check 881", GOT, {"customer": "Miller", "amount": 200, "invoices": [there[200][1]], "check_number": 881}, {200: "200.00"}, []),
         ("Miller paid $790", GOT, {"customer": "Miller", "amount": 790}, {500: "500.00", 200: "200.00", 90: "90.00"}, ["not_said"] * 3),
         (f"Miller paid $250 for invoices {there[200][1]} and {there[90][1]}", GOT, {"customer": "Miller", "amount": 250, "invoices": [there[200][1], there[90][1]]}, {200: "200.00", 90: "50.00"}, ["not_said"]),
-        ("Miller paid $200 into Savings", GOT, {"customer": "Miller", "amount": 200, "account": "Savings"}, {200: "200.00"}, ["not_said"]),
+        ("Miller paid $200 into Savings", GOT, {"customer": "Miller", "amount": 200, "account": "Savings"}, {200: "200.00"}, []),
         ("Jones paid $75", GOT, {"customer": "Jones", "amount": 75}, {}, []),
     ]
     for words, tool, args, settled, looks in say:

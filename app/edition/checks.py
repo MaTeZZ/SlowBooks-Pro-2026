@@ -343,9 +343,9 @@ class _Check:
         mine, near = self.vendors(step), (on - timedelta(days=20), on + timedelta(days=20))
         if not mine:
             return False
-        bills = self.db.query(Bill.id).filter(Bill.vendor_id.in_(mine), Bill.status != BillStatus.VOID, Bill.date.between(*near))
+        billed = self.db.query(Bill.id).filter(Bill.vendor_id.in_(mine), Bill.status != BillStatus.VOID, Bill.date.between(*near))
         paid = self.db.query(Transaction.id).filter(Transaction.vendor_id.in_(mine), Transaction.date.between(*near))
-        return bills.first() is not None or paid.first() is not None
+        return billed.first() is not None or paid.first() is not None
 
     def _invoice(self, step):
         from app.edition import schedules

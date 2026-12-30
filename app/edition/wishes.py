@@ -947,7 +947,7 @@ class _Compare:
                 self.say("mixed", f"You wrote \"{_quote(self._phrase(text, word))}\". Check that this is right as it stands here.", self._first_key())
             elif word := re.search(r"(?<![^\s(])\+\s?[$\u20ac\u00a3]?\d[\d.,]*", text):
                 self.say("mixed", f"You wrote \"{word[0].rstrip('.,')}\". This is money you spent. Check that it did not come in.", self._first_key())
-            elif word := re.search(r"(?<![^\s(])[-\u2212]\s?[$\u20ac\u00a3]?\d[\d.,]*|\(\s?-?[$\u20ac\u00a3]?\d[\d.,]*\s?\)", re.sub(r"[-\u2212] ", "  ", text)):
+            elif word := re.search(r"\bminus\s+[$\u20ac\u00a3]?\d[\d.,]*|(?<![^\s(])[-\u2212]\s?[$\u20ac\u00a3]?\d[\d.,]*|\(\s?-?[$\u20ac\u00a3]?\d[\d.,]*\s?\)", re.sub(r"[-\u2212] ", "  ", text)):
                 self.say("mixed", f"You wrote \"{word[0].rstrip('.,')}\". This is money you spent. Check that it did not come back to you.", self._first_key())
             elif self.kind == "expense" and (word := _STILL_OWED.search(text)) and not _PAID_BY.search(text):
                 self.say("mixed", f"You wrote \"{_quote(word[0])}\". This is money you spent already. If you still owe it, it is a bill.", self._first_key())
@@ -959,7 +959,7 @@ class _Compare:
             return None
         name = rf"(?:{'|'.join(own)})\b(?:['\u2019]s)?(?:[\s&,.]+(?:and\s+)?(?:{'|'.join(sorted({re.escape(w) for n in self._called() for w in words_of(n)}, key=len, reverse=True))})\b)*"
         amount = r"\s+[$\u20ac\u00a3]?\d[\d.,]*\b(?!\s*(?:invoice|bill|hours?|hrs?|h|x)\b)"
-        theirs = re.search(rf"(?i)\bfrom\s+(?:the\s+)?{name}|\b{name}\s+(?:(?:has|have|had|just)\s+)?(?:billed|bills|invoiced|invoices|charged|charges|sent|sends|gets(?!\s+(?:an?|the|his|her|their|another)\s+(?:invoice|bill)\b))\b(?!\s*:)|\b(?:give|send|gave|pay)\s+{name}{amount}", text)
+        theirs = re.search(rf"(?i)\bfrom\s+(?:the\s+)?{name}|\b{name}\s+(?:(?:has|have|had|just)\s+)?(?:billed|bills|invoiced|invoices|charged|charges|sent|sends|gets(?!\s+(?:an?|the|his|her|their|another)\s+(?:invoice|bill)\b))\b(?!\s*:)|\b{name}\s+(?:wants|asks(?:\s+for)?)\s+[$\u20ac\u00a3]|\b(?:billed|charged|invoiced|invoice|bill)\s+by\s+{name}|\b(?:give|send|gave|pay)\s+{name}{amount}", text)
         return theirs and theirs[0]
 
     @staticmethod
@@ -1232,7 +1232,7 @@ class _Compare:
             has = {"money": money, "quantity": many, "plain": money | many}.get(f.kind, set())
             if f.kind not in _COUNTS or (f.values | f.bare) & has and not f.foreign or f.kind == "quantity" and any(self._rounded(q, f) for q in many):
                 continue
-            if f.kind == "quantity" and any(_holds(list(words_of(line["text"])), [w for w in words_of(f.text) if w not in _BETWEEN]) for line in self.lines if line["text"]):
+            if f.kind == "quantity" and any(_holds(list(words_of(line["text"])), [w for w in words_of(f.text) if w not in _BETWEEN]) or {_plain(v) for v in f.values} & set(words_of(line["text"])) for line in self.lines if line["text"]):
                 continue  # "3 hours of consulting" as one line of $400
             if not self.bills and f.kind != "percent" and not re.search(r"(?i)\dx\b|\bx\d|\btimes\b|\d x\b", self._around(f)) and (f.kind == "quantity" or marked and not f.marked):
                 continue
@@ -1827,6 +1827,9 @@ class _Compare:
             return True
         if _PAY_THIS_WAY.search(text):
             return False
+        # "3 x Signs" is how PraxeumBooks writes "$700 for three signs" (prepare._priced_in_all)
+        if (some := re.fullmatch(r"(\d+(?:\.\d+)?) x (.+)", text)) and self._given(Decimal(some[1]), True):
+            return self._own_words(some[2], item)
         if _NOT_FOR_THEM.search(text) or self.name and any(in_full(set(words_of(text)), n) for n in self._called()):
             return False
         # one piece of the words; "3 hours of consulting" may be turned round

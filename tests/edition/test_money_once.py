@@ -592,6 +592,9 @@ def test_it_is_the_same_one(books, bank):
     bill(books, who, 2000, account, 4, bill_number="INV-11")
     scheduler_run = run_now()
     assert "It is the same one" in scheduler_run["skipped"][0]["message"]
+    from app.edition import memorized
+
+    assert memorized.SAME in scheduler_run["skipped"][0]["message"].partition(" If that is the same one, press ")[2], "the Inbox leaves this advice out: the button is beside it"
     at = f"/api/edition/schedules/memorized/{rid}/same"
     assert books.post(at, json={"occurrence": ago(3).isoformat()}).status_code == 409
     answer = books.post(at, json={"occurrence": TODAY.isoformat()})

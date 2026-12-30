@@ -1114,7 +1114,7 @@ def _waiting_for_you(db) -> dict | None:
             why = refused.get(r["id"])
         rows.append({
             "kind": r["kind"], "id": r["id"], "name": (r["party"] if r["kind"] == "invoice" else None) or r["name"],
-            "amount": str(r["amount"]), "date": r["next_date"].isoformat(), "why": why and why.partition(" was not entered: ")[2], "same": bool(why and memorized.SAME in why),
+            "amount": str(r["amount"]), "date": r["next_date"].isoformat(), "why": why and why.partition(" was not entered: ")[2].partition(" If that is the same one, press ")[0], "same": bool(why and memorized.SAME in why),
         })
     return {"n": 1, "count": len(rows), "rows": rows[:SHOWN]} if rows else None
 

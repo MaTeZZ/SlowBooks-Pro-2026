@@ -210,8 +210,9 @@ def _run(db, as_of=None, skipped=None):
 
 
 def _one(db, mem, on=None, occurrence=None):
-    if _by_itself.get() and (there := already(db, mem, occurrence or mem.next_date)):
-        raise HTTPException(409, f"{there} If that is the same one, press \"{SAME}\" in your Inbox, and the next one goes on. If you want both, press Enter now.")
+    of = occurrence or mem.next_date
+    if _by_itself.get() and (there := already(db, mem, of)):
+        raise HTTPException(409, f"{there} If that is the same one, press \"{SAME}\" in your Inbox, and the next one goes on. If you want both, press Enter now: that enters the one of {day(of)} beside it.")
     return _enter(db, mem, on, occurrence)
 
 
