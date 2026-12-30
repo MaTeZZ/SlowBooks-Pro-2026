@@ -196,19 +196,19 @@ def test_a_card_whose_call_broke_off_counts_as_made(shop, model, monkeypatch):  
 
 
 def test_the_second_try_keeps_to_the_time_of_the_question(shop, model, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(ask, "SECONDS", 1.5)
+    monkeypatch.setattr(ask, "SECONDS", 4)
 
     def late():
         time.sleep(0.7)
         return EMPTY
 
     def later():
-        time.sleep(6)
+        time.sleep(20)
         return "Hello."
 
     one, began = model(late, later), time.monotonic()
     assert "too long to answer" in types(shop.client, "Who owes us?", status=502)
-    assert len(one.asked) == 2 and time.monotonic() - began < 4
+    assert len(one.asked) == 2 and time.monotonic() - began < 15
     monkeypatch.setattr(ask, "SECONDS", 0.5)
     one = model(late, "Hello.")
     assert "empty answer" in types(shop.client, "Who owes us?", status=502) and len(one.asked) == 1

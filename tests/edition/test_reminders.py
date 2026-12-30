@@ -800,6 +800,7 @@ def test_a_kill_and_whoever_comes_next(books, smtp, point, state, mails, first):
     assert len(set(subjects)) == len(subjects), subjects
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the app is killed by forking it")
 def test_a_later_failure_of_another_reminder_says_nothing_about_this_one(books, smtp):
     smtp.mode = "refuse"
     yes(books, letter(books, late(books, "Anna", 5)))
@@ -815,6 +816,7 @@ def test_a_later_failure_of_another_reminder_says_nothing_about_this_one(books, 
     assert letters_kept()[-1] == (i, 2, "unclear")
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the app is killed by forking it")
 def test_a_backup_made_in_the_middle_of_a_sending(books, smtp):
     """Restored, it says "sending"; whether it went is not in it."""
     i = late(books, "Miller", 5)

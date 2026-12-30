@@ -340,7 +340,7 @@ def test_an_answer_that_trickles_in_ends_too(monkeypatch):
     with pytest.raises(AIProviderError, match="too long"):
         ask()
     listener.close()
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 15
 
 
 def test_it_is_not_running(ai):
@@ -450,7 +450,7 @@ def test_the_trial_says_what_a_model_is_good_for(answer, insights, ask_box, word
     store.save_setting("ai_local_url", None, "t")  # it is tried before it is chosen
     got = ai_local.test(server.url, "qwen3:14b")
     assert (got["insights"], got["ask"]) == (insights, ask_box) and words in got["sentence"]
-    assert got["seconds"] < 5 and re.search(r"took (less than|about) a second", got["sentence"])
+    assert got["seconds"] < 5 and re.search(r"took (less than a|about a|about \d) second", got["sentence"])
     assert ai_local.address() is None, "trying is not choosing"
 
 

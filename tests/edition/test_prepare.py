@@ -506,7 +506,7 @@ def test_a_limit_and_a_switch_leave_the_card(helper, box, monkeypatch):  # noqa:
     assert box("Enter $42.50 at Shell")["stopped"] == ask.STOPPED
     clean()
     helper.asked = []
-    monkeypatch.setattr(ask, "SECONDS", 0.0)
+    monkeypatch.setattr(ask, "SECONDS", -1.0)  # over already: the clock of Windows stands still for 16 ms
     assert "too long" in box("Enter $42.50 at Shell", 502), "without a card it is an error, as before"
 
 

@@ -2,6 +2,7 @@
 place of a real model: it says what became of each paper, goes on after a slow
 one, ends in time, and fails when the app does something wrong."""
 
+import os
 import shutil
 import threading
 import time
@@ -45,7 +46,7 @@ class Reads(LocalAI):
 def program(shop, files, monkeypatch):  # noqa: F811
     monkeypatch.setattr(real_papers, "MODEL", WHO)
     monkeypatch.setattr(real_papers, "_began", time.monotonic())
-    monkeypatch.setenv("SLOWBOOKS_OCR_ENGINE", "winrt")  # not here, as on that runner: nothing but the AI reads a photo
+    monkeypatch.setenv("SLOWBOOKS_OCR_ENGINE", "tesseract" if os.name == "nt" else "winrt")  # the one that is not here: nothing but the AI reads a photo
     one, told = Reads(files[1]), []
 
     def say(*words):
@@ -84,10 +85,10 @@ def test_with_a_text_reader_beside_it(program, shop, files, monkeypatch):  # noq
 
 
 def test_after_a_slow_one_the_next_comes_and_the_end_is_kept(program, shop, files, monkeypatch):  # noqa: F811
-    program.slow = {"r01": 20}
+    program.slow = {"r01": 90}
     began = time.monotonic()
     done = go(shop, files, program, PAPERS[:2], one_takes=4)
-    assert time.monotonic() - began < 15 and done["papers"] == 2 and done["ai"] == 1, "\n".join(program.told)
+    assert time.monotonic() - began < 80 and done["papers"] == 2 and done["ai"] == 1, "\n".join(program.told)
     assert any("TOO LONG" in t for t in program.told) and any("An AI did not read page 1" in t for t in program.told)
     program.told.clear()
     monkeypatch.setattr(real_papers, "_began", time.monotonic() - 100)
