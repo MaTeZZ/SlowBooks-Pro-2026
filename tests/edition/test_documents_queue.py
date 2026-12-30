@@ -119,6 +119,12 @@ def test_closing_gives_the_try_back_unless_it_takes_for_ever(desk):  # noqa: F81
         c.execute(sa.update(store.documents).values(tries=1, started_at="2026-01-01T00:00:00+00:00"))
     documents.let_go()
     assert _tries(ref) == ("reading", 1), f"at it for more than {FILE_SECONDS} seconds: the next start is its last"
+    documents._with_an_ai.add((documents._company(), ref))
+    try:
+        documents.let_go()
+    finally:
+        documents._with_an_ai.clear()
+    assert _tries(ref) == ("reading", 0), "a slow AI had it, and that is not the paper's fault"
 
 
 def test_every_company_is_let_go(desk, monkeypatch):  # noqa: F811

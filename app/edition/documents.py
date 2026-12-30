@@ -101,6 +101,8 @@ _STARTED = store.now()
 _passwords: dict = {}  # {(company, ref): it}, until the app closes: it is never written down
 _ended: dict = {}  # {(company, ref): how often its reader was ended from outside}
 _not_its_fault: set = set()  # papers left in the middle because the books were locked
+_with_an_ai: set = set()  # papers an AI looks at right now: its time is not the file's
+LEFT_AFTER = 45  # minutes after which another worker takes a paper: two pages of a slow AI, and its category
 _pictures: dict = {}  # the pages drawn last
 
 
@@ -297,7 +299,7 @@ def _left_behind() -> None:
         rows = c.execute(sa.select(D.c.id, D.c.ref, D.c.boot_id, D.c.started_at, D.c.tries).where(D.c.state == "reading")).all()
         several = c.dialect.name == "postgresql"  # other workers read too: theirs is left only when it is old
     for row in rows:
-        if several and row.boot_id != BOOT_ID and (row.started_at or "") > _minutes_ago(10):
+        if several and row.boot_id != BOOT_ID and (row.started_at or "") > _minutes_ago(LEFT_AFTER):
             continue
         values = {"state": "stuck", "why": STOPPED, "code": "stopped"} if row.tries >= TRIES else {"state": "waiting"}
         if (_company(), row.ref) in _not_its_fault:
@@ -327,12 +329,13 @@ def _claim():
 def let_go() -> None:
     """The app is closing in the middle of a file: that is not the file's
     fault. Unless it has been at it for longer than any file may take: the one
-    that keeps the queue busy for ever has to come to its last try."""
+    that keeps the queue busy for ever has to come to its last try. The time
+    of an AI, which always ends, is not the file's either."""
     from app.edition.proposals import _minutes_ago
     from app.edition.reading.worker import FILE_SECONDS
     from app.services.auth import BOOT_ID
 
-    mine = sa.and_(D.c.state == "reading", D.c.boot_id == BOOT_ID, D.c.tries > 0, D.c.started_at >= _minutes_ago(FILE_SECONDS / 60))
+    mine = sa.and_(D.c.state == "reading", D.c.boot_id == BOOT_ID, D.c.tries > 0, sa.or_(D.c.started_at >= _minutes_ago(FILE_SECONDS / 60), D.c.ref.in_([ref for company, ref in _with_an_ai if company == _company()])))
     with store.read() as c:
         if c is None or not c.execute(sa.select(D.c.id).where(mine)).first():
             return
@@ -381,10 +384,13 @@ def _what_became(row) -> dict | None:
     if facts.kind != "statement" and not parts and facts.date and facts.sure.get("date"):
         facts.sure["date"] = not _another_day(data, reading.pages, facts.date, password)
     if facts.kind != "statement" and not parts and not _proved(facts):
+        _with_an_ai.add(mine := (_company(), row.ref))
         try:
             facts, how, looks = _ask_ai(row.ref, data, reading, facts, password)
         except Exception:  # what the app read by itself stands without it
             log.exception("An AI could not be asked about paper %s", row.ref)
+        finally:
+            _with_an_ai.discard(mine)
     for name in ("vendor", "number", "to"):
         if v := getattr(facts, name):
             setattr(facts, name, v._replace(printed=_print(v.printed), value=_print(v.value)) if _print(v.value) else None)

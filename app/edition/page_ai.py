@@ -317,7 +317,7 @@ def _draw(data: bytes, page, password=None) -> Image.Image:
 
 def read(cfg: dict, data: bytes, page, kind: str = "receipt", *, password: str | None = None):
     """What an AI reads on one page: Facts, or a StatementPage for kind
-    "statement". Raises Unread, and reading.Unreadable for the file. Up to three minutes, five for an AI on this
+    "statement". Raises Unread, and reading.Unreadable for the file. Up to three minutes, ten for an AI on this
     computer: not for a thread that answers a page."""
     why = not_now(cfg)
     if why:

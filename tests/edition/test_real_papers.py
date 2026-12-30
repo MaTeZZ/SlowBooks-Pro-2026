@@ -97,8 +97,8 @@ def test_after_a_slow_one_the_next_comes_and_the_end_is_kept(program, shop, file
 
 def test_the_hour_is_kept():
     """One paper more after each end, and the workflow still has time for the model itself."""
-    assert real_papers.DIRECT_ENDS < real_papers.ALL_ENDS < 60 * 60
-    assert real_papers.FOR_ONE > ai_local.SECONDS, "a page may take what the app gives it"
+    assert real_papers.DIRECT_ENDS < real_papers.ALL_ENDS < 70 * 60
+    assert real_papers.FOR_ONE > ai_local.PAGE_SECONDS, "a page may take what the app gives it"
     assert real_papers.DIRECT_ENDS > 3 * real_papers.FOR_ONE < real_papers.ALL_ENDS - real_papers.DIRECT_ENDS
 
 

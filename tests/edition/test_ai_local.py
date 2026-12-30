@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 
+import httpx
 import pytest
 
 from app.edition import ai_local, store
@@ -299,6 +300,22 @@ def test_slow_too_slow_and_too_much(ai, monkeypatch):
     server.answer = lambda body: said("x" * 9000)
     with pytest.raises(AIProviderError, match="far more than an answer"):
         ask()
+
+
+def test_a_page_has_longer(ai, monkeypatch):
+    """Real models took 250 to 300 seconds for one on a computer without a
+    graphics card, and with 300 most of their work was thrown away."""
+    assert ai_local.PAGE_SECONDS >= 2 * 300
+    ai(slowly(1.2))
+    monkeypatch.setattr(ai_local, "SECONDS", 0.3)
+    monkeypatch.setattr(ai_local, "PAGE_SECONDS", 30.0)
+    page = {"model": "m", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]}]}
+    here = ai_local.address()
+    at = f"{here.scheme}://{here.netloc}/v1/chat/completions"
+    assert ai_local.send("POST", at, None, page).status_code == 200
+    monkeypatch.setattr(ai_local, "PAGE_SECONDS", 0.3)
+    with pytest.raises(httpx.TimeoutException):
+        ai_local.send("POST", at, None, page)
 
 
 def test_an_answer_that_trickles_in_ends_too(monkeypatch):

@@ -37,6 +37,7 @@ KEY = "local"
 LABEL = "AI on this computer or network"
 NO_KEY = "no-key-needed"  # what upstream finds where it insists on a key; it is never sent
 SECONDS = 300.0  # an answer from an office PC without a graphics card
+PAGE_SECONDS = 600.0  # a page there takes four to five minutes, and nobody waits in front of it
 MAX_ANSWER = 16 * 1024 * 1024
 KNOWN = {11434: "Ollama", 1234: "LM Studio", 8080: "llama.cpp", 1337: "Jan", 4891: "GPT4All"}
 
@@ -325,7 +326,7 @@ def send(method: str, url: str, headers: dict | None, body) -> httpx.Response:
     """To the address in use and nowhere else: no proxy from the environment,
     no redirect, and the connection goes to the address that was checked."""
     here, tried = address(), _trying.get()
-    seconds = SECONDS if method != "GET" else 10.0
+    seconds = 10.0 if method == "GET" else PAGE_SECONDS if isinstance(body, dict) and _shows_a_picture(body) else SECONDS
     if tried:
         seconds = min(seconds, max(1.0, tried[1] - time.monotonic()))
     ips = resolve(here)

@@ -1,6 +1,6 @@
 """A real AI on this computer reads made-up photos and scans, dropped on the
 Inbox like any paper. Not part of the test run (it needs Ollama, a model that
-sees, and most of an hour): the "PraxeumBooks with a real local AI" workflow
+sees, and more than an hour): the "PraxeumBooks with a real local AI" workflow
 runs it.
 
     REAL_AI_MODEL=(one that sees pictures) python -m pytest -s -q tests/edition/real_papers.py
@@ -12,7 +12,7 @@ asked for or not sent. How well the model reads, it prints.
 
 Without a graphics card one paper takes minutes. Each has its time, a paper
 that takes too long is left and the next one comes, and nothing begins that
-would not end within the hour. test_real_papers.py tries all this with a
+would not end in time. test_real_papers.py tries all this with a
 program that answers by a script."""
 
 import http.client
@@ -37,8 +37,8 @@ MODEL = os.environ.get("REAL_AI_MODEL", "")
 pytestmark = pytest.mark.skipif(not MODEL, reason="REAL_AI_MODEL is not set")
 
 KEY = "papers-only-for-tests-7Qx"
-FOR_ONE = 420  # seconds: a page may take the app's 300, and the category comes after it
-DIRECT_ENDS, ALL_ENDS = 33 * 60, 55 * 60  # seconds after the start of the file
+FOR_ONE = 660  # seconds: a page may take the app's 600, and the category comes after it
+DIRECT_ENDS, ALL_ENDS = 34 * 60, 68 * 60  # seconds after the start of the file
 REPAIRS, FUEL, OFFICE, MEALS = "Repairs and Maintenance", "Fuel", "Office Supplies", "Meals"
 # (the paper, the category a person would choose; None: any, or a question),
 # the plain ones first: on a slow computer the last ones are not reached
