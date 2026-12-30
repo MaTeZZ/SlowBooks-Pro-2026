@@ -183,3 +183,31 @@ def test_what_upstream_still_has():
     assert "allow_duplicate_check_number" in inspect.signature(banking.create_bank_transaction).parameters and callable(banking.void_bank_entry)
     assert documents.RECORDS["/api/banking/transactions"][0] == "bank_entry"
     assert Account and AccountType
+
+
+def test_a_refund_of_a_shop_that_was_added_with_its_purchase(shop, known):  # noqa: F811
+    """Both papers dropped together. After the yes to the purchase the shop is
+    a vendor, and the refund's card is theirs."""
+    slip = read(shop, pdf(["FERN & OAK OFFICE", DAY, "Subtotal   180.00", "Sales tax   6.42", "Total   186.42", "Visa ending 0021"]))
+    back = read(shop, pdf(["FERN & OAK OFFICE", "REFUND", DAY, "Subtotal   88.00", "Sales tax   2.17", "Total   90.17", "Visa ending 0021"]))
+    assert body(item(shop, back)).get("payee") and not body(item(shop, back)).get("vendor_id")
+    change(shop, slip, expense_account_id=known["6000"])
+    assert yes(shop, slip).json()["state"] == "applied"
+    one = item(shop, back)
+    assert one["kind"] == "money_back" and body(one).get("vendor_id") and "payee" not in body(one)
+    texts = [c["text"] for c in one["checks"]]
+    assert not any("is not one of your vendors" in t or "You have a vendor called" in t for t in texts), texts
+
+
+def test_what_the_page_does_not_say_is_not_shown_as_printed(shop, monkeypatch):
+    seen = read(shop, pdf(BACK))
+    assert paper(shop, seen["ref"])["facts"]["total"]["there"] is True
+    real = documents.of
+
+    def another(ref):
+        found = real(ref)
+        found.facts.total = found.facts.total._replace(printed="63.20")
+        return found
+
+    monkeypatch.setattr(documents, "of", another)
+    assert paper(shop, seen["ref"])["facts"]["total"]["there"] is False

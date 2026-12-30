@@ -1329,3 +1329,21 @@ def test_another_shop_beside_a_waiting_line_with_an_entry(books):
     assert fates(books.see(ref)) == [("ask", "no_category"), ("there", "near")]
     assert books.yes(ref)["reason"] == "1 line waits on your bank page."
     assert {ln["payee"]: ln["match_status"] for ln in books.page()} == {"Joes Truck Wash": "auto", "NORTHGATE HARDWARE": "unmatched"}
+
+
+def test_done_says_what_still_waits_and_not_what_did(books):
+    vendor = books.post("/api/vendors", name="Harbor Fuel Co")["id"]
+    books.post("/api/bills", vendor_id=vendor, date="2026-09-01", bill_number="7", lines=[{"account_id": books.spend[0], "quantity": 1, "rate": "500.00"}])
+    ref = books.statement(("2026-09-14", "-500.00", "HARBOR FUEL"), ("2026-09-15", "-9.00", "SOMETHING NEW"))
+    books.say(ref, {"n": 1, "decision": "same"})
+    first = "To pay bill 7 of Harbor Fuel Co, press Match on its line there."
+    assert first in books.yes(ref)["reason"]
+
+    def done():
+        return next(i for i in books.client.get("/api/edition/inbox", params={"group": "done"}).json()["items"] if i["ref"] == ref)["reason"]
+
+    paid, other = sorted(books.page(), key=lambda ln: float(ln["amount"]))
+    books.post(f"/api/banking/transactions/{paid['id']}/add", category_account_id=books.spend[0])
+    assert done() == books.see(ref)["reason"] == "1 line waits on your bank page."
+    books.post(f"/api/banking/transactions/{other['id']}/add", category_account_id=books.spend[0])
+    assert not done() and not books.see(ref)["reason"]
