@@ -110,7 +110,8 @@ const EditionInbox = {
 
     // One that cannot be drawn does not take the Inbox with it.
     _moreHtml(more) {
-        return Object.entries(EditionInbox.MORE).map(([name, draw]) => {
+        const last = ['went_out'];  // what is only to be read comes after what waits
+        return Object.entries(EditionInbox.MORE).sort(([a], [b]) => last.includes(a) - last.includes(b)).map(([name, draw]) => {
             if (!more[name]) return '';
             try { return draw(more[name]); } catch (err) { console.error(`PraxeumBooks could not show ${name} in the Inbox`, err); return ''; }
         }).join('');

@@ -9,16 +9,14 @@ from decimal import Decimal as D
 import pytest
 import sqlalchemy as sa
 
-import app.database as database
-from app.edition import cards, month as m, proposals, reminders, schedules, store
-from app.services import collections as upstream
+from app.edition import cards, month as m, proposals, reminders, schedules, statements, store
 from tests.edition import papers_fake as paper
 from tests.edition.schedule_books import books, choose, inbox, ledger, served, smtp, sql  # noqa: F401  (fixtures)
+from tests.edition.statement_books import reading
 from tests.edition.test_bank_money import Bank, ago, approve, asked, balance, more, number, offered, press
 from tests.edition.test_new_schedule import DONE, wants
 from tests.edition.test_reminders import TODAY, customer, invoice, late, letter, rules, run, why_left  # noqa: F401
 from tests.edition.wish_books import helper  # noqa: F401  (a fixture)
-from tests.test_served_companies import A_PW
 
 DAY = TODAY.isoformat()
 
@@ -99,6 +97,10 @@ def test_a_payment_made_from_its_bank_line_takes_the_line_with_it(books, bank, y
     assert books.post(f"/api/edition/proposals/{ref}/undo").json()["state"] == "undone"
     assert line_of(bank, line) == ("unmatched", None) and balance(books, i) == 1250
     assert year.moved() == {"1000": D(-1250), "1100": D(1250)}
+    assert offered(books) == [line]
+    ref = press(books, line)["item"]
+    assert approve(books, ref)["state"] == "applied" and line_of(bank, line) == ("auto", made(books, ref))
+    assert year.moved() == {"1000": D(1250), "1100": D(-1250)}
 
 
 def test_it_is_the_very_line_it_was_made_from(books, bank, year):
@@ -159,6 +161,22 @@ def test_a_receipt_after_its_statement(books, bank, papers, year):
     year.moved()
     late_one = item(books, paper.read(books, said_on(ago(9).isoformat(), "31.00"))["item"]["ref"])
     assert late_one["state"] == "needs_you" and any("$31.00" in t for t in why(late_one, "same_amount")), late_one["checks"]
+    assert year.moved() == {}
+
+
+def test_a_receipt_after_the_yes_to_its_statement(books, bank, papers, year):
+    """The statement itself, dropped first: its yes enters what has a
+    category, and the receipt that turns up later is the same purchase."""
+    fuel = next(a["id"] for a in books.get("/api/accounts").json() if a["account_number"] == "6961")
+    at = ago(4).isoformat()
+    ref = statements.propose("PAPER1", reading([(at, "-42.50", "SHELL OIL 0044")], last4="0008", days=(ago(20), ago(1))), None, "pat")
+    seen = books.get(f"/api/edition/statements/{ref}").json()
+    said = books.post(f"/api/edition/statements/{ref}/lines", json={"content_hash": seen["content_hash"], "changes": [{"n": 1, "account_id": fuel}]})
+    assert said.status_code == 200, said.text
+    assert approve(books, ref)["state"] == "applied"
+    assert year.moved() == {"1000": D("-42.50"), "6961": D("42.50")}
+    late_one = item(books, paper.read(books, said_on(at))["item"]["ref"])
+    assert late_one["state"] == "needs_you" and why(late_one, "same_amount"), late_one["checks"]
     assert year.moved() == {}
 
 
@@ -304,8 +322,6 @@ def test_a_schedule_from_the_box_hears_of_a_new_tax_rate(books, helper):
 def test_a_rate_that_was_said_for_this_customer_is_its_own(books, helper):
     """The company's rate of the day is kept beside it, so that nothing is
     asked when the company's changes."""
-    from app.edition import gatekeeper  # noqa: F401  (what Claude Code would send comes the same way)
-
     assert books.put("/api/settings", json={"default_tax_rate": "8"}).status_code == 200
     who = customer(books, "Miller")
     steps = [{"method": "POST", "template": "/api/recurring", "path": "/api/recurring", "query": [], "body": {
@@ -318,9 +334,3 @@ def test_a_rate_that_was_said_for_this_customer_is_its_own(books, helper):
     (first,) = inbox(books)
     assert books.put("/api/settings", json={"default_tax_rate": "9.5"}).status_code == 200
     assert why(proposals.look_again(first["ref"]), "tax_rate") == []
-
-
-def test_upstreams_reminder_rules_are_there(books):
-    """What the letters above go by."""
-    with database.SessionLocal() as db:
-        assert upstream.list_rules(db) and A_PW

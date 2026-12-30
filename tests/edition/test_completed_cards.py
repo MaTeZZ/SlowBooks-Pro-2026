@@ -181,7 +181,8 @@ def test_it_completes_the_apps_own_card(office):
     assert one["state"] == "needs_you" and said(one, "filled_in") == ("look", "Claude Code filled in what PraxeumBooks could not tell: the category. Compare it with the paper.")
     assert said(one, "category")[1].startswith("The AI chose the category Fuel.") and one["reason"] != said(one, "filled_in")[1], "what is particular about it is said first"
     [listed] = office.get("/api/edition/inbox").json()["items"]
-    assert listed["ref"] == one["ref"] and office.get("/api/edition/count").json()["waiting"] == 1
+    count = office.get("/api/edition/count").json()
+    assert listed["ref"] == one["ref"] and count["waiting"] - count["more"] == 1, count  # a schedule of the books is due as well
     shown = office.get(f"/api/edition/proposals/{old['ref']}").json()
     assert shown["state"] == "replaced" and [e["data"]["by"] for e in shown["history"] if e["event"] == "replaced"] == [one["ref"]]
     assert yes(office, now).json()["state"] == "applied" and paper(office, seen["ref"])["shown"] == "entered"
