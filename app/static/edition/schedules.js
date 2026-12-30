@@ -178,15 +178,16 @@ const EditionSchedules = {
     // ------------------------------------------------- lines in the Inbox
 
     // What is due and nobody was told of. It opens the page with the buttons.
+    // Only those who may press them are told (routes._more), so: data-write.
     dueHtml(v) {
         const said = r => `${r.name}, ${formatCurrency(r.amount)} (${formatDate(r.date)})`;
         const more = Number(v.count) - Math.min(v.rows.length, 5);
         const text = `Due and waiting for you: ${v.rows.slice(0, 5).map(said).join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
         const stuck = v.rows.filter(r => r.why);
         const invoices = v.rows.some(r => r.kind === 'invoice');
-        return `<section class="ed-group" aria-labelledby="ed-h-due"><h3 id="ed-h-due">Due</h3><ul class="ed-cards"><li class="ed-card ed-card--look" data-due>
+        return `<section class="ed-group" data-write aria-labelledby="ed-h-due"><h3 id="ed-h-due">Due</h3><ul class="ed-cards"><li class="ed-card ed-card--look" data-due>
             <div class="ed-card__what"><a class="ed-title" href="#/memorized">${escapeHtml(text)}</a>
-                ${stuck.map(r => `<div class="ed-why">${escapeHtml(`${r.name} could not be entered: ${r.why}`)}${r.same ? ` <button type="button" class="tx-plain" data-same="${Number(r.id)}" onclick="EditionSchedules.sameOne(${Number(r.id)}, '${escapeHtml(r.date)}', this)">It is the same one</button>` : ''}</div>`).join('')}
+                ${stuck.map(r => `<div class="ed-why">${escapeHtml(`${r.name} could not be entered: ${r.why}`)}${r.same ? ` <button type="button" class="tx-plain" data-same="${Number(r.id)}" data-date="${escapeHtml(r.date)}" onclick="EditionSchedules.sameOne(${Number(r.id)}, this.dataset.date, this)">It is the same one</button>` : ''}</div>`).join('')}
                 <div class="ed-meta">Nothing is made or entered until you press Enter now there.${invoices ? ` To find your recurring ${T('invoices')} here on their dates, choose "Prepare and ask me" beside them.` : ''}</div></div>
             <div class="ed-card__do"><a class="btn btn-primary" href="#/memorized" aria-label="Open what is due">Open</a></div></li></ul></section>`;
     },

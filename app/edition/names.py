@@ -19,6 +19,7 @@ from app.models.classes import TxnClass
 from app.models.contacts import Customer, Vendor
 from app.models.items import Item
 from app.models.jobs import Job
+from app.services.account_label import account_label
 from app.services.possible_duplicates import similar_payees
 
 MOST = 5  # names given back when several could be meant
@@ -139,7 +140,7 @@ def every(db, kind: str) -> list:
     out = []
     for a in rows:
         path = shown_account(a)
-        out.append((a.id, path, [path, a.name, *([a.account_number, f"{a.account_number} {a.name}"] if a.account_number else [])]))
+        out.append((a.id, path, [path, a.name, *([a.account_number, account_label(a.account_number, a.name, sep=" ")] if a.account_number else [])]))
     return out
 
 

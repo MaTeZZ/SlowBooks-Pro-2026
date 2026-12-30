@@ -211,7 +211,18 @@ def _run(db, as_of=None, skipped=None):
 
 def _one(db, mem, on=None, occurrence=None):
     of = occurrence or mem.next_date
-    if _by_itself.get() and (there := already(db, mem, of)):
+    there = None
+    if _by_itself.get():
+        # Upstream's claim first, taken back after the look: a run that has
+        # read cannot wait its turn on SQLite, and would call the company file
+        # busy because somebody pressed Enter now at that moment.
+        look = db.begin_nested()
+        try:
+            memorized_service.claim_occurrence(db, mem, of)
+            there = already(db, mem, of)
+        finally:
+            look.rollback()
+    if there:
         raise HTTPException(409, f"{there} If that is the same one, press \"{SAME}\" in your Inbox, and the next one goes on. If you want both, press Enter now: that enters the one of {day(of)} beside it.")
     return _enter(db, mem, on, occurrence)
 
