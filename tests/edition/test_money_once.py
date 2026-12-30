@@ -11,6 +11,7 @@ import pytest
 import app.database as database
 from app.edition import bank_money, reminders, schedules
 from app.services import scheduler
+from app.services.settings_service import set_setting
 from tests.edition.schedule_books import books, choose, inbox, schedule, served, smtp, sql  # noqa: F401  (fixtures)
 from tests.edition.test_bank_money import AT, Bank, ago, approve, asked, bank, customer, invoice, late, letter, more, offered, pay, press  # noqa: F401
 from tests.edition.test_reminders import TODAY, rules  # noqa: F401
@@ -160,13 +161,18 @@ def test_no_letter_is_ticked_while_the_banks_lines_are_weeks_old(books, bank):
     with database.SessionLocal() as db:
         from app.services import collections
 
-        sends, skipped = collections.plan_reminders(db, date.today())
+        assert len(collections.plan_reminders(db, date.today())[0]) == 1, "a person who presses the button has their reasons"
+        mark = reminders._by_itself.set(False)
+        try:
+            sends, skipped = collections.plan_reminders(db, date.today())
+        finally:
+            reminders._by_itself.reset(mark)
         assert sends == [] and "the newest line from your bank is of" in skipped[0]["reason"]
     bank.came(-3, "SHOP", days=1)
     assert letter(books, i)["picked"] is True
 
 
-def test_one_reminder_each_after_a_break(books, monkeypatch):
+def test_one_reminder_each_after_a_break(books):
     """The app was closed for weeks, and three invoices came due."""
     who = customer(books, "Quarry")
     for days in (70, 60, 50):
@@ -178,11 +184,20 @@ def test_one_reminder_each_after_a_break(books, monkeypatch):
             return len(collections.plan_reminders(db, date.today())[0])
 
         assert runs() == 3, "as upstream does it"
-        mark = reminders._after_a_break.set(True)
-        try:
-            assert runs() == 1
-        finally:
-            reminders._after_a_break.reset(mark)
+        for closed, n in ((False, 3), (True, 1)):
+            mark = reminders._by_itself.set(closed)
+            try:
+                assert runs() == n
+            finally:
+                reminders._by_itself.reset(mark)
+        # as upstream starts it once a day
+        said = []
+        for last, wants in (("", False), (ago(1).isoformat(), False), (ago(21).isoformat(), True)):
+            set_setting(db, collections.LAST_RUN_KEY, last)
+            db.commit()
+            reminders._run_if_due(lambda db, today: said.append(reminders._by_itself.get()), db, date.today())
+            assert said[-1] is wants
+        assert reminders._by_itself.get() is None
 
 
 # -- billed twice --------------------------------------------------------------
@@ -203,11 +218,13 @@ def checks_of(client, rid, on):
 
 
 def test_a_copy_of_last_months_invoice_is_seen_by_the_schedule(books):
-    """Pressed Duplicate, and then the date comes with "send without asking"."""
+    """Pressed Duplicate twelve days ago, and then the date comes with "send
+    without asking"."""
     rid = schedule(books, start=TODAY.isoformat(), rate=500, name="Miller")
     [(who,)] = sql("SELECT customer_id FROM recurring_invoices WHERE id = :i", i=rid)
     old = invoice(books, who, 12, amount=500)
     copy = books.post(f"/api/invoices/{old}/duplicate").json()
+    sql("UPDATE invoices SET date = :d WHERE id = :i", d=ago(12).isoformat(), i=copy["id"])
     choose(books, rid, "auto")
     schedules.run()
     [card] = inbox(books)

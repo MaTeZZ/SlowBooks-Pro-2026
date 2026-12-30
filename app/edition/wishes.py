@@ -129,7 +129,7 @@ _SAYS_NOTHING = frozenset(
     "customer client company vendor supplier mr mrs ms dr number nr num due terms net day days date dated within payable upon receipt "
     "work works worked job service services item items line lines".split()
 ) - {"off", "so"}
-_OF_A_PAYMENT = frozenset("paid pays pay payment payments received receive check checks cheque chk cash card credit debit visa deposited deposit into account bank transfer ach wire mark marked settle settled full balance they he she customer's via towards".split())
+_OF_A_PAYMENT = frozenset("paid pays pay payment payments received receive check checks cheque chk cash card credit debit visa deposited into account bank transfer ach wire mark marked settle settled full balance they he she customer's via towards".split())
 _OF_A_SCHEDULE = frozenset("start starts starting begin begins beginning first last recurring repeating repeat schedule scheduled automatic automatically ongoing regular regularly standing subscription time times until till end ends ending stop stops after that month months monthly week weekly year yearly quarter quarterly every on".split())
 # what stands before a name without being part of it
 _BEFORE_A_NAME = frozenset(
@@ -756,7 +756,8 @@ class _Compare:
         """"Miller paid $500" is no invoice to Miller."""
         text = self.piece.text if self.piece else self.said.whole
         if (found := _ANOTHER_KIND.get(self.kind)) and (word := found[0].search(text)):
-            self.say("mixed", f"You wrote \"{_quote(word[0])}\". {found[1]} Check that it is what you want.", self._first_key())
+            begins = re.search(r"[^\W\d_]*$", text[: word.start()])[0]  # "hasn't paid", and not "n't paid"
+            self.say("mixed", f"You wrote \"{_quote(begins + word[0])}\". {found[1]} Check that it is what you want.", self._first_key())
         elif word := _NOT_SURE.search(text):
             self.say("not_said", f"You wrote \"{word[0]}\". Check the amount.", self._first_key())
         elif self.kind in ("expense", "bill", "vendor_credit"):

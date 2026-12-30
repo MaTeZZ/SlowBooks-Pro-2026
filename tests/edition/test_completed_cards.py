@@ -208,9 +208,9 @@ def test_what_was_not_read_is_looked_at(office, data, says):
 def test_not_this_brings_the_apps_own_card_back(office):
     seen = half(office)
     old = item(office, seen)
-    for memo in (None, "Two bags of screws"):  # and another one may be tried
-        new = item(office, office.claude(at_new_shop(office, memo=memo), seen["ref"]).json()["item"])
-        assert [c["text"] for c in new["checks"] if c["code"] == "turned_down"] == (['You said not this to another card for this paper: "not that".'] if memo else [])
+    for other in ({}, {"expense_account_id": office.known["6000"]}):  # and another one may be tried
+        new = item(office, office.claude(at_new_shop(office, **other), seen["ref"]).json()["item"])
+        assert [c["text"] for c in new["checks"] if c["code"] == "turned_down"] == (['You said not this to another card for this paper: "not that".'] if other else [])
         no = office.post(f"/api/edition/proposals/{new['ref']}/reject", json={"content_hash": new["content_hash"], "why": "not that"})
         assert no.json() == {"ref": new["ref"], "state": "rejected", "back": old["ref"]}
         back = item(office, paper(office, seen["ref"]))
@@ -227,24 +227,30 @@ def test_the_very_same_card_does_not_come_back(office):
     old, new = item(office, seen), item(office, office.claude(at_new_shop(office), seen["ref"]).json()["item"])
     office.post(f"/api/edition/proposals/{new['ref']}/reject", json={"content_hash": new["content_hash"], "why": "The total is $40"})
     again = office.claude(at_new_shop(office), seen["ref"])
-    assert again.status_code == 409 and again.json()["detail"] == 'The person said no to exactly this: "The total is $40". Ask them before you propose it again.'
+    assert again.status_code == 409 and again.json()["detail"] == 'The person said no to exactly this: "The total is $40". Ask them before you propose it again. If they want it entered after all, they press "Prepare it again" beside the paper on the Documents page.'
     assert item(office, paper(office, seen["ref"]))["ref"] == old["ref"]
     [row] = [r for r in office.assistant.ask("list_inbox_documents") if r["ref"] == seen["ref"]]
     assert row["missing"] == "the category" and row["said_no"] == ["The total is $40"]
 
 
-def test_a_paper_that_was_turned_down_is_left_alone(office):
-    """"Private, not the company's" counts until the person takes it up again."""
+def test_a_paper_that_was_turned_down(office):
+    """"Private, not the company's": the same entry does not come back, in
+    whatever words, and another one repeats what the person said."""
     ready = read(office, shell(DAY))
     one = item(office, ready)
     office.post(f"/api/edition/proposals/{one['ref']}/reject", json={"content_hash": one["content_hash"], "why": "private, not the company's"})
-    for steps in (spent(office), spent(office, memo="Van")):
-        lost = office.claude(steps, ready["ref"])
-        assert lost.status_code == 409 and "said no to" in lost.json()["detail"] and "private, not the company's" in lost.json()["detail"], lost.text
-    with pytest.raises(proposals.Refused, match="The person said no to this paper"):  # the box on the Inbox too
-        proposals.save([step(s["path"], s["body"]) for s in spent(office, memo="Van")], origin="ai", proposer="anna", document=ready["ref"], wish="WISH22")
+    same = [{"path": s["path"], "body": {**s["body"], "memo": "Van"}} for s in one["steps"]]
+    lost = office.claude(same, ready["ref"])
+    assert lost.status_code == 409 and lost.json()["detail"].startswith('The person said no to exactly this: "private, not the company\'s".'), lost.text
+    with pytest.raises(proposals.Refused, match="The person said no to exactly this"):  # the box on the Inbox too
+        proposals.save([step(s["path"], s["body"]) for s in same], origin="ai", proposer="anna", document=ready["ref"], wish="WISH22")
+    held = office.claude(spent(office, expense_account_id=office.known["6000"]), ready["ref"])
+    new = item(office, held.json()["item"])
+    assert new["state"] == "needs_you" and 'You said not this to another card for this paper: "private, not the company\'s".' in [c["text"] for c in new["checks"] if c["level"] == "look"]
+    # taken up again by the person, it is as new
+    office.post(f"/api/edition/proposals/{new['ref']}/reject", json={"content_hash": new["content_hash"]})
     assert office.post(f"/api/edition/documents/{ready['ref']}/again").status_code == 200
-    assert read_again(office, ready)["item"]["state"] == "ready", "the app makes its card as before"
+    assert read_again(office, ready)["item"]["state"] == "ready"
 
 
 def test_what_is_not_on_the_paper_is_said(office):

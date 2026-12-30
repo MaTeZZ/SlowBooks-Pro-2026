@@ -904,7 +904,7 @@ def on_another_day(db, account_id: int, called: list, amount, on: date, since: d
     if not theirs or any(abs((r.date - on).days) <= NEAR for r in theirs):
         return None
     r = theirs[0]
-    text = f"Your bank page has {money_text(abs(amount))} on {day(r.date)}, {_quoted(_text(r.payee, r.description))}. Is this the payment? If it is, change the date to {day(r.date)}: PraxeumBooks then finds the line by itself."
+    text = f"Your bank page has {money_text(abs(amount))} on {day(r.date)}, {_quoted(_text(r.payee, r.description))}. Is this the payment? If it is, press Match on that line after your yes, or give this the date {day(r.date)}."
     return text, bank_page(account_id)
 
 

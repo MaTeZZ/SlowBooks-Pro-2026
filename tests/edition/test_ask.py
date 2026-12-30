@@ -15,7 +15,7 @@ from app.services.ai_service import AIProviderError
 from tests.edition.ask_ai import KEY, ai, any_ai  # noqa: F401
 from tests.edition.ask_books import THIS, books  # noqa: F401
 
-NOTHING_PREPARED = {"wish": None, "cards": [], "asks": None, "stopped": None}
+NOTHING_PREPARED = {"wish": None, "cards": [], "asks": None, "stopped": None, "left": None}
 YEAR = {"start_date": f"{THIS}-01-01", "end_date": f"{THIS}-12-31"}
 
 

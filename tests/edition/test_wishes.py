@@ -580,8 +580,9 @@ def test_payments_are_held_against_the_words_too(cards):
     for words in ("Got $500 from Miller", "Received a $500 payment from Miller today", "Miller has paid the $500 in full"):
         assert wishes.compare(paid("500", "500"), words, {}) == [], words
     # somebody who has not paid
-    for words in ("Miller has not paid the $500", "Miller never paid the $500", "Miller did not pay the $500", "Miller hasn't paid the $500 yet", "Miller still owes $500", "Miller promised to pay $500", "Miller will pay $500", "Miller says he paid $500", "Miller paid $500 as a deposit for the garden"):
+    for words in ("Miller has not paid the $500", "Miller never paid the $500", "Miller did not pay the $500", "Miller hasn't paid the $500 yet", "Miller still owes $500", "Miller promised to pay $500", "Miller will pay $500", "Miller says he paid $500", "Miller paid $500 as a deposit for the next job"):
         assert "mixed" in codes(wishes.compare(paid("500", "500"), words, {})), words
+    assert wishes.compare(paid("500", "500"), "Miller hasn't paid the $500 yet", {})[0]["text"].startswith("You wrote \"hasn't paid\".")
     for words in ("I did not pay Elm the $1,800", "We will pay Elm $1,800 from Checking", "Schedule a payment to Elm of $1,800"):
         assert "mixed" in codes(wishes.compare(bill, words, {})), words
 

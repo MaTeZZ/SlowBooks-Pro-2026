@@ -205,7 +205,7 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     content = hash_of(steps)
     if document and (token_hash or wish):
         with store.read() as c:
-            if said := c and (half or documents._live(c, document) is None) and _turned_down(c, document, content, half):
+            if said := c and (half or documents._live(c, document) is None) and _turned_down(c, document, steps):
                 found.insert(0, said)
     state, reason = judge(tier, found)
     ref = store.new_ref()
@@ -219,7 +219,7 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
                     store.note(c, "replaced", now.ref, proposer, by=ref)
                 if token_hash or wish:
                     documents.refuse_for_assistant(c, document)
-                    _turned_down(c, document, content, half)
+                    _turned_down(c, document, steps)
                 elif live := documents._live(c, document):  # two people said what it is at the same moment
                     return c.execute(sa.select(P.c.ref).where(P.c.document == document, P.c.state == live).order_by(P.c.id.desc())).scalar(), True
             made = c.execute(
@@ -254,20 +254,35 @@ def said_no(c, document: str) -> list:
     newest first, since they last took it up themselves."""
     e = store.evidence.c
     since = c.execute(sa.select(sa.func.max(e.id)).where(e.ref == document, e.event.in_(("paper_again", "paper_kind", "paper_password")))).scalar() or 0
-    q = sa.select(P.c.ref, P.c.origin, P.c.content_hash, e.data).join(P, P.c.ref == e.ref).where(e.event == "rejected", e.id > since, P.c.document == document, P.c.state == "rejected")
+    q = sa.select(P.c.id, P.c.ref, e.data).join(P, P.c.ref == e.ref).where(e.event == "rejected", e.id > since, P.c.document == document, P.c.state == "rejected")
     return [(row, " ".join(str(_load(row.data, {}).get("why") or "").split())) for row in c.execute(q.order_by(e.id.desc()))]
 
 
-def _turned_down(c, document: str, content: str, half) -> dict | None:
+def _what_it_books(steps: list) -> str:
+    """The same entry in other words is the same entry."""
+    def bare(value):  # noqa: E306
+        if isinstance(value, dict):
+            return {k: bare(v) for k, v in value.items() if v not in (None, "", []) and k not in ("memo", "description", "notes", "reference")}
+        if isinstance(value, list):
+            return [bare(v) for v in value]
+        number = None if isinstance(value, bool) else money(value)
+        return str(value).strip().casefold() if number is None or not number.is_finite() else f"{number.normalize():f}"
+
+    return json.dumps([[s["template"], bare(s["body"] or {})] for s in steps], sort_keys=True)
+
+
+def _turned_down(c, document: str, steps: list) -> dict | None:
     """A person said no to a card of this paper. The same one does not come
-    back, nor any while they said no to the paper itself; another one says so."""
+    back; another one may be better, and says what they said: it is never
+    Ready."""
     if not (gone := said_no(c, document)):
         return None
     reason = lambda why: f': "{checks.quote(why)}"' if why else ""  # noqa: E731
-    if same := next((g for g in gone if g[0].content_hash == content), None):
-        raise Refused(f"The person said no to exactly this{reason(same[1])}. Ask them before you propose it again.")
-    if gone[0][0].origin == "document" and not half:
-        raise Refused(f"The person said no to this paper{reason(gone[0][1])}. Propose nothing for it. If they want it entered after all, they press \"Prepare it again\" beside it on the Documents page.")
+    now = _what_it_books(steps)
+    for row, why in gone:
+        old = [_step(s) for s in c.execute(sa.select(T).where(T.c.proposal_id == row.id).order_by(T.c.position))]
+        if _what_it_books(old) == now:
+            raise Refused(f"The person said no to exactly this{reason(why)}. Ask them before you propose it again. If they want it entered after all, they press \"Prepare it again\" beside the paper on the Documents page.")
     return {"level": "look", "code": "turned_down", "text": cards.one_stop(f"You said not this to another card for this paper{reason(gone[0][1])}.")}
 
 

@@ -1069,7 +1069,9 @@ def use(rule_id: int, subject: str, body: str, actor: str) -> int:
 # -- upstream's own runs -------------------------------------------------------
 
 
-_after_a_break: ContextVar[bool] = ContextVar("edition_reminders_after_a_break", default=False)
+# None: a person pressed a button. In a run by itself: whether the app was
+# closed for weeks before it
+_by_itself: ContextVar[bool | None] = ContextVar("edition_reminders_by_itself", default=None)
 
 
 def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
@@ -1086,7 +1088,8 @@ def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
 
     went = _recent(db, _Who(get_all_settings(db)), ours, gap, today, theirs=False)
     used, out = {(r.invoice_id, r.rule_id) for r in ours}, []
-    newest, told = bank_money.behind(db, today), set()  # whom this run writes to already
+    alone = _by_itself.get()
+    newest, told = bank_money.behind(db, today) if alone is not None else None, set()  # told: whom this run writes to already
     for s in sends:
         hold = kept.holds.get(s["invoice"].id)
         if _runs(hold, today):
@@ -1101,7 +1104,7 @@ def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
             out.append(f"may be paid already: {money[0].short}")
         elif newest:
             out.append(f"may be paid already: the newest line from your bank is of {cards.day(newest)}")
-        elif _after_a_break.get() and told & _mail(s["to"]).keys:
+        elif alone and told & _mail(s["to"]).keys:
             out.append("another reminder goes to them today")
         else:
             told |= _mail(s["to"]).keys
@@ -1160,11 +1163,11 @@ def _run_if_due(theirs, db, today):
 
     last = get_all_settings(db).get(upstream.LAST_RUN_KEY) or ""
     # the app was closed for weeks: what came due meanwhile is not all sent at once
-    mark = _after_a_break.set(bool(last) and last < (today - timedelta(days=GAP)).isoformat())
+    mark = _by_itself.set(bool(last) and last < (today - timedelta(days=GAP)).isoformat())
     try:
         return theirs(db, today)
     finally:
-        _after_a_break.reset(mark)
+        _by_itself.reset(mark)
 
 
 def _send_email(theirs, *args, **named):
