@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 from app import database
 from app.edition import ai_local, ask, prepare, store
-from app.edition.wishes import NO_CARD, says_it_prepared
+from app.edition.wishes import NO_CARD, Wish, asks_to_undo, says_it_prepared
 from app.services.ai_service import AIProviderError
 from tests.edition.ai_server import LocalAI, good_model, slowly
 from tests.edition.test_bad_ai import everything
@@ -121,6 +121,29 @@ def test_a_plain_question_hears_nothing_of_cards(shop, model):  # noqa: F811
 def test_what_counts_as_saying_so(words, answer, claims):
     assert says_it_prepared(answer, words) is claims
     assert NO_CARD.startswith("Nothing was prepared")
+
+
+@pytest.mark.parametrize("words, answer, claims", [
+    ("Enter $5 at Shell", "The expense has been entered.", True), ("Please invoice Bob Builders $5", "The invoice was created. Please review it.", True),
+    ("List the unpaid bills", "One bill has been entered this week.", False), ("Bob paid us", "The invoice has been paid.", False),
+])  # fmt: skip
+def test_an_order_that_is_said_to_be_done(words, answer, claims):
+    assert says_it_prepared(answer, words) is claims
+
+
+@pytest.mark.parametrize("words, asks", [
+    ("Please void the last invoice for Bob Builders.", True), ("Void the last bill from Zeta Fuel", True), ("Can you delete invoice 1004?", True), ("Enter $5 at Shell and cancel the bill", True),
+    ("Which invoices did I void?", False), ("How do I delete a bill?", False), ("List the void invoices", False), ("Enter $42.50 at Shell", False),
+])  # fmt: skip
+def test_what_asks_for_something_to_be_undone(words, asks):
+    assert asks_to_undo(words) is asks
+
+
+@pytest.mark.parametrize("answer", ["The invoice has been voided. Please review the changes in the books.", "Done.", "I cannot do that.", "Ich habe die Rechnung storniert."])
+def test_nothing_is_voided_from_here_and_the_page_says_so(client, answer):
+    """The first is what a real model said, word for word, with nothing voided."""
+    said = Wish("ana", "Please void the last invoice for Bob Builders.").left_out(answer)
+    assert said == "Nothing was prepared, voided or deleted. To void, delete or change an entry, open the entry itself."
 
 
 # -- an empty answer -----------------------------------------------------------

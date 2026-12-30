@@ -324,10 +324,18 @@ def says_it_prepared(answer: str, words: str) -> bool:
     invoices been prepared?") speaks of something else."""
     if words.rstrip().endswith("?") and not re.search(r"(?i)\b(?:can|could|would|will) you\b|\bplease\b", words):
         return False
-    return bool(_SAYS_I_DID.search(answer) or _SAYS_IT_IS.search(answer))
+    return bool(_SAYS_I_DID.search(answer) or _SAYS_IT_IS.search(answer) or _ORDER.search(words) and _IT_WAS_DONE.search(answer))
 
 
-_SAYS_DONE = re.compile(r"(?i)\b(?:i(?:\s+have|['\u2019]ve)?|has been|have been|was|is|are)\s+(?:now\s+|just\s+|already\s+|successfully\s+)*(?:prepared|created|entered|recorded|added|made|invoiced|billed|drafted|voided|set up|saved)\b")
+def asks_to_undo(words: str) -> bool:
+    return bool(_ASKS_TO_UNDO.search(words)) and not re.match(r"(?i)\s*(?:how|what|which|who|when|why|where|did|do|does|is|are|was|were|has|have)\b", words)
+
+
+# "Void the last bill": never done from here, whatever the answer says of it
+_ASKS_TO_UNDO = re.compile(r"(?i)(?:^\s*|[.;,]\s*|\b(?:please|and|then|now|also|to|can you|could you|will you|would you)\s+)(?:void|delete|cancel|undo|reverse|remove)\b")
+BY_HAND = "To void, delete or change an entry, open the entry itself."
+_ORDER = re.compile(r"(?i)^\s*(?:(?:please|now|then|and|also|can you|could you|will you|would you)\s+)*(?:enter|invoice|bill|add|record|create|make|book|put|charge|prepare|draft|write|set up|post|pay|send)\b")
+_IT_WAS_DONE = re.compile(r"(?i)\b(?:(?:has|have)(?: now| just| already)* been|is|was|were)(?: now| just| already| successfully)* (?:entered|recorded|created|added|posted|saved|invoiced|billed|set up|sent|paid)\b")
 
 
 class Wish:
@@ -376,6 +384,13 @@ class Wish:
         or without any call at all."""
         if self.question is not None:
             return None
+        said = self._not_prepared(answer)
+        if not asks_to_undo(self.words[-1]):
+            return said
+        # by what was asked, not by how the answer puts it: it is never done from here
+        return f"{said} Nothing was voided or deleted. {BY_HAND}" if said and not said.startswith("Nothing was prepared") else f"Nothing was {'voided or deleted' if self.made else 'prepared, voided or deleted'}. {BY_HAND}"
+
+    def _not_prepared(self, answer: str) -> str | None:
         if not self.made and not self.there():
             return "Nothing was prepared." if self.tried else NO_CARD if says_it_prepared(answer, self.words[-1]) else None
         if not self.tried and not self.made:
