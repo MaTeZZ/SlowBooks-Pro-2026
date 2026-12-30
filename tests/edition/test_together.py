@@ -136,4 +136,4 @@ def test_an_accountants_copy_is_closed_to_all_of_it(books, helper, monkeypatch):
     refused = books.post(ASK, json={"question": "Enter $42.50 at Shell"})
     if refused.status_code == 200:  # upstream lets the box through only when it is no copy
         assert refused.json()["cards"] == [] and "accountant's copy" in helper.system
-    assert set(routes.MORE) == {"reminders", "month"}
+    assert {"reminders", "money", "month"} <= set(routes.MORE), "there is something of each to be closed"

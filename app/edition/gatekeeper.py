@@ -236,7 +236,7 @@ async def take(app, body, *, proposer, token_hash=None, document=None, wish=None
     than "ai": a person's own press (bank_money.prepare), with its `subject`."""
     from app.edition import proposals
 
-    if (bad := await run_in_threadpool(closed, wish is not None, origin != "ai")) is not None:
+    if (bad := await (run_in_threadpool(closed, wish is not None) if origin == "ai" else run_in_threadpool(closed, person=True))) is not None:
         return None, bad
     try:
         text = json.dumps(body, allow_nan=False, ensure_ascii=False)
