@@ -264,6 +264,10 @@ def _kind(paper: _Paper) -> tuple[str, bool]:
     bill, receipt, invoice = (bool(p.search(t)) for p, t in ((_BILL, text), (_RECEIPT, _ACCEPTS.sub("", text)), (_INVOICE, text)))
     if named is not None and _ASKED_FOR.search(text) and any(i == named and re.search(r"(?i)\b(invoice|bill)\b", t) for i, t in first):
         receipt = bool(_PAYMENT.search(_NOT_YET.sub("", _ACCEPTS.sub("", text))))
+    # "Bill to:" stands on a receipt too
+    headed = any(i == named and re.search(r"(?i)\breceipt\b", t) or re.fullmatch(r"(?i)(payment|sales|official|cash) receipt", t) for i, t in first)
+    if headed and not invoice and not _ASKED_FOR.search(text) and re.search(r"(?i)\bpaid (with|by|in full)\b", _NOT_YET.sub("", text)):
+        return "receipt", True
     if bill or invoice and paper.printed:
         # "Paid by card" on a bill: it is not owed any more
         return ("bill", bool(invoice or _SAYS_BILL.search(text)) and not receipt) if bill or not receipt else ("receipt", False)

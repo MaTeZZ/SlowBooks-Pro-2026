@@ -4,10 +4,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import Field
 
-from app.edition import proposals, routes, schedules
+from app.edition import memorized, proposals, routes, schedules, store
 from app.edition.routes import _approver, _refused, confirm_password
 from app.edition.bodies import StrictModel
 
@@ -60,6 +60,18 @@ def choose(recurring_id: int, body: Choice, request: Request):
         return schedules.choose(recurring_id, wanted, actor)
     except proposals.Refused as exc:
         raise _refused(exc) from None
+
+
+@router.post("/memorized/{memorized_id}/same")
+def same_one(memorized_id: int, body: Skip, request: Request):
+    """The books have this one already: the next date moves on, and nothing
+    is entered."""
+    actor = _approver(request)
+    if (following := memorized.the_same_one(memorized_id, body.occurrence)) is None:
+        raise HTTPException(409, "This one is not waiting any more. Look at the Inbox again.")
+    with store.write() as c:
+        store.note(c, "memorized_same", None, actor, memorized_id=memorized_id, occurrence=body.occurrence.isoformat())
+    return {"next_date": following.isoformat()}
 
 
 @router.post("/{recurring_id}/skip")

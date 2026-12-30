@@ -201,8 +201,13 @@ def since_the_one_before(rec, on: date) -> date:
     made by hand since then can be this one."""
     from app.services.recurring_service import _advance_next_due, anchor_day_of
 
-    before = (on - timedelta(days=n) for n in range(1, 400))
-    last = next((d for d in before if _advance_next_due(d, rec.frequency, anchor_day_of(rec)) == on), on - checks.NEAR)
+    # from its first one on: any day of a month leads to the same next date
+    last, d = None, rec.start_date
+    for _ in range(4000):
+        if d >= on:
+            break
+        last, d = d, _advance_next_due(d, rec.frequency, anchor_day_of(rec))
+    last = last or on - (_advance_next_due(on, rec.frequency, anchor_day_of(rec)) - on)
     return min(last + timedelta(days=1), on - checks.NEAR)
 
 
@@ -1083,6 +1088,7 @@ def _waiting_for_you(db) -> dict | None:
     """What is due, and nothing makes a card for it or enters it: recurring
     invoices without a choice, bills and journal entries that only remind,
     and those that could not be entered by themselves."""
+    from app.edition import memorized
     from app.services import memorized_service, scheduler
 
     with store.read() as c:
@@ -1108,7 +1114,7 @@ def _waiting_for_you(db) -> dict | None:
             why = refused.get(r["id"])
         rows.append({
             "kind": r["kind"], "id": r["id"], "name": (r["party"] if r["kind"] == "invoice" else None) or r["name"],
-            "amount": str(r["amount"]), "date": r["next_date"].isoformat(), "why": why and why.partition(" was not entered: ")[2],
+            "amount": str(r["amount"]), "date": r["next_date"].isoformat(), "why": why and why.partition(" was not entered: ")[2], "same": bool(why and memorized.SAME in why),
         })
     return {"n": 1, "count": len(rows), "rows": rows[:SHOWN]} if rows else None
 

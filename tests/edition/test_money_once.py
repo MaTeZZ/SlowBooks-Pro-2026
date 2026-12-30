@@ -96,6 +96,89 @@ def test_add_all_takes_what_nothing_speaks_against(books, bank):
     assert done["added"] == 2 and done["skipped"] == [] and all(bank.line(i).match_status == "added" for i in lines)
 
 
+def test_one_payment_for_some_of_a_vendors_bills(books, bank):
+    """$150.00 for two bills of three, and $50.00 on account: neither is a new cost."""
+    phone = bank.accounts["6000"]
+    who = vendor(books, "Verizon")
+    for n, amount in enumerate((89.5, 60.5, 70)):
+        bill(books, who, amount, phone, 9 + n, bill_number=f"V-{n}")
+    rule(books, "VERIZON", phone)
+    two, part = bank.came(-150, "VERIZON WIRELESS AUTOPAY"), bank.came(-50, "VERIZON WIRELESS PART")
+    done = add_all(bank)
+    said = "You owe Verizon $220.00. If this paid some of it, press Match on it and then Pay bills"
+    assert done["added"] == 0 and {x["id"]: x["reason"] for x in done["skipped"]} == {two: said, part: said}
+    # added all the same, one by one: Month end names both
+    for line in (two, part):
+        assert books.post(f"/api/banking/transactions/{line}/add", json={"category_account_id": phone}).status_code == 200
+    rows = [r["text"] for month in {ago(2).strftime("%Y-%m")} for r in books.get(f"/api/edition/month/{month}/unusual").json()["rows"]]
+    assert sum("You owe Verizon $220.00. If this paid some of it, the cost counts twice" in t for t in rows) == 2, rows
+
+
+def test_several_ticked_lines_are_asked_about_like_all_of_them(books, bank):
+    phone = bank.accounts["6000"]
+    bill(books, vendor(books, "Verizon"), 89.5, phone, 9, bill_number="V-1")
+    rule(books, "VERIZON", phone)
+    rule(books, "SHELL", phone)
+    paid, fuel = bank.came(-89.5, "VERIZON WIRELESS AUTOPAY"), bank.came(-31, "SHELL OIL 0045")
+    done = add_all(bank, line_ids=[paid, fuel])
+    assert done["added"] == 1 and [x["id"] for x in done["skipped"]] == [paid] and "Pay bills" in done["skipped"][0]["reason"]
+    assert add_all(bank, line_ids=[paid])["added"] == 1, "one ticked alone is the person's word"
+
+
+def test_a_deposit_of_two_checks_that_were_typed(books, bank):
+    income = bank.accounts["4000"]
+    rule(books, "DEPOSIT", income)
+    for name, amount in (("Miller Signs", 500), ("Quarry", 300)):
+        i = invoice(books, customer(books, name), 20, amount=amount)
+        who = books.get(f"/api/invoices/{i}").json()["customer_id"]
+        assert books.post("/api/payments", json={"customer_id": who, "date": ago(4).isoformat(), "amount": amount, "allocations": [{"invoice_id": i, "amount": amount}]}).status_code == 201
+    line = bank.came(800, "MOBILE DEPOSIT")
+    done = add_all(bank)
+    assert done["added"] == 0 and done["skipped"][0]["id"] == line
+    assert done["skipped"][0]["reason"] == "2 payments you entered, together $800.00, still wait to be deposited. If this is their deposit, enter the deposit instead"
+
+
+def test_a_deposit_of_two_open_invoices_that_was_added_as_income(books, bank):
+    for name, amount in (("Miller Signs", 500), ("Quarry", 300)):
+        invoice(books, customer(books, name), 20, amount=amount)
+    line = bank.came(800, "MOBILE DEPOSIT")
+    assert books.post(f"/api/banking/transactions/{line}/add", json={"category_account_id": bank.accounts["4000"]}).status_code == 200
+    rows = [r["text"] for r in books.get(f"/api/edition/month/{ago(2):%Y-%m}/unusual").json()["rows"]]
+    assert any("to Miller Signs and Invoice" in t and "are open and come to the same amount" in t for t in rows), rows
+
+
+def test_a_payment_of_somebody_else_does_not_stand_in_the_way(books, bank):
+    """Miller's $340.00 of four weeks ago is none of Patel's."""
+    old = invoice(books, customer(books, "Miller Signs"), 50, amount=340)
+    who = books.get(f"/api/invoices/{old}").json()["customer_id"]
+    assert books.post("/api/payments", json={"customer_id": who, "date": ago(27).isoformat(), "amount": 340, "deposit_to_account_id": bank.account, "allocations": [{"invoice_id": old, "amount": 340}]}).status_code == 201
+    invoice(books, customer(books, "Patel Dental"), 20, amount=340)
+    line = bank.came(340, "PATEL DENTAL ACH CREDIT")
+    assert offered(books) == [line] and asked(books) == {}
+    # an entry of theirs, or one without a name, is still pointed out
+    other = invoice(books, customer(books, "Quarry"), 20, amount=77)
+    who = books.get(f"/api/invoices/{other}").json()["customer_id"]
+    assert books.post("/api/payments", json={"customer_id": who, "date": ago(20).isoformat(), "amount": 77, "deposit_to_account_id": bank.account, "allocations": []}).status_code == 201
+    mine = bank.came(77, "ACH CREDIT QUARRY")
+    assert mine not in offered(books) and "Your books have $77.00" in asked(books)[mine]
+
+
+def test_the_slip_of_a_purchase_whose_bank_line_was_added_first(books, bank):
+    from app.edition import proposals
+
+    fuel, shell = bank.accounts["6000"], vendor(books, "Shell")
+    line = bank.came(-142.5, "SHELL OIL 0044", days=1)
+    assert books.post(f"/api/banking/transactions/{line}/add", json={"category_account_id": fuel}).status_code == 200
+
+    def looks(days, amount="142.50"):
+        body = {"vendor_id": shell, "date": ago(days).isoformat(), "amount": amount, "expense_account_id": fuel, "paid_from_account_id": bank.account}
+        _, found = proposals.looked_at([{"method": "POST", "template": "/api/expenses", "path": "/api/expenses", "query": [], "body": body}], "document")
+        return [c["text"] for c in found if c["level"] == "look" and "142.50" in c["text"]]
+
+    assert looks(10) == [f"Your books have $142.50 from your bank page on {bank_money.day(ago(1))} already, \"SHELL OIL 0044\". Is this the same purchase?"]
+    assert len(looks(1)) == 1 and looks(40) == [] and looks(10, "142.51") == []
+
+
 # -- whose line it is ----------------------------------------------------------
 
 
@@ -172,6 +255,44 @@ def test_no_letter_is_ticked_while_the_banks_lines_are_weeks_old(books, bank):
     assert letter(books, i)["picked"] is True
 
 
+def test_the_banks_own_rhythm(books, bank):
+    """An account that moves once a month is not weeks behind, nor is one whose
+    feed came in today; one that nobody could bring up to date for ten weeks is."""
+    i = late(books, "Quarry", 40)
+    savings = Bank(books, "Savings", "1015")
+    for days in (95, 64, 33):
+        savings.came(1.23, "INTEREST PAID", days=days)
+    assert letter(books, i)["picked"] is True
+    for days in (3, 9, 12, 20):
+        bank.came(-20 - days, "SHOP", days=days)
+    assert letter(books, i)["picked"] is True
+
+
+def test_a_quiet_account_with_todays_feed(books, bank):
+    from datetime import datetime, timezone
+
+    i = late(books, "Quarry", 40)
+    for days in (33, 30, 27, 21):
+        bank.came(-20 - days, "SHOP", days=days)
+    assert letter(books, i)["picked"] is False
+    with database.SessionLocal() as db:
+        set_setting(db, "simplefin_last_sync", datetime.now(timezone.utc).isoformat())
+        db.commit()
+    assert letter(books, i)["picked"] is True
+
+
+def test_ten_weeks_away(books, bank):
+    i = late(books, "Quarry", 40)
+    for days in (80, 77, 74, 70):
+        bank.came(-20 - days, "SHOP", days=days)
+    x = letter(books, i)
+    assert x["picked"] is False and x["why"].startswith("The newest line from your bank is of ")
+    # who worked in the books meanwhile brings no lines any more on purpose
+    sql("UPDATE audit_log SET timestamp = :at WHERE id = (SELECT max(id) FROM audit_log)", at=f"{ago(9).isoformat()} 12:00:00")
+    customer(books, "Somebody new")  # the answer is kept until something changes
+    assert letter(books, i)["picked"] is True
+
+
 def test_one_reminder_each_after_a_break(books):
     """The app was closed for weeks, and three invoices came due."""
     who = customer(books, "Quarry")
@@ -232,6 +353,21 @@ def test_a_copy_of_last_months_invoice_is_seen_by_the_schedule(books):
     assert sql("SELECT count(*) FROM invoices") == [(2,)]
 
 
+@pytest.mark.parametrize("often, start, on, before", [
+    ("monthly", "2026-10-05", "2026-11-05", "2026-10-05"), ("monthly", "2026-08-15", "2026-11-15", "2026-10-15"), ("monthly", "2026-08-31", "2026-11-30", "2026-10-31"),
+    ("monthly", "2026-11-05", "2026-11-05", "2026-10-06"), ("weekly", "2026-10-02", "2026-11-06", "2026-10-30"), ("quarterly", "2026-01-01", "2026-10-01", "2026-07-01"),
+])  # fmt: skip
+def test_since_the_installment_before(books, often, start, on, before):
+    """Any day of October leads to November 5: it goes from the first one on,
+    and in the first days of a month as at its end."""
+    from app.models.recurring import RecurringInvoice
+
+    rid = schedule(books, start=start, rate=500, name="Miller", frequency=often)
+    with database.SessionLocal() as db:
+        since = schedules.since_the_one_before(db.get(RecurringInvoice, rid), date.fromisoformat(on))
+    assert since == min(date.fromisoformat(before) + timedelta(days=1), date.fromisoformat(on) - timedelta(days=7))
+
+
 def test_an_invoice_of_before_the_last_installment_is_no_question(books):
     rid = schedule(books, start=TODAY.isoformat(), rate=500, name="Miller")
     [(who,)] = sql("SELECT customer_id FROM recurring_invoices WHERE id = :i", i=rid)
@@ -276,6 +412,20 @@ def test_money_that_came_before_the_schedules_invoice(books, bank):
     rid = schedule(books, start=ago(3).isoformat(), rate=500, name="Miller Signs")
     bank.came(500, "ACH CREDIT MILLER SIGNS", days=2)
     assert checks_of(books, rid, ago(3).isoformat())["bank_line"].startswith("$500.00 came into Checking on ")
+
+
+def test_the_payment_that_was_typed_for_last_months_invoice(books, bank):
+    """Paid on the 29th each month, typed by hand and never matched: it is no
+    payment of the invoice that comes on the 1st."""
+    rid = schedule(books, start=TODAY.isoformat(), rate=500, name="Miller Signs")
+    [(who,)] = sql("SELECT customer_id FROM recurring_invoices WHERE id = :i", i=rid)
+    bank.came(500, "ACH CREDIT MILLER SIGNS", days=2)
+    assert "bank_line" in checks_of(books, rid, TODAY.isoformat())
+    old = invoice(books, who, 5, amount=500)  # dated 35 days ago
+    assert books.post("/api/payments", json={"customer_id": who, "date": ago(2).isoformat(), "amount": 500, "allocations": [{"invoice_id": old, "amount": 500}]}).status_code == 201
+    assert "bank_line" not in checks_of(books, rid, TODAY.isoformat())
+    bank.came(500, "ACH CREDIT MILLER SIGNS 2", days=1)
+    assert "bank_line" in checks_of(books, rid, TODAY.isoformat()), "a second one is"
 
 
 # -- what enters itself --------------------------------------------------------
@@ -330,6 +480,126 @@ def test_a_memorized_rent_and_its_receipt(books, bank):
         run = scheduler.run_due_schedules(db, TODAY, include_recurring=False)
     assert run["entered"] == [] and "Your books have $900.00 on" in run["skipped"][0]["message"], run
     assert net(account) == Decimal("900.00")
+
+
+def run_now(on=None):
+    with database.SessionLocal() as db:
+        return scheduler.run_due_schedules(db, on or TODAY, include_recurring=False)
+
+
+def journal(client, bank, name, account, amount, credit=None, on=None):
+    lines = [{"account_id": account, "debit": amount}, {"account_id": credit or bank.account, "credit": amount}]
+    made = client.post("/api/memorized", json={"kind": "journal", "name": name, "description": name, "mode": "auto", "frequency": "monthly", "start_date": (on or TODAY).isoformat(), "lines": lines})
+    assert made.status_code in (200, 201), made.text
+    return made.json()["id"]
+
+
+def looks_of(template, body):
+    from app.edition import proposals
+
+    _, found = proposals.looked_at([{"method": "POST", "template": template, "path": template, "query": [], "body": body}], "document")
+    return [c["text"] for c in found if c["level"] == "look"]
+
+
+def test_the_landlords_bill_is_dated_weeks_before_the_day_it_is_due(books, bank):
+    who, account = vendor(books, "Oakview Realty"), bank.accounts["6000"]
+    rent(books, who, account, TODAY)
+    body = {"vendor_id": who, "date": ago(17).isoformat(), "due_date": TODAY.isoformat(), "bill_number": "INV-11", "lines": [{"account_id": account, "amount": 2000}]}
+    # its paper first: the card says it, and the run leaves the other alone
+    assert any(t.startswith("Rent, $2,000.00, is entered by itself on ") for t in looks_of("/api/bills", body))
+    bill(books, who, 2000, account, 17, bill_number="INV-11", due_date=TODAY.isoformat())
+    assert run_now()["entered"] == [] and net(account) == Decimal("2000.00")
+
+
+def test_last_months_bill_due_at_its_end_is_not_this_months(books, bank):
+    who, account = vendor(books, "Oakview Realty"), bank.accounts["6000"]
+    rent(books, who, account, TODAY)
+    bill(books, who, 2000, account, 30, bill_number="INV-10", due_date=ago(1).isoformat())
+    assert len(run_now()["entered"]) == 1
+
+
+def test_the_paper_after_the_one_that_entered_itself(books, bank):
+    who, account = vendor(books, "Oakview Realty"), bank.accounts["6000"]
+    rent(books, who, account, TODAY)
+    assert len(run_now()["entered"]) == 1
+    body = {"vendor_id": who, "date": ago(12).isoformat(), "due_date": TODAY.isoformat(), "bill_number": "INV-11", "lines": [{"account_id": account, "amount": 2000}]}
+    assert any("Memorized Transactions entered it. Is this the same one?" in t for t in looks_of("/api/bills", body)), looks_of("/api/bills", body)
+    bill(books, who, 2000, account, 12, bill_number="INV-11", due_date=TODAY.isoformat())
+    rows = [r["text"] for r in books.get(f"/api/edition/month/{TODAY:%Y-%m}/unusual").json()["rows"]]
+    assert any(t.startswith("Oakview Realty has two bills of $2,000.00") for t in rows), rows
+
+
+def test_the_receipt_of_a_rent_that_entered_itself(books, bank):
+    """A journal entry names nobody."""
+    account = bank.accounts["6000"]
+    journal(books, bank, "Rent", account, 900, on=ago(2))
+    assert len(run_now()["entered"]) == 1
+    body = {"payee": "Oakview Realty", "date": ago(2).isoformat(), "amount": "900.00", "expense_account_id": account, "paid_from_account_id": bank.account}
+    assert any(t.startswith("Your books have $900.00 on ") and "(Rent)" in t for t in looks_of("/api/expenses", body)), looks_of("/api/expenses", body)
+    assert not any("already" in t for t in looks_of("/api/expenses", body | {"amount": "901.00"}))
+
+
+def test_a_rent_that_was_paid_without_the_vendor_from_the_list(books, bank):
+    """Typed with the name alone, or added from the bank's line by a rule."""
+    who, account = vendor(books, "Oakview Realty"), bank.accounts["6000"]
+    rent(books, who, account, TODAY)
+    made = books.post("/api/expenses", json={"payee": "Oakview Realty", "date": ago(1).isoformat(), "amount": "2000.00", "expense_account_id": account, "paid_from_account_id": bank.account})
+    assert made.status_code in (200, 201), made.text
+    run = run_now()
+    assert run["entered"] == [] and "Your books have $2,000.00 on" in run["skipped"][0]["message"], run
+
+
+def test_the_banks_line_of_a_bill_that_enters_itself_soon(books, bank):
+    who, account = vendor(books, "Oakview Realty"), bank.accounts["6000"]
+    rent(books, who, account, TODAY + timedelta(days=2))
+    rule(books, "OAKVIEW", account)
+    line = bank.came(-2000, "OAKVIEW REALTY ACH", days=1)
+    done = add_all(bank)
+    assert done["added"] == 0 and done["skipped"][0]["reason"].startswith("Rent, a bill for this amount, enters itself on "), done
+    assert books.post(f"/api/banking/transactions/{line}/add", json={"category_account_id": account}).status_code == 200
+    run = run_now(TODAY + timedelta(days=2))
+    assert run["entered"] == [] and "OAKVIEW" in run["skipped"][0]["message"], run
+
+
+def test_two_that_enter_themselves_with_one_amount(books, bank):
+    """The truck's and the van's depreciation; and a small purchase in the
+    category of the bank's fee."""
+    account = bank.accounts["6000"]
+    for name in ("Depreciation truck", "Depreciation van"):
+        journal(books, bank, name, account, 100, on=ago(3))
+    assert len(run_now()["entered"]) == 2
+    books.post("/api/expenses", json={"payee": "Joe", "date": ago(7).isoformat(), "amount": "12.00", "expense_account_id": account, "paid_from_account_id": bank.account})
+    journal(books, bank, "Bank fee", account, 12)
+    assert [e["name"] for e in run_now()["entered"]] == ["Bank fee"]
+
+
+def test_the_script_for_a_servers_cron(books, bank, capsys):
+    import runpy
+    from pathlib import Path
+
+    who, account = vendor(books, "Oakview Realty"), bank.accounts["6000"]
+    rent(books, who, account, TODAY)
+    bill(books, who, 2000, account, 0, bill_number="INV-11")
+    runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "edition" / "run_recurring.py"), run_name="__main__")
+    said = capsys.readouterr().out
+    assert "Oakview Realty has bill INV-11 for $2,000.00" in said and net(account) == Decimal("2000.00"), said
+
+
+def test_it_is_the_same_one(books, bank):
+    """One press, and the next month goes on by itself."""
+    who, account = vendor(books, "Oakview Realty"), bank.accounts["6000"]
+    rid = rent(books, who, account, TODAY)
+    bill(books, who, 2000, account, 4, bill_number="INV-11")
+    scheduler_run = run_now()
+    assert "It is the same one" in scheduler_run["skipped"][0]["message"]
+    at = f"/api/edition/schedules/memorized/{rid}/same"
+    assert books.post(at, json={"occurrence": ago(3).isoformat()}).status_code == 409
+    answer = books.post(at, json={"occurrence": TODAY.isoformat()})
+    assert answer.status_code == 200 and date.fromisoformat(answer.json()["next_date"]) > TODAY + timedelta(days=26)
+    assert books.post(at, json={"occurrence": TODAY.isoformat()}).status_code == 409, "pressed twice"
+    assert run_now()["skipped"] == [] and net(account) == Decimal("2000.00")
+    following = date.fromisoformat(answer.json()["next_date"])
+    assert len(run_now(following)["entered"]) == 1 and net(account) == Decimal("4000.00")
 
 
 def test_what_enters_itself_goes_on_every_month(books, bank):

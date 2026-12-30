@@ -136,7 +136,7 @@ def check(on_it, step) -> None:
         _there_already(on_it, step, customer, name, data, total)
         on_it.same_document(step, Invoice, Invoice.total, Invoice.status != InvoiceStatus.VOID, customer.id, first, total, "invoices")
     _waits_already(on_it, step, name, data, total)
-    if not any(c["level"] == "look" and c["code"] in ("running", "in_inbox") for c in on_it.found):
+    if not any(c["code"] == "running" or c["level"] == "look" and c["code"] == "in_inbox" for c in on_it.found):
         say("ok", "running", f"{name} has no other recurring invoice.")
 
 
@@ -145,7 +145,7 @@ def _there_already(on_it, step, customer, name, data, total) -> None:
     from app.edition import cards, schedules
     from app.edition.cards import day, money_text
 
-    others = []
+    others, texts = [], {" ".join((ln.description or "").casefold().split()) for ln in data.lines} - {""}
     for rec in on_it.db.query(RecurringInvoice).filter(RecurringInvoice.customer_id == customer.id, RecurringInvoice.is_active).order_by(RecurringInvoice.id):
         if rec.end_date and rec.next_due > rec.end_date:
             continue
@@ -155,7 +155,11 @@ def _there_already(on_it, step, customer, name, data, total) -> None:
         if comes_to == total and rec.frequency == data.frequency:
             on_it.say("look", "running", f"{name} has this already: {said}. Is a second one wanted?", links=[PAGE])
             return
-        others.append(said)
+        others.append((said, comes_to != total and texts and not texts & {" ".join((ln.description or "").casefold().split()) for ln in rec.lines}))
+    if others and all(another for _, another in others):
+        on_it.say("ok", "running", f"{name} has another recurring invoice: {'; '.join(o for o, _ in others[:3])}. This one is for something else, and comes on top of it.", links=[PAGE])
+        return
+    others = [said for said, _ in others]
     if others:
         on_it.say("look", "running", f"{name} has a recurring invoice already: {'; '.join(others[:3])}. This one comes on top of it.", links=[PAGE])
 

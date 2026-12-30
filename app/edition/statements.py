@@ -412,6 +412,9 @@ class _Booked:
         for invoice in self.invoices.get(amount, ()) if coming else ():
             who = self.db.get(Customer, invoice.customer_id).name
             add(f"i{invoice.id}", f"the open invoice {invoice.invoice_number} to {who}", f"Invoice {invoice.invoice_number} to {who} is open for this amount. Is this its payment?", who, paper=f"invoice {invoice.invoice_number} to {who}")
+        if coming and any(m[1] < 0 and m[6] for m in may):
+            # the bank's words name the customer of an open invoice: another customer's payment is none of it
+            may = [m for m in may if m[1] < 0 or m[4] is None or not self.a_customer(m[5])]
         if may:
             may.sort(key=lambda m: m[:2])
             (*fits, what, one, entry, who, paper), most = may[0], 5
@@ -425,6 +428,10 @@ class _Booked:
             if f"c{i}" not in line.denied and i not in said_no:
                 line.asked, line.pays = [f"c{i}"], f"a part of what {who} owes"
                 return f"{who} owes you {money_text(owed)}. Is this {'a part of it' if amount < owed else 'their payment'}?"
+        if not coming and (found := self.owed_to(line)) and f"v{found[0]}" not in line.denied and not any(f"b{b.id}" in line.denied for b in self._owed.bills[found[0]]):
+            i, who, owed, _bill = found
+            line.asked, line.pays = [f"v{i}"], f"a part of what you owe {who}"
+            return f"You owe {who} {money_text(owed)}. Is this a payment for some of it?"
         # paid in together, perhaps less the card company's fee
         near = [v for _, on, v, _ in self.waiting if -UNCLEARED <= (on - line.date).days <= NEAR] if coming else []
         if len(near) > 1 and min(near) < amount <= sum(near) and "sum" not in line.denied:
@@ -435,6 +442,9 @@ class _Booked:
                 line.asked = ["inbox"]
                 return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment? If it is, decide that one first: this line then finds it by itself."
         return None
+
+    def a_customer(self, called: str) -> bool:
+        return bool(called) and self.db.query(Customer.id).filter(Customer.name == called).first() is not None
 
     def owing(self, line) -> list:
         """[(customer id, name, what they owe)] of those the line's words name."""
@@ -447,7 +457,16 @@ class _Booked:
         found = people.named(bank_money.Line(None, line.date, line.amount, bank_money._text(line.payee, line.words)))
         return sorted((i, people.name(i), owed[i]) for i in found if owed.get(i))[:1]
 
-    _owing = None
+    _owing = _owed = None
+
+    def owed_to(self, line) -> tuple | None:
+        """Whom of the vendors the line's words name, with open bills this
+        may pay some of."""
+        from app.edition import bank_money
+
+        if self._owed is None:
+            self._owed = bank_money.Owed(self.db)
+        return self._owed.of(bank_money._text(line.payee, line.words), abs(line.amount))
 
     def doubted(self, bt, held: set, others) -> bool:
         """Whether the app's match of this bank line may be wrong. It goes by
@@ -1603,8 +1622,8 @@ def _add_all(db, bank_account, picks=None, only=None):
     books, on a statement, and what the books, a bill or an invoice may have
     the other side of (bank_money.not_unasked): the import gave it the
     category of a rule all the same. One they gave a category themselves goes
-    in, and so does each that is added by itself."""
-    if only is not None:
+    in, and so does the one that is ticked and added by itself."""
+    if only is not None and len(set(only)) < 2:
         return _apps_add_all(db, bank_account, picks, only)
     from app.edition import bank_money
 
@@ -1616,14 +1635,16 @@ def _add_all(db, bank_account, picks=None, only=None):
                     ids |= {f.get("line_id"), f.get("import_id")} - {None}
     B = BankTransaction
     lines = db.query(B).filter(B.bank_account_id == bank_account.id, B.match_status == "unmatched", B.category_account_id.isnot(None)).order_by(B.date, B.id).all()
+    if only is not None:  # several ticked at once: nobody looked at each
+        lines = [bt for bt in lines if bt.id in set(only)]
     by_rule = [bt for bt in lines if bt.category_rule_id is not None]
     why = {bt.id: LEFT_OPEN for bt in by_rule if ids & {bt.id, bt.import_id}}
     why = bank_money.not_unasked(db, [bt for bt in by_rule if bt.id not in why]) | why
     kept = [bt for bt in lines if bt.id in why]
     if not kept:
-        return _apps_add_all(db, bank_account, picks, None)
+        return _apps_add_all(db, bank_account, picks, only)
     left = {bt.id for bt in kept}
-    out = _apps_add_all(db, bank_account, picks, [bt.id for bt in lines if bt.id not in left])
+    out = _apps_add_all(db, bank_account, picks, [i for i in only if i not in left] if only is not None else [bt.id for bt in lines if bt.id not in left])
     out["skipped"] += [{"id": bt.id, "reason": why[bt.id], "date": bt.date.isoformat(), "payee": bt.payee or bt.description or None, "amount": str(bt.amount)} for bt in kept]
     return out
 

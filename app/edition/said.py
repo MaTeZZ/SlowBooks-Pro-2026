@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
-from app.edition.names import said_words, words_of
+from app.edition.names import one_of, said_words, words_of
 
 # 1,234.56 or 1234.56, and as other languages write it: 1.234,56 and 1 234,56
 # (a plain space only before a decimal comma: "in 2026 120") and 1'234.56
@@ -45,7 +45,7 @@ _HOURS = re.compile(r"\b(?P<h>\d+|an?|one|two|three|four|five|six|seven|eight)\s
 _MINUTES = re.compile(r"(?i)min(?:ute)?s?")
 _ONE = re.compile(r"\ban?\b(?!\s+(?:bit|lot|few|couple|bunch|little|good|number|total|rate|discount)\b)", re.I)
 # "$150 an hour", "150/h": a price for one, which says nothing of how many
-_EACH = re.compile(r"\s*(?:/\s?[a-z]+|per\s+[a-z]+|an?\s+(?:hour|hr|h|day|week|month|year|night|piece|unit|head|person|box|bag|jar|lb|pound|kg|mile|foot|page|visit|session)\b|each\b|apiece\b)", re.I)
+_EACH = re.compile(r"\s*(?:/\s?[a-z]+|per\s+(?:\d+|[a-z]+)|an?\s+(?:hour|hr|h|day|week|month|year|night|piece|unit|head|person|box|bag|jar|lb|pound|kg|mile|foot|page|visit|session|minute|min|dozen|hundred|thousand|pair|set|case|tray|crate|pack|carton|gallon|yard|ton)\b|each\b|apiece\b)", re.I)
 _HOURLY = re.compile(r"\bhourly\b|\bper hour\b|\brate\b", re.I)
 _PRICE_BEFORE = re.compile(r"(?:\bat|@|\bfor|\bà|\bof|\bis|\bcosts?|\bcame to|\bspent|\bpaid|\bprice|\brate|\btotal(?:s|ed)?|=)\s*(?:only|just|about)?\s*$", re.I)
 _NOT_A_THING = frozenset(
@@ -56,6 +56,13 @@ _NOT_A_THING = frozenset(
     "monday tuesday wednesday thursday friday saturday sunday".split()
 )
 
+# units of time, weight and the like: an item's own price is for one of them
+# only when its name or description says so
+MEASURES = frozenset(
+    "minute min day week month quarter year night dozen box case pack packet carton crate pallet bag roll bundle set pair lb pound kg kilo gram oz ounce ton gal gallon liter litre quart pint mile km kilometer foot feet ft yard meter metre acre person people head".split()
+)
+HOUR = frozenset(("hour", "hr", "h"))
+MINUTE = frozenset(("minute", "min"))
 _MONTHS = {m: n for n, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 _MONTH = r"(?P<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
 _TH = r"(?:st|nd|rd|th)"
@@ -70,7 +77,7 @@ _DAYS = (
     ("named", re.compile(rf"(?<![\d$€£.,/-])(?P<d>\d\d?)(?:{_TH}|\.)?\s+(?:of\s+)?{_MONTH}{_YEAR}", re.I)),
     ("nth", re.compile(rf"(?<![\d$€£.,/-])(?P<d>\d\d?){_TH}\b", re.I)),
     ("ago", re.compile(rf"\b(?P<n>\d\d?|an?|{'|'.join([*_SMALL][1:])})\s+(?P<what>days?|weeks?)\s+ago\b", re.I)),
-    ("hence", re.compile(r"\b(?:net|(?:due\s+)?(?:in|within))\s+(?P<n>\d{1,3})(?:\s+days)?\b(?!\s*(?:hours?|weeks?|months?|minutes?|[.,]\d))", re.I)),
+    ("hence", re.compile(r"\b(?:net|(?:due\s+)?(?:in|within))\s+(?P<n>\d{1,3})(?:\s+(?:days|(?P<weeks>weeks?)))?\b(?!\s*(?:hours?|weeks?|months?|minutes?|[.,]\d))", re.I)),
     ("before", re.compile(r"\bthe day before yesterday\b|\bvorgestern\b", re.I)),
     ("yesterday", re.compile(r"\byesterday(?:'s|\u2019s)?\b|\bgestern\b|\bayer\b|\blast night\b", re.I)),
     ("today", re.compile(r"\btoday(?:'s|\u2019s)?\b|\btonight\b|\bthis (?:morning|afternoon|evening)\b|\bheute\b|\bhoy\b", re.I)),
@@ -95,6 +102,11 @@ _PHONE = re.compile(r"(?<![\w$.,-])\(?\d{2,4}\)?(?:[ -]\d{2,5}){1,3}(?![\w,-]|\.
 _YEARS = re.compile(r"(?<![\w$€£.,-])(?:19|20)\d\d(?![\w.,]\d|\w|\s?(?:dollars?|bucks?|euros?|usd|eur|\$|€))", re.I)
 _A_YEAR = re.compile(r"\b(?:in|for|of|since|from|year|q[1-4]|fy)\s*$", re.I)
 _CUT = re.compile(r"\n+|;|\.(?=\s|$)|[?!](?=\s|$)|,(?=\s)|(?<=\s)(?:and|plus|then|&|\+)(?=\s)", re.I)
+
+
+def hence(got: dict) -> int:
+    """The days of "net 15" and of "in 2 weeks"."""
+    return int(got["n"]) * (7 if got.get("weeks") else 1)
 
 
 @dataclass
@@ -175,7 +187,8 @@ class Said:
     not cut in two. `who`: the words that name somebody ("Enter 42 Shell").
     `home`: the company's own currency."""
 
-    def __init__(self, texts: list, names=(), home: str = "USD", today: date | None = None, who=()):
+    def __init__(self, texts: list, names=(), home: str = "USD", today: date | None = None, who=(), spent: bool = False):
+        self.spent = spent
         self.texts = [str(t or "") for t in texts]
         self.today, self.home, self.who = today or date.today(), home, frozenset(who)
         self.whole = "\n".join(self.texts)
@@ -270,8 +283,10 @@ class Said:
     def _hours(self) -> None:
         for m in _DOZEN.finditer(self._left):
             n = m["n"].lower()
+            if n in ("a", "an") and re.search(r"\d\s*$", self.whole[: m.start()]):
+                continue  # "$30 a dozen": a price
             n = Decimal("0.5") if n.startswith("half") else Decimal(n) if n.isdigit() else Decimal(_SMALL.get(n, 1))
-            self._add(*m.span(), "quantity", {12 * n}, unit="dozen", bare=frozenset({n} if n > 1 else ()))
+            self._add(*m.span(), "quantity", {12 * n}, unit="dozen", bare=frozenset({n}))
         for m in _HOURS.finditer(self._left):
             if m["q"] or m["q1"]:
                 value = Decimal("0.75" if (m["q"] or "").lower() == "three" else "0.25")
@@ -288,11 +303,20 @@ class Said:
         inside = re.search(r"(?<=[\d\s])([^\W\d_]+)\s*$", f.text) if f.text[:1].isdigit() else None
         after = re.match(r"\s?([^\W\d_]+)", self.whole[f.b :])
         f.unit = (inside or after)[1].lower() if inside or after else ""
+        if not inside:  # "9 full days"
+            for word in re.findall(r"[^\W\d_]+", re.match(r"(?:[ -]?[^\W\d_]+){0,3}", self.whole[f.b :])[0]):
+                if word.lower() in _NOT_A_THING:
+                    break
+                if one_of(word) in MEASURES | HOUR:
+                    f.unit = word.lower()
+                    break
         if _MINUTES.fullmatch(f.unit):
             f.bare, f.values = f.values, frozenset(v / 60 for v in f.values)
 
     def _amount(self, m) -> None:
         a, b = m.start(), m.end()
+        if self._left[m.start("number")] == "\x01":
+            return  # the 100 of "$20 per 100"
         lead = len(m[0]) - len(m[0].lstrip())
         a += lead
         values = _decimal(m["number"])
@@ -321,6 +345,8 @@ class Said:
         per = re.sub(r"(?i)^\s*(?:/|per\b|an?\b)?\s*", "", each[0]).lower() if each else ""
         if marked or two_places and not self._thing(b) or "," in m["number"] and not two_places:
             self._add(a, b, "money", values, foreign=foreign, marked=True, each=bool(each), per=per)
+        elif self.spent and two_places and not each and not self._measured(b):  # "Home Depot 187.34 lumber"
+            self._add(a, b, "money", values)
         elif each or _PRICE_BEFORE.search(self.whole[:a]) and not self._thing(b):
             self._add(a, b, "money", values, each=bool(each), per=per)
         else:
@@ -332,6 +358,10 @@ class Said:
         """Whether a thing follows, of which the figure is then the number."""
         m = re.match(r"[ \t]+([^\W\d_]+)", self._left[b:])
         return bool(m) and m[1].lower() not in _NOT_A_THING and not self.who.intersection(words_of(m[1]))
+
+    def _measured(self, b: int) -> bool:
+        m = re.match(r"[ \t]+([^\W\d_]+)", self.whole[b:])
+        return bool(m) and one_of(m[1]) in MEASURES
 
     def _thing_or_plain(self, b: int, a: int) -> str:
         return "quantity" if self._thing(b) or re.match(r"\s*x\b", self._left[b:], re.I) else "plain"
@@ -361,7 +391,7 @@ class Said:
             on = now - timedelta(days=n * (7 if got["what"].lower().startswith("w") else 1))
             return lambda x, _due: x == on
         if how == "hence":
-            return lambda x, _due, n=int(got["n"]): x == now + timedelta(days=n)
+            return lambda x, _due, n=hence(got): x == now + timedelta(days=n)
         near = {"before": -2, "yesterday": -1, "today": 0, "tomorrow": 1}
         if how in near:
             return lambda x, _due: x == now + timedelta(days=near[how])

@@ -289,7 +289,26 @@ def _not_applied(db, month: str) -> Item | None:
     text = m.and_(said) + "."
     if company_basis(db) == "cash":
         text += " Your reports count it in the month it is dated in. Once the month is locked it stays there, also when it is applied later."
-    return _count("not_applied", "Payments without an invoice or bill", len(said), text, _go("#/payments" if received > 0 else "#/bills"), max(received, 0) + max(paid, 0))
+    return _count("not_applied", "Payments without an invoice or bill", len(said), text, _go("#/payments" if received > 0 else "#/bills"), max(received, 0) + max(paid, 0), ids=_not_applied_ids(db, m.ends(month)[1]))
+
+
+def _not_applied_ids(db, last) -> list:
+    """Which payments they are: another one of the same amount is another."""
+    from app.models.transactions import BASIS_CASH, READ_CASH
+    from app.services import system_accounts
+    from app.services.cash_basis import reading
+    from app.services.closing_date import get_closing_date
+
+    accounts = [a.id for a in (system_accounts.find(db, r) for r in (system_accounts.UNAPPLIED_INCOME_ROLE, system_accounts.UNAPPLIED_EXPENSE_ROLE)) if a is not None]
+    q = sa.select(_T.source_type, _T.source_id, sa.func.sum(_L.credit - _L.debit)).join(_T, _T.id == _L.transaction_id)
+    q = q.where(_L.basis == BASIS_CASH, _L.account_id.in_(accounts), _L.recognizes_invoice_id.is_(None), _L.recognizes_bill_id.is_(None), _T.date <= last)
+    if closed := get_closing_date(db):
+        q = q.where(_T.date > closed)
+    sums: dict = {}
+    for kind, i, net in db.execute(q.group_by(_T.source_type, _T.source_id), execution_options=reading(READ_CASH)):
+        key = f"{(kind or '').split('_v')[0]}:{i}"  # a voided one and its void are nothing together
+        sums[key] = sums.get(key, 0) + Decimal(str(net or 0))
+    return sorted(k for k, v in sums.items() if v)
 
 
 def _undeposited(db, last) -> Item | None:

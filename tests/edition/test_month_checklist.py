@@ -205,9 +205,15 @@ def test_money_that_belongs_to_no_invoice_and_no_bill(shop):
     shop.start("2026-10-01")
     paid = shop.post("/api/payments", customer_id=shop.customer("Ash"), date="2026-11-20", amount="300", deposit_to_account_id=shop.bank, allocations=[])["id"]
     line(shop, "not_applied", state="left", amount="300.00", text="$300.00 from customers is not applied to an invoice.", go={"hash": "#/payments", "text": "Go"})
+    # it is said of this payment, and not of another one of the same amount
+    shop.put("/api/edition/month/2026-11/marks", item="not_applied", state="fine", seen=shop.items_of()["not_applied"]["seen"])
+    line(shop, "not_applied", state="fine")
+    shop.post(f"/api/payments/{paid}/void")
+    paid = shop.post("/api/payments", customer_id=shop.customer("Quarry"), date="2026-11-21", amount="300", deposit_to_account_id=shop.bank, allocations=[])["id"]
+    line(shop, "not_applied", state="left", amount="300.00")
     shop.put("/api/settings", report_basis="cash")
     assert "Once the month is locked it stays there" in line(shop, "not_applied")["text"]
-    sold = shop.invoice("Ash", "2026-11-10", 300)["id"]
+    sold = shop.invoice("Quarry", "2026-11-10", 300)["id"]
     shop.post(f"/api/payments/{paid}/apply", allocations=[{"invoice_id": sold, "amount": "300"}])
     asked = shop.get("/api/settings/closing-date/unapplied", through="2026-11-30")["received"]  # upstream's own answer, whatever day it counts from
     assert ("not_applied" in shop.items_of()) == (Decimal(asked) > 0)

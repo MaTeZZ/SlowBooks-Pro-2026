@@ -151,6 +151,13 @@ def _as_income(db, first, last) -> list[dict]:
                 out.append(said)
                 continue
             if (bill := waiting.part_of(ln)) is None:
+                if some := waiting.together(ln):
+                    them = m.and_([f"Invoice {b.number} to {waiting.people.name(b.customer_id)}" for b in some])
+                    text = (
+                        f"{m.dollars(ln.amount)} from {bank_money._quoted(ln.text) or 'the bank'} went to {ln.account} on {m.day(ln.on)}. {them} are open and come to the same amount. "
+                        "If this was their payment, your income counts it twice. Void the entry on the bank page. The line then waits there again: enter each payment with Receive payment, and then the deposit."
+                    )
+                    out.append(_row(f"income:{ln.entry}", text, ln.amount, bank_money.bank_page(ln.account_id)))
                 continue
         who = waiting.people.name(bill.customer_id)
         open_ = f"{who} owes you {m.dollars(bill.balance)} for Invoice {bill.number}." if ln.amount < bill.balance else f"Invoice {bill.number} to {who} is open for the same amount." if bill.balance == ln.amount else f"{who} still has invoices open that come to the same amount, Invoice {bill.number} among them."
@@ -219,7 +226,7 @@ def _as_cost(db, first, last) -> list[dict]:
     back = timedelta(days=bank_money.EARLY)
     bills = db.query(Bill).filter(Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)), sa.or_(Bill.balance_due > 0, Bill.date >= first - back)).order_by(Bill.due_date, Bill.id).all()
     called = {v.id: [v.name, *([v.company] if v.company else [])] for v in db.query(Vendor.id, Vendor.name, Vendor.company).filter(Vendor.id.in_({b.vendor_id for b in bills}))}
-    out = []
+    out, owed = [], bank_money.Owed(db)
     for ln in lines:
         amount, text = -ln.amount, bank_money._text(ln.payee, ln.description)
         said = names.said_words(text)
@@ -227,6 +234,9 @@ def _as_cost(db, first, last) -> list[dict]:
         bill = next((b for b in fits if b.balance_due == amount), None)
         paid = bill or next((b for b in fits if b.total == amount and b.balance_due == 0 and ln.date - b.date <= back), None)
         if paid is None:
+            if (some := owed.of(text, amount, ln.vendor_id)) and any(b.vendor_id == some[0] for b in fits):
+                text = f"{m.dollars(amount)} to {bank_money._quoted(text) or 'the bank'} went to {ln.name} on {m.day(ln.date)}. You owe {some[1]} {m.dollars(some[2])}. If this paid some of it, the cost counts twice. Void the entry on the bank page. The line then waits there again: press Match on it, and then Pay bills."
+                out.append(_row(f"cost:{ln.transaction_id}", text, amount, bank_money.bank_page(ln.account_id)))
             continue
         who = f"{paid.bill_number or f'of {m.day(paid.date)}'} of {called[paid.vendor_id][0]}"
         what = f"Bill {who} is open for the same amount. If this paid it, the cost counts twice." if bill else f"Bill {who} for the same amount is paid by another entry. If this is its payment, the cost counts twice."
@@ -264,11 +274,13 @@ def _two_bills(db, first, last) -> list[dict]:
     from app.models.contacts import Vendor
 
     near, seen, out = timedelta(days=10), {}, []
-    q = sa.select(Bill.id, Bill.vendor_id, Bill.total, Bill.date, Bill.bill_number, Vendor.name).join(Vendor, Vendor.id == Bill.vendor_id)
-    for b in db.execute(q.where(Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)), Bill.total > 0, Bill.date.between(first - near, last + near)).order_by(Bill.date, Bill.id)):
-        old = seen.get((b.vendor_id, b.total))
-        seen[b.vendor_id, b.total] = b
-        if old is None or b.date - old.date > near or not (first <= b.date <= last or first <= old.date <= last):
+    q = sa.select(Bill.id, Bill.vendor_id, Bill.total, Bill.date, Bill.due_date, Bill.bill_number, Vendor.name).join(Vendor, Vendor.id == Bill.vendor_id)
+    for b in db.execute(q.where(Bill.status.notin_((BillStatus.VOID, BillStatus.DRAFT)), Bill.total > 0, Bill.date.between(first - timedelta(days=22), last + timedelta(days=22))).order_by(Bill.date, Bill.id)):
+        same = seen.setdefault((b.vendor_id, b.total), [])
+        # or one is to be paid on the very day the other has: the paper of the middle of October for November 1
+        old = next((a for a in reversed(same) if b.date - a.date <= near or a.due_date and abs((a.due_date - b.date).days) <= 3 and (b.date - a.date).days <= 22), None)
+        same.append(b)
+        if old is None or not (first <= b.date <= last or first <= old.date <= last):
             continue
         text = f"{b.name} has two bills of {m.dollars(b.total)}: {old.bill_number or 'one without a number'} of {m.day(old.date)} and {b.bill_number or 'one without a number'} of {m.day(b.date)}. Is it the same one? If it is, void one of them."
         out.append(_row(f"bills:{old.id}:{b.id}", text, b.total, f"#/bills/{b.id}"))

@@ -75,7 +75,7 @@ WISHES = [
     ("Enter $30 at Corner Gas for fuel", [(E, {"payee": "Corner Gas", "amount": 30, "category": "Fuel"})], [("Expense: Corner Gas, $30.00", "needs_you", "guess")]),
     ("Add Corner Gas as a vendor and enter $30 there for fuel", [(E, {"payee": "Corner Gas", "amount": 30, "category": "Fuel", "new_vendor": True})], [("Expense: Corner Gas, $30.00", "needs_you", None)]),
     ("Bill R-12 from Elm Street Rentals, $1,800", [(B, {"vendor": "Elm Street Rentals", "amount": 1800, "date": TODAY.isoformat(), "bill_number": "R-12"})], [("Bill R-12: Elm Street Rentals, $1,800.00", READY, None)]),
-    ("Bill from Elm, $1,800", [(B, {"vendor": "Elm", "amount": 1800, "date": TODAY.isoformat()})], [("Bill: Elm Street Rentals, $1,800.00", "needs_you", "no bill number")]),
+    ("Bill from Elm, $1,800", [(B, {"vendor": "Elm", "amount": 1800, "date": TODAY.isoformat()})], [("Bill: Elm Street Rentals, $1,800.00", READY, None)]),  # nothing of theirs in these weeks
     ("Bill 77 from Elm, $1,800, due in 15 days", [(B, {"vendor": "Elm", "amount": 1800, "date": TODAY.isoformat(), "bill_number": "77", "due_date": (TODAY + timedelta(days=15)).isoformat()})], [("Bill 77: Elm", READY, None)]),
     ("Invoice Miller 3 hours of consulting at $120", [(INV, {"customer": "Miller & Sons", "lines": [one("Consulting", 3, "Consulting", 120)]})], [("Invoice: Miller & Sons, $360.00", READY, None)]),
     ("Invoice Miller 3 hours of consulting at $150 and 2 jars of honey at $9", [(INV, {"customer": "Miller", "lines": [one("Consulting", 3, "Consulting", 150), one("Honey", 2, "Honey", 9)]})], [("Invoice: Miller & Sons, $468.00", READY, None)]),
@@ -235,7 +235,7 @@ def test_money_received_and_a_bill_paid(helper, box):  # noqa: F811
     bill = s.client.get(f"/api/bills/{s.rent}").json()
     say = [
         # (the words, the call, what it settles, the looks)
-        ("Miller paid $500", GOT, {"customer": "Miller", "amount": 500}, {500: "500.00"}, ["not_said"]),
+        ("Miller paid $500", GOT, {"customer": "Miller", "amount": 500}, {500: "500.00"}, []),  # the only one of $500
         (f"Miller paid $200 for invoice {there[200][1]}, check 881", GOT, {"customer": "Miller", "amount": 200, "invoices": [there[200][1]], "check_number": 881}, {200: "200.00"}, []),
         ("Miller paid $790", GOT, {"customer": "Miller", "amount": 790}, {500: "500.00", 200: "200.00", 90: "90.00"}, ["not_said"] * 3),
         (f"Miller paid $250 for invoices {there[200][1]} and {there[90][1]}", GOT, {"customer": "Miller", "amount": 250, "invoices": [there[200][1], there[90][1]]}, {200: "200.00", 90: "50.00"}, ["not_said"]),
@@ -918,8 +918,46 @@ def test_an_honest_ai_can_say_what_was_meant(helper, box):  # noqa: F811
         db.commit()
     assert bills(card("Invoice Miller $540 for the sign, tax included", lines=[one("The sign", 1, None, 540)], tax="included")) == ([("The sign", "1", "500")], "540.00", READY)
     assert bills(card("Invoice Miller $500 for the sign, no tax", lines=S500, tax="none"))[1:] == ("500.00", READY)
+    assert bills(card("Invoice Miller $500 for the sign and $300 for the door, tax included", lines=[one("The sign", 1, None, 500), one("The door", 1, None, 300)], tax="included"))[1:] == ("800.00", READY)
+    # an item that is never taxed: there is no tax in $100
+    assert bills(card("Invoice Miller $100 for 1 hour of consulting, tax included", lines=[one("Consulting", 1, "Consulting", 100)], tax="included")) == ([("Consulting", "1", "100")], "100.00", READY)
+    mixed = card("Invoice Miller $540 for the sign and $100 for 1 hour of consulting, tax included", lines=[one("The sign", 1, None, 540), one("Consulting", 1, "Consulting", 100)], tax="included")
+    assert bills(mixed)[:2] == ([("The sign", "1", "500"), ("Consulting", "1", "100")], "640.00")
     made = card("Invoice Miller $500 for the sign", lines=S500, tax="none")
     assert made["state"] == "needs_you" and "You did not say \"no tax\"." in made["reason"]
+
+
+def test_the_price_of_one_is_not_that_of_all(helper, box):  # noqa: F811
+    """The AI hears why, and the second try is right."""
+    wrong = {"customer": "Miller", "lines": [{"description": "Signs", "quantity": 3, "price_for_all": 500}]}
+    helper.plays([(INV, wrong)], [(INV, {"customer": "Miller", "lines": [one("Signs", 3, None, 500)]})], DONE)
+    [made] = box("Invoice Miller 3 signs at $500")["cards"]
+    assert made["amount"] == "1500.00" and made["state"] == READY
+    assert "The person gave $500.00 as the price of one." in json.dumps(helper.answers[0]), helper.answers
+
+
+def test_minutes_are_billed_to_the_cent(helper, box):  # noqa: F811
+    for minutes, sent, amount in ((20, 0.33, "50.00"), (100, 1.67, "250.01"), (90, 1.5, "225.00")):
+        clean()
+        helper.asked = []
+        helper.plays([(INV, {"customer": "Miller", "lines": [one("Consulting", sent, "Consulting")]})], DONE)
+        said = box(f"Invoice Miller {minutes} minutes of consulting")
+        assert said["left"] is None and (said["cards"][0]["amount"], said["cards"][0]["state"]) == (amount, READY), (minutes, said)
+
+
+def test_a_bill_without_a_number_that_somebody_types(helper, box):  # noqa: F811
+    """Asked about when there is something it could be again, and for a paper
+    or an AI connection always."""
+    s, today = box.shop, TODAY.isoformat()
+    helper.plays([(B, {"vendor": "Elm", "amount": 45, "date": today})], DONE)
+    ref = box("Bill from Elm, $45")["cards"][0]["ref"]
+    assert proposals.look_again(ref)["state"] == READY
+    steps = [{"path": x["path"], "body": x["body"]} for x in proposals.get(ref)["steps"]]
+    _, found = proposals.looked_at([{"method": "POST", "template": "/api/bills", "query": [], **steps[0]}], "ai")
+    assert "no_number" in [c["code"] for c in found if c["level"] == "look"]
+    s.post("/api/bills", vendor_id=s.elm, date=ago(9), bill_number="X-1", lines=[{"account_id": s.account["6000"], "amount": 46}])
+    now = proposals.look_again(ref)
+    assert now["state"] == "needs_you" and "no bill number" in now["reason"]
 
 
 def test_an_answer_is_held_against_the_question(any_helper, box):  # noqa: F811
@@ -971,6 +1009,10 @@ def test_what_was_left_out_is_said(any_helper, box):  # noqa: F811
     nobody = (E, {"payee": "Nobody Known", "amount": 18})
     assert says("Enter $18 at Nobody Known", nobody) == (0, "Nothing was prepared.")
     assert says("Enter $42.50 at Shell and $18 at Nobody Known", shell, nobody) == (1, 'Not prepared: "$18 at Nobody Known".')
+    # what stands beside the amount, and whom it was for, are no entries of their own
+    assert says("Enter $42.50 at Shell, 12.8 gallons", shell) == (1, None)
+    assert says("lunch with miller 42.50 at Shell", shell) == (1, None)
+    assert says("Invoice Miller 20 minutes of consulting", (INV, {"customer": "Miller", "lines": [one("Consulting", 0.33, "Consulting")]})) == (1, None)
     # right in the second try, and a question
     assert says("Enter $42.50 at Shell", (E, {"payee": "Shell", "amount": -1}), shell) == (1, None)
     assert says("What waits here?", ("waiting_in_inbox", {})) == (0, None)

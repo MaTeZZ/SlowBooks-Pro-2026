@@ -659,7 +659,7 @@ class _Compare:
             }.get(kind, "The paper does not look like a receipt or a bill.")
             self.say("look", "not_this_kind", text)
         elif not (self.paper.kind or self.paper.sure("kind") or paid or self.kind == "money_back"):  # what follows says why
-            self.say("look", "not_this_kind", "PraxeumBooks is not sure whether this is a receipt that is paid, a bill to pay, or something else.")
+            self.say("look", "not_this_kind", "PraxeumBooks is not sure whether this is a receipt that is paid, a bill to pay, or something else." + (" If it is paid, press \"Not this\", open the paper under Documents and say that it is a receipt." if self.kind == "bill" else ""))
         if self.kind not in ("vendor_credit", "money_back") and self.paper.kind and self.paper.facts.kind == "credit":
             self.say("look", "not_this_kind", "The paper looks like money that came back. Check that this money was really spent.")
         if paid:

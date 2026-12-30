@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import cached_property
+from itertools import combinations
 
 import sqlalchemy as sa
 
@@ -280,6 +281,11 @@ class People:
     def name(self, i: int) -> str:
         return self.all[i].name if i in self.all else "a customer"
 
+    def somebody_else(self, called: str, these: set) -> bool:
+        """Whether this is the very name of another customer than these."""
+        same = {i for i, r in self.all.items() if r.name == called}
+        return bool(same) and not same & these
+
     def parent(self, i: int) -> int | None:
         """Who is billed for this one."""
         r = self.all.get(i)
@@ -349,6 +355,46 @@ def _other_invoice(line: Line, bills: list) -> bool:
     said = [re.sub(r"\D", "", m[1]).lstrip("0") for m in _NUMBERED.finditer(line.text.lower())]
     ours = {re.sub(r"\D", "", b.number).lstrip("0") for b in bills}
     return bool(said) and not ours & set(said)
+
+
+def _sums_of(values) -> set:
+    """Everything some of them come to together; of many, all of them only."""
+    if len(values) > 12:
+        return {sum(values)}
+    out = {Decimal(0)}
+    for value in values:
+        out |= {value + total for total in out}
+    return out - {Decimal(0)}
+
+
+class Owed:
+    """What is owed to vendors, and which of it money that went out can be
+    for: one bill, some of them together, or a part."""
+
+    def __init__(self, db):
+        from app.models.bills import Bill as VendorBill, BillStatus
+        from app.models.contacts import Vendor
+
+        self.bills = defaultdict(list)
+        q = db.query(VendorBill).filter(VendorBill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL)), VendorBill.balance_due > 0)
+        for bill in q.order_by(VendorBill.due_date, VendorBill.id):
+            self.bills[bill.vendor_id].append(bill)
+        self.called = {v.id: [n for n in (v.name, v.company) if n] for v in db.query(Vendor.id, Vendor.name, Vendor.company).filter(Vendor.id.in_(self.bills))} if self.bills else {}
+        # a shop with an account of ours is also paid at the counter: a smaller amount there is a purchase
+        since = date.today() - timedelta(days=365)
+        self.counter = {i for (i,) in db.query(_T.vendor_id).filter(_T.source_type == "expense", _T.vendor_id.in_(self.bills), _T.date >= since)} if self.bills else set()
+
+    def of(self, text: str, amount: Decimal, vendor_id: int | None = None) -> tuple | None:
+        """(the vendor's id, their name, what is owed, the bill of just this
+        amount) where this may pay something of theirs."""
+        said = names.said_words(text)
+        for i, bills in self.bills.items():
+            if i != vendor_id and not any(names.names_it(said, n) for n in self.called.get(i, ())):
+                continue
+            each = [_cents(b.balance_due) for b in bills]
+            if amount in _sums_of(each) or sum(each) / 5 <= amount < sum(each) and i not in self.counter:  # a few dollars are more likely something else
+                return i, self.called[i][0], sum(each), next((b for b in bills if _cents(b.balance_due) == amount), None)
+        return None
 
 
 class Waiting:
@@ -535,6 +581,14 @@ class Waiting:
         there = self._there(line, theirs)
         return there and there.rstrip(".")
 
+    def together(self, line: Line) -> list:
+        """Two or three open invoices that come to just this deposit, which
+        names nobody: the checks of several customers, paid in at once."""
+        open_ = [b for b in self.bills.values() if b.home and b.on <= line.on]
+        if self._named[id(line)] or line.customer_id or len(open_) > 12:
+            return []
+        return next((list(some) for n in (2, 3) for some in combinations(open_, n) if sum(b.balance for b in some) == line.amount), [])
+
     def bill_of_income(self, line: Line) -> Bill | None:
         """The open invoice this entry was the payment of, the oldest first."""
         if self._bills_by_sum is None:
@@ -596,8 +650,10 @@ class Waiting:
 
         amount = money_text(line.amount)
         if line.account_id:
-            for c in bank_matching.candidate_lines(self.db, line.account_id, line.amount, line.on, BACK)[:1]:
+            for c in bank_matching.candidate_lines(self.db, line.account_id, line.amount, line.on, BACK):
                 who = " ".join(str(c["payee"] or c["description"] or "").split())
+                if payers and self.people.somebody_else(who, payers):
+                    continue  # the bank names this customer, and that is another one's payment
                 return f"Your books have {amount} on {day(c['date'])} already{f' ({_quoted(who)})' if who else ''}. If it is this money, press Match on your bank page."
         if self._undeposited is None:
             rows = waiting_items(self.db)
@@ -606,6 +662,9 @@ class Waiting:
         for value, on, who in self._undeposited:
             if value == line.amount and abs((on - line.on).days) <= BACK:
                 return f"You entered a payment of {amount} from {who} on {day(on)}, and it still waits to be deposited. If it is this money, enter the deposit instead."
+        near = [value for value, on, _ in self._undeposited if abs((on - line.on).days) <= BACK]
+        if len(near) > 1 and line.amount in _sums_of(near):
+            return f"{len(near)} payments you entered, together {money_text(sum(near))}, still wait to be deposited. If this is their deposit, enter the deposit instead."
         linked = sa.exists().where(B.transaction_id == Payment.transaction_id)
         q = sa.select(Payment.date, Payment.customer_id).where(
             Payment.customer_id.in_(payers), Payment.amount == line.amount, Payment.is_voided.isnot(True), ~linked,
@@ -657,7 +716,8 @@ class Waiting:
         payers = set().union(*(o.payers for o in fits))
         if len(fits) > 1:
             them = [self._called(o) for o in fits[:3]] + (["others"] if len(fits) > 3 else [])
-            asks.append((ln, payers, f"{', '.join(them[:-1])} and {them[-1]} are open for this amount."))
+            one = "" if len({b.customer_id for o in fits for b in o.bills}) > 1 else " Which of them does it pay? Most often it is the oldest."
+            asks.append((ln, payers, f"{', '.join(them[:-1])} and {them[-1]} are open for this amount.{one}"))
             return
         option = fits[0]
         said = f"{self._called(option)} {_is(option)} open for this amount"
@@ -707,8 +767,7 @@ def not_unasked(db, rows: list) -> dict:
     """{line id: why} of the lines that "Add all" has to leave: the books, an
     open bill or an open invoice may be the other side of them already. A
     rule gives a category to every line of that name, also to these."""
-    from app.models.bills import Bill as VendorBill, BillStatus
-    from app.models.contacts import Vendor
+    from app.edition import memorized
     from app.services import bank_matching
 
     out, comes, waiting = {}, {}, None
@@ -716,12 +775,7 @@ def not_unasked(db, rows: list) -> dict:
         waiting = Waiting(db)
         comes = {ln.id: ln for ln in _lines(db, B.id.in_([bt.id for bt in rows if bt.amount > 0]))}
         _of_their_rules(db, list(comes.values()))
-    open_ = defaultdict(list)
-    if any(bt.amount < 0 for bt in rows):
-        q = db.query(VendorBill).filter(VendorBill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL)), VendorBill.balance_due > 0).order_by(VendorBill.due_date, VendorBill.id)
-        for bill in q:
-            open_[bill.vendor_id].append(bill)
-    vendors = {v.id: [v.name, *([v.company] if v.company else [])] for v in db.query(Vendor.id, Vendor.name, Vendor.company).filter(Vendor.id.in_(open_))} if open_ else {}
+    owed = Owed(db) if any(bt.amount < 0 for bt in rows) else None
     for bt in rows:
         account = bt.bank_account.account_id if bt.bank_account else None
         if account and (there := bank_matching.candidate_lines(db, account, bt.amount, bt.date, BACK)):
@@ -732,13 +786,13 @@ def not_unasked(db, rows: list) -> dict:
             if why := waiting.held(comes[bt.id]):
                 out[bt.id] = why
         elif bt.amount < 0:
-            said = names.said_words(_text(bt.payee, bt.description))
-            for i, bills in open_.items():
-                sums = {_cents(b.balance_due) for b in bills} | {sum((_cents(b.balance_due) for b in bills), Decimal(0))}
-                if -bt.amount in sums and any(names.names_it(said, n) for n in vendors.get(i, ())):
-                    first = next((b for b in bills if _cents(b.balance_due) == -bt.amount), bills[0])
-                    out[bt.id] = f"Bill {first.bill_number or f'of {day(first.date)}'} of {vendors[i][0]} is open for this amount. If this paid it, press Match on it and then Pay bills"
-                    break
+            text = _text(bt.payee, bt.description)
+            if found := owed.of(text, _cents(-bt.amount)):
+                _, who, all_, bill = found
+                what = f"Bill {bill.bill_number or f'of {day(bill.date)}'} of {who} is open for this amount. If this paid it" if bill else f"You owe {who} {money_text(all_)}. If this paid some of it"
+                out[bt.id] = f"{what}, press Match on it and then Pay bills"
+            elif mem := memorized.coming(db, text, _cents(-bt.amount), bt.date):
+                out[bt.id] = f"{mem.name}, a bill for this amount, {'enters itself' if mem.mode == 'auto' else 'is due'} on {day(mem.next_date)}. If this paid it, wait for that bill, then press Match on this and then Pay bills"
     return out
 
 
@@ -753,7 +807,13 @@ def came_early(db, customer_id: int, amount, since: date, dated: date) -> tuple 
     people = People(db)
     payers = people.payers(customer_id)
     open_ = db.query(Invoice.id).filter(Invoice.customer_id.in_(payers), Invoice.status.in_(INVOICE_OPEN), Invoice.balance_due == amount, Invoice.is_sales_receipt.is_(False)).first()
+    # a payment that was typed for an older invoice is the other side of its line
+    typed = list(db.scalars(sa.select(Payment.date).where(Payment.customer_id.in_(payers), Payment.amount == _cents(amount), Payment.is_voided.isnot(True), Payment.date >= since - timedelta(days=NEAR + BACK))))
     for ln in lines:
+        its = [d for d in typed if abs((d - ln.on).days) <= BACK]
+        if its and payers & {*people.named(ln), ln.customer_id}:
+            typed.remove(min(its, key=lambda d: abs((d - ln.on).days)))
+            continue
         if not open_ and ln.on <= max(dated, date.today()) and payers & {*people.named(ln), ln.customer_id}:
             return f"{money_text(ln.amount)} came into {ln.bank} on {day(ln.on)}, with the name {people.name(customer_id)}. Is this their payment for it already?", bank_page(ln.account_id)
     return None
@@ -766,12 +826,32 @@ def behind(db, today: date) -> date | None:
     """The day of the newest line of a bank account that got lines regularly
     and has none of the last days: the app was closed, or the feed stopped.
     Who has paid since is not known. An account that only gets statements is
-    not meant: it is behind all month."""
+    not meant: it is behind all month. Nor is one where nothing moves for
+    weeks, by its own rhythm, or whose feed came in just now."""
     from app.edition import statements
+    from app.edition.month import checklist
 
-    q = sa.select(B.bank_account_id, sa.func.max(B.date), sa.func.count()).join(A, A.id == B.bank_account_id).join(G, G.id == A.account_id)
-    q = q.where(A.is_active.isnot(False), G.bank_kind == "bank", B.import_id.isnot(None), B.date > today - timedelta(days=USED + 30)).group_by(B.bank_account_id)
-    late = [(bank, newest) for bank, newest, n in db.execute(q) if n > 2 and BEHIND < (today - newest).days <= USED]
+    fed = checklist._feed_came_in(db)
+    if fed is not None and (today - fed).days <= 3:
+        return None
+    q = sa.select(B.bank_account_id, B.date).join(A, A.id == B.bank_account_id).join(G, G.id == A.account_id).distinct()
+    days = defaultdict(list)
+    for bank, on in db.execute(q.where(A.is_active.isnot(False), G.bank_kind == "bank", B.import_id.isnot(None), B.date > today - timedelta(days=365), B.date <= today)):
+        days[bank].append(on)
+    late, gone, fresh = [], [], False
+    for bank, on in days.items():
+        on.sort()
+        if len(on) < 3:
+            continue
+        newest = on[-1]
+        since = [d for d in on if d >= newest - timedelta(days=90)]
+        usual = max(((b - a).days for a, b in zip(since, since[1:])), default=0)
+        if (today - newest).days <= max(BEHIND, 2 * usual):
+            fresh = True
+        else:
+            (late if (today - newest).days <= USED else gone).append((bank, newest))
+    if gone and not late and not fresh and _was_closed(db, today):
+        late = gone  # weeks away, and the bank's lines are as old as that
     if not late:
         return None
     has = sa.inspect(db.connection()).has_table(statements.table.name)
@@ -780,6 +860,17 @@ def behind(db, today: date) -> date | None:
         if len(set(db.scalars(sa.select(B.id).where(B.bank_account_id == bank, B.import_id.isnot(None)).order_by(B.date.desc()).limit(200))) - set(ours)) > 2:
             return newest
     return None
+
+
+def _was_closed(db, today: date) -> bool:
+    """Nothing was changed in these books in the month before today. Who works
+    in them every day and brings no lines any more does so on purpose."""
+    from datetime import datetime, time
+
+    from app.models.audit import AuditLog
+
+    on = [datetime.combine(d, time.min) for d in (today - timedelta(days=30), today - timedelta(days=1))]
+    return db.query(AuditLog.id).filter(AuditLog.timestamp >= on[0], AuditLog.timestamp < on[1]).first() is None
 
 
 def _with_stripe(db) -> set:
@@ -904,6 +995,14 @@ def on_another_day(db, account_id: int, called: list, amount, on: date, since: d
     r = theirs[0]
     text = f"Your bank page has {money_text(abs(amount))} on {day(r.date)}, {_quoted(_text(r.payee, r.description))}. Is this the payment? If it is, press Match on that line after your yes, or give this the date {day(r.date)}."
     return text, bank_page(account_id)
+
+
+def added_later(db, account_id: int, called: list, amount, on: date):
+    """The bank's line for this purchase, entered with a category before its
+    slip came: the bank is often a week or two later than the shop."""
+    q = sa.select(B.date, B.payee, B.description, B.transaction_id).join(A, A.id == B.bank_account_id).join(_T, _T.id == B.transaction_id)
+    q = q.where(A.account_id == account_id, B.match_status == "added", _T.source_type == "bank_entry", B.amount == -_cents(amount), B.date.between(on - timedelta(days=NEAR), on + timedelta(days=25)))
+    return next((r for r in db.execute(q.order_by(B.date, B.id)) if any(names.names_it(names.said_words(_text(r.payee, r.description)), n) for n in called if n)), None)
 
 
 def in_the_books(db, account_id: int, customer_id, amount, on: date) -> str | None:

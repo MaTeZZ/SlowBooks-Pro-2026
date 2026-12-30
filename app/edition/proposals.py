@@ -19,6 +19,7 @@ import logging
 import re
 import uuid
 import weakref
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from decimal import Decimal, InvalidOperation
 from functools import partial
@@ -207,6 +208,11 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
         with store.read() as c:
             if said := c and (half or documents._live(c, document) is None) and _turned_down(c, document, steps):
                 found.insert(0, said)
+    elif token_hash:  # in the box it is the person who types it again
+        with store.read() as c:
+            if said := c and _said_no_before(c, steps, card.get("amount")):
+                found.insert(0, said)
+    found = _typed_by_them(found, wish, document)
     state, reason = judge(tier, found)
     ref = store.new_ref()
     # a void is final: the list offers no Undo for an item that holds one
@@ -284,6 +290,20 @@ def _turned_down(c, document: str, steps: list) -> dict | None:
         if _what_it_books(old) == now:
             raise Refused(f"The person said no to exactly this{reason(why)}. Ask them before you propose it again. If they want it entered after all, they press \"Prepare it again\" beside the paper on the Documents page.")
     return {"level": "look", "code": "turned_down", "text": cards.one_stop(f"You said not this to another card for this paper{reason(gone[0][1])}.")}
+
+
+def _said_no_before(c, steps: list, amount) -> dict | None:
+    """The very entry a person turned down in the last weeks, sent without the
+    paper it was from. They may want it now, but it is never Ready."""
+    e, now, since = store.evidence.c, _what_it_books(steps), (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+    rows = c.execute(sa.select(P.c.id, e.data).join(P, P.c.ref == e.ref).where(e.event == "rejected", e.at >= since, P.c.state == "rejected", P.c.decided_by.isnot(None), P.c.amount == amount).order_by(e.id.desc()).limit(100)).all()
+    for row in rows:
+        old = [_step(s) for s in c.execute(sa.select(T).where(T.c.proposal_id == row.id).order_by(T.c.position))]
+        if _what_it_books(old) == now:
+            why = " ".join(str(_load(row.data, {}).get("why") or "").split())
+            text = "You said not this to the same entry before" + (f': "{checks.quote(why)}"' if why else "")
+            return {"level": "look", "code": "turned_down", "text": cards.one_stop(f"{text}.")}
+    return None
 
 
 # -- the app's own card, completed ----------------------------------------------
@@ -480,7 +500,7 @@ def look_again(ref: str) -> dict:
     kept = _carried(item, item["steps"], card)
     if item["wish"]:
         kept = wishes.as_it_is_now(item, kept)
-    found = _together(kept, found)
+    found = _typed_by_them(_together(kept, found), item["wish"], item["document"])
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
         state, reason = "needs_you", store.RESTORED
@@ -495,6 +515,15 @@ def look_again(ref: str) -> dict:
             )
         item = get(ref)
     return item
+
+
+def _typed_by_them(found: list, wish, document) -> list:
+    """What only an entry that came from elsewhere is asked for: somebody who
+    types "bill from Verizon, 89.99" has no number at hand, and knows whom
+    they name. `alone`: the books have nothing beside it to be mistaken for."""
+    if not wish or document or any(c["code"] in ("not_named", "guessed", "namesake") for c in found):
+        return found
+    return [{**c, "level": "ok"} if c["level"] == "look" and c.get("alone") else c for c in found]
 
 
 def _together(carried: list, found: list) -> list:
@@ -693,6 +722,7 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
         kept = _carried(item, steps, card, person=extra is None and actor != "system")
         again = {c["field"] for c in extra or ()}
         found = [*(extra or ()), *_together([c for c in kept if c["code"] != "ai_changed" or c["field"] not in again], found)]
+        found = _typed_by_them(found, item["wish"], item["document"])
         state, reason = judge(tier, found)
     content = hash_of(steps)
     try:

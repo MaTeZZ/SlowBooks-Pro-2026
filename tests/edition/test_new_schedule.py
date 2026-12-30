@@ -389,7 +389,7 @@ def test_claude_code_gets_the_same_rule(world, ai, monkeypatch):  # noqa: F811
     item = proposals.get(held.json()["item"])
     assert item["kind"] == "schedule" and item["state"] == "needs_you" and item["tier"] == "single"
     assert item["card"]["title"] == "New recurring invoice: Bee Co, $12.00 every month"
-    assert any("Bee Co has a recurring invoice already: $10.00 every month" in c["text"] and "on top of it" in c["text"] for c in item["checks"])
+    assert any("Bee Co has another recurring invoice: $10.00 every month" in c["text"] and "on top of it" in c["text"] for c in item["checks"])
     say_yes(world, item["ref"])
     made = max(r.id for r in there())
     assert rules()[made].mode == "ask"
@@ -615,3 +615,18 @@ def test_the_number_of_a_deleted_one_is_used_again(helper, box):  # noqa: F811
     assert s.recurring(s.jones, DAY, 70) == old
     s.client.post(f"/api/edition/proposals/{ref}/undo")
     assert [r.customer_id for r in there()] == [s.jones], "not the one this card made"
+
+
+def test_a_second_one_for_something_else_is_only_said(helper, box):  # noqa: F811
+    s = box.shop
+    s.recurring(s.miller, TODAY.isoformat(), 250)  # "Upkeep"
+    def looks(rate, text):  # noqa: E306
+        clean()
+        helper.asked = []
+        helper.plays([(SCH, {"customer": "Miller", "how_often": "every month", "first_date": TODAY.isoformat(), "lines": [{"description": text, "rate": rate}]})], DONE)
+        made = the(box(f"Invoice Miller ${rate} every month from today for {text}")["cards"][0])
+        return [(c["level"], c["text"]) for c in made["checks"] if c["code"] == "running"]
+
+    [(level, said)] = looks(120, "snow removal")
+    assert level == "ok" and said.startswith("Miller & Sons has another recurring invoice: $250.00 every month")
+    assert [level for level, _ in looks(250, "snow removal")] == ["look"] == [level for level, _ in looks(120, "upkeep")]

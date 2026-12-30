@@ -283,7 +283,7 @@ class _Check:
         from app.edition import memorized
 
         on, total = self.books.dated(step), self.books.money(step).total
-        if found := memorized.near(self.db, self.vendors(step), {a.id for a, v in self.books.money(step).lines if a is not None and v > 0}, total, on):
+        if found := memorized.near(self.db, self.vendors(step), {a.id for a, v in self.books.money(step).lines if a is not None and v > 0}, total, on, getattr(self.books.parsed(step), "due_date", None)):
             how = "is entered by itself" if found.mode == "auto" else "is due"
             self.say("look", "memorized", f"{found.name}, {money_text(total)}, {how} on {day(found.next_date)}. Is this the same one? If it is, change its next date under Memorized Transactions, or it counts twice.", links=[{"text": "Memorized Transactions", "hash": "#/memorized"}])
 
@@ -312,6 +312,7 @@ class _Check:
         given = (data.bill_number or "").strip()
         if not plain_number(given):
             self.say("look", "no_number", "This bill has no bill number, so PraxeumBooks cannot tell whether it was entered before.", step, "body.bill_number")
+            self.found[-1]["alone"] = not self.anything_near(step, data.date)
             return
         close, new = None, (self.books.id(data.vendor_id) or 0) <= 0
         name = self.books.party_name(self.books.party(step))
@@ -336,6 +337,15 @@ class _Check:
             self.say("look", "same_number", close[0], step, "body.bill_number", close[1])
             return
         self.say("ok", "number", f"No other bill from this vendor has the number {given}.")
+
+    def anything_near(self, step, on) -> bool:
+        """Another bill of this vendor, or money to them, in these weeks."""
+        mine, near = self.vendors(step), (on - timedelta(days=20), on + timedelta(days=20))
+        if not mine:
+            return False
+        bills = self.db.query(Bill.id).filter(Bill.vendor_id.in_(mine), Bill.status != BillStatus.VOID, Bill.date.between(*near))
+        paid = self.db.query(Transaction.id).filter(Transaction.vendor_id.in_(mine), Transaction.date.between(*near))
+        return bills.first() is not None or paid.first() is not None
 
     def _invoice(self, step):
         from app.edition import schedules
@@ -781,8 +791,29 @@ class _Check:
                 self.say("look", "bank_line", f"The bank line of {day(line.date)} for {money_text(amount)} ({line.payee or line.description}) already belongs to an entry.", links=links)
                 break
         if not any(c["code"] in ("same_amount", "open_bill", "bank_line") for c in self.found):
+            self.in_other_words(step, kind, name, vendors, on, amount)
+        if not any(c["code"] in ("same_amount", "open_bill", "bank_line") for c in self.found):
             when = f"from {day(span[0])} to {day(span[1])}" if kind == "bill" else "within a week"
             self.say("ok", "same_amount", f"Nothing else for {name} has this amount {when}.")
+
+    def in_other_words(self, step, kind, name, vendors, on, amount) -> None:
+        """The same thing in the books without its payee's name, or on a day
+        further away: what a memorized one entered, and a bank line that was
+        added before this slip came."""
+        from app.edition import memorized
+
+        books, data = self.books, self.books.parsed(step)
+        if kind == "bill":
+            if bill := memorized.made_already(self.db, vendors, amount, on, data.due_date):
+                self.say("look", "same_amount", f"Bill {bill.bill_number} from {name}, dated {day(bill.date)}, is for the same amount, and Memorized Transactions entered it. Is this the same one?", links=[_link(f"Bill {bill.bill_number}", "bills", bill.id)])
+            return
+        if kind != "expense":
+            return
+        account, costs = data.paid_from_account_id, {a.id for a, v in books.money(step).lines if a is not None and v > 0}
+        if t := memorized.entered(self.db, account, costs, amount, on):
+            self.say("look", "same_amount", f"Your books have {money_text(amount)} on {day(t.date)} already ({quote(t.description or 'a journal entry')}). Is this the same one?", links=[_link("Journal entry", "journal", t.id)])
+        elif found := bank_money.added_later(self.db, account, [name], amount, on):
+            self.say("look", "bank_line", f"Your books have {money_text(amount)} from your bank page on {day(found.date)} already, \"{quote(found.payee or found.description or '')}\". Is this the same purchase?", links=[_link("The entry it belongs to", "journal", found.transaction_id)])
 
     def for_other_bills(self, out) -> set:
         """Payments that belong to a bill in the books. This one is not there
@@ -845,6 +876,7 @@ class _Check:
                 self.say("look", "first_time", text, step, "body.vendor_id")
         elif not party.id:
             self.say("look", "first_time", f"{party.name} is a new vendor. Check that you know them.")
+            self.found[-1]["alone"] = not self.vendors(step)
         elif not in_use(self.db, "vendor", party.id):
             self.say("look", "first_time", f"This is your first entry for {party.name}. Check that it is the right vendor.", step, "body.vendor_id")
 

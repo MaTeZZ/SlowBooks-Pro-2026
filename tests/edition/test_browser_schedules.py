@@ -269,6 +269,27 @@ def test_what_is_due_and_what_went_out_stand_in_the_inbox(open_inbox):  # noqa: 
     assert "Nothing is waiting for you." in page.inner_text("#ed-open")
 
 
+def test_the_rent_that_is_there_already(open_inbox):  # noqa: F811
+    """One press says it is the same one, and the line is gone."""
+    class Books(WithMore):  # noqa: E306
+        def _answer(self, method, path, query, body):
+            if path == "/schedules/memorized/9/same":
+                assert (method, body) == ("POST", {"occurrence": "2026-11-01"})
+                self.more = {}
+                return 200, {"next_date": "2026-12-01"}
+            return super()._answer(method, path, query, body)
+
+    inbox, why = Books([]), 'Oakview Realty has bill INV-11 for $2,000.00, dated Oct 15, 2026, already. If that is the same one, press "It is the same one" in your Inbox, and the next one goes on. If you want both, press Enter now.'
+    inbox.more = {"due": {"n": 1, "count": 1, "rows": [{"kind": "bill", "id": 9, "name": "Rent", "amount": "2000.00", "date": "2026-11-01", "why": why, "same": True}]}}
+    page = open_inbox(inbox, width=390, height=800)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="It is the same one").click()
+    page.wait_for_function("() => document.body.innerText.includes('Your books have the one of Nov 1, 2026 already?')")
+    page.keyboard.press("Enter")
+    page.wait_for_selector("[data-due]", state="detached")
+    assert "The next one is Dec 1, 2026" in page.inner_text("body")
+
+
 def test_a_reason_is_said_once(open_inbox):  # noqa: F811
     from tests.edition.inbox_fake import item
 

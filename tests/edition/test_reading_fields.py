@@ -98,6 +98,18 @@ def test_a_bill():
     assert all(f.sure[k] for k in ("kind", "vendor", "number", "date", "due", "currency", "total")) and not f.sure["tip"]
 
 
+def test_a_receipt_with_an_address_to_bill_to():
+    """A shop on the internet and an insurance print one on their receipts.
+    What asks to be paid stays a bill."""
+    shop = ["Amazon.com", "RECEIPT", "Order # 114-2231-9917", "Bill to: Cedar & Pine Repair", "Order date: November 14, 2026", ("Work gloves", "14.50"), ("Order total", "$14.50"), "Paid with Visa ending in 4417"]
+    f = find(*shop)
+    assert (f.kind, f.sure["kind"], f.total.value) == ("receipt", True, D("14.50"))
+    f = find("State Farm", "PAYMENT RECEIPT", "Receipt no. 88123", "Bill to: Cedar & Pine Repair", "Date: 12/05/2026", ("General liability", "212.00"), ("Total paid", "$212.00"), "Paid in full. Paid by ACH from account ending 1001.")
+    assert (f.kind, f.sure["kind"]) == ("receipt", True)
+    for change in ("Amount due by December 14, 2026: $14.50", "Not yet paid in full"):
+        assert not (f := find(*shop[:-1], change)).sure["kind"] or f.kind != "receipt", change
+
+
 def test_a_receipt():
     f = find(*TILL, ("CARD ending 4242", "31.61"), "THANK YOU")
     assert (f.kind, f.vendor.value, value(f.number), f.date.value, f.total.value, f.adds, f.sure["total"]) == ("receipt", "BLUE KETTLE DINER", None, date(2026, 10, 24), D("31.61"), True, True)

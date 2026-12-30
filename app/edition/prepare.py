@@ -25,7 +25,7 @@ from functools import partial
 import anyio
 
 from app import database
-from app.edition import ask_tools, cards, gatekeeper, masking, names, new_schedule, paper, policy, proposals, rhythm, schedules
+from app.edition import ask_tools, cards, gatekeeper, masking, names, new_schedule, paper, policy, proposals, rhythm, schedules, wishes
 from app.edition.ask_tools import BadRequest
 from app.edition.gatekeeper import _TURNS_TEXT
 from app.models.bills import Bill, BillStatus
@@ -384,12 +384,17 @@ def _propose_bill(given: dict, who: dict, wish) -> dict:
     return _take(steps, who, wish, given.get("paper"), _guess(steps, found, given["vendor"], "vendor_id"))
 
 
-def _billed(db, given: list, place: str, guessed: dict) -> list:
+def _billed(db, given: list, place: str, guessed: dict, wish) -> list:
     """The lines of an invoice, or of each one of a recurring invoice."""
-    lines = []
+    from app.edition.said import Said
+
+    lines, said = [], Said(wish.words)
     for n, ln in enumerate(given):
         text = ln.get("description")
         if ln.get("price_for_all"):
+            its = [f for f in said.figures if f.kind in ("money", "plain") and ln["price_for_all"] in f.values]
+            if len(wish.words) == 1 and ln.get("quantity", 1) != 1 and its and all(wishes.price_of_one(said, f) for f in its):
+                raise BadRequest(f"The person gave {cards.money_text(ln['price_for_all'])} as the price of one. Send it as rate, with the quantity.")
             ln = _priced_in_all(db, ln)
             text = ln.get("description")
         item = names.find(db, "item", ln.get("item") or (text if ln.get("rate") is None else ""))
@@ -405,9 +410,16 @@ def _billed(db, given: list, place: str, guessed: dict) -> list:
             raise BadRequest(f"There is no price for \"{text}\". Ask the person what one costs." if text else "There is no amount. Ask the person how much each invoice is.")
         if own is not None and item.how == "guess":
             guessed[f"{place}.lines.{n}.item_id"] = ln.get("item") or text
-        line = {"item_id": own.id if own else None, "description": text, "quantity": f"{(ln.get('quantity') or Decimal(1)).normalize():f}", "rate": f"{Decimal(str(rate)).normalize():f}"}
+        line = {"item_id": own.id if own else None, "description": text, "quantity": f"{_to_the_minute(ln.get('quantity') or Decimal(1), said).normalize():f}", "rate": f"{Decimal(str(rate)).normalize():f}"}
         lines.append({k: v for k, v in line.items() if v is not None})
     return lines
+
+
+def _to_the_minute(many: Decimal, said) -> Decimal:
+    """20 minutes are not 0.33 of an hour: at $150 that is fifty cents short."""
+    counted = [v for f in said.figures if f.kind == "quantity" for v in f.values]
+    exact = next((v for v in counted if wishes.rounded(many, v)), many)
+    return many if many in counted else exact.quantize(Decimal("0.0001"))
 
 
 def _priced_in_all(db, ln: dict) -> dict:
@@ -444,10 +456,17 @@ def _taxed(db, said: str | None, customer, lines: list) -> Decimal | None:
         return None  # the card then says that it adds none
     from types import SimpleNamespace
 
+    from app.routes.invoices.helpers import resolve_line_taxable
+
+    made = [SimpleNamespace(item_id=ln.get("item_id"), is_taxable=None, quantity=Decimal(ln["quantity"])) for ln in lines]
+    resolve_line_taxable(db, made, customer)
+    if not any(one.is_taxable for one in made):
+        return None  # nothing here is taxed, so there is no tax in it
     whole = sum(Decimal(ln["quantity"]) * Decimal(ln["rate"]) for ln in lines).quantize(Decimal("0.01"))
-    for ln in lines:
-        ln["rate"] = f"{(Decimal(ln['rate']) / (1 + rate)).quantize(Decimal('0.0001')).normalize():f}"
-    made = [SimpleNamespace(quantity=Decimal(ln["quantity"]), rate=Decimal(ln["rate"]), is_taxable=True) for ln in lines]
+    for ln, one in zip(lines, made):
+        if one.is_taxable:
+            ln["rate"] = f"{(Decimal(ln['rate']) / (1 + rate)).quantize(Decimal('0.0001')).normalize():f}"
+        one.rate = Decimal(ln["rate"])
     if compute_line_totals(made, rate)[2] != whole:
         raise BadRequest(f"The tax in {cards.money_text(whole)} cannot be taken out to the cent. Ask the person for the amount without tax.")
     return None
@@ -465,7 +484,7 @@ def _propose_invoice(given: dict, who: dict, wish) -> dict:
         customer = db.get(Customer, found.id) if found.id else None
         steps = [] if customer else [_step("/api/customers", {"name": given["customer"]})]
         at = len(steps) + 1
-        lines = _billed(db, given["lines"], f"{at}.body", guessed)
+        lines = _billed(db, given["lines"], f"{at}.body", guessed, wish)
         tax = _taxed(db, given.get("tax"), customer, lines)
         steps.append(_step("/api/invoices", {
             "customer_id": customer.id if customer else "$1.id", "date": on, "due_date": given.get("due_date"),
@@ -507,7 +526,7 @@ def _propose_schedule(given: dict, who: dict, wish) -> dict:
         customer = db.get(Customer, found.id) if found.id else None
         steps = [] if customer else [_step("/api/customers", {"name": given["customer"]})]
         at, days = len(steps) + 1, given.get("due_in_days")
-        lines = _billed(db, lines, f"{at}.body", guessed)
+        lines = _billed(db, lines, f"{at}.body", guessed, wish)
         tax = _taxed(db, given.get("tax"), customer, lines)
         steps.append(_step("/api/recurring", {
             "customer_id": customer.id if customer else "$1.id", "frequency": often, "start_date": first.isoformat(), "end_date": last and last.isoformat(),

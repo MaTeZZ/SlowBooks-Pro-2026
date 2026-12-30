@@ -1347,3 +1347,26 @@ def test_done_says_what_still_waits_and_not_what_did(books):
     assert done() == books.see(ref)["reason"] == "1 line waits on your bank page."
     books.post(f"/api/banking/transactions/{other['id']}/add", category_account_id=books.spend[0])
     assert not done() and not books.see(ref)["reason"]
+
+
+def test_one_payment_for_some_of_a_vendors_bills(books):
+    """A rule knows the category, and the bank's one payment is for two bills."""
+    vendor = books.post("/api/vendors", name="Harbor Fuel Co")["id"]
+    for n, rate in enumerate(("89.50", "60.50", "70.00")):
+        books.post("/api/bills", vendor_id=vendor, date="2026-09-01", bill_number=f"7{n}", lines=[{"account_id": books.spend[0], "quantity": 1, "rate": rate}])
+    books.post("/api/bank-rules", name="FUEL", pattern="HARBOR FUEL", account_id=books.spend[0])
+    ref = books.statement(("2026-09-20", "-150.00", "HARBOR FUEL AUTOPAY"), ("2026-09-21", "-50.00", "HARBOR FUEL"))
+    for n in (1, 2):
+        assert books.line(ref, n)["fate"] == "ask" and books.line(ref, n)["why"] == "You owe Harbor Fuel Co $220.00. Is this a payment for some of it?"
+    books.say(ref, {"n": 1, "decision": "same"}, {"n": 2, "decision": "other"})
+    assert books.line(ref, 1)["fate"] == "list" and "a part of what you owe Harbor Fuel Co" in books.line(ref, 1)["why"]
+    assert books.line(ref, 2)["fate"] == "post"
+
+
+def test_a_customers_payment_beside_somebody_elses(books):
+    """Miller's payment of weeks ago is no answer to Patel's line."""
+    miller, patel = (books.post("/api/customers", name=name)["id"] for name in ("Miller Signs", "Patel Dental"))
+    books.post("/api/payments", customer_id=miller, date="2026-09-01", amount="340.00", deposit_to_account_id=books.bank, allocations=[])
+    number = books.post("/api/invoices", customer_id=patel, date="2026-09-01", lines=[{"description": "Work", "quantity": 1, "rate": "340.00"}])["invoice_number"]
+    ref = books.statement(("2026-09-20", "340.00", "PATEL DENTAL ACH CREDIT"))
+    assert books.line(ref, 1)["why"] == f"Invoice {number} to Patel Dental is open for this amount. Is this its payment?"

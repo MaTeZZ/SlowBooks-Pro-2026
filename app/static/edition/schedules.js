@@ -186,9 +186,17 @@ const EditionSchedules = {
         const invoices = v.rows.some(r => r.kind === 'invoice');
         return `<section class="ed-group" aria-labelledby="ed-h-due"><h3 id="ed-h-due">Due</h3><ul class="ed-cards"><li class="ed-card ed-card--look" data-due>
             <div class="ed-card__what"><a class="ed-title" href="#/memorized">${escapeHtml(text)}</a>
-                ${stuck.map(r => `<div class="ed-why">${escapeHtml(`${r.name} could not be entered: ${r.why}`)}</div>`).join('')}
+                ${stuck.map(r => `<div class="ed-why">${escapeHtml(`${r.name} could not be entered: ${r.why}`)}${r.same ? ` <button type="button" class="tx-plain" data-same="${Number(r.id)}" onclick="EditionSchedules.sameOne(${Number(r.id)}, '${escapeHtml(r.date)}', this)">It is the same one</button>` : ''}</div>`).join('')}
                 <div class="ed-meta">Nothing is made or entered until you press Enter now there.${invoices ? ` To find your recurring ${T('invoices')} here on their dates, choose "Prepare and ask me" beside them.` : ''}</div></div>
             <div class="ed-card__do"><a class="btn btn-primary" href="#/memorized" aria-label="Open what is due">Open</a></div></li></ul></section>`;
+    },
+
+    async sameOne(id, occurrence, button) {
+        if (!await askConfirm(`Your books have the one of ${formatDate(occurrence)} already? It is not entered again, and the next one comes on its own date.`)) return;
+        await EditionInbox._doing(button, async () => {
+            const { next_date } = await API.post(`/edition/schedules/memorized/${Number(id)}/same`, { occurrence });
+            toast(`The next one is ${formatDate(next_date)}`);
+        }, true);
     },
 
     // To be read, not to be done: it counts for nothing.

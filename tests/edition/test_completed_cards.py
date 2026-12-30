@@ -247,6 +247,11 @@ def test_a_paper_that_was_turned_down(office):
     held = office.claude(spent(office, expense_account_id=office.known["6000"]), ready["ref"])
     new = item(office, held.json()["item"])
     assert new["state"] == "needs_you" and 'You said not this to another card for this paper: "private, not the company\'s".' in [c["text"] for c in new["checks"] if c["level"] == "look"]
+    # the same entry without a word of the paper
+    bare = item(office, office.claude(same).json()["item"])
+    assert bare["state"] == "needs_you" and 'You said not this to the same entry before: "private, not the company\'s".' in [c["text"] for c in bare["checks"] if c["level"] == "look"]
+    assert proposals.look_again(bare["ref"])["state"] == "needs_you"
+    office.post(f"/api/edition/proposals/{bare['ref']}/reject", json={"content_hash": bare["content_hash"]})
     # taken up again by the person, it is as new
     office.post(f"/api/edition/proposals/{new['ref']}/reject", json={"content_hash": new["content_hash"]})
     assert office.post(f"/api/edition/documents/{ready['ref']}/again").status_code == 200
