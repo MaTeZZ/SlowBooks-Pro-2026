@@ -9,7 +9,6 @@ says which line and which entry are one: it never enters anything.
 import logging
 from datetime import timedelta
 
-
 from app import database
 from app.edition import names, store
 from app.edition.cards import day
@@ -21,9 +20,10 @@ from app.services import bank_matching
 log = logging.getLogger("praxeumbooks.edition")
 
 
-def match_later(ref: str, ids: set) -> int:
+def match_later(ref: str, ids: set, of: int | None = None) -> int:
     """For the entries that this item made, by the ids of their postings. How
-    many lines were found. They are in the books whatever happens here."""
+    many lines were found. They are in the books whatever happens here.
+    `of`: the line the item was made from (bank_money.prepare)."""
     if not ids:
         return 0
     db = database.SessionLocal()
@@ -33,7 +33,7 @@ def match_later(ref: str, ids: set) -> int:
         rows = rows.filter(TransactionLine.transaction_id.in_(ids), Account.bank_kind.isnot(None), TransactionLine.reconciliation_id.is_(None))
         for line in rows.order_by(TransactionLine.id).all():
             for bank in db.query(BankAccount).filter(BankAccount.account_id == line.account_id, BankAccount.is_active.isnot(False)).order_by(BankAccount.id).all():
-                bt = _match(db, bank, line)
+                bt = _match(db, bank, line, of)
                 db.rollback() if bt is None else db.commit()
                 if bt:
                     found.append(f"{day(bt.date)}, {bt.payee or bt.description or 'no name'}")
@@ -50,7 +50,7 @@ def match_later(ref: str, ids: set) -> int:
     return len(found)
 
 
-def _match(db, bank, line) -> BankTransaction | None:
+def _match(db, bank, line, of=None) -> BankTransaction | None:
     """The one line of the bank that this can be, matched by the app itself.
     Two that it could be, or an older entry it fits as well: none."""
     database.begin_write(db)  # nobody else gives the line to another entry meanwhile
@@ -60,7 +60,9 @@ def _match(db, bank, line) -> BankTransaction | None:
         return None
     near = timedelta(days=bank_matching.AUTO_WINDOW_DAYS)
     waiting = db.query(B).filter(B.bank_account_id == bank.id, B.match_status == "unmatched", B.amount == amount, B.date.between(entry.date - near, entry.date + near))
-    one = _clear(db, entry, waiting.order_by(B.id).all())
+    rows = waiting.order_by(B.id).all()
+    # a person pressed "Prepare it" beside this very line and said yes to it
+    one = next((bt for bt in rows if bt.id == of), None) or _clear(db, entry, rows)
     if one is None:
         return None
     bank_matching.auto_match(db, bank, [one])

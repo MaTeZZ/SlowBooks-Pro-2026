@@ -627,12 +627,18 @@ def _subject(line_id: int) -> str:
     return f"bank_line:{line_id}"
 
 
+def line_of(subject: str | None) -> int | None:
+    """The line a card was made from."""
+    found = re.fullmatch(r"bank_line:(\d+)", subject or "")
+    return int(found[1]) if found else None
+
+
 def _refused_lines() -> set:
     """The lines a person said "Not this" to the card of."""
     P = store.proposals.c
     with store.read() as c:
         rows = [] if c is None else c.execute(sa.select(P.subject).where(P.origin == ORIGIN, P.state == "rejected", P.subject.isnot(None))).all()
-    return {int(s.split(":")[1]) for (s,) in rows if s.startswith("bank_line:")}
+    return {line_of(s) for (s,) in rows} - {None}
 
 
 # -- in the Inbox --------------------------------------------------------------

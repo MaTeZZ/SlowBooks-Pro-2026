@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import bank_lines, cards, checks, daily, documents, names, new_schedule, paper, policy, replay, schedules, statements, store, wishes
+from app.edition import bank_lines, bank_money, cards, checks, daily, documents, names, new_schedule, paper, policy, replay, schedules, statements, store, wishes
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -763,7 +763,8 @@ def _find_on_the_bank_page(item: dict) -> None:
     matched by its own steps."""
     if item["kind"] != "statement":
         done = [s for s in item["steps"] if s["state"] == "applied" and s["save_id"]]
-        bank_lines.match_later(item["ref"], {i for s in done for t, i in s["records"] or written_under(s["save_id"]) if t == "transactions"})
+        made_from = bank_money.line_of(item["subject"])
+        bank_lines.match_later(item["ref"], {i for s in done for t, i in s["records"] or written_under(s["save_id"]) if t == "transactions"}, made_from)
 
 
 def _say_it_whole(ref: str) -> None:

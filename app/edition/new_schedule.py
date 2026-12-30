@@ -141,15 +141,14 @@ def check(on_it, step) -> None:
 
 def _there_already(on_it, step, customer, name, data, total) -> None:
     """The schedules this customer has: a second one bills them twice."""
-    from app.edition import cards
+    from app.edition import cards, schedules
     from app.edition.cards import day, money_text
 
     others = []
     for rec in on_it.db.query(RecurringInvoice).filter(RecurringInvoice.customer_id == customer.id, RecurringInvoice.is_active).order_by(RecurringInvoice.id):
         if rec.end_date and rec.next_due > rec.end_date:
             continue
-        ask = {"method": "POST", "template": "/api/recurring/{rec_id}/generate", "path": f"/api/recurring/{rec.id}/generate", "query": [], "body": {"occurrence": rec.next_due.isoformat()}}
-        books = cards.Books(on_it.db, [ask])
+        books = cards.Books(on_it.db, [schedules.generate(rec.id, rec.next_due.isoformat())])
         comes_to = books.priced(books.main).total
         said = f"{money_text(comes_to)} {rhythm.OFTEN.get(rec.frequency, rec.frequency)}, next on {day(rec.next_due)}"
         if comes_to == total and rec.frequency == data.frequency:
@@ -201,8 +200,22 @@ def asks(c, card, actor: str | None) -> None:
         c.execute(sa.delete(R).where(R.c.recurring_id == made))  # of one that was deleted, and had this number
         since = c.execute(sa.select(sa.func.max(P.c.id))).scalar() or 0
         who = card.decided_by or actor
-        c.execute(sa.insert(R).values(recurring_id=made, mode="ask", since=since, set_by=who, set_at=store.now()))
+        c.execute(sa.insert(R).values(recurring_id=made, mode="ask", since=since, set_by=who, set_at=store.now(), company_rate=_company_rate(c, made, step)))
         store.note(c, "schedule_rule", card.ref, who, recurring_id=made, mode="ask")
+
+
+def _company_rate(c, made: int, step) -> str | None:
+    """The company's sales tax rate when the schedule was made: a new one is
+    asked about later (schedules.other_tax). Where no rate was said, upstream
+    took the company's; after a crash that can be another one by now."""
+    from app.edition import schedules
+
+    if (json.loads(step.body or "null") or {}).get("tax_rate") is None:
+        rate = c.execute(sa.select(RecurringInvoice.tax_rate).where(RecurringInvoice.id == made)).scalar()
+    else:
+        with database.SessionLocal() as db:
+            rate = schedules.company_rate(db)
+    return None if rate is None else str(rate)
 
 
 def gone(c, steps) -> None:
