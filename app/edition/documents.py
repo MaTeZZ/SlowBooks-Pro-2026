@@ -509,6 +509,8 @@ def _unpack(data: bytes):
 
 
 def _keep_pages(ref: str, how: str, pages: dict) -> None:
+    for key in [k for k in list(_no_words) if k[:2] == (_company(), ref)]:
+        _no_words.pop(key, None)  # read twice within a second, its key is the same
     with store.write() as c:
         if c.execute(sa.select(D.c.id).where(D.c.ref == ref)).first() is None:
             return  # deleted meanwhile, or not in the books that were restored

@@ -38,10 +38,10 @@ def test_a_paper_that_is_read_anew_is_looked_at_anew(desk, monkeypatch):  # noqa
     ref = read(desk, photo(), "a.jpg")["ref"]
     assert documents.not_shown([ref]) == {ref}
     monkeypatch.setattr(documents, "_open", lambda data, password=None: __import__("tests.edition.papers_fake", fromlist=["x"]).open_(shell(DAY)))
-    with store.write() as c:  # a clock of whole seconds
-        c.execute(store.documents.update().values(started_at="2026-01-01T00:00:00+00:00"))
-    documents.not_shown([ref])
     desk.post(f"/api/edition/documents/{ref}/again")
+    with store.read() as c:  # read twice within a second, which is all its clock knows
+        was = c.execute(store.documents.select()).first().started_at
+    monkeypatch.setattr(store, "now", lambda: was)
     documents.run()
     assert documents.not_shown([ref]) == set()
 
