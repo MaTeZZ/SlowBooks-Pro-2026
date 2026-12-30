@@ -36,6 +36,15 @@ def desk(known, client, db_session, monkeypatch):  # noqa: F811
     return client
 
 
+def counted(client, which) -> int:
+    """Of the number in the menu, what is about papers and their items. The
+    books have a recurring invoice that is due and without a choice: one more."""
+    assert set(client.get("/api/edition/inbox").json()["more"]) == {"due"}
+    now = client.get("/api/edition/count").json()
+    assert now["more"] == 1
+    return now[which] - now["more"]
+
+
 def alone(client, path):
     return client.get(path).json()
 
@@ -135,7 +144,7 @@ def test_a_new_vendor_is_step_one_or_one_that_is_there(desk, known, db_session):
 def test_what_needs_a_person_first(desk, lines, says):
     seen = read(desk, pdf(lines))
     assert seen["item"] is None and seen["shown"] == "needs_you" and says in seen["why"]
-    assert desk.get("/api/edition/count").json()["needs_you"] == 1
+    assert counted(desk, "needs_you") == 1
     assert [d["ref"] for d in desk.get("/api/edition/inbox").json()["documents"]] == [seen["ref"]]
     entered = desk.post(f"/api/edition/documents/{seen['ref']}/enter", json={"kind": "receipt"}).json()
     assert entered["item"] and entered["why"] is None
@@ -452,7 +461,7 @@ def test_aside_delete_and_their_limits(desk):
     seen = read(desk, pdf(["ZETA SUPPLY", "Quote 12", "Total   10.00"]))
     ref = seen["ref"]
     assert desk.post(f"/api/edition/documents/{ref}/aside").json()["shown"] == "aside"
-    assert desk.get("/api/edition/count").json()["waiting"] == 0
+    assert counted(desk, "waiting") == 0
     assert desk.delete(f"/api/edition/documents/{ref}").status_code == 200
     assert desk.get(f"/api/edition/documents/{ref}").status_code == 404
     with store.read() as c:

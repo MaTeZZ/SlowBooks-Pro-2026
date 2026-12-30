@@ -13,7 +13,7 @@ from app.edition.store import proposals as P
 from tests.edition.papers_fake import change, codes, drop, item, paper, pdf, read, shell, yes
 from tests.edition.test_cards import books  # noqa: F401
 from tests.edition.test_checks import DAY, ago, known, step  # noqa: F401
-from tests.edition.test_documents import desk  # noqa: F401
+from tests.edition.test_documents import counted, desk  # noqa: F401
 from tests.edition.test_mcp_inbox import Assistant
 from tests.edition.test_paper_cards import said
 
@@ -181,8 +181,7 @@ def test_it_completes_the_apps_own_card(office):
     assert one["state"] == "needs_you" and said(one, "filled_in") == ("look", "Claude Code filled in what PraxeumBooks could not tell: the category. Compare it with the paper.")
     assert said(one, "category")[1].startswith("The AI chose the category Fuel.") and one["reason"] != said(one, "filled_in")[1], "what is particular about it is said first"
     [listed] = office.get("/api/edition/inbox").json()["items"]
-    count = office.get("/api/edition/count").json()
-    assert listed["ref"] == one["ref"] and count["waiting"] - count["more"] == 1, count  # a schedule of the books is due as well
+    assert listed["ref"] == one["ref"] and counted(office, "waiting") == 1
     shown = office.get(f"/api/edition/proposals/{old['ref']}").json()
     assert shown["state"] == "replaced" and [e["data"]["by"] for e in shown["history"] if e["event"] == "replaced"] == [one["ref"]]
     assert yes(office, now).json()["state"] == "applied" and paper(office, seen["ref"])["shown"] == "entered"
