@@ -1400,6 +1400,7 @@ def for_assistants() -> list[dict]:
         # what the app could not tell on a card that the assistant may complete
         for d in rows:
             d["missing"] = proposals.lacking(c, d["ref"]) if d["item"] and d["item"]["state"] == "needs_you" and d["ref"] not in hidden else ""
+            d["said_no"] = [why or "no reason given" for _, why in proposals.said_no(c, d["ref"])][:3] if c is not None else []
     return [d for d in rows if d["ref"] not in hidden]
 
 

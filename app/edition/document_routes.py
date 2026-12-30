@@ -70,7 +70,7 @@ def listing(
     before: int | None = Query(None, ge=1),
 ):
     if _is_ai(request):
-        keep = ("ref", "name", "kind", "vendor", "number", "date", "amount", "pages", "shown", "why", "item", "missing")
+        keep = ("ref", "name", "kind", "vendor", "number", "date", "amount", "pages", "shown", "why", "item", "missing", "said_no")
         return {"documents": [{k: d[k] for k in keep} for d in documents.for_assistants()[:100]]}
     decides = _reader(request)
     rows = documents.listed(state, vendor, year, q, low, high, before, only_entered=not decides)

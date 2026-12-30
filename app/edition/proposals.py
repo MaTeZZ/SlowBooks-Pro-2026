@@ -46,7 +46,7 @@ ONE_AT_A_TIME = {
 }
 # Checks that nobody can work out again: they are about the request, the
 # person's words or what was looked up, and none of that is in the books.
-CARRIED = {"filled_in", "asked", "not_said", "from_books", "mixed", "not_named", "namesake", "guessed", "wrote", "account_guess", "ai_changed"}
+CARRIED = {"filled_in", "asked", "not_said", "from_books", "mixed", "not_named", "namesake", "guessed", "wrote", "account_guess", "ai_changed", "turned_down", "item_price"}
 _STARTED = store.now()
 _ALREADY_VOID = re.compile(r"already (been )?void(ed)?\.?$")
 SEARCH_TABLES = ("transactions", "bills", "invoices", "payments", "bill_payments", "vendors", "customers", "items", "bank_transactions")
@@ -199,8 +199,14 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     if half:
         if lacks := _lacking(found):
             raise Refused(f"The paper's item in the Inbox stays as it is: this does not complete it. It still lacks {lacks}.")
-        found.append(_filled_in(proposer, half))
+        if wrong := next((c["text"] for c in found if c["level"] == "stop" and c["code"] in WRONG), None):
+            raise Refused(f"The paper's item in the Inbox stays as it is. {wrong}")
+        found.append(_filled_in(proposer, half, steps))
     content = hash_of(steps)
+    if document and (token_hash or wish):
+        with store.read() as c:
+            if said := c and (half or documents._live(c, document) is None) and _turned_down(c, document, content, half):
+                found.insert(0, said)
     state, reason = judge(tier, found)
     ref = store.new_ref()
     # a void is final: the list offers no Undo for an item that holds one
@@ -213,6 +219,7 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
                     store.note(c, "replaced", now.ref, proposer, by=ref)
                 if token_hash or wish:
                     documents.refuse_for_assistant(c, document)
+                    _turned_down(c, document, content, half)
                 elif live := documents._live(c, document):  # two people said what it is at the same moment
                     return c.execute(sa.select(P.c.ref).where(P.c.document == document, P.c.state == live).order_by(P.c.id.desc())).scalar(), True
             made = c.execute(
@@ -235,6 +242,33 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
             raise
         return there[0], True
     return ref, False
+
+
+# What no person can answer on a card: an assistant hears of it, and the
+# app's own card stays
+WRONG = frozenset({"refused", "missing", "inactive", "not_a_bank", "zero", "adds_up", "negative", "not_theirs", "currency", "void", "too_much"})
+
+
+def said_no(c, document: str) -> list:
+    """[(row, why)] of the cards of this paper that a person turned down, the
+    newest first, since they last took it up themselves."""
+    e = store.evidence.c
+    since = c.execute(sa.select(sa.func.max(e.id)).where(e.ref == document, e.event.in_(("paper_again", "paper_kind", "paper_password")))).scalar() or 0
+    q = sa.select(P.c.ref, P.c.origin, P.c.content_hash, e.data).join(P, P.c.ref == e.ref).where(e.event == "rejected", e.id > since, P.c.document == document, P.c.state == "rejected")
+    return [(row, " ".join(str(_load(row.data, {}).get("why") or "").split())) for row in c.execute(q.order_by(e.id.desc()))]
+
+
+def _turned_down(c, document: str, content: str, half) -> dict | None:
+    """A person said no to a card of this paper. The same one does not come
+    back, nor any while they said no to the paper itself; another one says so."""
+    if not (gone := said_no(c, document)):
+        return None
+    reason = lambda why: f': "{checks.quote(why)}"' if why else ""  # noqa: E731
+    if same := next((g for g in gone if g[0].content_hash == content), None):
+        raise Refused(f"The person said no to exactly this{reason(same[1])}. Ask them before you propose it again.")
+    if gone[0][0].origin == "document" and not half:
+        raise Refused(f"The person said no to this paper{reason(gone[0][1])}. Propose nothing for it. If they want it entered after all, they press \"Prepare it again\" beside it on the Documents page.")
+    return {"level": "look", "code": "turned_down", "text": cards.one_stop(f"You said not this to another card for this paper{reason(gone[0][1])}.")}
 
 
 # -- the app's own card, completed ----------------------------------------------
@@ -301,9 +335,36 @@ def name_of(proposer: str | None) -> str:
     return inside[1].strip() if inside and inside[1].strip() else "Your AI assistant"
 
 
-def _filled_in(proposer: str, half) -> dict:
-    lacked = _lacking(_load(half.checks, []))
-    return {"level": "look", "code": "filled_in", "text": f"{name_of(proposer)} filled in what PraxeumBooks could not tell: {lacked}. Compare {'them' if ' and ' in lacked else 'it'} with the paper."}
+def _filled_in(proposer: str, half, steps: list) -> dict:
+    lacked, who = _lacking(_load(half.checks, [])), name_of(proposer)
+    text = f"{who} filled in what PraxeumBooks could not tell: {lacked}. Compare {'them' if ' and ' in lacked else 'it'} with the paper."
+    with store.read() as c:
+        own = [_step(s) for s in c.execute(sa.select(T).where(T.c.proposal_id == half.id).order_by(T.c.position))]
+    if more := _also_changed(own, steps, lacked):
+        text += f" {who} also filled in or changed: {', '.join(more)}."
+    return {"level": "look", "code": "filled_in", "text": text}
+
+
+def _also_changed(old: list, new: list, lacked: str) -> list[str]:
+    """What differs from the app's own card beside what that one lacked, by
+    the names the card has for it."""
+    def held(steps) -> dict:  # noqa: E306
+        out = {}
+        for s in steps:
+            for key, value in (s["body"] or {}).items():
+                for k, v in ((k, v) for ln in value for k, v in ln.items()) if key in ("lines", "allocations") and isinstance(value, list) else ((key, value),):
+                    if v not in (None, "", []):
+                        number = None if isinstance(v, bool) else money(v)
+                        out.setdefault((s["template"], k), []).append(" ".join(str(v).split()).casefold() if number is None else number)
+        return out
+
+    was, now, words = held(old), held(new), []
+    for (template, key), value in now.items():
+        label = _BLANKS.get(key)
+        if was.get((template, key)) == value or label and label in lacked or key in ("vendor_id", "payee", "quantity"):
+            continue
+        words.append((cards._LABELS.get(key) or key.replace("_", " ")).lower().replace("zip", "ZIP") if key != "name" else "the vendor's name")
+    return list(dict.fromkeys(words))
 
 
 def _bring_back(c, item: dict, actor: str) -> str | None:
@@ -393,7 +454,10 @@ def look_again(ref: str) -> dict:
         return statements.look_again(item)
     item = _with_what_is_known_since(_with_party_added_since(item))
     card, found = looked_at(item["steps"], item["origin"], item["document"])
-    found = _together(_carried(item, item["steps"], card), found)
+    kept = _carried(item, item["steps"], card)
+    if item["wish"]:
+        kept = wishes.as_it_is_now(item, kept)
+    found = _together(kept, found)
     state, reason = judge(item["tier"], found)
     if item["reason"] == store.RESTORED and state == "ready":
         state, reason = "needs_you", store.RESTORED

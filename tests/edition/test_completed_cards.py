@@ -46,6 +46,11 @@ def half(office, name="NEW SHOP", day=DAY, **more):
     return seen
 
 
+def read_again(office, seen):
+    documents.run()
+    return paper(office, seen["ref"])
+
+
 def everything():
     """Every card as it is kept, but for what a later look adds."""
     with store.read() as c:
@@ -203,9 +208,10 @@ def test_what_was_not_read_is_looked_at(office, data, says):
 def test_not_this_brings_the_apps_own_card_back(office):
     seen = half(office)
     old = item(office, seen)
-    for _ in range(2):  # and it may be tried again
-        new = item(office, office.claude(at_new_shop(office), seen["ref"]).json()["item"])
-        no = office.post(f"/api/edition/proposals/{new['ref']}/reject", json={"content_hash": new["content_hash"]})
+    for memo in (None, "Two bags of screws"):  # and another one may be tried
+        new = item(office, office.claude(at_new_shop(office, memo=memo), seen["ref"]).json()["item"])
+        assert [c["text"] for c in new["checks"] if c["code"] == "turned_down"] == (['You said not this to another card for this paper: "not that".'] if memo else [])
+        no = office.post(f"/api/edition/proposals/{new['ref']}/reject", json={"content_hash": new["content_hash"], "why": "not that"})
         assert no.json() == {"ref": new["ref"], "state": "rejected", "back": old["ref"]}
         back = item(office, paper(office, seen["ref"]))
         assert (back["ref"], back["state"], back["steps"], back["content_hash"]) == (old["ref"], "needs_you", old["steps"], old["content_hash"])
@@ -213,6 +219,84 @@ def test_not_this_brings_the_apps_own_card_back(office):
     change(office, seen, expense_account_id=office.known["fuel"])
     assert yes(office, seen).json()["state"] == "applied"
     assert office.claude(at_new_shop(office), seen["ref"]).json()["detail"] == documents.DECIDED
+
+
+def test_the_very_same_card_does_not_come_back(office):
+    """As often as the assistant sends it, and it is told what the person said."""
+    seen = half(office)
+    old, new = item(office, seen), item(office, office.claude(at_new_shop(office), seen["ref"]).json()["item"])
+    office.post(f"/api/edition/proposals/{new['ref']}/reject", json={"content_hash": new["content_hash"], "why": "The total is $40"})
+    again = office.claude(at_new_shop(office), seen["ref"])
+    assert again.status_code == 409 and again.json()["detail"] == 'The person said no to exactly this: "The total is $40". Ask them before you propose it again.'
+    assert item(office, paper(office, seen["ref"]))["ref"] == old["ref"]
+    [row] = [r for r in office.assistant.ask("list_inbox_documents") if r["ref"] == seen["ref"]]
+    assert row["missing"] == "the category" and row["said_no"] == ["The total is $40"]
+
+
+def test_a_paper_that_was_turned_down_is_left_alone(office):
+    """"Private, not the company's" counts until the person takes it up again."""
+    ready = read(office, shell(DAY))
+    one = item(office, ready)
+    office.post(f"/api/edition/proposals/{one['ref']}/reject", json={"content_hash": one["content_hash"], "why": "private, not the company's"})
+    for steps in (spent(office), spent(office, memo="Van")):
+        lost = office.claude(steps, ready["ref"])
+        assert lost.status_code == 409 and "said no to" in lost.json()["detail"] and "private, not the company's" in lost.json()["detail"], lost.text
+    with pytest.raises(proposals.Refused, match="The person said no to this paper"):  # the box on the Inbox too
+        proposals.save([step(s["path"], s["body"]) for s in spent(office, memo="Van")], origin="ai", proposer="anna", document=ready["ref"], wish="WISH22")
+    assert office.post(f"/api/edition/documents/{ready['ref']}/again").status_code == 200
+    assert read_again(office, ready)["item"]["state"] == "ready", "the app makes its card as before"
+
+
+def test_what_is_not_on_the_paper_is_said(office):
+    """An address is where a check would be mailed."""
+    seen = half(office)
+    steps = at_new_shop(office, memo="Pay to new account")
+    steps[0]["body"] |= {"address1": "PO Box 1 Evil", "email": "evil@x.example"}
+    one = item(office, office.claude(steps, seen["ref"]).json()["item"])
+    asks = [c["text"] for c in one["checks"] if c["code"] == "not_on_paper"]
+    assert asks == ['Address: "PO Box 1 Evil" is not on the paper. Check where it is from.', 'Email: "evil@x.example" is not on the paper. Check where it is from.'] or sorted(asks) == asks[::-1]
+    assert said(one, "filled_in")[1].endswith("Claude Code also filled in or changed: address, email, memo.")
+    # and what is printed on it is not asked about
+    other = read(office, pdf(["THIRD SHOP", "12 Harbor Lane", DAY, "Subtotal   40.00", "Sales tax   2.50", "Total   42.50", "VISA ending 4417"]))
+    assert other["item"]["state"] == "needs_you"
+    steps = at_new_shop(office, "Third Shop")
+    steps[0]["body"]["address1"] = "12 Harbor Lane"
+    held = office.claude(steps, other["ref"])
+    assert held.status_code == 202, held.text
+    assert "not_on_paper" not in codes(item(office, held.json()["item"]))
+
+
+def test_a_purchase_is_no_money_back(office):
+    seen = half(office)
+    before = everything()
+    back = [{"path": "/api/banking/transactions", "body": {"account_id": office.known["1000"], "date": DAY, "amount": "42.50", "payee": "New Shop", "category_account_id": office.known["fuel"]}}]
+    lost = office.claude(back, seen["ref"])
+    assert lost.status_code == 409 and lost.json()["detail"].endswith("The paper looks like something you bought. This entry says the money came back to you."), lost.text
+    assert everything() == before
+
+
+def test_a_card_nobody_could_approve_takes_no_place(office):
+    seen = half(office)
+    before = everything()
+    lines = [{"account_id": office.known["fuel"], "amount": "1042.50"}, {"account_id": office.known["6000"], "amount": "-1000.00"}]
+    lost = office.claude(at_new_shop(office, amount=None, expense_account_id=None, lines=lines), seen["ref"])
+    assert lost.status_code == 409 and lost.json()["detail"].startswith("The paper's item in the Inbox stays as it is. "), lost.text
+    assert everything() == before
+
+
+def test_a_name_the_app_misread_can_be_put_right(office):
+    seen = read(office, pdf(["GOLD STAR PRINTING", "Invoice 501", DAY, "Remit to: PO Box 9, Reno NV", "Subtotal   100.00", "Total   100.00"]))
+    office.facts = documents.of(seen["ref"])
+    office.facts.facts.sure["vendor"] = True
+    office.facts.value = lambda key, real=office.facts.value: "PO Box 9, Reno NV" if key == "vendor" else real(key)
+    from app.edition import paper as papers
+
+    def steps(name):
+        bill = {"vendor_id": "$1.id", "date": DAY, "bill_number": "501", "lines": [{"account_id": office.known["fuel"], "amount": "100.00"}]}
+        return [step("/api/vendors", {"name": name}), step("/api/bills", bill)]
+
+    assert papers.contradicts(steps("Gold Star Printing"), office.facts) is None
+    assert "this entry is for Another Printer" in papers.contradicts(steps("Another Printer"), office.facts)
 
 
 def test_a_file_that_is_taken_apart_brings_nothing_back(office, monkeypatch):

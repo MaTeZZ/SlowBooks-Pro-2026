@@ -315,8 +315,8 @@ def _code(text: str) -> str:
 
 def list_inbox_documents(client: ApiClient, group: str = "waiting") -> list:
     found = client.get("/api/edition/documents")["documents"]
-    keep = ("ref", "name", "kind", "vendor", "number", "date", "due", "total", "amount", "pages", "shown", "why", "item", "missing")
-    rows = [{k: d[k] for k in keep if d.get(k) not in (None, "")} for d in found if d.get("kind") != "statement"]
+    keep = ("ref", "name", "kind", "vendor", "number", "date", "due", "total", "amount", "pages", "shown", "why", "item", "missing", "said_no")
+    rows = [{k: d[k] for k in keep if d.get(k) not in (None, "", [])} for d in found if d.get("kind") != "statement"]
     return [r for r in rows if group == "all" or not ("item" in r and "missing" not in r or r.get("shown") == "aside")]
 
 
@@ -453,8 +453,8 @@ def _own_tools() -> list[Tool]:
             "list_inbox_documents", "List the papers in the Inbox",
             "Receipts and bills the person put into the Inbox, newest first: the paper's code "
             "(ref), its file name, what PraxeumBooks read on it so far, whether it was read (shown), why it needs someone, "
-            "item, the Inbox item made from it, and missing, what that item still lacks when you "
-            "can complete it. Statements are left out: the person works "
+            "item, the Inbox item made from it, missing, what that item still lacks when you "
+            "can complete it, and said_no, the person's words when they turned an item of it down. Statements are left out: the person works "
             "through those in PraxeumBooks.",
             list_inbox_documents, READ_ONLY,
             {"group": "waiting (no item was made from it yet, or only half of one), or all."},

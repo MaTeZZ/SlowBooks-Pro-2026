@@ -931,6 +931,24 @@ def test_an_answer_is_held_against_the_question(any_helper, box):  # noqa: F811
     assert the(said["cards"][0])["reason"] == 'You answered 12.80 to "How many gallons did you get?". Check that $12.80 is the amount.'
 
 
+def test_a_card_that_waited_while_prices_and_names_changed(helper, box):  # noqa: F811
+    shop, words = box.shop, "Invoice Miller 3 hours of consulting"  # noqa: F811
+    helper.plays([(INV, {"customer": "Miller", "lines": [one("Consulting", 3, "Consulting")]})], DONE)
+    ref = box(words)["cards"][0]["ref"]
+    assert proposals.look_again(ref)["state"] == READY
+    assert shop.client.put(f"/api/items/{shop.consulting}", json={"rate": "180"}).status_code == 200
+    now = proposals.look_again(ref)
+    assert (now["state"], now["reason"]) == ("needs_you", "Consulting costs $180.00 now. This bills $150.00.")
+    row = {"ref": ref, "content_hash": proposals.seen_hash(now)}
+    assert shop.client.post("/api/edition/proposals/approve-batch", json={"items": [row], "shown_total": now["amount"]}).status_code == 409
+    # the new price typed in answers it
+    changed = shop.client.post(f"/api/edition/proposals/{ref}/change", json={"content_hash": row["content_hash"], "fields": {"1.body.lines.0.rate": "180"}})
+    assert changed.status_code == 200 and proposals.look_again(ref)["state"] == READY, changed.text
+    shop.customer("Miller Supply")
+    now = proposals.look_again(ref)
+    assert (now["state"], now["reason"]) == ("needs_you", "You also have Miller Supply. This is for Miller & Sons.")
+
+
 def test_what_was_left_out_is_said(any_helper, box):  # noqa: F811
     """The AI's own words are not taken for it."""
     def says(words, *calls):

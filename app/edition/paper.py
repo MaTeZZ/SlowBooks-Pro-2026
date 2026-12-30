@@ -514,18 +514,37 @@ def compare(steps: list, paper: Paper | None) -> list:
 COMPLETES = "To complete the item of this paper, send one expense, bill, vendor credit or money back for it, with its new vendor if there is one."
 
 
+BOUGHT = "The paper looks like something you bought."
+# what a paper can have in place of a name: "PO Box 9, Reno NV"
+_AN_ADDRESS = re.compile(r"(?i)\bp\.?\s?o\.?\s?box\b|^\s*\d+\s+\S+.*\b(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|hwy|highway|suite|ste)\b|\b[A-Z]{2}\s+\d{5}\b")
+
+
+def _is_printed(paper: Paper, value) -> bool:
+    """Whether these words stand on the paper, whatever stands between them."""
+    from app.edition.names import words_of
+
+    wanted, there = words_of(value), words_of(" ".join(paper.lines))
+    return bool(wanted) and any(there[n : n + len(wanted)] == wanted for n in range(len(there) - len(wanted) + 1))
+
+
 def contradicts(steps: list, paper: Paper) -> str | None:
     """Why these steps are not the entry of this paper, or None. What the app
     is sure to have read on it has to stand: only the rest is to be filled in."""
     kinds = [s["template"] for s in steps]
     if kinds[-1] not in PATHS.values() or kinds[:-1] not in ([], ["/api/vendors"]):
         return COMPLETES
+    back = kinds[-1] == PATHS["money_back"]
+    if back and not came_back(paper) and (paper.kind or paper.facts.kind) in ("receipt", "bill"):
+        return f"{BOUGHT} This entry says the money came back to you."
+    if kinds[-1] in (PATHS["expense"], PATHS["bill"]) and came_back(paper):
+        return "The paper says that money came back. This entry says that it was spent."
     db = database.SessionLocal()
     try:
         look = _Compare(db, steps, paper)
         party, given = look.books.party(look.step), look.books.dated(look.step)
         name, printed, on, total, number = look.books.party_name(party), *(paper.value(k) for k in ("vendor", "date", "total", "number"))
-        if name and printed and paper.sure("vendor") and not similar_payees(str(printed), name) and not (isinstance(party, Vendor) and party.id in entered_for(db, paper)):
+        misread = _AN_ADDRESS.search(str(printed or "")) and name and _is_printed(paper, name)
+        if name and printed and paper.sure("vendor") and not misread and not similar_payees(str(printed), name) and not (isinstance(party, Vendor) and party.id in entered_for(db, paper)):
             return f"The paper says {printed}, and this entry is for {name}."
         if given and on and paper.sure("date") and on != given:
             return f"The paper says {day(on)}. This entry says {day(given)}."
@@ -565,6 +584,7 @@ class _Compare:
         self.missing()
         self.which_kind()
         self.vendor()
+        self.about_a_new_vendor()
         self.amount()
         self.date()
         if self.kind == "bill":
@@ -629,7 +649,7 @@ class _Compare:
         if self.kind == "expense" and paid_already(self.paper):
             self.say("look", "paid", "This is a bill that says it is paid, so it is entered as paid. If you entered the bill before, press \"Not this\" and pay it on its own page.")
         elif KINDS.get(kind) != self.kind:
-            text = {
+            text = f"{BOUGHT} This entry says {'the money came back to you' if self.kind == 'money_back' else 'the vendor owes you this'}." if kind in ("bill", "receipt") and self.kind in ("money_back", "vendor_credit") else {
                 "bill": "The paper looks like a bill, which is paid later. This entry says it is paid.",
                 "receipt": "The paper looks like a receipt, so it is paid. This entry says you still owe it.",
                 "credit": "The paper looks like money that came back, and this entry says you spent it.",
@@ -700,6 +720,22 @@ class _Compare:
         elif party.id:
             before = payee_words(str(printed)) != payee_words(name)
             self.say("ok", "which_vendor", f"You entered a paper from {printed} for {name} before." if before else f"{name} is the one vendor of yours that has the name on the paper.")
+
+    def about_a_new_vendor(self) -> None:
+        """An address, an email or a note that nobody can find on the paper:
+        this is where a check would be mailed, and it can come from another
+        paper's text."""
+        step = next((s for s in self.books.steps if s["template"] == "/api/vendors" and s.get("state") != "applied"), None)
+        if step is None or not self.paper.lines:
+            return
+        for key, value in (step["body"] or {}).items():
+            text = " ".join(str(value or "").split())
+            if key in ("name", "terms", "payment_term_id") or isinstance(value, bool) or not text or key.endswith("_id") and str(value).isdigit():
+                continue
+            if self.typed(key) or _is_printed(self.paper, text):
+                continue
+            label = (cards._LABELS.get(key) or key.replace("_", " ").capitalize()).replace(", second line", "")
+            self.found.append({"level": "look", "code": "not_on_paper", "text": cards.one_stop(f"{label}: \"{checks.quote(text)}\" is not on the paper. Check where it is from."), "field": f"{step['position']}.body.{key}"})
 
     def amount(self) -> None:
         paper, facts = self.paper, self.paper.facts

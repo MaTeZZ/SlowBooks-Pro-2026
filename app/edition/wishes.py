@@ -20,7 +20,7 @@ them with the card (CARRIED).
 
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 import sqlalchemy as sa
@@ -356,7 +356,7 @@ class Wish:
 
     def checks(self, steps: list, document: str | None = None, guessed: dict | None = None) -> list:
         found = compare(steps, self.words, self.known, paper=bool(document), guessed=guessed, question=self.asked_what)
-        return found + self._twice(steps, found)
+        return found + self._twice(steps, found) + _prices_of_items(steps)
 
     def _twice(self, steps: list, found: list) -> list:
         """One figure, and two cards for it."""
@@ -467,6 +467,43 @@ def mixed_text(amount: str, party: str) -> str:
     return f"You gave several amounts. Check that {amount} belongs to {party}."
 
 
+def _prices_of_items(steps: list) -> list:
+    """Which prices are the item's own: as_it_is_now looks whether they still
+    are, for a card that waits."""
+    out = []
+    with database.SessionLocal() as db:
+        books = cards.Books(db, steps)
+        if books.kind(books.main) not in ("invoice", "schedule"):
+            return []
+        for name, n, ln in cards.lines_of(books.main["body"] or {}):
+            item, rate = ln.get("item_id") is not None and books.get(cards.Item, ln["item_id"]), _number(ln.get("rate"))
+            if item and item.id and rate and _number(item.rate) == rate:
+                out.append(_check(books.main, "item_price", f"{shown(rate)} is your price for {item.name}.", f"body.{name}.{n}.rate", item=item.id, price=_canon(rate)) | {"level": "ok"})
+    return out
+
+
+def as_it_is_now(item: dict, kept: list) -> list:
+    """The checks a waiting card carries, where what they rest on is another
+    now: the price of an item, or a second customer of that name."""
+    out = []
+    with database.SessionLocal() as db:
+        for check in kept:
+            if check["code"] == "item_price":
+                own = db.get(cards.Item, check.get("item"))
+                now, then = own is not None and _number(own.rate), Decimal(check["price"])
+                same = now == then or not now
+                text = f"{shown(then)} is your price for {own.name}." if same and own else check["text"] if same else f"{own.name} costs {shown(now)} now. This bills {shown(then)}."
+                check = {**check, "level": "ok" if same else "look", "text": text}
+            out.append(check)
+        if not any(c["code"] in ("namesake", "not_named", "guessed") for c in out) and (row := _row(item["wish"])) is not None:
+            look = _Compare(db, item["steps"], json.loads(row.words), {}, False, {}, None)
+            look.newer_than = datetime.fromisoformat(item["made_at"])
+            if look.sells or not item["document"]:
+                look.whom()
+                out += [c for c in look.found if c["code"] == "namesake"]
+    return out
+
+
 def compare(steps: list, words, known: dict, *, paper: bool = False, guessed: dict | None = None, today: date | None = None, question: str | None = None) -> list:
     """[check], every one a "look". `known`: {number: where it was looked up}.
     `paper`: it was made from one, and paper.compare holds the amounts, the
@@ -509,6 +546,7 @@ class _Compare:
         self.lines = self._lines()
         self.piece = None  # where the words speak of this card, when they speak of more
         self._everybody, self.tax_said = None, False
+        self.newer_than = None  # a namesake counts only when it was added since
 
     def say(self, code, text, key=None, **more):
         self.found.append(_check(self.step, code, text, key, **more))
@@ -1098,6 +1136,8 @@ class _Compare:
         mine = max(self._fit(said, n) for n in called)
         spelled = {w for n in called for w in words_of(n)} & said  # "Costco" beside "Shell" is another card's
         alike = [(n, i) for i, n, own in rows if i != record_id and any(spelled & set(words_of(o)) and self._fit(said, o) >= mine for o in own)]
+        if self.newer_than is not None:
+            alike = [(n, i) for n, i in alike if self._added_since(i)]
         if record_id is not None and alike:
             other = alike[0][0]
             text = f"You have more than one {name}. Check which one this is for." if words_of(other) == words_of(name) else f"You also have {other}. This is for {name}."
@@ -1123,6 +1163,13 @@ class _Compare:
             if self.said.left[self.said.whole.find(m[0]) + m.start(1) - m.start()] != "\x01" and not said_words(m[1]) & (tell | accounts):
                 return " ".join(text[m.start() : spots[-1].end()].split()) if m.start() < spots[-1].start() else m[0]
         return None
+
+    def _added_since(self, record_id: int) -> bool:
+        made = getattr(self.db.get(cards.Customer if self.sells else cards.Vendor, record_id), "created_at", None)
+        if made is None:
+            return False
+        made = made if made.tzinfo else made.replace(tzinfo=timezone.utc)
+        return made >= self.newer_than.replace(microsecond=0)  # the database keeps whole seconds
 
     @staticmethod
     def _fit(said: set, name: str) -> tuple:
