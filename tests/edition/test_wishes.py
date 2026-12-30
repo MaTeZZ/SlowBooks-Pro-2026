@@ -488,6 +488,8 @@ def test_whose_number_a_look_up_has():
     found = dict(wishes.numbers_in("earlier_entries", {"of": "Shell", "entries": [{"kind": "expense", "date": "2026-12-01", "amount": 1800.0, "lines": [{"quantity": 3.0, "rate": 12.5}]}]}))
     assert found == {"1800": "your entry of Dec 1, 2026", "12.5": "your entry of Dec 1, 2026"}
     assert dict(wishes.numbers_in("items_and_prices", {"items": [{"item": "777", "price": 9.0}]})) == {"9": "your list of items"}, "a number in a text is somebody's writing"
+    abroad = {"entries": [{"date": "2026-12-01", "amount": "EUR 10.00", "amount_in_USD": 12.0, "number": "EUR 7.00"}]}
+    assert dict(wishes.numbers_in("earlier_entries", abroad)) == {"10": "your entry of Dec 1, 2026", "12": "your entry of Dec 1, 2026"}
 
 
 # -- every way to mix it up ----------------------------------------------------

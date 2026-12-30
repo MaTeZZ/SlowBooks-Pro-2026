@@ -3,6 +3,7 @@ sample company's figures are worked out by hand in ask_books.py's comments."""
 
 import json
 from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 import sqlalchemy as sa
@@ -110,13 +111,44 @@ def test_what_the_stock_itself_is_worth_anew_is_no_sale(books):  # noqa: F811
 def test_a_search_says_what_is_void_and_foreign_and_adds_up_the_rest(books):  # noqa: F811
     told = look("search_invoices", **YEAR)
     assert told["totals"] == {"total": 920.0, "balance_due": 420.0, "currency": "USD", "not_counted": "void and draft"}
-    euros = next(r for r in told["results"] if r["total"] == 100.0)
-    assert euros["currency"] == "EUR" and euros["due_date"]
+    euros = next(r for r in told["results"] if r["total"] == "EUR 100.00")
+    assert euros["currency"] == "EUR" and euros["due_date"] and euros["total_in_USD"] == euros["balance_due_in_USD"] == 120.0
+    assert list(euros).index("total_in_USD") == list(euros).index("total") + 1, "side by side"
+    assert all("total_in_USD" not in r and isinstance(r["total"], float) for r in told["results"] if r is not euros)
     bills = look("search_bills", vendor_name="zeta")
     assert bills["totals"]["total"] == 120.0 and bills["totals"]["balance_due"] == 40.0
     paid = look("search_payments", customer_name="Ann", **YEAR)
     assert paid["totals"]["amount"] == 500.0, "the voided payment is not counted"
     assert [r.get("status") for r in paid["results"]] == ["void", None]
+
+
+def test_an_amount_in_another_currency_says_so_everywhere(books):  # noqa: F811
+    """Three models read EUR 10.00 as "total": 10.0 and wrote "$10.00"."""
+    bill = next(r for r in look("search_bills")["results"] if r["vendor_name"] == "Lumen GmbH")
+    assert (bill["total"], bill["total_in_USD"], bill["balance_due"], bill["balance_due_in_USD"]) == ("EUR 10.00", 12.0, "EUR 10.00", 12.0)
+    invoice = books.get("/api/invoices")
+    euros = next(i for i in invoice if i["currency"] == "EUR")
+    books.post("/api/payments", customer_id=books.bob, date=f"{THIS}-06-01", amount=100, currency="EUR", exchange_rate="1.20", allocations=[{"invoice_id": euros["id"], "amount": 100}])
+    paid = look("search_payments", customer_name="Bob")["results"][0]
+    assert (paid["amount"], paid["amount_in_USD"]) == ("EUR 100.00", 120.0)
+    books.bill(books.lumen, f"{THIS}-06-02", "1234.5678", "6000", currency="EUR", exchange_rate="1.20")
+
+    def earlier(name):
+        told, _ = ask_tools.look_up("earlier_entries", {"name": name}, may=True)
+        return told["entries"]
+
+    assert [(e["amount"], e["amount_in_USD"]) for e in earlier("Lumen")] == [("EUR 1,234.57", 1481.48), ("EUR 10.00", 12.0)]
+    abroad, home = earlier("Bob")[:2]
+    assert (abroad["amount"], abroad["amount_in_USD"], abroad["lines"][0]["rate"]) == ("EUR 100.00", 120.0, "EUR 100.00")
+    assert (home["amount"], home["lines"][0]["rate"]) == (300.0, 300.0) and "amount_in_USD" not in home
+
+
+@pytest.mark.parametrize("key, text, found", [
+    ("total", "EUR 1,234.50", ("EUR", Decimal("1234.50"))), ("balance", "-GBP 7.00", ("GBP", Decimal(7))), ("rate", "EUR 0.1234", ("EUR", Decimal("0.1234"))),
+    ("description", "EUR 9,999.00", None), ("total", "pay EUR 9,999.00", None), ("total", "EUR 9999", None), ("total", 9999.0, None),
+])  # fmt: skip
+def test_only_our_own_writing_is_an_amount(key, text, found):
+    assert ask_tools.in_another_currency(key, text) == found
 
 
 def test_a_total_for_one_name_is_not_somebody_elses(books):  # noqa: F811

@@ -58,7 +58,7 @@ Today is {today}. The current fiscal year began on {year}.
 
 - Look figures up with the tools. Never state a figure that is not in a tool's answer to this question: not from memory, not estimated, not from an earlier answer.
 - Do not add, subtract or work out percentages yourself. Use the totals the tools give. To compare two periods, look up both and give both figures.
-- Write amounts as $1,234.56, to the cent, as the tools give them.
+- Write amounts as $1,234.56, to the cent, as the tools give them. One with another currency in front of it, such as EUR 10.00, keeps that and gets no $.
 - Say which period a figure is for. "This year" is the current fiscal year up to today unless the person says otherwise.
 - If the tools do not have it, say "I do not know" and what is missing. If a name finds nothing, say that nothing was found under that name.
 - Void records do not count.
@@ -83,6 +83,15 @@ AGAIN = """
 AGAIN_LOCAL = """
 - You cannot set up anything that repeats (every month, weekly, from now on). Prepare nothing for it, not even one invoice: say that the person does it under Recurring Invoices, or for bills under Memorized Transactions."""
 NOT_NOW = "\n- Nothing can be prepared here just now. If you are asked to, say why: "
+# Ollama gives a call that it cannot read (a name that no tool has, or no JSON)
+# as an answer without words and without a call, and says "stop" as always.
+# Only its count shows that something was written (its issues 17274, 19780).
+NUDGE = (
+    "\n\n(Your last answer to this came out empty. Look something up or prepare something only with a tool named in the list, "
+    "its arguments as one JSON object, or answer in plain words.)"
+)
+UNREADABLE = f"The AI wrote something twice that its program could not read, most likely a request for a look-up in a wrong form. Ask in other words, or choose another model under {SETTINGS}."
+STILL_EMPTY = f"The AI program sent an empty answer twice. Try again, or choose another model under {SETTINGS}."
 STOPPED = "The AI stopped before it was finished. What it prepared is below."
 
 
@@ -140,14 +149,14 @@ def answer(question: str, history: list[dict], who: dict | None = None, wish: st
         "cards": request.cards() if request else [],
         "asks": request.question if request else None,
         "stopped": stopped,
-        "left": _left_out(request),
+        "left": _left_out(request, text),
     }  # fmt: skip
 
 
-def _left_out(wish) -> str | None:
+def _left_out(wish, answer: str) -> str | None:
     """Only a sentence beside the cards: a fault in it must not cost them."""
     try:
-        return wish and wish.left_out()
+        return wish and wish.left_out(answer)
     except Exception as exc:
         log.warning("The question box: what was left out is not known (%s)", type(exc).__name__, exc_info=True)
         return None
@@ -403,7 +412,7 @@ class _Line:
         self.instructions, self.question, self.history = instructions, question, history
         self.turns: list = []  # [the model's own turn, its calls, our answers]
         self.rounds, self.text, self.cut, self.asks_again = 0, "", False, False
-        self.until = time.monotonic() + SECONDS
+        self.until, self.nudged = time.monotonic() + SECONDS, False
 
     def told(self, answer: dict) -> None:
         self.turns[-1][2].append(answer)
@@ -425,6 +434,29 @@ class _Line:
             raise Trouble("The AI took too long to answer. Ask for less at a time.")
         if self.room is not None:
             self._make_room()
+        try:
+            return self._send(method, url, headers, json)
+        except AIProviderError as exc:
+            if getattr(exc, "wrote", None) is None or not self._may_try_again():
+                raise
+            self.nudged = True
+        from app.edition import ai_local
+
+        try:
+            with ai_local.until(self.until):
+                return self._send(method, url, headers, json)
+        except AIProviderError as exc:
+            if getattr(exc, "wrote", None) is None:
+                raise
+            raise Trouble(UNREADABLE if exc.wrote > 1 else STILL_EMPTY) from None
+
+    def _may_try_again(self) -> bool:
+        """Once in a talk, only an AI of the person's own, and never when a
+        call has made something already: it might make it again."""
+        made = self.wish is not None and self.wish.made or any(c["name"] in prepare.TOOLS and "error" not in a for _, calls, answers in self.turns for c, a in zip(calls, answers))
+        return self.room is not None and not self.nudged and not made and time.monotonic() < self.until
+
+    def _send(self, method, url, headers, json):
         WRITE[self.wire](self, json)
         with ai_service._hardened_client(ai_service._timeout_for(self.spec.key, self.model)) as c:
             answer = c.request(method, url, headers=headers, json=json)
@@ -448,7 +480,8 @@ class _Line:
         talk = [{"role": "system", "content": self._instructions()}]
         for past in self.history:
             talk += [{"role": "user", "content": past["q"]}, {"role": "assistant", "content": past["a"]}]
-        talk.append({"role": "user", "content": self.question})
+        # in the question itself: some models take no second message of one side in a row
+        talk.append({"role": "user", "content": self.question + (NUDGE if self.nudged else "")})
         for own, calls, answers in self.turns:
             talk.append(own)
             talk += [
@@ -570,6 +603,7 @@ _AMOUNT = re.compile(
     re.I,
 )
 _ONLY_A_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,4})?")
+_SIGNS = {"$": "USD", "US$": "USD", "USD": "USD", "\u20ac": "EUR", "EUR": "EUR", "EURO": "EUR", "EUROS": "EUR", "\u00a3": "GBP", "GBP": "GBP", "CAD": "CAD", "AUD": "AUD"}
 _TIMES = {"k": 1000, "thousand": 1000, "m": 1_000_000, "million": 1_000_000}
 
 
@@ -582,11 +616,11 @@ def unknown_amounts(text: str, answers: list, own: list = ()) -> list[str]:
     whoever sent the bill. `own` are the person's figures and the cards'."""
     known: set[float] = set()
     counts: set[float] = set()
+    foreign: set[tuple] = set()  # ("EUR", 10.0)
     for one in [*answers, *own]:
-        _numbers(one, known, counts)
-    out = []
-    # ** is how an answer sets its totals in bold
-    for m in _AMOUNT.finditer(text.replace("**", "")):
+        _numbers(one, known, counts, foreign)
+    out, text = [], text.replace("**", "")  # which is how an answer sets its totals in bold
+    for m in _AMOUNT.finditer(text):
         number, after = re.sub(f"[ {_THIN}]", "", m["number"]), (m["after"] or "").strip()
         if re.search(r",\d\d$", number):
             number = number.replace(".", "").replace(",", ".")
@@ -602,14 +636,17 @@ def unknown_amounts(text: str, answers: list, own: list = ()) -> list[str]:
         read = [(value, places)]
         if re.fullmatch(r"\d{1,3}\.\d{3}", number):  # "1.713 €" is 1713 in half of Europe
             read.append((float(number.replace(".", "")), 0))
-        if any(abs(k / times - v) <= 0.5 * 10**-p + 1e-9 for k in known for v, p in read):
+        # "$10.00" is not the EUR 10.00 that was looked up
+        sign = "" if text[: m.start()][-1:].isalpha() else _SIGNS.get((m["before"] or after).upper().strip(), "")
+        may = [*known, *(value for currency, value in foreign if sign in ("", currency))]
+        if any(abs(k / times - v) <= 0.5 * 10**-p + 1e-9 for k in may for v, p in read):
             continue
         if (shown := m[0].strip()) not in out:
             out.append(shown)
     return out
 
 
-def _numbers(value, into: set, counts: set) -> None:
+def _numbers(value, into: set, counts: set, foreign: set) -> None:
     if isinstance(value, bool) or value is None:
         return
     if isinstance(value, (int, float)):
@@ -619,10 +656,12 @@ def _numbers(value, into: set, counts: set) -> None:
             into.add(float(value.strip().lstrip("-").replace(",", "")))
     elif isinstance(value, dict):
         for k, v in value.items():
-            if k not in ("id", "account_id", "count"):  # not money
-                _numbers(v, into, counts)
+            if its := ask_tools.in_another_currency(k, v):
+                foreign.add((its[0], float(its[1])))
+            elif k not in ("id", "account_id", "count"):  # not money
+                _numbers(v, into, counts, foreign)
             elif k == "count" and isinstance(v, int):
                 counts.add(float(v))
     elif isinstance(value, list):
         for v in value:
-            _numbers(v, into, counts)
+            _numbers(v, into, counts, foreign)

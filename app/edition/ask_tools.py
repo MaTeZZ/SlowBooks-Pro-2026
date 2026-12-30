@@ -38,6 +38,10 @@ log = logging.getLogger("praxeumbooks.edition")
 ROWS = 200
 CHARACTERS = 24_000
 TEXT = 300  # of one description
+# An amount in another currency goes to the model as text, "EUR 10.00", or it
+# says "$10.00". Only under these names: a description is somebody else's words.
+_AMOUNTS = ("total", "balance_due", "amount", "balance", "rate")
+_FOREIGN = re.compile(r"-?([A-Z]{3}) ((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2,4})")
 MOST = 5000  # rows read for a total
 
 KEPT = {
@@ -205,23 +209,26 @@ def earlier_entries(db, name) -> dict:
     from app.models.bills import Bill, BillStatus
     from app.models.invoices import Invoice, InvoiceStatus
     from app.models.transactions import Transaction, TransactionLine
+    from app.services.currency import home_currency
     from app.services.voids import voided_transaction_ids
 
     def account(a):
         return names.shown_account(a)
 
+    home = home_currency(db)
     vendor, customer, found, rows = names.find(db, "vendor", name), names.find(db, "customer", name), None, []
     T, spent = Transaction, sa.select(Transaction).where(Transaction.source_type.in_(("expense", "bank_entry", "cc_charge")))
     if vendor.id:
         found = vendor.name
         q = spent.where(sa.or_(sa.and_(T.source_type == "expense", T.source_id == vendor.id), T.vendor_id == vendor.id))
         for b in db.scalars(sa.select(Bill).where(Bill.vendor_id == vendor.id, Bill.status != BillStatus.VOID).order_by(Bill.date.desc(), Bill.id.desc()).limit(LAST)):
-            rows.append({"kind": "bill", "date": b.date, "amount": float(b.total), "number": b.bill_number, "category": ", ".join(dict.fromkeys(account(ln.account) for ln in b.lines if ln.account))})
+            row = _put_amounts({"kind": "bill", "date": b.date}, b, {"amount": b.total}, home)
+            rows.append(row | {"number": b.bill_number, "category": ", ".join(dict.fromkeys(account(ln.account) for ln in b.lines if ln.account))})
     elif customer.id:
         found, q = customer.name, None
         for i in db.scalars(sa.select(Invoice).where(Invoice.customer_id == customer.id, Invoice.status.notin_((InvoiceStatus.VOID, InvoiceStatus.DRAFT))).order_by(Invoice.date.desc(), Invoice.id.desc()).limit(LAST)):
-            lines = [{"item": ln.item.name if ln.item else None, "description": ln.description, "quantity": float(ln.quantity), "rate": float(ln.rate)} for ln in i.lines[:10]]
-            rows.append({"kind": "invoice", "date": i.date, "amount": float(i.total), "number": i.invoice_number, "lines": lines})
+            lines = [_put_amounts({"item": ln.item.name if ln.item else None, "description": ln.description, "quantity": float(ln.quantity)}, i, {"rate": ln.rate}, home) for ln in i.lines[:10]]
+            rows.append(_put_amounts({"kind": "invoice", "date": i.date}, i, {"amount": i.total}, home) | {"number": i.invoice_number, "lines": lines})
     else:
         q = spent.where(T.description.icontains(str(name), autoescape=True))
         if not db.scalar(q.limit(1)) and (kind := names.find(db, "account", name)).id:
@@ -273,6 +280,30 @@ def recurring_due(db, through=None) -> dict:
     return {"through": through_day(through).isoformat(), "due": [
         {"customer": r["customer"], "date": r["occurrence"], "amount": float(r["amount"]), "how_often": r["frequency"], **({"not_prepared_because": r["why"]} if r["why"] else {})} for r in rows
     ]}  # fmt: skip
+
+
+def _put_amounts(row: dict, record, amounts: dict, home: str) -> dict:
+    """The row with these amounts of a record. In another currency each is a
+    text with its currency, and stands in the company's own beside that."""
+    from app.services.currency import to_home
+
+    amounts = {k: Decimal(v or 0) for k, v in amounts.items()}
+    foreign, out = record.currency and record.currency != home, {}
+    for key, value in (row | amounts).items():
+        if key not in amounts or not foreign:
+            out[key] = float(value) if key in amounts else value
+            continue
+        places = max(2, -value.normalize().as_tuple().exponent)  # a price can have four
+        out[key] = f"{'-' if value < 0 else ''}{record.currency} {abs(value):,.{places}f}"
+        if key != "rate":  # what a line comes to is in the entry's amount
+            out[f"{key}_in_{home}"] = float(to_home(value, record.exchange_rate or 1))
+    return out
+
+
+def in_another_currency(key: str, value) -> tuple[str, Decimal] | None:
+    """("EUR", 10) of an amount as _put_amounts and the reminders write it."""
+    found = _FOREIGN.fullmatch(value) if key in _AMOUNTS and isinstance(value, str) else None
+    return found and (found[1], Decimal(found[2].replace(",", "")))
 
 
 def through_day(through) -> date:
@@ -553,7 +584,9 @@ def _documents(db, name: str, rows: list, asked: str | None) -> dict:
         if getattr(record, "due_date", None):
             row["due_date"] = record.due_date.isoformat()
         if record.currency and record.currency != home:
-            row["currency"] = record.currency
+            with_both = _put_amounts(row, record, {k: getattr(record, k) for k in amounts}, home)
+            row.clear()
+            row.update(with_both, currency=record.currency)
         own = by_name.setdefault(row.get("customer_name") or row.get("vendor_name"), dict.fromkeys(amounts, 0))
         if row.get("status") not in not_counted:
             for key in amounts:

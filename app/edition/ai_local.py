@@ -56,6 +56,7 @@ SERVER_OFF = "PraxeumBooks runs on a server here, so this means an AI on the ser
 IN_THE_CLOUD = "This model does not run on your computer: the program sends it on to its maker's servers. Choose another model."
 ASKS_KEY, BAD_KEY = "This AI wants a key.", "This AI did not accept the key."
 ODD_KEY = "That key has a character no key can have, such as a line break. Copy it again."
+THINKS = "This model thinks at length before it answers, and that is too slow on this computer. Choose one that does not."
 BLIND = "This AI model cannot look at pictures. An administrator can choose another under Settings, Connections, AI."
 
 
@@ -208,6 +209,17 @@ _trying: ContextVar = ContextVar("edition_ai_local_trying", default=None)
 @contextmanager
 def _try_out(address: Address, seconds: float, key: str = ""):
     token = _trying.set((address, time.monotonic() + seconds, key))
+    try:
+        yield
+    finally:
+        _trying.reset(token)
+
+
+@contextmanager
+def until(end: float):
+    """What is asked in here has to be answered by then (time.monotonic)."""
+    tried = _trying.get()
+    token = _trying.set((address(), min(end, tried[1]) if tried else end, tried[2] if tried else ""))
     try:
         yield
     finally:
@@ -390,10 +402,10 @@ def _has_tools(body) -> bool:
     return bool(body.get("tools")) or any(isinstance(m, dict) and m.get("role") == "tool" for m in body.get("messages") or [])
 
 
-def _ask_program(here: Address, method: str, path: str, body=None) -> dict:
+def _ask_program(here: Address, method: str, path: str, body=None, seconds: float = 5.0) -> dict:
     """One of the program's own addresses, beside /v1. {} when it has none."""
     try:
-        answer = _connect(here, resolve(here), method, f"{here.scheme}://{here.netloc}{path}", None, body, 5.0, connect=2.0)
+        answer = _connect(here, resolve(here), method, f"{here.scheme}://{here.netloc}{path}", None, body, seconds, connect=2.0)
         got = answer.json() if answer.status_code == 200 else None
     except (httpx.HTTPError, BadAddress, ValueError, RecursionError):
         return {}
@@ -475,6 +487,17 @@ def sees(model: str) -> bool | None:
     except BadAddress:
         here = None
     return None if here is None else _remembered(("sees", here.base, model), lambda: _says_it_sees(here, model))
+
+
+def thinks(model: str) -> bool:
+    """Whether the program says that this model thinks before it answers.
+    Asked when somebody has waited too long already, so not for long."""
+    try:
+        here = address()
+    except BadAddress:
+        here = None
+    can = here and _ask_program(here, "POST", "/api/show", {"model": model}, seconds=3.0).get("capabilities")  # Ollama
+    return isinstance(can, list) and "thinking" in can
 
 
 def can_see(model: str) -> bool:
@@ -769,6 +792,7 @@ def test(url: str, model: str, scope: str = "computer", key: str = "") -> dict:
             said = ""  # many programs answer a model without tools with an error
         tools = bool(looked_up) and ("7316.40" in _amounts(said) or "7316.4" in _amounts(said))
         too_slow = not tools and time.monotonic() - started >= TRIAL_SECONDS
+        thinking = too_slow and thinks(model)
     showed, slow_there = "", False
     if reads and adds and honest and tools:
         with _try_out(here, PREPARING_SECONDS, key):
@@ -776,6 +800,7 @@ def test(url: str, model: str, scope: str = "computer", key: str = "") -> dict:
             begun = time.monotonic()
             showed = box.shows_it_prepares(model)
             slow_there = showed == "wrong" and time.monotonic() - begun >= PREPARING_SECONDS
+            thinking = slow_there and thinks(model)
     with _try_out(here, max(30.0, TRIAL_SECONDS - (time.monotonic() - started)), key):
         pages = False
         if _says_it_sees(here, model) is not False:
@@ -793,14 +818,15 @@ def test(url: str, model: str, scope: str = "computer", key: str = "") -> dict:
         words = "This model is good enough for AI Insights, for questions about your books, and to prepare entries for your Inbox."
     elif good["ask"]:
         words = "This model is good enough for AI Insights and for questions about your books. " + (
-            "It is too slow on this computer to prepare entries." if slow_there
+            f"To prepare entries it takes too long. {THINKS}" if thinking
+            else "It is too slow on this computer to prepare entries." if slow_there
             else f"To prepare entries it needs more room: set its context length to {CONTEXT:,} or more in your AI program, then try it again." if showed == "room"
             else "It got a test invoice wrong, so it does not prepare entries. A larger one may."
         )
     elif insights:
-        words = "This model is good enough for AI Insights, but not for questions about your books: it " + (
-            "is too slow on this computer. Try a smaller one." if too_slow
-            else "did not look up a figure when asked to." if not tools else "added three amounts wrong."
+        words = "This model is good enough for AI Insights, but not for questions about your books" + (
+            f". {THINKS}" if thinking else ": it is too slow on this computer. Try a smaller one." if too_slow
+            else ": it did not look up a figure when asked to." if not tools else ": it added three amounts wrong."
         )
     else:
         words = "This model is not good enough for your books: it " + (

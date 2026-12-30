@@ -126,8 +126,9 @@ const EditionAIPage = {
                 <h4>2. Choose a model and try it</h4>
                 <div class="ed-ai-row"><label for="ed-ai-model">Model</label>
                     <select id="ed-ai-model" data-admin data-no-search disabled onchange="EditionAIPage.picked()"><option value="">Find your AI program first</option></select>
-                    <button type="button" id="ed-ai-try" class="btn btn-secondary" data-admin disabled onclick="EditionAIPage.tryIt(this)">Try it</button>
+                    <button type="button" id="ed-ai-try" class="btn btn-secondary" data-admin disabled aria-describedby="ed-ai-long" onclick="EditionAIPage.tryIt(this)">Try it</button>
                     <button type="button" id="ed-ai-use" class="btn btn-primary" data-admin disabled onclick="EditionAIPage.use(this)">Use this AI</button></div>
+                <p id="ed-ai-long" class="ed-meta">"Try it" can take several minutes on a computer without a graphics card.</p>
                 <p id="ed-ai-said" class="ed-note note--plain" role="status" hidden></p></div>
             </div>
             <fieldset class="ed-modes ed-ai-books"><legend>Are these your own books, or a client's?</legend>
@@ -229,7 +230,7 @@ const EditionAIPage = {
         else say.push(s.provider ? escapeHtml(s.why || '') : 'AI Insights and questions have no AI yet.');
         // on this page the one who can change that is asked to
         if (s.ready && s.provider === 'local' && s.prepares === false) {
-            say.push('It has not shown yet that it can prepare entries, so it only answers questions. <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.tryInUse(this)">Try it now</button>');
+            say.push('It has not shown yet that it can prepare entries, so it only answers questions. Trying it can take several minutes on a computer without a graphics card. <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.tryInUse(this)">Try it now</button>');
         }
         if (s.provider) say[0] += ' <button type="button" class="btn btn-sm btn-secondary" data-admin onclick="EditionAIPage.stop(this)">Stop using this AI</button>';
         if (EditionAI.live) {
@@ -593,7 +594,7 @@ const EditionAIPage = {
     },
 
     async _try(button, pick) {
-        EditionAIPage._say('It is doing six small tasks with invented figures. On a slow computer this takes several minutes.');
+        EditionAIPage._say('It is doing six small tasks with invented figures. Without a graphics card this takes several minutes.');
         await Edition.working(button, async () => {
             try {
                 const r = await EditionAIPage._withKey('test', { url: pick.url, model: pick.model, scope: pick.scope });

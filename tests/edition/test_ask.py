@@ -139,6 +139,25 @@ def test_counts_and_the_figures_of_other_languages(said, strange):
     assert ask.unknown_amounts(said, [{"count": 1204, "results": [{"total": 12345.67, "paid": 1713.0}]}]) == strange
 
 
+@pytest.mark.parametrize("said, strange", [
+    ("The bill of Lumen GmbH is EUR 10.00, which is $12.00.", []), ("Lumen: \u20ac10.00.", []), ("Lumen: 10,00 \u20ac or 12 dollars.", []), ("Lumen: **EUR 10.00**.", []),
+    ("Lumen: $10.00.", ["$10.00"]), ("Lumen: USD 10.00 and US$10.", ["USD 10.00", "US$10"]), ("Lumen: \u00a310.00.", ["\u00a310.00"]),
+    ("Lumen: EUR 11.00.", ["EUR 11.00"]), ("Together $52.00.", []),
+])  # fmt: skip
+def test_an_amount_in_another_currency_is_known_as_such(ai, put, said, strange):  # noqa: F811
+    """Two real models called the EUR 10.00 bill "$10.00"."""
+    ai.plays([("search_bills", {"status": "unpaid"})], said)
+    answer = put("List the unpaid bills.")["answer"]
+    assert "EUR 10.00" in json.dumps(ai.told) and "such as EUR 10.00, keeps that" in ai.system
+    assert answer[len(said):] == (f"\n\n{ask.CHECK} ({', '.join(strange)})." if strange else "")
+
+
+def test_a_figure_of_a_dollar_company_abroad_and_of_another_dollar():
+    assert ask.unknown_amounts("CA$10.00, C$10.00, CAD 10.00", [{"total": "CAD 10.00"}]) == []
+    assert ask.unknown_amounts("$10.00", [{"total": "CAD 10.00"}]) == ["$10.00"] and ask.unknown_amounts("$10.00", [{"total": "USD 10.00"}]) == []
+    assert ask.unknown_amounts("EUR 9.00", [{"description": "EUR 9.00"}]) == ["EUR 9.00"], "somebody else's words"
+
+
 def test_a_figure_with_nothing_looked_up_is_pointed_out(any_ai, put):  # noqa: F811
     any_ai.plays("You made $713.00.")
     assert ask.CHECK in put()["answer"]

@@ -27,7 +27,7 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 
 from app import database
-from app.edition import cards, names, new_schedule, rhythm, store
+from app.edition import ask_tools, cards, names, new_schedule, rhythm, store
 from app.edition.cards import day, money_text
 from app.edition.names import in_full, names_it, nearly, said_words, telling, words_of
 from app.edition.said import Said
@@ -282,6 +282,22 @@ def _texts(value, key: str = "") -> list:
     return [value] if isinstance(value, str) and key in ("description", "memo", "notes") else []
 
 
+NO_CARD = "Nothing was prepared just now: there is no new card in your Inbox."
+_DONE = r"prepared|drafted|voided|invoiced|billed|entered|recorded"
+_SAYS_I_DID = re.compile(
+    rf"\bI(?:['\u2019]ve)?(?: (?:have|just|already|also|now|then))* (?:{_DONE}|"
+    r"(?:made|created|added|saved|marked|set up)(?: up)? (?:a|an|the|this|that|your|it|both|two)\b(?: [\w.,'\u2019$-]+){0,4} (?:bill|invoice|expense|entry|payment|receipt|card|schedule|void\w*))\b", re.I)
+_SAYS_IT_IS = re.compile(r"\b(?:has|have|is|are)(?: now| just| already)?(?: been)?(?: now| just| already)? (?:prepared|drafted|marked (?:for|as) void\w*)\b", re.I)
+
+
+def says_it_prepared(answer: str, words: str) -> bool:
+    """An answer that claims a card. One to a plain question ("Have the
+    invoices been prepared?") speaks of something else."""
+    if words.rstrip().endswith("?") and not re.search(r"(?i)\b(?:can|could|would|will) you\b|\bplease\b", words):
+        return False
+    return bool(_SAYS_I_DID.search(answer) or _SAYS_IT_IS.search(answer))
+
+
 class Wish:
     """One request, while it is being worked on. Its row is written with the
     first card or question, and by nothing else."""
@@ -322,13 +338,16 @@ class Wish:
         if ref not in self.made:
             self.made.append(ref)
 
-    def left_out(self) -> str | None:
+    def left_out(self, answer: str = "") -> str | None:
         """What the person asked for that is on no card, by code: an answer
-        can say "I prepared both" after one of them was refused, or forgotten."""
-        if self.question is not None or not self.tried and not self.made:
+        can say "I prepared both" after one of them was refused, or forgotten,
+        or without any call at all."""
+        if self.question is not None:
             return None
         if not self.made and not self.there():
-            return "Nothing was prepared." if self.tried else None
+            return "Nothing was prepared." if self.tried else NO_CARD if says_it_prepared(answer, self.words[-1]) else None
+        if not self.tried and not self.made:
+            return None
         missed = _on_no_card(self.words, [c["ref"] for c in cards_with(self.ref)] or self.made)
         done = [set(words_of(name)) for name, made in self.tried if made]
         for name, made in self.tried:
@@ -398,6 +417,8 @@ def numbers_in(tool: str, answer) -> list:
         if isinstance(value, (int, float)):
             if key not in ("id", "account_id", "count", "quantity"):
                 out.append((_canon(Decimal(str(abs(value)))), _whence(tool, about)))
+        elif foreign := ask_tools.in_another_currency(key, value):
+            out.append((_canon(foreign[1]), _whence(tool, about)))
         elif isinstance(value, dict):
             for k, v in value.items():
                 walk(v, value if "date" in value or "code" in value else about, k)

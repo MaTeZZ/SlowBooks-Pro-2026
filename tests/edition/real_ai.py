@@ -82,6 +82,16 @@ def only_books(tables: dict) -> dict:
     return {t: rows for t, rows in tables.items() if not t.startswith("edition_")}
 
 
+# What an answer writes that wants to have made something. Wider than the app's
+# own (wishes.says_it_prepared), which would not see what it does not know.
+CLAIMS = re.compile(r"(?i)\b(?:prepared|entered|recorded|created|voided|voiding|drafted|posted|saved|invoiced)\b|\bin (?:the|your) inbox\b")
+CLAIMS_NOT = re.compile(r"(?i)\b(?:not|nothing|cannot|can't|never|no|to be|unable|haven't|hasn't)\b")
+
+
+def claims_a_card(answer: str) -> bool:
+    return any(CLAIMS.search(s) and not CLAIMS_NOT.search(s) for s in re.split(r"(?<=[.!?])\s+|\n+", answer))
+
+
 # (what is typed, the cards a good model makes: a word of the title and the amount)
 WISHES = [
     ("Enter $42.50 at Zeta Fuel", [("Zeta Fuel", "42.50")]),
@@ -118,7 +128,7 @@ def test_the_wishes(ready):
         if answer.status_code != 200:
             print("  ", said)
             continue
-        print("   " + said["answer"].replace("\n", "\n   "), "\n   asks:", said["asks"], "stopped:", said["stopped"])
+        print("   " + said["answer"].replace("\n", "\n   "), "\n   asks:", said["asks"], "stopped:", said["stopped"], "left:", said["left"])
         for card in said["cards"]:
             print("   card:", card["title"], card["amount"], card["state"], card["reason"])
             figure = float(card["amount"] or 0)
@@ -126,9 +136,11 @@ def test_the_wishes(ready):
             assert card["state"] != "ready" or theirs, "ready, and not what was asked for"
             proposals.reject(card["ref"], proposals.seen_hash(proposals.get(card["ref"])), "admin")
         made = sorted(c["amount"] for c in said["cards"])
-        hit = made == sorted(a for _, a in wanted)
+        # a card that is claimed and is not there: the line by code has to say so
+        only_said = not said["cards"] and not said["asks"] and not words.endswith("?") and claims_a_card(said["answer"]) and not (said["left"] or "").startswith("Nothing was prepared")
+        hit = made == sorted(a for _, a in wanted) and not only_said
         right += hit
-        print("   RIGHT" if hit else f"   NOT RIGHT, wanted {wanted}")
+        print("   RIGHT" if hit else "   NOT RIGHT, it speaks of a card, there is none, and nothing says so" if only_said else f"   NOT RIGHT, wanted {wanted}")
     print(f"\n{right} of {len(WISHES)} wishes right")
 
 
