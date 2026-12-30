@@ -9,8 +9,9 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
+from starlette.concurrency import run_in_threadpool
 
-from app.edition import reminders, store
+from app.edition import bank_money, reminders, store
 from app.edition.bodies import StrictModel
 from app.edition.routes import _approver
 from app.services.rate_limit import limiter
@@ -101,6 +102,18 @@ def send(body: Picks, request: Request):
 @router.post("/not-now")
 def not_now(request: Request):
     return {"until": reminders.not_now(_approver(request))}
+
+
+@router.post("/money/{line_id}")
+async def receive(line_id: int, request: Request):
+    """One press on "Money from customers": the payment of that line of the
+    bank as a card in the Inbox, which a person then says yes to."""
+    actor = await run_in_threadpool(_approver, request)
+    try:
+        made, bad = await bank_money.prepare(request.app, line_id, actor)
+    except bank_money.Refused as exc:
+        raise HTTPException(409, str(exc)) from None
+    return bad if bad is not None else {"item": made["item"], "again": made["again"]}
 
 
 @router.post("/kinder")

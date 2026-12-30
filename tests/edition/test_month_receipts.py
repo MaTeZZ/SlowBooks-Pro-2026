@@ -295,3 +295,82 @@ def test_the_usual_amount_is_the_middle_one(shop):
     shop.expense("Shell", "2026-11-09", 130, shop.fuel)
     assert median([10, 20, 900, 15, 25]) == 20
     assert "Shell: $130.00. Usually about $20.00 (5 times since June)." in [r["text"] for r in odd(shop).values()]
+
+
+# -- customers -----------------------------------------------------------------
+
+
+def test_a_customer_who_was_not_billed(shop):
+    """In five of the six months before; a draft counts as begun."""
+    for n in (5, 6, 7, 9, 10):
+        shop.invoice("Quarry", f"2026-{n:02d}-28", 500 if n < 9 else 520)
+    for n in (5, 7, 9, 10):
+        shop.invoice("Miller", f"2026-{n:02d}-28", 80)
+    who = shop.customer("Quarry")
+    key = f"not_billed:{who}"
+    rows = odd(shop)
+    assert rows[key] == {"key": key, "text": "You bill Quarry every month, and not this month. It is about $500.00 each time.", "amount": "500.00", "hash": f"#/customers/{who}", "always": True, "payee": "Quarry"}
+    assert [k for k in rows if k.startswith("not_billed:")] == [key]
+    assert key not in odd(shop, "2026-12"), "that month still runs"
+    shop.mark(key, "gone", always=True, note="Quarry")
+    assert key not in odd(shop) and {"key": key, "name": "Quarry"} in shop.get(f"{NOV}/unusual")["over"]
+    shop.mark(key, None, always=True)
+    made = shop.invoice("Quarry", "2026-11-30", 500)["id"]
+    assert key not in odd(shop)
+    shop.db.execute(sa.text("UPDATE invoices SET status = 'DRAFT' WHERE id = :i"), {"i": made})
+    shop.db.commit()
+    assert key not in odd(shop)
+    shop.db.execute(sa.text("UPDATE invoices SET status = 'VOID' WHERE id = :i"), {"i": made})
+    shop.db.commit()
+    assert key in odd(shop)
+    shop.db.execute(sa.text("UPDATE customers SET is_active = 0 WHERE id = :i"), {"i": who})
+    shop.db.commit()
+    assert key not in odd(shop)
+
+
+def from_the_bank(shop, day, amount, text, category=None):
+    """A line of the bank, added to the books as "Add all" does it: (its id, the entry's)."""
+    from datetime import date
+
+    from app.models.banking import BankAccount, BankTransaction
+
+    bank = shop.db.scalar(sa.select(BankAccount).where(BankAccount.account_id == shop.bank))
+    if bank is None:
+        bank = BankAccount(name="Checking", account_id=shop.bank)
+        shop.db.add(bank)
+        shop.db.flush()
+    row = BankTransaction(bank_account_id=bank.id, date=date.fromisoformat(day), amount=Decimal(str(amount)), payee=text, match_status="unmatched")
+    shop.db.add(row)
+    shop.db.commit()
+    i = row.id
+    if category:
+        shop.post(f"/api/banking/transactions/{i}/add", category_account_id=category)
+        shop.db.expire_all()
+    return i, shop.db.get(BankTransaction, i).transaction_id
+
+
+def test_a_customers_payment_that_was_entered_as_income(shop):
+    """A bank rule and "Add all": $1,250.00 counted twice, and the invoice
+    stays open. What the sentence says to do is then done."""
+    made = shop.invoice("Quarry Tools", "2026-11-03", 1250)
+    shop.invoice("Miller", "2026-11-03", 80)
+    line, entry_ = from_the_bank(shop, "2026-11-22", 1250, "ACH QUARRY TOOLS", shop.advice)
+    from_the_bank(shop, "2026-11-22", 80, "CASH SALE", shop.advice)  # the amount, and nobody's name
+    from_the_bank(shop, "2026-11-23", 75, "MILLER", shop.advice)  # the name, and another amount
+    from_the_bank(shop, "2026-11-02", 80, "MILLER", shop.advice)  # before the invoice
+    key = f"income:{entry_}"
+    for n in range(12):  # dearer things do not push it off the list
+        for day in ("2026-11-09", "2026-11-10"):
+            shop.expense(f"Shop {n}", day, 9000 + n, shop.fuel, vendor=False)
+    first = shop.get(f"{NOV}/unusual")["rows"][0]
+    assert (first["key"], first["hash"], first["amount"]) == (key, f"#/banking/{shop.bank}", "1250.00")
+    assert first["text"].startswith(f"$1,250.00 from ACH QUARRY TOOLS went to Advice on Nov 22. Invoice {made['invoice_number']} to Quarry Tools is open for the same amount.")
+    assert "Void the entry on the bank page." in first["text"] and [k for k in odd(shop) if k.startswith("income:")] == [key]
+    assert not [k for k in odd(shop, "2026-12") if k.startswith("income:")]
+    shop.mark(key, "fine", seen="1250.00")
+    assert key not in odd(shop)
+    shop.mark(key, None)
+    answer = shop.client.post(f"/api/banking/entries/{entry_}/void")
+    assert answer.status_code == 200, answer.text
+    shop.post(f"/api/banking/transactions/{line}/receive-payment", customer_id=shop.customer("Quarry Tools"), allocations=[{"invoice_id": made["id"], "amount": 1250}])
+    assert key not in odd(shop) and Decimal(str(shop.get(f"/api/invoices/{made['id']}")["balance_due"])) == 0

@@ -195,6 +195,7 @@ const EditionInbox = {
 
     _from(i, whole = false) {
         if (i.origin === 'document') return `Read from your paper, ${EditionInbox._when(i.made_at)}.`;
+        if (i.origin === 'bank') return `Made from a line of your bank, ${EditionInbox._when(i.made_at)}.`;
         if (i.asked_for) {
             const words = (i.asked_for.words || []).map(w => `"${escapeHtml(whole || w.length <= 120 ? w : `${w.slice(0, 120).trimEnd()}…`)}"`);
             return `Asked for by ${escapeHtml(i.asked_for.by || 'you')}: ${words.join(', then ')}, ${EditionInbox._when(i.made_at)}.`;
@@ -493,7 +494,7 @@ const EditionInbox = {
             ${lists ? EditionInbox._fieldsHtml(i, paper, lists) + checks + does + order : does + order + checks}
             ${card.rows && card.rows.length ? `<details class="ed-part"${!lists && ['ready', 'needs_you', 'failed'].includes(i.state) ? ' open' : ''}><summary>Everything in it</summary>
                 <dl class="ed-facts">${card.rows.map(r => `<dt>${escapeHtml(r.label)}</dt><dd>${escapeHtml(r.value)}</dd>`).join('')}</dl></details>` : ''}
-            <p class="ed-part">${EditionInbox._from(i, true)}${i.note && i.origin !== 'schedule' ? ` It wrote: <q>${escapeHtml(i.note)}</q>` : ''}</p>
+            <p class="ed-part">${EditionInbox._from(i, true)}${i.note && i.origin !== 'schedule' ? ` ${i.origin === 'bank' ? 'The bank wrote' : 'It wrote'}: <q>${escapeHtml(i.note)}</q>` : ''}</p>
             ${EditionInbox._endHtml(i)}`;
     },
 

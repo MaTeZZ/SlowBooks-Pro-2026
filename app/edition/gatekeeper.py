@@ -208,33 +208,35 @@ async def _judge(request, principal):
     return JSONResponse(answer, 202) if bad is None else bad
 
 
-def closed(ours: bool = False) -> JSONResponse | None:
+def closed(ours: bool = False, person: bool = False) -> JSONResponse | None:
     """Why nothing can be put into the Inbox by an AI just now, or None.
-    `ours`: the AI chosen in PraxeumBooks itself, behind the question box."""
+    `ours`: the AI chosen in PraxeumBooks itself, behind the question box.
+    `person`: somebody pressed a button for it, and no AI has a part in it."""
     from app.services import accountants_copy, auth
 
     if auth.restore_under_way():
         return refuse(RESTORING, 503)
-    if why := ai_use.closed_to_ours() if ours else ai_use.closed_to_assistants():
+    if not person and (why := ai_use.closed_to_ours() if ours else ai_use.closed_to_assistants()):
         return refuse(why)
     if accountants_copy.mode():
         return refuse(NOT_IN_COPY)  # nobody could ever approve it there
-    if store.setting("paused") == "1":
+    if not person and store.setting("paused") == "1":
         return refuse(PAUSED)
     return None
 
 
-async def take(app, body, *, proposer, token_hash=None, document=None, wish=None, guessed=None):
+async def take(app, body, *, proposer, token_hash=None, document=None, wish=None, guessed=None, origin="ai", subject=None):
     """({"held", "item", "message", "again"}, None), or (None, why not).
 
     The one way in for what an AI prepares, whichever AI: Claude Code's
     requests come here from _judge, the question box's from prepare.py. `body`
     is {"steps": [{"path", "method"?, "query"?, "body"?}], "note"?}. With a
     `wish` (wishes.Wish) the entry is held against the person's own words;
-    `guessed` says which names the app itself had to guess."""
+    `guessed` says which names the app itself had to guess. Another `origin`
+    than "ai": a person's own press (bank_money.prepare), with its `subject`."""
     from app.edition import proposals
 
-    if (bad := await run_in_threadpool(closed, wish is not None)) is not None:
+    if (bad := await (run_in_threadpool(closed, wish is not None) if origin == "ai" else run_in_threadpool(closed, person=True))) is not None:
         return None, bad
     try:
         text = json.dumps(body, allow_nan=False, ensure_ascii=False)
@@ -253,7 +255,7 @@ async def take(app, body, *, proposer, token_hash=None, document=None, wish=None
 
     def keep():
         if wish is None:
-            return proposals.save(steps, origin="ai", proposer=proposer, token_hash=token_hash, note=note, document=document)
+            return proposals.save(steps, origin=origin, proposer=proposer, token_hash=token_hash, note=note, subject=subject, document=document)
         extra = wish.checks(steps, document, guessed)
         new = wish.start()
         again = True

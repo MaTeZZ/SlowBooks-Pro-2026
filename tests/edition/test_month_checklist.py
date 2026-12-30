@@ -62,7 +62,7 @@ def test_a_company_with_nothing_in_it(shop):
 
 
 def test_a_company_that_only_writes_invoices(shop):
-    shop.invoice("Ash", "2026-11-03", 100, due="2026-12-30")
+    shop.post(f"/api/invoices/{shop.invoice('Ash', '2026-11-03', 100, due='2026-12-30')['id']}/send")
     assert shop.items_of() == {}  # no bank, no cards, no bills, no receipts: none of these is named
 
 
@@ -172,15 +172,23 @@ def test_drafts(shop):
     line(shop, "drafts", n=2, text="1 invoice and 1 bill are drafts and are not in your books. Post them or delete them.")
 
 
-def test_late_and_never_marked_as_sent(shop):
-    """Upstream's reminders pass over these without a word."""
-    late, soon, sent = (shop.invoice(name, "2026-11-03", 100, due=due)["id"] for name, due in (("Ash", "2026-11-20"), ("Birch", "2026-12-20"), ("Cedar", "2026-11-20")))
+def test_invoices_nobody_sent(shop):
+    """Late or not. Emailed, marked as sent or paid: the customer has it."""
+    late, soon, sent, mailed, paid = (
+        shop.invoice(name, "2026-11-03", 100, due=due)["id"] for name, due in (("Ash", "2026-11-20"), ("Birch", "2026-12-20"), ("Cedar", "2026-11-20"), ("Dogwood", "2026-11-20"), ("Elder", "2026-11-20"))
+    )  # fmt: skip
+    shop.invoice("Fir", "2026-12-03", 100, due="2026-12-20")  # of the month after
+    number = {i: shop.get(f"/api/invoices/{i}")["invoice_number"] for i in (late, soon)}
     shop.post(f"/api/invoices/{sent}/send")
-    line(shop, "not_sent", state="left", n=1, text="1 late invoice was never marked as sent. Did the customer get it?")
-    shop.db.add(EmailLog(entity_type="invoice", entity_id=late, recipient="a@b.test", status="sent"))
+    shop.paid("Elder", "2026-11-28", 100, paid)
+    shop.db.add_all([EmailLog(entity_type="invoice", entity_id=mailed, recipient="a@b.test", status="sent"), EmailLog(entity_type="invoice", entity_id=late, recipient="a@b.test", status="failed")])
     shop.db.commit()
-    line(shop, "not_sent", text="1 late invoice was never marked as sent. Did the customer get it? It was emailed.")
-    shop.post(f"/api/invoices/{late}/send")
+    line(shop, "not_sent", state="left", n=2, go={"hash": "#/invoices", "text": "Go"},
+         text=f'2 invoices were never sent: {number[late]} to Ash and {number[soon]} to Birch. 1 of them is late already. Email them. If you gave one to the customer by hand, open it and press "Mark Sent".')  # fmt: skip
+    shop.post(f"/api/invoices/{late}/send")  # what "Mark Sent" does
+    line(shop, "not_sent", n=1, go={"hash": f"#/invoices/{soon}", "text": "Go"},
+         text=f'1 invoice was never sent: {number[soon]} to Birch. Email it. If you gave it to the customer by hand, open it and press "Mark Sent".')  # fmt: skip
+    shop.post(f"/api/invoices/{soon}/send")
     assert "not_sent" not in shop.items_of()
 
 
@@ -232,7 +240,7 @@ def test_what_repeats_and_was_not_entered(shop):
 
 
 def test_sales_tax_is_said_and_never_left(shop):
-    shop.invoice("Ash", "2026-11-03", 1000, tax_rate="0.08", due="2026-12-30")
+    shop.post(f"/api/invoices/{shop.invoice('Ash', '2026-11-03', 1000, tax_rate='0.08', due='2026-12-30')['id']}/send")
     line(shop, "sales_tax", state="info", amount="80.00", text="You owed the state $80.00 on November 30.")
     owed = shop.get("/api/reports/sales-tax", start_date="2026-11-01", end_date="2026-11-30")["ledger"]["balance"]
     assert owed == 80.0

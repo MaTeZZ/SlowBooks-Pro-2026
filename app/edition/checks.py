@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from fastapi.exceptions import RequestValidationError
 
 from app import database
-from app.edition import cards, policy, store
+from app.edition import bank_money, cards, policy, store
 from app.edition.cards import day, money_text, trouble
 from app.models.accounts import Account, AccountType
 from app.models.bank_rules import BankRule
@@ -469,6 +469,8 @@ class _Check:
         back = sum((p.amount for p in self.freed(step, Payment) if p.deposit_to_account_id == data.deposit_to_account_id), ZERO)
         self.refuses("deposit", refuse_misuse, self.db, data.deposit_to_account_id, data.amount, applied, data.amount - back, False)
         self.same_document(step, Payment, Payment.amount, Payment.is_voided.isnot(True), data.customer_id, data.date, data.amount, "payments")
+        if into is not None and into.bank_kind and (said := bank_money.in_the_books(self.db, into.id, books.id(data.customer_id), data.amount, data.date)):
+            self.say("look", "bank_line", said, links=[_link("Open your bank page", "banking", into.id)])
 
     def _bill_payment(self, step):
         books, data = self.books, self.books.parsed(step)

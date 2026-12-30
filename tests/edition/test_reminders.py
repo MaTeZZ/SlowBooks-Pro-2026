@@ -281,6 +281,8 @@ def test_the_days_between_are_the_persons_to_choose(books, smtp):
 def test_never_marked_as_sent_and_never_emailed(books, smtp):
     asked, mailed, sent = late(books, "Anna", 10, sent=False), late(books, "Ben", 10, sent=False), late(books, "Cleo", 10)
     assert books.post(f"/api/invoices/{mailed}/email", json={"recipient": "ben@x.test"}).status_code == 200
+    sql("UPDATE email_log SET sent_at = datetime('now', '-8 days')")  # that email was a contact of its own
+    days_pass(0)
     assert {i: (letter(books, i)["picked"], letter(books, i)["why"]) for i in (asked, mailed, sent)} == {
         asked: (False, "Did they get this invoice? It was never marked as sent."), mailed: (True, None), sent: (True, None),
     }  # fmt: skip
@@ -924,13 +926,14 @@ def test_a_name_an_update_took_away_stops_this_part_alone(books, monkeypatch):
 ROUTES = [
     ("GET", "", None), ("PUT", "/1", {"plain": True}), ("POST", "/1/hold", {"kind": "never"}), ("DELETE", "/1/hold", None), ("POST", "/not-now", None), ("POST", "/kinder", None),
     ("POST", "/send", {"letters": [{"invoice_id": 1, "hash": "0" * 64}]}), ("PUT", "/kinder", {"rule_id": 2, "subject": "x", "body": "y"}), ("PUT", "/settings", {"on": False}),
+    ("POST", "/money/1", None),
 ]  # fmt: skip
 
 
 def test_only_who_decides(books, smtp, monkeypatch):
     late(books, "Miller", 10)
     there = {(m, r[2].removeprefix(AT)) for r in gatekeeper._table(app) if str(r[2]).startswith(AT) for m in r[1] if m != "HEAD"}
-    assert there == {(m, p.replace("/1", "/{invoice_id}")) for m, p, _ in ROUTES}, "every route is in the list above"
+    assert there == {(m, p.replace("/money/1", "/money/{line_id}").replace("/1", "/{invoice_id}")) for m, p, _ in ROUTES}, "every route is in the list above"
     assert all(policy.refused(AT + p) for _, p, _ in ROUTES)
     other = TestClient(app)
     for label in ("AI assistant (Claude Code)", "robot"):

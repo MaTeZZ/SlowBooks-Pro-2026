@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.edition.inbox_fake import Inbox  # noqa: E402
-from tests.edition.reminders_fake import Both, Reminders, letter  # noqa: E402
+from tests.edition.reminders_fake import Both, Reminders, letter, money  # noqa: E402
 from tests.edition.test_browser_inbox import LINK, SETTLE, open_inbox_fixture  # noqa: E402,F401
 from tests.test_theme_contrast import PAGE_SWEEP, _theme, below_threshold, browser_fixture  # noqa: E402,F401
 
@@ -49,6 +49,15 @@ def test_the_card_in_the_inbox(open_inbox):
 def test_one_customer_is_said_as_one(open_inbox):
     page = open_inbox(Both(Inbox([]), Reminders([letter(1, "Miller", "10.00", 5)])))
     assert "1 customer is late: $10.00" in page.text_content("[data-late]") and "A reminder is written" in page.text_content("[data-late]")
+
+
+@pytest.mark.parametrize("n, said", [(1, "They may have paid already: look first."), (3, "2 of them may have paid already. Those are not ticked.")])
+def test_the_card_says_whose_money_may_be_here(open_inbox, n, said):
+    reminders = Reminders([letter(i, f"C{i}", "10.00", 5) for i in range(n)])
+    theirs = reminders.card()
+    theirs["reminders"]["maybe_paid"] = min(n, 2)
+    reminders.card = lambda: theirs
+    assert said in open_inbox(Both(Inbox([]), reminders)).text_content("[data-late]")
 
 
 def test_look_opens_the_letters_and_closing_goes_back(open_inbox):
@@ -284,3 +293,52 @@ def test_who_only_looks_is_told_so(open_inbox):
     page.evaluate("App.navigate('#/payment-reminders')")
     page.wait_for_selector("#toast-container .toast")
     assert "does not approve" in page.text_content("#toast-container") and page.locator("#ed-letters").count() == 0
+
+
+# -- money from customers --------------------------------------------------------
+
+
+def test_one_press_makes_the_payment_and_opens_it(open_inbox):
+    """Nothing is entered: the card opens, and the yes is there."""
+    reminders = Reminders([], [], money=money())
+    page = open_inbox(Both(Inbox([]), reminders))
+    offer = page.locator("[data-money]")
+    text = " ".join(offer.text_content().split())
+    assert "A payment from Quarry <b>Tools</b>: $1,250.00" in text and "$1,250.00 came into Checking on Dec 22, 2026. Invoice 1001 to Quarry <b>Tools</b> is open for just this amount." in text
+    assert "The bank wrote: ACH CREDIT QUARRY <i>TOOLS</i> 0099" in text and page.locator("[data-money] b, [data-money] i").count() == 0
+    asks = page.locator("[data-ask]")
+    assert asks.count() == 2 and "Whose payment is this? $500.00" in asks.first.text_content() and asks.locator("button").count() == 0
+    assert asks.first.locator("a").get_attribute("href") == "#/banking/7" and "3 more like these on your bank page." in page.text_content("#ed-open")
+    assert "Nothing is waiting for you" not in page.text_content("#ed-open") and page.get_attribute(LINK, "aria-label") == "Inbox, 2 waiting"
+    offer.get_by_text("Prepare it").click()
+    page.wait_for_selector("#ed-item")
+    assert page.evaluate("location.hash") == "#/inbox/PAY234" and reminders.calls == [("POST", "money/41", None)]
+    said = " ".join(page.text_content("#ed-item").split())
+    assert "Made from a line of your bank" in said and "The bank wrote: ACH CREDIT QUARRY <i>TOOLS</i> 0099" in said
+    page.keyboard.press("Escape")
+    page.wait_for_selector("[data-money]", state="detached")
+    assert page.locator('#ed-open [data-ref="PAY234"]').count() == 1
+
+
+def test_a_line_that_is_gone_says_so(open_inbox):
+    reminders = Reminders([], [], money=money())
+    reminders.refuses["POST", "money"] = (409, {"detail": "This line of your bank is not waiting any more."})
+    page = open_inbox(Both(Inbox([]), reminders))
+    page.click("[data-money] button")
+    page.wait_for_selector("text=not waiting any more")
+    assert page.evaluate("location.hash") == "#/inbox" and page.locator("#ed-item").count() == 0
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_money_from_customers_can_be_read(open_inbox, theme):
+    page = open_inbox(Both(Inbox([]), Reminders([], [], money=money())), width=390, height=800)
+    _theme(page, theme)
+    assert below_threshold({(theme, "money"): page.evaluate(PAGE_SWEEP)}) == []
+    assert page.evaluate("document.documentElement.scrollWidth <= 390")
+
+
+def test_why_a_letter_is_not_ticked_leads_to_the_money(look):
+    asked = letter(1, "Miller", "1250.00", 40, picked=False, why="$1,250.00 came into Checking on Dec 22, 2026. Is this their payment?", looks=[{"hash": "#/banking/7", "text": "Open your bank page"}])
+    page, _ = look(Reminders([asked]))
+    assert page.is_disabled(SEND) and "Is this their payment? Open your bank page" in page.text_content(".ed-letter .ed-why")
+    assert page.get_attribute(".ed-letter .ed-why a", "href") == "#/banking/7"
