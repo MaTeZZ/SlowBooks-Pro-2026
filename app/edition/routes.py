@@ -150,7 +150,7 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
     # the app's own cards that a person has to finish: their assistant could help
     closed = documents.not_shown([r["document"] for r in rows if r["origin"] == "document" and r["state"] == "needs_you" and r["kind"] != "statement"]) if decides else set()
     return {
-        "items": [{**_short(r, asked), "not_shown": r["origin"] == "document" and r["document"] in closed} for r in rows],
+        "items": [{**_short(r, asked), **({"not_shown": True} if r["origin"] == "document" and r["document"] in closed else {})} for r in rows],
         "documents": documents.without_an_item() if group in ("open", "needs_you") and decides else [],
         "reminders": _due_forms(request) if group in ("open", "needs_you") else [],
         "more": _more(request) if group in ("open", "needs_you") else {},

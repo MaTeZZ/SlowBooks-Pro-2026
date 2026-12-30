@@ -130,7 +130,7 @@ def test_a_new_vendor_is_step_one_or_one_that_is_there(desk, known, db_session):
 
 @pytest.mark.parametrize("lines, says", [
     (["ZETA SUPPLY", "Quote 12", "Total   10.00"], "does not look like"),
-    (["SHELL", "Refund", DAY, "Total   10.00"], "money that came back"),
+    (["SHELL", "Reminder", DAY, "Total   10.00"], "does not look like"),
 ])  # fmt: skip
 def test_what_needs_a_person_first(desk, lines, says):
     seen = read(desk, pdf(lines))

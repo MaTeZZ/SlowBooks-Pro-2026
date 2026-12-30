@@ -10,7 +10,7 @@ from tests.edition.test_documents import desk  # noqa: F401
 
 def _inbox(client):
     got = client.get("/api/edition/inbox").json()
-    return {d["ref"]: d["not_shown"] for d in got["documents"]}, {i["document"]: i["not_shown"] for i in got["items"]}
+    return {d["ref"]: d["not_shown"] for d in got["documents"]}, {i["document"]: i.get("not_shown", False) for i in got["items"]}
 
 
 def test_the_inbox_says_which_paper_the_assistant_may_not_see(desk):  # noqa: F811
