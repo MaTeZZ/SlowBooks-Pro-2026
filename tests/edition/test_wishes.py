@@ -253,6 +253,8 @@ def test_the_sentences(cards):
     assert says("Enter $42.50 at Shell", c.expense("shell", "42.50", paid_from_account_id=c.shop.account["1010"])) == "You did not say what paid for this. Savings is a guess."
     assert says("Invoice Miller 3 hours of consulting at $120", c.invoice("miller", CONSULTING)) == "You also wrote \"$120\", which is not on this card. Check that $150.00 belongs to Miller & Sons."
     assert says("Invoice Miller 3 hours of consulting, 10% off", c.invoice("miller", CONSULTING)) == "You also wrote \"10% off\", which is not on this card."
+    # as it was typed, though a "&" cuts the words
+    assert says("Invoice Miller 3 hours of consulting, 10% off for paint & brushes", c.invoice("miller", CONSULTING)) == "You also wrote \"10% off for paint & brushes\", which is not on this card."
     assert says("Shell 50 gas", c.expense("shell", "50")) == "You wrote \"50 gas\". Check that $50.00 is right."
 
 

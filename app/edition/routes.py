@@ -147,8 +147,10 @@ def inbox(request: Request, group: str = "open", before: int | None = None):
     # a paper that is no entry yet can be a pay stub dropped by mistake: only
     # for those who decide on it, as on the Documents page
     decides = not _is_a_token(request) and request.session.get("role") in ("admin", "bookkeeper")
+    # the app's own cards that a person has to finish: their assistant could help
+    closed = documents.not_shown([r["document"] for r in rows if r["origin"] == "document" and r["state"] == "needs_you" and r["kind"] != "statement"]) if decides else set()
     return {
-        "items": [_short(r, asked) for r in rows],
+        "items": [{**_short(r, asked), **({"not_shown": True} if r["origin"] == "document" and r["document"] in closed else {})} for r in rows],
         "documents": documents.without_an_item() if group in ("open", "needs_you") and decides else [],
         "reminders": _due_forms(request) if group in ("open", "needs_you") else [],
         "more": _more(request) if group in ("open", "needs_you") else {},
@@ -331,10 +333,10 @@ async def approve_batch(body: Batch, request: Request):
 def reject(ref: str, body: Rejection, request: Request):
     actor = _approver(request)
     try:
-        proposals.reject(ref, body.content_hash, actor, body.why)
+        back = proposals.reject(ref, body.content_hash, actor, body.why)
     except proposals.Refused as exc:
         raise _refused(exc) from None
-    return {"ref": ref, "state": "rejected"}
+    return {"ref": ref, "state": "rejected", **({"back": back} if back else {})}
 
 
 @router.post("/proposals/{ref}/change")
@@ -357,6 +359,7 @@ async def change(ref: str, body: Change, request: Request):
                 steps = paper.with_new_vendor(steps, new)
             elif known not in (None, ""):
                 steps = paper.with_known_vendor(steps, known)
+            steps = cards.with_new_vendors_category(steps)
         except cards.BadField as exc:
             raise HTTPException(422, str(exc)) from None
         checked = []

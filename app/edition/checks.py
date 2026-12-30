@@ -12,6 +12,7 @@ what it is better to hear before anything is posted.
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
@@ -71,7 +72,7 @@ class _Check:
         self._earlier: dict = {}
 
     def say(self, level, code, text, step=None, field=None, links=None):
-        out = {"level": level, "code": code, "text": text}
+        out = {"level": level, "code": code, "text": cards.one_stop(text)}
         key = step and field and f"{step['position']}.{field}"
         if key and key in {f["key"] for f in self.books.fields(step)}:
             out["field"] = key
@@ -210,6 +211,55 @@ class _Check:
                 self.say("stop", "refused", "The category is the account it was paid from. Choose another category.", step, f"body.{place}")
         self.asked(step)
         self.again(step)
+
+    def _money_back(self, step):
+        """Money a shop gave back: the only entry of the bank's register that
+        is made here. It lowers what was spent, and always asks."""
+        from app.services.purchase_posting import refuse_control_account
+
+        db, books, data, amount = self.db, self.books, self.books.parsed(step), self.books.money(step).total
+        into, category = books.get(Account, data.account_id), books.get(Account, data.category_account_id)
+        name, place = books.party_name(books.party(step)), "body.category_account_id"
+        if amount <= 0:
+            self.say("stop", "zero", "Money back is more than $0.00. What you paid is an expense.", step, "body.amount")
+        if data.splits or data.customer_id or data.bank_account_id or data.pending_attachments:
+            self.say("stop", "refused", "This is for money that a shop gave back to you, in one category. What a customer paid you goes under Receive Payment.")
+        self.bank(step, "body.account_id", into, "Choose the card or account the money came back to.")
+        if category.bank_kind:
+            self.say("stop", "refused", f"{books.name(category)} is a bank or card account. Choose the category of the purchase.", step, place)
+        elif AccountType(category.account_type) == AccountType.INCOME:
+            self.say("stop", "refused", f"{books.name(category)} is income. Money back lowers what you spent: choose the category of the purchase.", step, place)
+        else:
+            self.refuses("refused", refuse_control_account, category, "Money back", step=step, field=place)
+        self.came_already(step, into, name, amount)
+        if not name:
+            return
+        who = f"{money_text(amount)} came back from {name}."
+        found, right = purchase(db, self.vendors(step), name, books.dated(step), amount), False
+        if found is None:
+            text = f"{who} PraxeumBooks found no purchase from them that it could be for. Check that {books.name(category)} is where you put it. If you gave money back to a customer, or this is something else, press \"Not this\"."
+        elif right := category.id in found.accounts:
+            text = f"{who} The purchase seems to be {found.text}, so it comes off {books.name(category)} again. Is that right?"
+        else:
+            text = f"{who} The purchase seems to be {found.text}, which is under {' and '.join(sorted(books.name(db.get(Account, a)) for a in found.accounts))}. Check that {books.name(category)} is right."
+        self.say("look", "money_back", text, step, None if right else place, [found.link] if found else None)
+
+    def came_already(self, step, into, name, amount) -> None:
+        """The bank's own line may have been entered first, days after the slip."""
+        from app.services.bank_register import payees_for
+
+        on, words = self.books.dated(step), payee_words(name)
+        q = self.db.query(Transaction).join(TransactionLine, TransactionLine.transaction_id == Transaction.id)
+        rows = q.filter(TransactionLine.account_id == into.id, TransactionLine.debit == amount, Transaction.source_type == "bank_entry", Transaction.date.between(on - NEAR, on + 3 * NEAR)).order_by(Transaction.date, Transaction.id).all()
+        gone, payees = voided_transaction_ids(self.db, [t.id for t in rows]), payees_for(self.db, rows)
+        mine = self.vendors(step)
+        others = [v.name for v in self.db.query(Vendor.id, Vendor.name) if v.id not in mine]
+        for t in rows:
+            payee = payees[t.id]
+            if t.id not in gone and (similar_payees(name, payee) or set(words) & set(payee_words(payee)) or not any(similar_payees(payee, o) for o in others)):
+                self.say("look", "same_amount", f"Your books already have {money_text(amount)} that came into {self.books.name(into)} on {day(t.date)}, \"{quote(payee or 'without a name')}\". Is this the same one?", links=[_link("Bank entry", "journal", t.id)])
+                return
+        self.say("ok", "same_amount", f"Nothing else from {name or 'them'} came into {self.books.name(into)} with this amount.")
 
     def _bill(self, step):
         from app.routes.invoices.helpers import refuse_due_before_date
@@ -732,7 +782,7 @@ class _Check:
 
     def known_party(self, step):
         kind, books = self.books.kind(step), self.books
-        if kind not in ("expense", "bill", "vendor_credit", "bill_payment"):
+        if kind not in ("expense", "bill", "vendor_credit", "bill_payment", "money_back"):
             return
         party = books.party(step)
         if party is None:
@@ -751,7 +801,7 @@ class _Check:
         """A category is the person's own when their settings or their
         earlier entries say it. One only the AI chose is looked at."""
         kind, books = self.books.kind(step), self.books
-        if kind in ("expense", "bill", "vendor_credit"):
+        if kind in ("expense", "bill", "vendor_credit", "money_back"):
             for place, account_id in books.money(step).costs:
                 account = books.get(Account, account_id)
                 if AccountType(account.account_type) not in (AccountType.EXPENSE, AccountType.COGS):
@@ -772,8 +822,11 @@ class _Check:
         times = {1: "entry", 2: "2 entries", 3: "3 entries"}.get(len(before))
         for place, account_id in money.costs:
             account = books.name(books.get(Account, account_id))
+            chosen = vendor is None and isinstance(party, Vendor) and self.paper and str(self.paper.said.get("default_expense_account_id")) == str(account_id)
             if vendor is not None and vendor.default_expense_account_id == account_id:
                 self.say("ok", "category", f"{account}, the usual category for {name}.")
+            elif chosen and party.default_expense_account_id == account_id:
+                self.say("ok", "category", f"{account}, which you chose as the usual category for {name}.")
             elif rule is not None and rule.account_id == account_id:
                 self.say("ok", "category", f"{account}, as in your bank rule \"{rule.name}\".")
             elif before and all(account_id in used for used in before):
@@ -794,6 +847,42 @@ class _Check:
         if key not in self._earlier:
             self._earlier[key] = _earlier(self.db, vendor, payee) if key else []
         return self._earlier[key]
+
+
+@dataclass
+class Purchase:
+    text: str  # "the expense of Dec 1, $42.50"
+    link: dict
+    accounts: set  # its categories
+    source: int | None  # the bank or card account that paid it
+
+
+def purchase(db, vendors: list, payee, on, amount) -> Purchase | None:
+    """What this money came back for: the last entry for them of that very
+    amount, or else the one of more that it can be a part of. None when there
+    is none, or several in different categories."""
+    from app.services.bank_register import payees_for, source_link, source_word
+
+    if not payee or on is None or not amount:
+        return None
+    span = on - OLD, on + timedelta(days=1)
+    q = db.query(Transaction, TransactionLine).join(TransactionLine, TransactionLine.transaction_id == Transaction.id).join(Account, Account.id == TransactionLine.account_id)
+    rows = q.filter(Transaction.source_type.in_(("expense", "bank_entry", "cc_charge")), Transaction.date.between(*span), Account.bank_kind.isnot(None), TransactionLine.credit >= amount).order_by(Transaction.date.desc(), Transaction.id.desc()).limit(500).all()
+    gone, payees = voided_transaction_ids(db, [t.id for t, _ in rows]), payees_for(db, [t for t, _ in rows])
+    found = []
+    for t, line in rows:
+        whose = t.vendor_id or (t.source_id if t.source_type == "expense" else None)
+        if t.id not in gone and (whose in vendors if whose else similar_payees(payee, payees[t.id])):
+            used = {ln.account_id for ln in t.lines if ln.debit > 0 and not ln.account.bank_kind}
+            link = {"text": f"{source_word(t.source_type)}, {day(t.date)}", "hash": (source_link(t) or f"/#/journal/{t.id}").removeprefix("/")}
+            word = "entry" if t.source_type == "bank_entry" else source_word(t.source_type).lower()
+            found.append((t.date, line.credit, Purchase(f"your {word} of {day(t.date)} for {money_text(line.credit)}", link, used, line.account_id)))
+    for b in db.query(Bill).filter(Bill.vendor_id.in_(vendors), Bill.status != BillStatus.VOID, Bill.total >= amount, Bill.date.between(*span)):
+        used = {ln.account_id for ln in b.lines if ln.account_id}
+        found.append((b.date, b.total, Purchase(f"your bill {b.bill_number} of {day(b.date)} for {money_text(b.total)}", _link(f"Bill {b.bill_number}", "bills", b.id), used, None)))
+    found = [f for f in sorted(found, key=lambda f: f[0], reverse=True) if f[2].accounts]
+    fits = [f for f in found if f[1] == amount] or found
+    return fits[0][2] if fits and all(f[2].accounts == fits[0][2].accounts for f in fits) else None
 
 
 def _link(text, page, i) -> dict:
@@ -903,7 +992,10 @@ def why_not_void(db, record, page: str, back: Decimal = ZERO) -> str | None:
 
     try:
         if isinstance(record, Transaction):
-            if page == "expenses":
+            if page == "banking":
+                if record.source_type != "bank_entry" or voided_transaction_ids(db, [record.id]):
+                    return "This bank entry is void already."
+            elif page == "expenses":
                 if record.source_type != "expense":
                     return "There is no such expense in your books."
                 if voided_transaction_ids(db, [record.id]):
@@ -978,7 +1070,7 @@ def undoable(step) -> bool:
 def what_it_says(kind: str, record_id: int) -> list | None:
     """What tells an entry from another one, for those a person can rewrite
     in place under the same id. Not what a payment or a late email changes."""
-    model = {"bill": Bill, "invoice": Invoice, "recurring": Invoice, "journal": Transaction}.get(kind)
+    model = {"bill": Bill, "invoice": Invoice, "recurring": Invoice, "journal": Transaction, "money_back": Transaction}.get(kind)
     db = database.SessionLocal()
     try:
         record = model and db.get(model, record_id)

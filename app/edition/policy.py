@@ -5,8 +5,8 @@ reads.LOOKED_AT: a route that comes with an upstream update stays closed to AI
 until someone has looked at it. The keys are upstream's own route templates
 with the parameter names left out.
 
-Looked at in 2.34.0 and left out of PROPOSABLE on purpose: refunds and returned
-checks (money leaves the bank, and the bank's own paper is the proof), posting
+Looked at in 2.34.0 and left out of PROPOSABLE on purpose: refunds to customers
+and returned checks (money leaves the bank, and the bank's own paper is the proof), posting
 or deleting a draft (an item in the Inbox is the draft), everything of Stripe
 and LedgerSync (another company's service), leases, cost categories, brokerages,
 timesheets, automatic emails, the sandbox, and the notice on Books Check.
@@ -33,6 +33,8 @@ PROPOSABLE = {
     ("POST", "/api/expenses"): Rule("expense", "batch", "transactions", ("POST", "/api/expenses/{id}/void")),
     ("POST", "/api/bills"): Rule("bill", "batch", "bills", ("POST", "/api/bills/{id}/void")),
     ("POST", "/api/vendor-credits"): Rule("vendor_credit", "batch", "vendor_credits", ("POST", "/api/vendor-credits/{id}/void")),
+    # money a shop gave back: checks.py refuses every other entry of the register
+    ("POST", "/api/banking/transactions"): Rule("money_back", "single", "transactions", ("POST", "/api/banking/entries/{id}/void")),
     ("POST", "/api/invoices"): Rule("invoice", "batch", "invoices", ("POST", "/api/invoices/{id}/void")),
     ("POST", "/api/vendors"): Rule("vendor", "single", "vendors", ("DELETE", "/api/vendors/{id}")),
     ("POST", "/api/customers"): Rule("customer", "single", "customers", ("DELETE", "/api/customers/{id}")),

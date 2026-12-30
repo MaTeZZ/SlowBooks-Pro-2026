@@ -674,3 +674,49 @@ def test_the_bill_of_a_credit_card_gets_no_category(client, seed_accounts, db_se
     assert [ln["idea"]["account_id"] for ln in lines[len(bills) :]] == [shop.spend[1], shop.spend[2], shop.card_ledger, shop.spend[2]]
     assert lines[len(bills)]["why"].endswith("Your entries for Chase say so, if this is that vendor.")
     assert not any(word in " ".join(asked) for word in ("chase", "american", "capital", "cardmember", "citi"))
+
+
+# -- a large chart of accounts -------------------------------------------------
+
+
+@pytest.mark.parametrize("form", ["taken", "refused"])
+def test_a_long_chart_of_accounts_is_never_cut(client, seed_accounts, db_session, monkeypatch, form):
+    """Ollama gives a request 4,096 tokens in all where nobody asks for more,
+    and drops what is over without a word: the account at the end of the list
+    was then never there to be chosen."""
+    from app.edition import ai_local, page_ai
+
+    monkeypatch.setattr(ai_local, "on_server", lambda: False)
+    monkeypatch.setattr(ai_local, "_known", {})
+    asked = []
+
+    def chosen(words, room):
+        """What a model says that sees the last `room` tokens of it."""
+        import re
+
+        asked.append((len(words) // 3, room))
+        number = re.findall(r"(?m)^(\d+): Repairs of the very last branch office$", words[-room * 3 :])
+        return json.dumps({"account": number[0] if number else "1", "shops": [{"shop": "1", "account": number[0] if number else "1"}]})
+
+    def chat(body):
+        if form == "refused" and "format" in body:
+            return 400, {"error": "this model takes no form"}
+        words = "\n".join(m["content"] for m in body["messages"])
+        options = body["options"]
+        if len(words) // 4 + options["num_predict"] > options["num_ctx"] or body["truncate"]:
+            return 400, {"error": "input exceeds maximum context length"}
+        return {"model": body["model"], "message": {"role": "assistant", "content": chosen(words, options["num_ctx"])}, "done": True, "done_reason": "stop"}
+
+    program = LocalAI(answer=lambda body: ai_said(chosen("\n".join(str(m["content"]) for m in body["messages"]), 4096 - 1024)), models=("qwen3:8b",), own={"/api/show": {"capabilities": ["completion"]}, "/api/chat": chat})
+    try:
+        assert client.put("/api/edition/ai", json={"books": "own", "local_url": program.url, "local_scope": "computer"}).status_code == 200
+        assert client.put("/api/analytics/ai-config", json={"provider": "local", "model": "qwen3:8b"}).status_code == 200
+        accounts = [Account(id=n, name=f"Office supplies and postage of branch number {n} in the north") for n in range(1, 300)]
+        accounts.append(Account(id=300, name="Repairs of the very last branch office"))
+        # the last of the list; and the first, which a request that is too long loses
+        for order in (accounts, accounts[::-1]):
+            assert page_ai.suggest_category(db_session, "Copperline Plumbing", None, order) == 300
+            assert page_ai.suggest_categories(db_session, ["Copperline Plumbing", *(f"Shop number {n} of the harbor road" for n in range(59))], order) == {"Copperline Plumbing": 300}
+    finally:
+        program.close()
+    assert len(asked) == 4 and all(room >= 16384 for _, room in asked) and max(words for words, _ in asked) > 5000

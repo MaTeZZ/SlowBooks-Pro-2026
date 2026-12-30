@@ -114,6 +114,7 @@ class Day:
 @dataclass
 class Piece:
     text: str = ""
+    quoted: str = ""  # the same as it was typed, for a sentence that quotes it
     figures: list = field(default_factory=list)
     days: list = field(default_factory=list)
     words: set = field(default_factory=set)
@@ -359,11 +360,15 @@ class Said:
             for k, strong in far.items():
                 if strong == min(far.values()):
                     parts[k].append(span)
-        out = []
+        out, beside = [], {(a[1], b[0]) for a, b in zip(spans, spans[1:])}
         for mine in parts.values():
-            piece = Piece()
+            piece, end = Piece(), None
             for s, e in sorted(mine):
+                # what it was cut at is part of it again: "Miller & Sons"
+                between = self.whole[end:s] if end is not None and (end, s) in beside else " "
+                piece.quoted += between + self.whole[s:e] if piece.text else self.whole[s:e]
                 piece.text += self.whole[s:e] + "\n"
+                end = e
                 piece.figures += [f for f in self.figures if s <= f.a < e]
                 piece.days += [d for d in self.days if s <= d.a < e]
             piece.words = said_words(piece.text)

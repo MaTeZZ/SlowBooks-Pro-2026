@@ -2,6 +2,8 @@
 
     ready | needs_you -> applying -> applied | failed | unclear
     ready | needs_you | failed -> rejected          applied -> undone
+    needs_you -> replaced: an AI connection completed the card the app itself
+                 could only half fill. "Not this" to that one brings it back.
 
 `ready` means every check passed and it may be approved with others.
 `needs_you` says in one sentence why a person has to look.
@@ -26,7 +28,7 @@ import sqlalchemy as sa
 from starlette.concurrency import run_in_threadpool
 
 from app import database
-from app.edition import cards, checks, documents, names, paper, policy, replay, schedules, statements, store, wishes
+from app.edition import bank_lines, cards, checks, documents, names, paper, policy, replay, schedules, statements, store, wishes
 from app.edition.store import proposals as P
 from app.edition.store import steps as T
 
@@ -36,6 +38,7 @@ WAITING = ("ready", "needs_you", "failed")  # a person can still decide
 MAX_BATCH = 25
 MAX_OPEN = 200  # items one connection may have waiting
 BATCH_TOTAL = Decimal("10000")  # setting "batch_total"
+REPLACED = "{} filled in this card, and its own card took the place of this one. It is in your Inbox."
 TAKEN_BACK = 'Part of this was taken back, so the rest is not entered any more. Undo what is left, or press "Not this".'
 ONE_AT_A_TIME = {
     "single": "This kind of item is approved one at a time.",
@@ -43,7 +46,7 @@ ONE_AT_A_TIME = {
 }
 # Checks that nobody can work out again: they are about the request, the
 # person's words or what was looked up, and none of that is in the books.
-CARRIED = {"asked", "not_said", "from_books", "mixed", "not_named", "namesake", "guessed", "wrote", "account_guess", "ai_changed"}
+CARRIED = {"filled_in", "asked", "not_said", "from_books", "mixed", "not_named", "namesake", "guessed", "wrote", "account_guess", "ai_changed"}
 _STARTED = store.now()
 _ALREADY_VOID = re.compile(r"already (been )?void(ed)?\.?$")
 SEARCH_TABLES = ("transactions", "bills", "invoices", "payments", "bill_payments", "vendors", "customers", "items", "bank_transactions")
@@ -180,6 +183,7 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     `wish` is the request in the question box it was prepared for, and
     `extra` the checks against that, kept with it in the same write."""
     rules = [policy.rule(s["method"], s["template"]) for s in steps]
+    half = _to_complete(steps, document) if document and token_hash else None
     tier = tier or policy.strictest(rules)
     with store.read() as c:
         same = P.c.open_hash.in_([_open_hash(hash_of(s), document) for s in (steps, _voids_last(steps))])
@@ -192,6 +196,10 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
                 raise Refused(f"The Inbox already has {MAX_OPEN} items from {'this connection' if token_hash else 'the assistant'}. Ask the person to go through them first.", 429)
     steps, card, found = in_order(steps, origin, document)
     found = [*extra, *found]  # whose figure it is comes before whose category
+    if half:
+        if lacks := _lacking(found):
+            raise Refused(f"The paper's item in the Inbox stays as it is: this does not complete it. It still lacks {lacks}.")
+        found.append(_filled_in(proposer, half))
     content = hash_of(steps)
     state, reason = judge(tier, found)
     ref = store.new_ref()
@@ -200,6 +208,9 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
     try:
         with store.write() as c:
             if document:  # here, where nobody else can add one in between
+                if half and (now := half_filled(c, document)) is not None and (now.ref, now.content_hash) == (half.ref, half.content_hash):
+                    c.execute(sa.update(P).where(P.c.id == now.id).values(state="replaced", open_hash=None, reason=REPLACED.format(name_of(proposer)), decided_at=store.now(), decided_by=None))
+                    store.note(c, "replaced", now.ref, proposer, by=ref)
                 if token_hash or wish:
                     documents.refuse_for_assistant(c, document)
                 elif live := documents._live(c, document):  # two people said what it is at the same moment
@@ -224,6 +235,88 @@ def save(steps, *, origin, proposer, token_hash=None, note=None, subject=None, t
             raise
         return there[0], True
     return ref, False
+
+
+# -- the app's own card, completed ----------------------------------------------
+
+
+def half_filled(c, document: str):
+    """The row of the card the app itself made of this paper, when it could
+    not finish it and no person has touched it. An AI connection may put a
+    whole one in its place, for this very paper; every other card stays."""
+    rows = c.execute(sa.select(P).where(P.c.document == document, P.c.state.in_(store.OPEN))).all()
+    if len(rows) != 1 or (rows[0].origin, rows[0].state) != ("document", "needs_you") or rows[0].kind == "statement":
+        return None
+    [row] = rows
+    said = c.execute(sa.select(store.documents.c.said).where(store.documents.c.ref == document)).scalar()
+    if _load(said, {}) or not _lacking(_load(row.checks, [])):
+        return None
+    begun = sa.select(T.c.id).where(T.c.proposal_id == row.id, T.c.state != "waiting")
+    e = store.evidence.c
+    changed = sa.select(e.id).where(e.ref == row.ref, e.event == "changed", sa.func.coalesce(e.actor, "") != "system")
+    return None if c.execute(begun).first() or c.execute(changed).first() else row
+
+
+_BLANKS = {
+    "vendor_id": "who it is from", "date": "the date", "amount": "the total", "rate": "the total", "account_id": "the category", "expense_account_id": "the category",
+    "category_account_id": "the category", "paid_from_account_id": "the account it was paid from", "body.account_id": "the account",
+}
+
+
+def _lacking(checks_: list) -> str:
+    """What nobody could read or tell yet, in words: "the date and the total"."""
+    keys = [str(c.get("field") or "").partition(".")[2] for c in checks_ if (c["level"], c["code"]) == ("stop", "needs")]
+    words = list(dict.fromkeys(_BLANKS.get(k) or _BLANKS.get(k.split(".")[-1], "something") for k in keys))
+    return " and ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 1 else "".join(words)
+
+
+def lacking(c, document: str) -> str:
+    """The same for the card that can be completed. "" for every other."""
+    row = half_filled(c, document)
+    return _lacking(_load(row.checks, [])) if row is not None else ""
+
+
+def _to_complete(steps: list, document: str):
+    """The half-filled card these steps are to replace, or None: then the
+    paper has none, or one that stays. What an assistant was told on one paper
+    must not end on the card of another, so the entry has to be one such a
+    paper makes, and to say what this paper says wherever that was read."""
+    with store.read() as c:
+        there = c and half_filled(c, document)
+    if not there:
+        return None
+    look_again(there.ref)  # a person may have answered it with another paper since
+    with store.read() as c:
+        there = half_filled(c, document)
+    if there is None:
+        return None
+    if why := paper.contradicts(steps, documents.of(document)):
+        raise Refused(f"The paper's item in the Inbox stays as it is. {why}")
+    return there
+
+
+def name_of(proposer: str | None) -> str:
+    """"AI assistant (Claude Code)" is Claude Code to a person."""
+    inside = re.search(r"\(([^()]{1,40})\)\s*$", proposer or "")
+    return inside[1].strip() if inside and inside[1].strip() else "Your AI assistant"
+
+
+def _filled_in(proposer: str, half) -> dict:
+    lacked = _lacking(_load(half.checks, []))
+    return {"level": "look", "code": "filled_in", "text": f"{name_of(proposer)} filled in what PraxeumBooks could not tell: {lacked}. Compare {'them' if ' and ' in lacked else 'it'} with the paper."}
+
+
+def _bring_back(c, item: dict, actor: str) -> str | None:
+    """The app's own card again, when a person says no to the one that took
+    its place. Its ref."""
+    if not any(one["code"] == "filled_in" for one in item["checks"]) or documents._live(c, item["document"]):
+        return None
+    old = c.execute(sa.select(P).where(P.c.document == item["document"], P.c.state == "replaced", P.c.id < item["id"]).order_by(P.c.id.desc())).first()
+    if old is None:
+        return None
+    c.execute(sa.update(P).where(P.c.id == old.id).values(state="needs_you", open_hash=_open_hash(old.content_hash, old.document), reason=None, decided_at=None, decided_by=None))
+    store.note(c, "back", old.ref, actor)
+    return old.ref
 
 
 def _put_steps(c, proposal_id: int, steps) -> None:
@@ -318,8 +411,9 @@ def look_again(ref: str) -> dict:
 
 
 def _together(carried: list, found: list) -> list:
-    """Kept in the order save() gave them: "asked" is the last."""
-    return [c for c in carried if c["code"] != "asked"] + found + [c for c in carried if c["code"] == "asked"]
+    """Kept in the order save() gave them: "asked", and who filled it in, are the last."""
+    last = ("asked", "filled_in")
+    return [c for c in carried if c["code"] not in last] + found + [c for c in carried if c["code"] in last]
 
 
 def _carried(item: dict, steps: list, card: dict, person: bool = False) -> list:
@@ -418,17 +512,19 @@ def _with_what_is_known_since(item: dict) -> dict:
 _digits_seen: dict = {}  # {company: the bank accounts' last digits that waiting items were looked at with}
 
 
-def papers_learn(vendor_id: int | None = None) -> None:
+def papers_learn(vendor_id: int | None = None, document: str | None = None) -> None:
     try:
-        _look_at_papers_again(vendor_id)
+        _look_at_papers_again(vendor_id, document)
     except Exception:  # each is looked at again when it is opened
         log.exception("The waiting papers could not be looked at again")
 
 
-def _look_at_papers_again(vendor_id: int | None) -> None:
+def _look_at_papers_again(vendor_id: int | None, document: str | None) -> None:
     """The list shows items as they were last looked at. After a yes, those of
-    the same vendor that lack something; without one, those that name the last
-    digits of an account that was added on the Banking page since."""
+    the same vendor that lack something, and those of anybody paid with the
+    card on the paper `document`: it is known by now which account it belongs
+    to. Without a yes, those that name the last digits of an account that was
+    added on the Banking page since."""
     from app.models.banking import BankAccount
     from app.models.contacts import Vendor
     from app.services import served_companies
@@ -437,7 +533,7 @@ def _look_at_papers_again(vendor_id: int | None) -> None:
     company, db = served_companies.current_file() or "", database.SessionLocal()
     try:
         q = sa.select(P.c.ref, P.c.checks, T.c.template, T.c.body).join(T, T.c.proposal_id == P.c.id).where(P.c.document.isnot(None), P.c.origin == "document", P.c.state.in_(("ready", "needs_you")))
-        if vendor_id is None:
+        if vendor_id is None and document is None:
             digits = {d for (d,) in db.query(BankAccount.last_four).filter(BankAccount.is_active.is_(True), BankAccount.account_id.isnot(None)) if d}
             added = digits - _digits_seen.get(company, set())
             _digits_seen[company] = digits
@@ -445,16 +541,22 @@ def _look_at_papers_again(vendor_id: int | None) -> None:
                 return
             theirs = lambda row: any(d in c["text"] for c in _load(row.checks, []) for d in added)  # noqa: E731
         else:
-            vendor = db.get(Vendor, vendor_id)
+            vendor = db.get(Vendor, vendor_id) if vendor_id else None
             words = vendor and payee_words(vendor.name)
+            cards_on_it = paper.card_digits(documents.of(document))
 
             def theirs(row):
                 body = _load(row.body, None) or {}
+                unsure = [c["text"] for c in _load(row.checks, []) if c["code"] in ("paid_from", "needs") and c["level"] != "ok"]
+                if any(re.search(rf"(?<!\d){d}(?!\d)", text) for d in cards_on_it for text in unsure):
+                    return True
                 if row.template == "/api/vendors":
                     return bool(words) and payee_words(str(body.get("name") or "")) == words
+                if row.template == paper.PATHS["money_back"]:  # its purchase may be the entry that was just made
+                    return not body.get("category_account_id") and (vendor_id is not None and str(body.get("vendor_id")) == str(vendor_id) or bool(words) and payee_words(str(body.get("payee") or "")) == words)
                 lines = body.get("lines") or [body]
                 blank = not (lines[0].get("account_id") or body.get("expense_account_id")) or any(c["code"] == "paid_from" and c["level"] != "ok" for c in _load(row.checks, []))
-                return blank and str(body.get("vendor_id")) == str(vendor_id)
+                return blank and vendor_id is not None and str(body.get("vendor_id")) == str(vendor_id)
     finally:
         db.close()
     with store.read() as c:
@@ -472,6 +574,7 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
     `extra` marks a change that is not a person's: the assistant's, with what
     the card then says of it. "system" is the app itself."""
     item = get(ref)
+    _not_replaced(item["state"], item["reason"], saved=False)
     _same(item, content_hash)
     if item["state"] not in WAITING:
         raise Refused("This item has been decided already.")
@@ -486,6 +589,13 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
         tier = after  # the vendor is known by now, or is a new one after all
     if item["document"] and typed:
         with store.write() as c:
+            # their word on the paper counts for whatever card it has, so it
+            # is only written down while this one is still theirs to change
+            now = c.execute(sa.select(P.c.state, P.c.reason, P.c.content_hash).where(P.c.ref == ref)).first()
+            if now is not None:
+                _not_replaced(now.state, now.reason, saved=False)
+            if now is None or now.state not in WAITING or now.content_hash != item["content_hash"]:
+                raise Refused("This item changed in the meantime. Look at it again.")
             documents.person_said(c, item["document"], typed, paper.total_of(steps))
     if begun:  # still one that stopped halfway: undo takes back what is done, a yes does the rest
         card, found = looked_at(steps, item["origin"], item["document"])
@@ -506,6 +616,8 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
                 .values(content_hash=content, open_hash=_open_hash(content, item["document"]), tier=tier, state=state, reason=reason, card=json.dumps(card), checks=json.dumps(found), amount=card.get("amount"))
             )
             if done.rowcount != 1:
+                now = c.execute(sa.select(P.c.state, P.c.reason).where(P.c.ref == ref)).first()
+                _not_replaced(now.state, now.reason, saved=False)
                 raise Refused("This item changed in the meantime. Look at it again.")
             c.execute(sa.delete(T).where(T.c.proposal_id == item["id"], T.c.state != "applied"))
             _put_steps(c, item["id"], [s for s in steps if s.get("state") != "applied"])
@@ -515,8 +627,10 @@ def change(ref: str, content_hash: str, steps: list[dict], actor: str, typed: di
     return get(ref)
 
 
-def reject(ref: str, content_hash: str, actor: str, why: str | None = None) -> None:
-    item = get(ref)
+def reject(ref: str, content_hash: str, actor: str, why: str | None = None, *, bring_back: bool = True) -> str | None:
+    """The ref of the app's own card, when that one is there again."""
+    item, back = get(ref), None
+    _not_replaced(item["state"], item["reason"])
     _same(item, content_hash)
     stays = _what_stays(item)
     with store.write() as c:
@@ -528,8 +642,13 @@ def reject(ref: str, content_hash: str, actor: str, why: str | None = None) -> N
         if done.rowcount != 1:
             raise Refused("This item has been decided already.")
         store.note(c, "rejected", ref, actor, why=why)
+        if bring_back and not stays:
+            back = _bring_back(c, item, actor)
+    if back:
+        look_again(back)
     if (item["subject"] or "").startswith("recurring:"):
         look_at_the_others(item["subject"].rsplit(":", 1)[0])
+    return back
 
 
 def look_at_the_others(schedule: str) -> None:
@@ -559,6 +678,11 @@ def _seen_before_it_failed(item: dict) -> str:
     return seen_hash({**item, "state": state, "reason": reason})
 
 
+def _not_replaced(state: str, reason: str | None, saved: bool = True) -> None:
+    if state == "replaced":
+        raise Refused(f"{reason or ''}{'' if saved else ' What you typed was not saved.'}".strip())
+
+
 def _same(item: dict, content_hash: str) -> None:
     if seen_hash(item) != content_hash:
         raise Refused("This item changed after it was shown to you. Look at it again.")
@@ -582,6 +706,7 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
     """The item afterwards. The caller has checked who asks, and the password."""
     async with _lock():
         item = await run_in_threadpool(look_again, ref)
+        _not_replaced(item["state"], item["reason"])
         # The page answers the closing-date question by sending its yes again,
         # and being asked made the item a failed one: that yes was to the item before.
         answers = closing_password and item["state"] == "failed" and replay.CLOSING_PASSWORD.decode() in request.headers
@@ -610,8 +735,9 @@ async def approve(request, ref: str, content_hash: str, actor: str, *, jar=None,
         if item["document"]:
             await run_in_threadpool(_keep_the_paper, item["document"])
         done = await run_in_threadpool(get, ref)
-        if done["state"] == "applied" and (vendor_id := _whom(done)):
-            await run_in_threadpool(papers_learn, vendor_id)
+        await run_in_threadpool(_find_on_the_bank_page, done)
+        if done["state"] == "applied" and ((vendor_id := _whom(done)) or done["document"]):
+            await run_in_threadpool(papers_learn, vendor_id, done["document"])
         done["override"] = answer.headers.get("x-closing-date-override") if answer and outcome == "failed" else None
         return done
 
@@ -628,6 +754,14 @@ def _keep_the_paper(document: str) -> None:
         documents.link(document)
     except Exception:  # the entry is in the books: the queue attaches it later
         log.exception("Paper %s could not be attached", document)
+
+
+def _find_on_the_bank_page(item: dict) -> None:
+    """A line of the bank that came before the entry. A statement's lines are
+    matched by its own steps."""
+    if item["kind"] != "statement":
+        done = [s for s in item["steps"] if s["state"] == "applied" and s["save_id"]]
+        bank_lines.match_later(item["ref"], {i for s in done for t, i in s["records"] or written_under(s["save_id"]) if t == "transactions"})
 
 
 def _say_it_whole(ref: str) -> None:
@@ -855,6 +989,7 @@ def settle() -> None:
             item = c.execute(sa.select(P).where(P.c.id == row.proposal_id)).first()
             _conclude(c, item, "system")
         _say_it_whole(item.ref)
+        _find_on_the_bank_page(get(item.ref))
     for row in lost:
         with store.write() as c:
             _conclude(c, c.execute(sa.select(P).where(P.c.id == row.id)).first(), "system")
@@ -916,6 +1051,7 @@ def resolve(ref: str, went_through: bool, actor: str) -> dict:
         store.note(c, "resolved", ref, actor, went_through=went_through)
         _conclude(c, c.execute(sa.select(P).where(P.c.id == item["id"])).first(), actor)
     _say_it_whole(ref)
+    _find_on_the_bank_page(get(ref))
     return get(ref)
 
 

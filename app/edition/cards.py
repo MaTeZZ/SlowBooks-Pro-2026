@@ -73,6 +73,11 @@ def day(value) -> str:
     return f"{value:%b} {value.day}, {value.year}"
 
 
+def one_stop(text: str) -> str:
+    """A name can end in a full stop, and so does the sentence it ends."""
+    return re.sub(r"(?<!\.)\.\.(?!\.)", ".", text)
+
+
 def percent(rate) -> str:
     return f"{(Decimal(str(rate)) * 100).normalize():f}%"
 
@@ -97,7 +102,7 @@ def trouble(exc: Exception) -> str | None:
 
 _LABELS = {
     "vendor_id": "Vendor", "customer_id": "Customer", "item_id": "Item", "account_id": "Account",
-    "expense_account_id": "Category", "paid_from_account_id": "Paid from", "pay_from_account_id": "Paid from",
+    "expense_account_id": "Category", "category_account_id": "Category", "paid_from_account_id": "Paid from", "pay_from_account_id": "Paid from",
     "deposit_to_account_id": "Deposit to", "discount_account_id": "Discount account",
     "default_expense_account_id": "Usual category", "income_account_id": "Income account", "asset_account_id": "Inventory account",
     "class_id": "Class", "job_id": "Job", "cost_code_id": "Cost code", "cost_category_id": "Cost category", "is_category_markup": "Is the category's markup", "payment_term_id": "Terms", "contact_id": "Attention",
@@ -123,13 +128,14 @@ MODELS = {
 _MONEY = {"amount", "debit", "credit", "discount", "retainage_held", "credit_limit", "fair_value_amount"}
 _LISTS = ("lines", "allocations")
 _PRINTED = {"terms", "po_number", "notes", "ship_to_country", "fair_value_description"} | {k for k in _LABELS if k.startswith(("bill_", "ship_")) and not k.endswith("_id")}
+_LABELS_OF = {"money_back": {"account_id": "Came back to", "description": "Memo"}}  # a word that means something else there
 _NOUNS = {
-    "expense": "Expense", "bill": "Bill", "vendor_credit": "Vendor credit", "invoice": "Invoice", "vendor": "Vendor", "customer": "Customer", "item": "Item",
+    "expense": "Expense", "money_back": "Money back", "bill": "Bill", "vendor_credit": "Vendor credit", "invoice": "Invoice", "vendor": "Vendor", "customer": "Customer", "item": "Item",
     "journal": "Journal entry", "payment": "Payment", "bill_payment": "Bill payment", "recurring": "Recurring invoice",
     "invoice_email": "Email", "invoice_mark_sent": "Mark as sent", "void": "Void",
 }
 # what a void, an email or "mark as sent" is about
-TARGETS = {"invoices": Invoice, "bills": Bill, "expenses": Transaction, "journal": Transaction, "payments": Payment, "bill-payments": BillPayment, "vendor-credits": VendorCredit, "recurring": RecurringInvoice}
+TARGETS = {"invoices": Invoice, "bills": Bill, "expenses": Transaction, "journal": Transaction, "payments": Payment, "bill-payments": BillPayment, "vendor-credits": VendorCredit, "recurring": RecurringInvoice, "banking": Transaction}
 
 # What a person may change, in the order shown: key, type, whether it must be
 # there. A key not sent is offered too, so that what is missing can be added.
@@ -139,6 +145,7 @@ _FIELDS = {
                 ("paid_from_account_id", "account", 1), ("reference", _TEXT, 0), ("memo", "longtext", 0)),
     "bill": (("vendor_id", "vendor", 1), ("bill_number", _TEXT, 0), ("date", "date", 1), ("due_date", "date", 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
     "vendor_credit": (("vendor_id", "vendor", 1), ("ref_number", _TEXT, 0), ("date", "date", 1), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
+    "money_back": (("date", "date", 1), ("vendor_id", "vendor", 0), ("payee", _TEXT, 0), ("category_account_id", "account", 1), ("amount", "money", 1), ("account_id", "account", 1), ("description", "longtext", 0)),
     "invoice": (("customer_id", "customer", 1), ("date", "date", 1), ("due_date", "date", 0), ("po_number", _TEXT, 0), ("tax_rate", "percent", 0), ("notes", "longtext", 0)),
     "vendor": (("name", _TEXT, 1), ("email", _TEXT, 0), ("phone", _TEXT, 0), ("address1", _TEXT, 0), ("address2", _TEXT, 0), ("city", _TEXT, 0), ("state", _TEXT, 0),
                ("zip", _TEXT, 0), ("terms", _TEXT, 0), ("default_expense_account_id", "account", 0), ("notes", "longtext", 0)),
@@ -170,8 +177,8 @@ def lines_of(body: dict):
                 yield name, n, line
 
 
-def label(key: str) -> str:
-    return _LABELS.get(key) or key.removesuffix("_id").replace("_", " ").capitalize()
+def label(key: str, kind: str | None = None) -> str:
+    return _LABELS_OF.get(kind, {}).get(key) or _LABELS.get(key) or key.removesuffix("_id").replace("_", " ").capitalize()
 
 
 # -- reading the books ---------------------------------------------------------
@@ -268,11 +275,11 @@ class Books:
 
     def parsed(self, step):
         """The body as upstream's own schema reads it."""
-        from app.schemas import bills, expenses, invoices, journal, payments, vendor_credits
+        from app.schemas import banking, bills, expenses, invoices, journal, payments, vendor_credits
 
         schema = {
             "expense": expenses.ExpenseCreate, "bill": bills.BillCreate, "vendor_credit": vendor_credits.VendorCreditCreate, "invoice": invoices.InvoiceCreate,
-            "payment": payments.PaymentCreate, "bill_payment": bills.BillPaymentCreate, "journal": journal.JournalEntryCreate,
+            "money_back": banking.BankTransactionCreate, "payment": payments.PaymentCreate, "bill_payment": bills.BillPaymentCreate, "journal": journal.JournalEntryCreate,
         }[self.kind(step)]
         data = schema.model_validate(self._numbers(step["body"] or {}))
         if schema is bills.BillPaymentCreate:  # upstream reads these as floats
@@ -356,6 +363,8 @@ class Books:
         if record is None:
             return None
         if isinstance(record, Transaction):
+            if record.source_type == "bank_entry":
+                return record.vendor_id and self.db.get(Vendor, record.vendor_id) or record.description or None
             if record.source_type != "expense":
                 return None
             return (record.source_id and self.db.get(Vendor, record.source_id)) or (record.description or "").removeprefix("Expense").removeprefix(": ") or None
@@ -437,6 +446,16 @@ class Books:
         lines = [(self.get(Account, s["account_id"]), s["amount"]) for s in specs]
         costs = [(f"lines.{n}.account_id" if data.lines else "expense_account_id", s["account_id"]) for n, s in enumerate(specs)]
         return Money(lines + [(self.get(Account, data.paid_from_account_id), -total)], total, total=total, costs=costs)
+
+    def _money_back(self, step) -> Money:
+        """As routes/banking posts an entry of the register with money in."""
+        data = self.parsed(step)
+        for key, words in (("account_id", "the card or account the money came back to"), ("category_account_id", "a category")):
+            if getattr(data, key) is None:
+                raise HTTPException(422, f"Choose {words}.")
+        amount = _q(data.amount)
+        lines = [(self.get(Account, data.account_id), amount), (self.get(Account, data.category_account_id), -amount)]
+        return Money(lines, amount, total=amount, costs=[("category_account_id", data.category_account_id)])
 
     def _bill(self, step) -> Money:
         """As routes/bills._post_bill_lines posts it."""
@@ -816,7 +835,7 @@ class Books:
             elif k == "pending_attachments":
                 out.append(("Files attached", str(len(v or []))))
             else:
-                out.append((label(k), self.shown(k, v)))
+                out.append((label(k, self.kind(step)), self.shown(k, v)))
         return out
 
     # -- what can be changed
@@ -884,7 +903,7 @@ class Books:
                 return  # what an earlier step makes is not a choice
             if type_ == "percent":
                 type_, value = "text", None if value is None else percent(value)
-            text = f"Line {line}, {label(key).lower()}" if line else label(key)
+            text = f"Line {line}, {label(key).lower()}" if line else label(key, kind)
             out.append({"key": f"{n}.body.{path}{key}", "label": text, "type": type_, "value": value, "required": bool(required)})
 
         if kind == "recurring":  # the date it carries now, unless it was sent where a change does not reach it
@@ -950,7 +969,7 @@ def _card(books: Books) -> dict:
         "lines": lines,
         "rows": rows,
         "fields": fields,
-        "notes": list(dict.fromkeys(notes)),
+        "notes": list(dict.fromkeys(map(one_stop, notes))),
     }
     if several:
         card["steps"] = [{"position": s["position"], "title": books.title(s)} for s in books.steps]
@@ -981,6 +1000,23 @@ def with_fields(steps, fields: dict) -> list:
             holder.pop(path[-1], None)  # left empty: the app's own default
         else:
             holder[path[-1]] = value
+    return out
+
+
+def with_new_vendors_category(steps: list) -> list:
+    """The usual category of a vendor who is added here is the category of
+    what they are added for, when nothing says another one."""
+    usual = {f"${n}.id": s["body"].get("default_expense_account_id") for n, s in enumerate(steps, 1) if s["template"] == "/api/vendors" and s["body"]}
+    out = []
+    for s in steps:
+        body, account = s["body"], usual.get((s["body"] or {}).get("vendor_id")) if s.get("state") != "applied" else None
+        lines = (body or {}).get("lines")
+        if account and s["template"] == "/api/expenses" and not lines and not body.get("expense_account_id"):
+            s = {**s, "body": {**body, "expense_account_id": account}}
+        elif account and s["template"] in ("/api/bills", "/api/vendor-credits") and isinstance(lines, list):
+            own = ("account_id", "item_id", "cost_code_id")
+            s = {**s, "body": {**body, "lines": [{**ln, "account_id": account} if isinstance(ln, dict) and not any(ln.get(k) for k in own) else ln for ln in lines]}}
+        out.append(s)
     return out
 
 

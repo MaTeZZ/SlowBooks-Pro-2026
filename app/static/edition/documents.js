@@ -14,7 +14,8 @@ const EditionDrop = {
     _sending: 0,
     _all: 0,      // files of this round, and how many of them have been sent
     _sent: 0,
-    _said: [],    // what became of a file that is not simply taken: {name, text, ref}
+    _said: [],    // what became of a file that is not simply taken: {name, text, ref, hash}
+    _banks: [],   // a bank's own files, to be asked about once the rest is sent: [file, what the server found in it]
     _papers: { left: 0, most: 0, ended: 0, reading: false, paused: false },
     _timer: null,
 
@@ -78,7 +79,8 @@ const EditionDrop = {
             line = p.ended === 1 ? 'The paper is read. Look below at what it needs.' : `All ${p.ended} papers are read. Look below at what each one needs.`;
         }
         return `${line ? `<p class="ed-drop__line"><span id="ed-drop-line">${line}</span>${bar ? ` <progress aria-labelledby="ed-drop-line" value="${bar[0]}" max="${bar[1]}"></progress>` : ''}</p>` : ''}
-            ${_said.length ? `<ul class="ed-drop__said">${_said.map(s => `<li><strong>${escapeHtml(s.name)}</strong>: ${escapeHtml(s.text)}${s.ref
+            ${_said.length ? `<ul class="ed-drop__said">${_said.map(s => `<li><strong>${escapeHtml(s.name)}</strong>: ${escapeHtml(s.text)}${s.hash
+                ? ` <a href="${escapeHtml(s.hash)}">Open the bank page</a>` : s.ref
                 ? ` <a href="#/documents/${escapeHtml(s.ref)}" onclick="return App.openOver(event, this.getAttribute('href'))">Look at it</a>` : ''}</li>`).join('')}</ul>
                 <button type="button" class="btn btn-sm btn-secondary" onclick="EditionDrop.clear()">OK</button>` : ''}`;
     },
@@ -146,6 +148,7 @@ const EditionDrop = {
         }
         EditionDrop._sending -= 1;
         if (EditionDrop._sending) return;
+        await EditionDrop._askBanks();
         await EditionDrop._look();
         const heard = $('#ed-drop-line');
         EditionDrop._draw(`${heard ? heard.textContent : ''} ${EditionDrop._said.length ? `${EditionDrop._said.length} not taken as usual, see the list.` : ''}`.trim());
@@ -179,8 +182,31 @@ const EditionDrop = {
         }
         if (!r.ok) { say(await API.responseError(r, 'This file was not taken in')); return; }
         const took = await r.json().catch(() => null) || {};
+        if (took.bank_file) { EditionDrop._banks.push([file, took.bank_file]); return; }
         if (!took.again) EditionDrop._papers.most += 1;  // some may be read before the first look
         if (took.again || took.said) say(took.said || 'You already gave PraxeumBooks this one.', took.ref);
+    },
+
+    // Transactions from the bank, and no paper: they go where Banking,
+    // "Import file" puts them, by the same import, which leaves out what is
+    // there already.
+    async _askBanks() {
+        for (const [file, bank] of EditionDrop._banks.splice(0)) {
+            const say = (text, hash) => EditionDrop._said.push({ name: file.name, text, hash });
+            const lines = n => `${n} ${n === 1 ? 'line' : 'lines'}`;
+            const where = `${bank.name}, ending ${bank.last4}`;
+            if (!await askConfirm(`${file.name} is a file from your bank with ${lines(bank.lines)} of ${where}. Put them on the bank page of that account? Lines it has already are left out, and nothing is entered in your books by this.`)) {
+                say('Nothing was taken from this file.');
+                continue;
+            }
+            const form = new FormData();
+            form.append('file', file, file.name);
+            const r = await API.fetch(`/api/bank-import/import/${Number(bank.id)}`, { method: 'POST', body: form }).catch(() => null);
+            if (!r || !r.ok) { say(r ? await API.responseError(r, 'This file was not taken in') : 'PraxeumBooks stopped answering, so it is not known whether this file was taken in. Drop it again: no line is taken twice.'); continue; }
+            const took = await r.json().catch(() => ({}));
+            const { imported = 0, skipped = 0, matched = 0 } = took;
+            say(`${lines(imported)} went to the bank page of ${where}.${skipped ? ` ${skipped} ${skipped === 1 ? 'was' : 'were'} there already.` : ''}${matched ? ` ${matched} ${matched === 1 ? 'belongs to an entry' : 'belong to entries'} in your books.` : ''}`, `#/banking/${Number(bank.account_id)}`);
+        }
     },
 
     // ------------------------------------------- following the reading
@@ -463,7 +489,7 @@ const EditionDocuments = {
         undone: ['Undone', 'badge-draft'],
         not_entered: ['Not entered', 'badge-draft'],
     },
-    KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Vendor credit', statement: 'Statement', other: 'Other paper' },
+    KINDS: { receipt: 'Receipt', bill: 'Bill', credit: 'Vendor credit', refund: 'Money back', statement: 'Statement', other: 'Other paper' },
     _query: '',
     _open: null,
 
@@ -480,6 +506,15 @@ const EditionDocuments = {
         return d.state === 'stuck' ? 'PraxeumBooks could not read this one.' : 'PraxeumBooks cannot tell what this is. Look at it and choose.';
     },
 
+    // Why the person's own assistant cannot help with this one. `not_shown`
+    // is the server's: a page whose numbers it cannot cover.
+    notShownHtml(d, more = '') {
+        const s = EditionAIState.now;
+        if (!d.not_shown || !s || !s.assistant) return '';
+        return `<div class="${more}ed-meta">${escapeHtml(s.assistant)} may not look at this one: PraxeumBooks found no words it can read on the page, so it cannot cover bank and tax numbers there.${App.isAdmin()
+            ? ' <a href="#/settings" onclick="EditionAIState.toSettings()">Allow such pages in Settings</a>' : ''}</div>`;
+    },
+
     // in the Inbox's "Needs you": it wants a person, and has no entry
     needs(d) { return d.shown === 'needs_you'; },
 
@@ -489,6 +524,7 @@ const EditionDocuments = {
         return `<li class="ed-card ed-card--look" data-ref="${escapeHtml(d.ref)}">
             <div class="ed-card__what"><a class="ed-title" ${open}>${name}</a>
                 <div class="ed-why">${escapeHtml(EditionDocuments.why(d))}</div>
+                ${EditionDocuments.notShownHtml(d)}
                 <div class="ed-meta">Taken in ${EditionInbox._when(d.received_at)}. Nothing is entered from it yet.</div></div>
             <div class="ed-card__do"><a class="btn btn-primary" aria-label="Look at ${name}" ${open}>Look</a></div>
         </li>`;
@@ -512,12 +548,14 @@ const EditionDocuments = {
         const act = (label, call, more = 'data-write') => `<button type="button" class="btn btn-secondary" ${more} onclick="EditionDocuments.${call}">${label}</button>`;
         const free = ['needs_you', 'aside', 'undone', 'not_entered'].includes(d.shown);
         const main = d.shown === 'needs_you';
-        return `${EditionDocuments._stateHtml(d)}
+        // also after a "Not this": the app may have taken it for something else
+        const which = (main || d.shown === 'not_entered') && d.code !== 'password';
+        return `${EditionDocuments._stateHtml(d)}${free ? EditionDocuments.notShownHtml(d, 'ed-part ') : ''}
             ${facts ? `<section class="ed-part"><h3>What PraxeumBooks read</h3><dl class="ed-facts">${facts}</dl></section>` : ''}
             ${free && d.code === 'password' ? `<div class="form-group ed-part" data-write><label for="ed-doc-password">Password of this file</label>
                 <input type="password" id="ed-doc-password" autocomplete="off" aria-describedby="ed-doc-password-help">
                 <span id="ed-doc-password-help" class="ed-meta">PraxeumBooks remembers it only until it is closed. The words of the paper are kept with your books.</span></div>` : ''}
-            ${main && d.code !== 'password' ? `<fieldset class="ed-modes" data-write><legend>What is it?</legend>${Object.entries(EditionDocuments.KINDS).filter(([k]) => k !== 'other').map(([k, label]) =>
+            ${which ? `<fieldset class="ed-modes" data-write><legend>What is it?</legend>${Object.entries(EditionDocuments.KINDS).filter(([k]) => k !== 'other').map(([k, label]) =>
                 `<label class="ed-mode"><input type="radio" name="ed-doc-kind" value="${k}" required${d.kind === k ? ' checked' : ''}> ${label}</label>`).join('')}
                 <span class="ed-meta">You fill in what is missing on the next screen. Nothing is entered until you say yes there.</span></fieldset>` : ''}
             <p class="ed-part ed-meta">${escapeHtml(d.name)}. Taken in ${EditionInbox._when(d.received_at)}${from ? ` from ${from}` : ''}${d.received_by && !from ? ` by ${escapeHtml(d.received_by)}` : ''}.${d.how === 'ai' ? ' An AI read it.' : ''}</p>
@@ -526,7 +564,7 @@ const EditionDocuments = {
                 ${free && !d.entry ? act('Delete', 'remove(this)', 'data-destructive data-admin') : ''}
                 ${free && d.shown !== 'aside' ? act('Nothing to enter', 'aside(this)') : ''}
                 ${free && d.code !== 'password' ? act(main ? 'Read it again' : 'Prepare it again', 'again(this)') : ''}
-                ${main ? `<button type="submit" class="btn btn-primary" data-write>${d.code === 'password' ? 'Open it' : 'Enter it myself'}</button>` : ''}</div>`;
+                ${main || which ? `<button type="submit" class="btn btn-primary" data-write>${d.code === 'password' ? 'Open it' : 'Enter it myself'}</button>` : ''}</div>`;
     },
 
     _stateHtml(d) {

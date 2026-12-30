@@ -350,11 +350,11 @@ class _Booked:
         P, D = store.proposals.c, store.documents.c
         # one that still lacks its category has no amount of its own yet, but its paper has
         q = sa.select(P.kind, P.amount, P.card, D.cents, D.dated).join_from(store.proposals, store.documents, D.ref == P.document, isouter=True)
-        for kind, amount, card, cents, dated in db.execute(q.where(P.state.in_(store.OPEN), P.kind.in_(("expense", "bill", "bill_payment", "payment")))):
+        for kind, amount, card, cents, dated in db.execute(q.where(P.state.in_(store.OPEN), P.kind.in_(("expense", "bill", "bill_payment", "payment", "money_back")))):
             if amount is None and cents is None:
                 continue
             card = json.loads(card or "{}")
-            self.inbox[kind == "payment", Decimal(amount) if amount is not None else Decimal(cents) / 100].append({**card, "date": card.get("date") or dated})
+            self.inbox[kind in ("payment", "money_back"), Decimal(amount) if amount is not None else Decimal(cents) / 100].append({**card, "date": card.get("date") or dated})
 
     def _begins(self, account) -> date | None:
         """The day of the balance this account's books start with: what comes

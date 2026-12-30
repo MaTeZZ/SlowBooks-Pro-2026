@@ -53,7 +53,7 @@ proposals = sa.Table(
     sa.Column("token_hash", sa.String(64)),
     sa.Column("kind", sa.String(30), nullable=False),
     sa.Column("tier", sa.String(10), nullable=False),  # batch | single | password
-    sa.Column("state", sa.String(12), nullable=False, index=True),
+    sa.Column("state", sa.String(12), nullable=False, index=True),  # as proposals.py has them
     sa.Column("reason", sa.Text),  # why it needs a person, in one sentence
     sa.Column("note", sa.Text),  # the proposer's own words
     sa.Column("card", sa.Text),  # cards.describe(), JSON
