@@ -302,6 +302,7 @@ month_marks = sa.Table(
     sa.Column("item", sa.String(120), primary_key=True),
     sa.Column("state", sa.String(8), nullable=False),  # fine | none | gone
     sa.Column("seen", sa.String(24)),  # its number or amount then: asked again when that grows
+    sa.Column("which", sa.Text),  # JSON: what it was said of, and asked again when there is another among them
     sa.Column("note", sa.Text),
     sa.Column("by", sa.String(100)),
     sa.Column("at", sa.String(32), nullable=False),

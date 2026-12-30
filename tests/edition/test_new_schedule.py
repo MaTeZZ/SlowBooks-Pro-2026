@@ -366,6 +366,18 @@ def test_it_never_sends_by_itself(helper, box, words):  # noqa: F811
         assert db.query(Invoice).filter(Invoice.recurring_invoice_id.isnot(None)).count() == 0
 
 
+def test_an_invoice_and_its_email_in_the_same_item(shop):  # noqa: F811
+    """The card must not say that nothing is sent, above the line that says
+    whom it is sent to."""
+    alone = card(shop, "miller", MONTH, DAY, None)
+    invoice = {"method": "POST", "template": "/api/invoices", "path": "/api/invoices", "query": [], "body": {"customer_id": shop.miller, "date": DAY, "lines": [{"description": "Service", "quantity": 1, "rate": 500}]}}
+    email = {"method": "POST", "template": "/api/invoices/{invoice_id}/email", "path": "/api/invoices/$1.id/email", "query": [], "body": {"recipient": "ap@miller.test"}}
+    says = "No invoice is made and nothing is sent by this yes"
+    assert says in proposals.looked_at(alone, "ai")[0]["lines"]
+    lines = proposals.looked_at([invoice, *alone, email], "ai")[0]["lines"]
+    assert says not in lines and any(line.endswith("The recurring invoice itself makes and sends nothing yet") for line in lines) and any("ap@miller.test" in line for line in lines), lines
+
+
 def test_claude_code_gets_the_same_rule(world, ai, monkeypatch):  # noqa: F811
     monkeypatch.setattr("app.edition.checks.run", REAL_CHECKS)
     send, body = ai("propose"), {"customer_id": 1, "frequency": "monthly", "start_date": DAY, "lines": [{"description": "Beeswax", "quantity": 1, "rate": 12}]}

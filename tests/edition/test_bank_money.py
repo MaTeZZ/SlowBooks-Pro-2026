@@ -133,10 +133,10 @@ def test_the_same_amount_on_the_bank_page_is_a_question(books, bank):
 
 
 @pytest.mark.parametrize("amount, days, text", [
-    (1250.01, 5, "DEPOSIT"), (1249.99, 5, "DEPOSIT"), (1250, 71, "QUARRY"), (-1250, 5, "QUARRY"),
+    (1250.01, 5, "DEPOSIT"), (1249.99, 5, "DEPOSIT"), (1250, 120, "QUARRY"), (-1250, 5, "QUARRY"),
 ])  # fmt: skip
 def test_what_is_no_question(books, bank, amount, days, text):
-    """Another amount without a name, money from before the invoice, and money out."""
+    """Another amount without a name, money from long before the invoice, and money out."""
     late(books, "Birch", 90, amount=3)  # an older one: the bank's lines are looked at from its day on
     i = late(books, "Quarry", 40, amount=1250)  # dated 70 days ago
     bank.came(amount, text, days=days)
@@ -470,8 +470,11 @@ def test_name_alone_is_no_card(books, bank):
 
 def test_money_from_before_the_invoice(books, bank):
     late(books, "Quarry", 10)  # dated 40 days ago
-    bank.came(100, "QUARRY", days=41)
-    assert more(books)["n"] == 0
+    line = bank.came(100, "QUARRY", days=41)
+    assert offered(books) == [] and "came in before its date" in asked(books)[line]
+    other = bank.came(100, "DEPOSIT", days=42)  # nobody's name
+    bank.came(100, "QUARRY", days=99)  # and long ago
+    assert set(asked(books)) == {line} and other not in asked(books)
 
 
 def test_a_payment_that_was_entered_already(books, bank):

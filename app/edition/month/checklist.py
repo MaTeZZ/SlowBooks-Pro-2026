@@ -10,7 +10,7 @@ import sqlalchemy as sa
 
 from app.edition import documents, month as m, proposals, schedules, store
 from app.edition.month import receipts
-from app.edition.month.marks import Marks
+from app.edition.month.marks import Marks, of_these
 from app.models.accounts import Account
 from app.models.banking import BankAccount, BankTransaction, Reconciliation, ReconciliationStatus
 from app.models.bills import Bill, BillStatus
@@ -36,9 +36,14 @@ class Item:
     by: str | None = None
     at: str | None = None
     always: bool = False
+    ids: tuple = ()  # which ones it counts: "fine" is said of these, not of a number
+
+    def __post_init__(self):
+        if self.ids:
+            self.seen = of_these(self.seen, self.ids)
 
     def plain(self) -> dict:
-        return asdict(self)
+        return {k: v for k, v in asdict(self).items() if k != "ids"}
 
 
 def items(db, month: str, role: str) -> list[Item]:
@@ -51,7 +56,7 @@ def items(db, month: str, role: str) -> list[Item]:
     out = [i for i in found if i]
     for i in out:
         said = marks.of(i.key)
-        if i.state == "left" and marks.holds(i.key, i.seen):
+        if i.state == "left" and marks.holds(i.key, i.seen, i.ids):
             i.state, i.note, i.by, i.at = "fine", said.note, said.by, said.at
     return out
 
@@ -64,11 +69,11 @@ def _go(hash_: str, text: str = "Go") -> dict:
     return {"hash": hash_, "text": text}
 
 
-def _count(key, title, n, text, go, amount=None, state="left") -> Item | None:
+def _count(key, title, n, text, go, amount=None, state="left", ids=()) -> Item | None:
     if not n:
         return None
     amount = None if amount is None else m.exact(amount)
-    return Item(key, title, state, text, n, go, amount, seen=amount if amount is not None else str(n))
+    return Item(key, title, state, text, n, go, amount, seen=amount if amount is not None else str(n), ids=tuple(ids))
 
 
 # -- the bank ------------------------------------------------------------------
@@ -105,14 +110,37 @@ def _banks(db, month: str, marks: Marks) -> list[Item]:
         elif i in begun:
             text = f"Checking against the statement of {m.day(begun[i])} is begun and not finished."
         else:
-            text = f"Last finished: {m.day(reached)}." if reached else "Never checked against a bank statement."
+            text = (f"Last finished: {m.day(reached)}." if reached else "Never checked against a bank statement.") + " Press Reconcile on its page." + _statement_of(i, last)
         out.append(Item(key, title, "done" if done else "left", text, 0 if done else 1, _go(f"#/banking/{i}"), seen="1", always=always))
     return out
 
 
+def _statement_of(account_id: int, last) -> str:
+    """The Inbox has read the statement that is to be compared with."""
+    from app.edition import statements
+
+    t, P = statements.table.c, store.proposals.c
+    with store.read() as c:
+        if c is None:
+            return ""
+        q = sa.select(t.data, t.end, t.bank_account_id).join(store.proposals, P.ref == t.ref).where(t.end.is_not(None), t.end >= m.ends(m.of(last))[0].isoformat(), P.state.in_((*store.OPEN, "applied")))
+        rows = c.execute(q.order_by(t.end.desc())).all()
+    if not rows:
+        return ""
+    from app import database
+
+    with database.SessionLocal() as db:
+        theirs = {i for (i,) in db.execute(sa.select(BankAccount.id).where(BankAccount.account_id == account_id))}
+    for r in rows:
+        if r.bank_account_id in theirs and r.end <= last.isoformat() and (closing := statements._account(json.loads(r.data), False).closing) is not None:
+            return f" Your statement to {m.day(date.fromisoformat(r.end))} is in the Inbox: closing balance {m.dollars(closing)}."
+    return ""
+
+
 def _bank_lines(db, last) -> Item | None:
     B = BankTransaction
-    n = db.scalar(sa.select(sa.func.count()).select_from(B).where(B.match_status == "unmatched", B.date <= last))
+    ids = db.scalars(sa.select(B.id).where(B.match_status == "unmatched", B.date <= last)).all()
+    n = len(ids)
     came = _feed_came_in(db)
     if not n and came is None:
         return None
@@ -121,7 +149,7 @@ def _bank_lines(db, last) -> Item | None:
     said = f" The bank feed last came in on {m.day(came)}{', so lines may be missing' if late else ''}." if came else ""
     if n:
         what = m.several(n, "1 line from the bank is", "lines from the bank are")
-        return Item("bank_lines", title, "left", f"{what} not in your books yet.{said}", n, go, seen=str(n))
+        return Item("bank_lines", title, "left", f"{what} not in your books yet.{said}", n, go, seen=str(n), ids=tuple(ids))
     return Item("bank_lines", title, "left" if late else "done", said.strip() if late else f"Every line is in your books.{said}", 0, go, seen="0")
 
 
@@ -150,16 +178,19 @@ def _inbox(first, last) -> Item | None:
     with store.read() as c:
         if c is None:
             return None
-        cards = c.execute(sa.select(P.c.card, P.c.made_at).where(P.c.state.in_(store.OPEN), P.c.state != "applying")).all()
-        found = [(proposals._load(card, {}).get("date"), at) for card, at in cards]
-        found += c.execute(sa.select(D.c.dated, D.c.received_at).where(documents._NEEDS)).all()
+        # the yes to a new recurring invoice enters nothing
+        cards = c.execute(sa.select(P.c.ref, P.c.card, P.c.made_at).where(P.c.state.in_(store.OPEN), P.c.state != "applying", P.c.kind != "schedule")).all()
+        found = [(ref, proposals._load(card, {}).get("date"), at) for ref, card, at in cards]
+        found += c.execute(sa.select(D.c.ref, D.c.dated, D.c.received_at).where(documents._NEEDS)).all()
         used = bool(found) or c.execute(sa.select(P.c.id).limit(1)).first() is not None
-    n = 0
-    for dated, at in found:
+    ids = []
+    for ref, dated, at in found:
         came = m.local(at)
-        n += dated[:10] <= last.isoformat() if dated else came is not None and first <= came <= until
+        if dated[:10] <= last.isoformat() if dated else came is not None and first <= came <= until:
+            ids.append(ref)
+    n = len(ids)
     if n:
-        return Item("inbox", "Your Inbox", "left", m.several(n, "1 entry waits in your Inbox. It is", "entries wait in your Inbox. They are") + " not in your books yet.", n, _go("#/inbox"), seen=str(n))
+        return Item("inbox", "Your Inbox", "left", m.several(n, "1 entry waits in your Inbox. It is", "entries wait in your Inbox. They are") + " not in your books yet.", n, _go("#/inbox"), seen=str(n), ids=tuple(ids))
     return Item("inbox", "Your Inbox", "done", "Nothing waits there.", 0, _go("#/inbox"), seen="0") if used else None
 
 
@@ -181,21 +212,26 @@ def _no_category(db, first, last) -> Item | None:
     rows = [(i, name, n) for i, name, n, net in db.execute(q) if round(net or 0, 2)]
     if not rows:
         return None
+    entries = sa.select(sa.distinct(_T.id)).join(_L, _L.transaction_id == _T.id).where(
+        _L.account_id.in_([r[0] for r in rows]), _T.date >= first, _T.date <= last, ~sa.func.coalesce(_T.source_type, "").like("%\\_void", escape="\\"),
+        ~sa.exists().where(void.source_type == _T.source_type + "_void", void.source_id == _T.id),
+    )  # fmt: skip
     n = sum(r[2] for r in rows)
     most = max(rows, key=lambda r: r[2])[0]
     text = m.several(n, "1 entry has", "entries have") + f" no real category: {m.and_([r[1] for r in rows])}."
-    return _count("no_category", "Without a category", n, text, _go(f"#/reports/account-transactions?account_id={most}&start_date={first}&end_date={last}"))
+    return _count("no_category", "Without a category", n, text, _go(f"#/reports/account-transactions?account_id={most}&start_date={first}&end_date={last}"), ids=db.scalars(entries).all())
 
 
 def _drafts(db, last) -> list[Item]:
-    n = db.scalar(sa.select(sa.func.count()).select_from(Invoice).where(Invoice.status == InvoiceStatus.DRAFT, Invoice.date <= last))
-    bills = db.scalar(sa.select(sa.func.count()).select_from(Bill).where(Bill.status == BillStatus.DRAFT, Bill.date <= last))
+    ids = [f"i{i}" for i in db.scalars(sa.select(Invoice.id).where(Invoice.status == InvoiceStatus.DRAFT, Invoice.date <= last))]
+    ids += [f"b{i}" for i in db.scalars(sa.select(Bill.id).where(Bill.status == BillStatus.DRAFT, Bill.date <= last))]
+    n, bills = sum(i[0] == "i" for i in ids), sum(i[0] == "b" for i in ids)
     if not n and not bills:
         return []
     what = m.and_([w for w in (n and m.several(n, "1 invoice", "invoices"), bills and m.several(bills, "1 bill", "bills")) if w])
     one = n + bills == 1
     text = f"{what} {'is a draft and is' if one else 'are drafts and are'} not in your books. Post {'it' if one else 'them'} or delete {'it' if one else 'them'}."
-    return [_count("drafts", "Drafts", n + bills, text, _go("#/invoices" if n else "#/bills"))]
+    return [_count("drafts", "Drafts", n + bills, text, _go("#/invoices" if n else "#/bills"), ids=ids)]
 
 
 # -- customers and vendors -----------------------------------------------------
@@ -221,20 +257,20 @@ def _not_sent(db, last) -> Item | None:
         text += " It is late already." if n == 1 else f" {m.several(late, '1 of them is', 'of them are')} late already."
     it = "it" if n == 1 else "one"
     text += f" Email {'it' if n == 1 else 'them'}. If you gave {it} to the customer by hand, open it and press \"Mark Sent\"."
-    return _count("not_sent", "Invoices not sent", n, text, _go(f"#/invoices/{rows[0].id}" if n == 1 else "#/invoices"))
+    return _count("not_sent", "Invoices not sent", n, text, _go(f"#/invoices/{rows[0].id}" if n == 1 else "#/invoices"), ids=[r.id for r in rows])
 
 
 def _bills_due(db, last) -> Item | None:
     from app.services.contact_balances import home_amount
 
     open_ = (Bill.status.in_((BillStatus.UNPAID, BillStatus.PARTIAL)), Bill.balance_due > 0, Bill.due_date <= last, Bill.due_date < m.today())
-    rows = db.execute(sa.select(Bill.balance_due, Bill.exchange_rate, Bill.on_hold).where(*open_)).all()
+    rows = db.execute(sa.select(Bill.id, Bill.balance_due, Bill.exchange_rate, Bill.on_hold).where(*open_)).all()
     due = [home_amount(r.balance_due, r.exchange_rate) for r in rows if not r.on_hold]
     if not due:
         return None
     held = len(rows) - len(due)
     text = m.several(len(due), "1 bill is", "bills are") + f" past the day to pay: {m.dollars(sum(due))}." + (f" {m.several(held, '1 more is', 'more are')} on hold." if held else "")
-    return _count("bills_due", "Bills to pay", len(due), text, _go("#/bills"), sum(due))
+    return _count("bills_due", "Bills to pay", len(due), text, _go("#/bills"), sum(due), ids=[r.id for r in rows if not r.on_hold])
 
 
 def _not_applied(db, month: str) -> Item | None:
@@ -266,7 +302,7 @@ def _undeposited(db, last) -> Item | None:
         return None
     amount = min(sum(Decimal(str(line.debit)) for line in rows), waiting_balance(db))
     text = m.several(len(rows), "1 payment you received is", "payments you received are") + f" not deposited yet: {m.dollars(amount)}."
-    return _count("undeposited", "Money to deposit", len(rows), text, _go("#/deposits"), amount)
+    return _count("undeposited", "Money to deposit", len(rows), text, _go("#/deposits"), amount, ids=[line.id for line in rows])
 
 
 def _repeating(db, last) -> Item | None:
@@ -282,13 +318,14 @@ def _repeating(db, last) -> Item | None:
     due = [r for r in due if r["kind"] != "invoice" or schedules.key_of(r["id"], r["next_date"].isoformat()) not in cards]
     names = [r["name"] for r in due[:3]] + ([f"{len(due) - 3} more"] if len(due) > 3 else [])
     text = due and f"Due and not entered: {m.and_(names)}."
-    return _count("repeating", "Repeating entries", len(due), text, _go("#/memorized"))
+    return _count("repeating", "Repeating entries", len(due), text, _go("#/memorized"), ids=[f"{r['kind']}{r['id']}:{r['next_date']}" for r in due])
 
 
 def _receipts(db, month: str, marks: Marks) -> Item | None:
-    n = len(receipts.missing(db, month, marks))
+    without = receipts.missing(db, month, marks)
+    n = len(without)
     text = m.several(n, "1 payment or bill has", "payments and bills have") + f" no receipt, from {m.dollars(receipts.limit())} up."
-    return _count("receipts", "Receipts", n, text, None)  # the page has them below
+    return _count("receipts", "Receipts", n, text, None, ids=[p.key for p in without])  # the page has them below
 
 
 # -- owed, for information -----------------------------------------------------

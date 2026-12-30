@@ -123,7 +123,23 @@ def not_taken(name: str, data: bytes = b"") -> str:
     return next((says for ends, says in OTHER_FILES.items() if end in ends), TYPES)
 
 
-_FROM = re.compile(rb"(?is)<(BANK|CC|INV|LOAN)ACCTFROM>(?:(?!<STMTTRN>).){0,600}?<ACCTID>([^<\r\n]+)")
+_FROM = re.compile(rb"(?i)<(BANK|CC|INV|LOAN)ACCTFROM>")
+_ACCOUNT = re.compile(rb"(?is)\A.*?<ACCTID>([^<\r\n]+)")
+BANK_FILE_MOST = 4 * 1024 * 1024  # some years of one account; to read more takes everybody's time
+
+
+def _accounts_in(data: bytes) -> set:
+    """{(kind, number)} of the accounts a bank's file names. It ends with the
+    second one, or after many without a number: a file of 25 MB that repeats
+    the tag must not hold up the app."""
+    found = set()
+    for n, m in enumerate(_FROM.finditer(data)):
+        near = re.split(rb"(?i)<STMTTRN>", data[m.end() : m.end() + 600], maxsplit=1)[0]
+        if account := _ACCOUNT.match(near):
+            found.add((m[1].upper(), re.sub(rb"\W", b"", account[1])))
+        if len(found) > 1 or n > 200:
+            break
+    return found
 
 
 def bank_file(data: bytes) -> dict | None:
@@ -132,9 +148,9 @@ def bank_file(data: bytes) -> dict | None:
     finds in it. The person is asked, and that import takes it."""
     from app.services.ofx_import import UnreadableStatement, parse_ofx
 
-    if b"OFXHEADER" not in data[:20_000] and b"<OFX>" not in data[:20_000]:
+    if len(data) > BANK_FILE_MOST or b"OFXHEADER" not in data[:20_000] and b"<OFX>" not in data[:20_000]:
         return None
-    named = {(kind.upper(), re.sub(rb"\W", b"", number)) for kind, number in _FROM.findall(data)}
+    named = _accounts_in(data)
     if len(named) != 1:  # the app's import would put the lines of all of them on one
         return None
     [(kind, number)] = named
@@ -613,7 +629,12 @@ def _ask_ai(ref: str, data: bytes, reading, facts: Facts, password) -> tuple[Fac
         return Facts(kind="statement"), "ai", []
     if not any(got.total for _, got in found):
         return facts, "app", []
-    return _joined(found, facts)
+    out, how, looks = _joined(found, facts)
+    if facts.total is not None and any(p.words for p in reading.pages) and not any(out.sure.get(k) for k in ("vendor", "date", "total")):
+        # the page has words of its own, and nothing the AI says is among them
+        read = " ".join(filter(None, (str(out.vendor.value) + "," if out.vendor else "", cards.money_text(out.total.value) if out.total else "")))
+        return facts, "app", [["two_readings", f"The AI read something else on it: {read.rstrip(',')}. None of that is on this paper, so it was not used."]]
+    return out, how, looks
 
 
 def _joined(found: list, own: Facts) -> tuple[Facts, str, list]:
@@ -1453,7 +1474,7 @@ def get(ref: str) -> dict:
         if (v := getattr(seen.facts, name)) is None:
             continue
         place = {"page": v.page, "box": list(v.box)} if any(v.box) else None
-        out["facts"][name] = {"printed": v.printed, "value": str(v.value), "sure": seen.sure(name), **(place or {})}
+        out["facts"][name] = {"printed": v.printed, "value": str(v.value), "sure": seen.sure(name), "there": paper._is_printed(seen, v.printed or v.value) if seen.lines else True, **(place or {})}
         if place and item:
             out["marks"][name] = place
     if item and out["marks"]:

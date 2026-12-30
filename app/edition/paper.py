@@ -282,7 +282,9 @@ def filled_in(db, steps: list, paper: Paper) -> list | None:
     if steps[at]["template"] == PATHS["money_back"]:
         vendor = db.get(Vendor, int(v)) if str(v := body.get("vendor_id")).isdigit() else who(db, body.get("payee"))[0]
         now = _back(db, paper, vendor)
-        more = {k: now[k] for k in ("category_account_id", "account_id") if now[k] and not body.get(k) and k not in paper.said}
+        now["vendor_id"] = vendor.id if vendor is not None else None  # added since, with the purchase
+        more = {k: now[k] for k in ("vendor_id", "category_account_id", "account_id") if now[k] and not body.get(k) and k not in paper.said}
+        body = {k: v for k, v in body.items() if k != "payee" or "vendor_id" not in more}
         return [{**s, "body": body | more} if n == at else s for n, s in enumerate(steps)] if more else None
     new = next((s["body"].get("name") for s in steps if s["template"] == "/api/vendors"), None)
     vendor = db.get(Vendor, int(v)) if str(v := body.get("vendor_id")).isdigit() else None

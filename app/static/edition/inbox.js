@@ -942,7 +942,7 @@ const EditionInbox = {
         }
         return `<div class="form-group${f.type === 'longtext' ? ' full-width' : ''}" data-field="${n}"><label for="${id}">${escapeHtml(f.label)}${f.required ? ' *' : ''}</label>${field}
             ${said ? `<span id="${id}-why" class="ed-why">${escapeHtml(said.text)}</span>` : ''}
-            ${text ? `<span id="${id}-paper" class="ed-meta">On the paper: ${escapeHtml(text)}</span>` : ''}</div>`;
+            ${text ? `<span id="${id}-paper" class="ed-meta">${printed.there === false ? 'The AI read' : 'On the paper'}: ${escapeHtml(text)}</span>` : ''}</div>`;
     },
 
     // what the fields on the page say that the item does not

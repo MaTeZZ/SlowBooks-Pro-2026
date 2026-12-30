@@ -47,7 +47,19 @@ def test_every_other_one_is_told_what_to_do(desk, why, data):  # noqa: F811
 
 def test_the_account_a_transfer_went_to_is_not_the_files_own():
     line = b"<STMTTRN><TRNTYPE>XFER<BANKACCTTO><ACCTID>777788880021</BANKACCTTO></STMTTRN>"
-    assert [n for _, n in documents._FROM.findall(ofx().replace(b"<BANKTRANLIST>", b"<BANKTRANLIST>" + line))] == [b"000123454417"]
+    assert documents._accounts_in(ofx().replace(b"<BANKTRANLIST>", b"<BANKTRANLIST>" + line)) == {(b"BANK", b"000123454417")}
+
+
+def test_a_file_made_to_hold_up_the_app():
+    """The tag a million times, and lines without end: nobody else would get
+    an answer meanwhile."""
+    import time
+
+    began = time.monotonic()
+    for part in (b"<BANKACCTFROM>", b"<STMTTRN>", b"<"):
+        assert documents.bank_file(b"<OFX>" + part * (24_000_000 // len(part))) is None
+        assert len(documents._accounts_in(b"<OFX>" + part * (3_000_000 // len(part)))) == 0
+    assert time.monotonic() - began < 5
 
 
 def test_two_accounts_with_these_digits(desk, known, db_session):  # noqa: F811

@@ -136,3 +136,23 @@ def test_upstreams_part_of_it_is_still_there():
 
     assert list(inspect.signature(bank_matching.auto_match).parameters) == ["db", "bank_account", "rows"]
     assert isinstance(bank_matching.AUTO_WINDOW_DAYS, int) and bank_lines.bank_matching is bank_matching
+
+
+@pytest.mark.parametrize("state", ["applied", "applying"])
+def test_closed_between_the_entry_and_its_line(page, monkeypatch, state):
+    """The entry says that it is made, and nobody looked for its line: the
+    next start of the app does, once."""
+    from app.edition.store import proposals as P
+
+    bt = page(DAY, "-42.50", "SHELL OIL")
+    monkeypatch.setattr(proposals, "_find_on_the_bank_page", lambda item: None)
+    seen = read(page.client, shell(DAY))
+    yes(page.client, seen)
+    monkeypatch.undo()
+    with store.write() as c:
+        c.execute(P.update().where(P.c.ref == seen["item"]["ref"]).values(state=state, decided_at=proposals._minutes_ago(30)))
+    monkeypatch.setattr(proposals, "_STARTED", store.now())
+    monkeypatch.setattr(proposals, "_looked_after", set())
+    assert after(page, bt)[0] == "unmatched"
+    page.client.get("/api/edition/count")
+    assert item(page.client, seen)["state"] == "applied" and after(page, bt)[0] == "auto"

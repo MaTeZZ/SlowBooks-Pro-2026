@@ -37,9 +37,10 @@ def rules():
 
 
 @router.get("/same")
-def same(customer_id: int = Query(..., ge=1, le=2**53), amount: Decimal = Query(..., ge=0, le=Decimal("100000000"))):
-    """For the invoice form: what a schedule bills this customer just now."""
-    return {"text": schedules.beside_a_schedule(customer_id, amount.quantize(Decimal("0.01")))}
+def same(customer_id: int = Query(..., ge=1, le=2**53), amount: Decimal = Query(..., ge=0, le=Decimal("100000000")), besides: int | None = Query(None, ge=1, le=2**53)):
+    """For the invoice form: what a schedule bills this customer just now.
+    `besides`: for the choice of that schedule, what another one bills."""
+    return {"text": schedules.beside_a_schedule(customer_id, amount.quantize(Decimal("0.01")), besides)}
 
 
 @router.put("/{recurring_id}")

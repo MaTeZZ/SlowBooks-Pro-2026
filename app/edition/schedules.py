@@ -163,7 +163,20 @@ def _same_rate(db, rule, rec) -> None:
             c.execute(sa.update(R).where(R.c.recurring_id == rule.recurring_id, R.c.set_at == rule.set_at).values(company_rate=str(now)))
 
 
-def running_for(db, customer_id: int | None, amount) -> list:
+def family(db, customer_id: int | None) -> set:
+    """The customer, whoever is billed for them, and those they are billed
+    for: an invoice to the one can be the other's. Two stores of one owner are
+    not each other's: they may well pay the same."""
+    from app.models.contacts import Customer
+
+    one = customer_id and db.get(Customer, customer_id)
+    if not one:
+        return {customer_id}
+    under = {i for (i,) in db.query(Customer.id).filter(Customer.parent_customer_id == one.id, Customer.bill_with_parent.is_(True))}
+    return {one.id} | under | ({one.parent_customer_id} if one.bill_with_parent and one.parent_customer_id else set())
+
+
+def running_for(db, customer_id: int | None, amount, besides: int | None = None) -> list:
     """The schedules that go on billing this customer just this amount, the
     next one first."""
     from app.models.recurring import RecurringInvoice
@@ -171,7 +184,7 @@ def running_for(db, customer_id: int | None, amount) -> list:
     out = []
     if not amount:
         return out
-    for rec in db.query(RecurringInvoice).filter(RecurringInvoice.customer_id == customer_id, RecurringInvoice.is_active.is_(True)).order_by(RecurringInvoice.next_due, RecurringInvoice.id):
+    for rec in db.query(RecurringInvoice).filter(RecurringInvoice.customer_id.in_(family(db, customer_id)), RecurringInvoice.is_active.is_(True), RecurringInvoice.id != (besides or 0)).order_by(RecurringInvoice.next_due, RecurringInvoice.id):
         books = cards.Books(db, [generate(rec.id, rec.next_due.isoformat())])
         if not (rec.end_date and rec.next_due > rec.end_date) and books.priced(books.main).total == amount:
             out.append(rec)
@@ -183,16 +196,35 @@ def runs(found: list, amount) -> str:
     return f"{found[0].customer.full_name} has {many} of {cards.money_text(amount)}, next on {cards.day(found[0].next_due)}. Do you want both?"
 
 
-def beside_a_schedule(customer_id: int, amount: Decimal) -> str | None:
-    """Asked while somebody saves an invoice they typed: whether a schedule
-    bills this customer the same, or has just done so."""
+def since_the_one_before(rec, on: date) -> date:
+    """The first day after the installment before the one of `on`: an invoice
+    made by hand since then can be this one."""
+    from app.services.recurring_service import _advance_next_due, anchor_day_of
+
+    before = (on - timedelta(days=n) for n in range(1, 400))
+    last = next((d for d in before if _advance_next_due(d, rec.frequency, anchor_day_of(rec)) == on), on - checks.NEAR)
+    return min(last + timedelta(days=1), on - checks.NEAR)
+
+
+def other_one_sent(rec) -> bool:
+    """Whether a person has said yes to an invoice of this schedule that lay
+    beside one of another: from then on they are known to be two."""
+    with store.read() as c:
+        q = sa.select(P.c.id).where(P.c.subject.like(f"recurring:{rec.id}:%"), P.c.state == "applied", P.c.decided_by.is_not(None), P.c.checks.contains('"other_schedule"'))
+        return c is not None and c.execute(q).first() is not None
+
+
+def beside_a_schedule(customer_id: int, amount: Decimal, besides: int | None = None) -> str | None:
+    """Asked while somebody saves an invoice they typed, or copies one:
+    whether a schedule bills this customer the same, or has just done so.
+    `besides`: asked for this schedule itself, which is not counted."""
     from app.models.invoices import Invoice, InvoiceStatus
 
     with database.SessionLocal() as db:
-        found, near = running_for(db, customer_id, amount), timedelta(days=OLDEST)
-        made = (
+        found, near = running_for(db, customer_id, amount, besides), timedelta(days=OLDEST)
+        made = None if besides else (
             db.query(Invoice)
-            .filter(Invoice.customer_id == customer_id, Invoice.recurring_invoice_id.is_not(None), Invoice.total == amount, Invoice.status != InvoiceStatus.VOID)
+            .filter(Invoice.customer_id.in_(family(db, customer_id)), Invoice.recurring_invoice_id.is_not(None), Invoice.total == amount, Invoice.status != InvoiceStatus.VOID)
             .filter(Invoice.date.between(date.today() - near, date.today() + near)).order_by(Invoice.date.desc(), Invoice.id.desc()).first()
         )
         if made is None:

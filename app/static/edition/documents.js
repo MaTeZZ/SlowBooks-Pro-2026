@@ -6,7 +6,7 @@
 
 /* The top of the Inbox: drop, choose, paste or photograph. */
 const EditionDrop = {
-    TYPES: '.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp',
+    TYPES: '.pdf,.jpg,.jpeg,.png,.webp,.ofx,.qfx,.qbo,application/pdf,image/jpeg,image/png,image/webp',
     MOST: 25 * 1024 * 1024,  // the server's own limit, said before a long upload
     AT_ONCE: 3,
     EVERY: 2000,  // how often the reading is asked about, in milliseconds
@@ -31,7 +31,7 @@ const EditionDrop = {
                 <button type="button" class="btn btn-secondary ed-drop__photo" onclick="$('#ed-photo').click()">Take a photo</button></div>
             <input type="file" id="ed-files" multiple accept="${EditionDrop.TYPES}" aria-label="Receipts, bills or statements" hidden onchange="EditionDrop.chosen(this)">
             <input type="file" id="ed-photo" accept="image/*" capture="environment" aria-label="A photo of a receipt or bill" hidden onchange="EditionDrop.chosen(this)">
-            <p class="ed-meta">PDF, JPEG or PNG. ${EditionDrop._whereHtml()}</p>
+            <p class="ed-meta">PDF, JPEG or PNG, or your bank's OFX, QFX or QBO file. ${EditionDrop._whereHtml()}</p>
             <div id="ed-drop-now">${EditionDrop._nowHtml()}</div>
             <div id="ed-drop-left"></div>
             <span id="ed-drop-heard" class="visually-hidden" role="status"></span>
@@ -151,7 +151,9 @@ const EditionDrop = {
         await EditionDrop._askBanks();
         await EditionDrop._look();
         const heard = $('#ed-drop-line');
-        EditionDrop._draw(`${heard ? heard.textContent : ''} ${EditionDrop._said.length ? `${EditionDrop._said.length} not taken as usual, see the list.` : ''}`.trim());
+        const taken = EditionDrop._said.filter(s => s.taken).map(s => `${s.name}: ${s.text}`);
+        const not = EditionDrop._said.length - taken.length;
+        EditionDrop._draw([heard ? heard.textContent : '', ...taken, not ? `${not} not taken as usual, see the list.` : ''].filter(Boolean).join(' ').trim());
     },
 
     async _send(file) {
@@ -192,7 +194,7 @@ const EditionDrop = {
     // there already.
     async _askBanks() {
         for (const [file, bank] of EditionDrop._banks.splice(0)) {
-            const say = (text, hash) => EditionDrop._said.push({ name: file.name, text, hash });
+            const say = (text, hash, taken = false) => EditionDrop._said.push({ name: file.name, text, hash, taken });
             const lines = n => `${n} ${n === 1 ? 'line' : 'lines'}`;
             const where = `${bank.name}, ending ${bank.last4}`;
             if (!await askConfirm(`${file.name} is a file from your bank with ${lines(bank.lines)} of ${where}. Put them on the bank page of that account? Lines it has already are left out, and nothing is entered in your books by this.`)) {
@@ -205,7 +207,7 @@ const EditionDrop = {
             if (!r || !r.ok) { say(r ? await API.responseError(r, 'This file was not taken in') : 'PraxeumBooks stopped answering, so it is not known whether this file was taken in. Drop it again: no line is taken twice.'); continue; }
             const took = await r.json().catch(() => ({}));
             const { imported = 0, skipped = 0, matched = 0 } = took;
-            say(`${lines(imported)} went to the bank page of ${where}.${skipped ? ` ${skipped} ${skipped === 1 ? 'was' : 'were'} there already.` : ''}${matched ? ` ${matched} ${matched === 1 ? 'belongs to an entry' : 'belong to entries'} in your books.` : ''}`, `#/banking/${Number(bank.account_id)}`);
+            say(`${lines(imported)} went to the bank page of ${where}.${skipped ? ` ${skipped} ${skipped === 1 ? 'was' : 'were'} there already.` : ''}${matched ? ` ${matched} ${matched === 1 ? 'belongs to an entry' : 'belong to entries'} in your books.` : ''}`, `#/banking/${Number(bank.account_id)}`, true);
         }
     },
 

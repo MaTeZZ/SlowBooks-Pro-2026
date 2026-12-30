@@ -55,8 +55,8 @@ const EditionSchedules = {
             row = rows.find(m => m.kind === 'invoice' && m.id === Number(id)) || {};
             own = { to: rule.own_to ?? ((await API.get(`/customers/${Number(r.customer_id)}`)).email || ''), cc: rule.own_cc || '' };
         } catch (err) { toast(err.message, 'error'); return; }
-        EditionSchedules._open = { ...r, own };
         const amount = row.amount ? String(row.amount) : '';
+        EditionSchedules._open = { ...r, own, amount };
         const year = todayISO().replace(/^\d+/, y => Number(y) + 1).replace('-02-29', '-02-28');
         const address = n => `aria-describedby="ed-own-${n}" oninput="EditionSchedules.whose()"`;
         const field = (n, label, type, value, extra = '', below = '') => `<div class="form-group"><label for="ed-auto-${n}">${label}</label>
@@ -132,9 +132,11 @@ const EditionSchedules = {
 
     async save(e) {
         e.preventDefault();
-        const { id } = EditionSchedules._open;
+        const { id, customer_id, amount } = EditionSchedules._open;
         const mode = e.target.mode.value;
-        const button = e.target.querySelector('[type="submit"]');
+        const form = e.target;
+        if (mode !== 'press' && mode !== EditionSchedules._rule(id).mode && !await EditionSchedules._both({ id: customer_id }, amount, id)) return;
+        const button = form.querySelector('[type="submit"]');
         const value = n => $(`#ed-auto-${n}`).value.trim();
         const body = mode === 'auto'
             ? { mode, max_amount: value('max'), ends_on: value('until'), ...EditionSchedules._addresses(), password: $('#ed-auto-password').value }
@@ -144,7 +146,7 @@ const EditionSchedules = {
             await API.put(`/edition/schedules/${Number(id)}`, body);
         } catch (err) {
             button.disabled = false;
-            if (!AmountProblem.show(e.target, err)) $('#ed-error').textContent = err.message;
+            if (!AmountProblem.show(form, err)) $('#ed-error').textContent = err.message;
             return;
         }
         toast(`Saved: ${EditionSchedules.MODES[mode][0]}`);
@@ -209,11 +211,12 @@ const EditionSchedules = {
 
     // An invoice typed on its form for what a schedule bills as well: asked
     // before it is saved. Upstream asks about the credit limit at that moment.
-    async _both(customer, amount) {
+    // `besides`: a schedule's own choice, beside another schedule of theirs.
+    async _both(customer, amount, besides = null) {
         let said;
-        try { said = await API.get(`/edition/schedules/same?customer_id=${Number(customer.id)}&amount=${(Number(amount) || 0).toFixed(2)}`); } catch (err) { return true; }
+        try { said = await API.get(`/edition/schedules/same?customer_id=${Number(customer.id)}&amount=${(Number(amount) || 0).toFixed(2)}${besides ? `&besides=${Number(besides)}` : ''}`); } catch (err) { return true; }
         if (!said || !said.text) return true;
-        return await askConfirm(`${said.text} Press OK to make this one too.`);
+        return await askConfirm(`${said.text} ${besides ? `Press OK to have both go on. Each makes ${T('invoices')} of its own.` : 'Press OK to make this one too.'}`);
     },
 
     async _again(id) {
@@ -239,6 +242,15 @@ Edition.install('the choice of a recurring invoice', () => {
     const limit = InvoicesPage.creditLimitOk;
     InvoicesPage.creditLimitOk = async function (customer, owed, editingId = null, ...rest) {
         return await limit.call(this, customer, owed, editingId, ...rest) && (!!editingId || !customer || await EditionSchedules._both(customer, owed));
+    };
+    // Duplicate is the quickest way to bill last month's customer again, and
+    // asks nothing itself. (Convert to Invoice asks through creditLimitOk.)
+    const duplicate = InvoicesPage.duplicate;
+    InvoicesPage.duplicate = async function (id, ...rest) {
+        let inv = null;
+        try { inv = await API.get(`/invoices/${Number(id)}`); } catch (err) { /* upstream says it */ }
+        if (inv && !inv.is_sales_receipt && !await EditionSchedules._both({ id: inv.customer_id }, inv.total)) return;
+        return await duplicate.call(this, id, ...rest);
     };
     const mode = MemorizedPage.modeHtml;
     MemorizedPage.modeHtml = function (r) {

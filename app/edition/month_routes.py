@@ -121,10 +121,16 @@ def books_check(month: str, request: Request, db: Session = Depends(get_db)):
 
 
 @router.put("/{month}/marks")
-def mark(month: str, body: Mark, request: Request):
-    actor = _approver(request)
+def mark(month: str, body: Mark, request: Request, db: Session = Depends(get_db)):
+    actor, ids = _approver(request), ()
     try:
-        marks.put(_month(month), body.item, body.state, actor, always=body.always, seen=body.seen, note=body.note)
+        if body.state == "fine" and ":" in (body.seen or ""):  # said of these ones: which they are, the server knows
+            now = next((i for i in checklist.items(db, _month(month), _person(request)) if i.key == body.item), None)
+            if now is None or now.seen != body.seen:
+                raise m.Refused("This line has changed since you opened the page. Open Month end again.", 409)
+            ids = now.ids
+            db.rollback()  # the reading is over: SQLite has one writer at a time
+        marks.put(_month(month), body.item, body.state, actor, always=body.always, seen=body.seen, note=body.note, ids=ids)
     except m.Refused as exc:
         raise _refused(exc) from None
     return {"item": body.item, "state": body.state}

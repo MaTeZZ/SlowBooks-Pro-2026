@@ -72,9 +72,9 @@ def test_a_company_that_only_writes_invoices(shop):
 def test_a_bank_account_until_its_statement_is_checked(shop):
     shop.start("2026-10-01").expense("Shell", "2026-11-09", 60, shop.fuel)
     key = f"bank:{shop.bank}"
-    line(shop, key, title="Checking", state="left", text="Never checked against a bank statement.", go={"hash": f"#/banking/{shop.bank}", "text": "Go"})
+    line(shop, key, title="Checking", state="left", text="Never checked against a bank statement. Press Reconcile on its page.", go={"hash": f"#/banking/{shop.bank}", "text": "Go"})
     shop.reconcile(shop.bank, "2026-11-24")
-    line(shop, key, state="left", text="Last finished: Nov 24.")
+    line(shop, key, state="left", text="Last finished: Nov 24. Press Reconcile on its page.")
     shop.reconcile(shop.bank, "2026-11-30", finish=False)
     line(shop, key, state="left", text="Checking against the statement of Nov 30 is begun and not finished.")
     begun = shop.get("/api/banking/reconciliations")[0]["id"]
@@ -95,7 +95,7 @@ def test_statements_that_end_within_the_month(shop):
     key = f"bank:{shop.bank}"
     shop.reconcile(shop.bank, "2026-10-24")
     shop.mark(key, "fine", always=True)
-    line(shop, key, state="left", text="Last finished: Oct 24.", always=True)
+    line(shop, key, state="left", text="Last finished: Oct 24. Press Reconcile on its page.", always=True)
     line(shop, key, "2026-10", state="done")
     shop.reconcile(shop.bank, "2026-11-24")
     line(shop, key, state="done", text="Checked against the statement of Nov 24.")
@@ -356,3 +356,45 @@ def test_undated_things_count_for_the_month_they_came_in_and_the_one_before(shop
     assert shop.items_of()["inbox"]["n"] == 1
     card(shop, None, (TODAY + timedelta(days=30)).isoformat() + "T10:00:00+00:00")
     assert shop.items_of()["inbox"]["n"] == 1
+
+
+def test_fine_is_said_of_these_and_not_of_how_many(shop):
+    """One unsent invoice was looked at. It is settled, and another one was
+    forgotten: as many as before, and nobody has looked at that one."""
+    first, second = (shop.invoice(name, "2026-11-25", amount) for name, amount in (("Ash Garden", 150), ("Elm Shop", 90)))
+    seen = line(shop, "not_sent", n=2)["seen"]
+    shop.mark("not_sent", "fine", seen=seen)
+    assert line(shop, "not_sent")["state"] == "fine"
+    shop.post(f"/api/invoices/{first['id']}/send")
+    assert line(shop, "not_sent", n=1)["state"] == "fine", "fewer of the same"
+    third = shop.invoice("Birch Cafe", "2026-11-25", 4000)
+    assert line(shop, "not_sent", n=2)["state"] == "left" and third["invoice_number"] in line(shop, "not_sent")["text"]
+    # what the page sent back is of a moment ago
+    assert "has changed since" in shop.mark("not_sent", "fine", seen=seen, status=409)["detail"]
+    shop.mark("not_sent", "fine", seen=line(shop, "not_sent")["seen"])
+    assert line(shop, "not_sent")["state"] == "fine" and second
+
+
+def test_the_inbox_and_the_banks_lines_by_which_they_are(shop):
+    one = card(shop, "2026-11-20")
+    shop.mark("inbox", "fine", seen=line(shop, "inbox", n=1)["seen"])
+    with store.write() as c:
+        c.execute(store.proposals.update().where(store.proposals.c.ref == one).values(state="applied"))
+    card(shop, "2026-11-21")
+    assert line(shop, "inbox", n=1)["state"] == "left"
+    # a new recurring invoice enters nothing, whenever it is made
+    ref = card(shop, None)
+    with store.write() as c:
+        c.execute(store.proposals.update().where(store.proposals.c.ref == ref).values(kind="schedule"))
+    line(shop, "inbox", n=1)
+    bank = BankAccount(name="Checking", account_id=shop.bank)
+    shop.db.add(bank)
+    shop.db.flush()
+    rows = [BankTransaction(bank_account_id=bank.id, date=date(2026, 11, 20 + n), amount=5, payee=f"P{n}", match_status="unmatched") for n in range(2)]
+    shop.db.add(rows[0])
+    shop.db.commit()
+    shop.mark("bank_lines", "fine", seen=line(shop, "bank_lines", n=1)["seen"])
+    rows[0].match_status = "excluded"
+    shop.db.add(rows[1])
+    shop.db.commit()
+    assert line(shop, "bank_lines", n=1)["state"] == "left"

@@ -24,6 +24,7 @@ import logging
 import re
 import threading
 import unicodedata
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -431,6 +432,9 @@ def plan(db) -> Plan:
         every.append(f"Email test mode is on: these go to {test}, not to your customers, and count as sent.")
     if kept.restored and _date(kept.restored) > today - timedelta(days=chosen.gap):
         every.append(f"The books were restored from a backup on {cards.day(_date(kept.restored))}. This reminder may have gone out already.")
+
+    if groups and (newest := bank_money.behind(db, today)):
+        every.append(f"The newest line from your bank is of {cards.day(newest)}. Bring in the newer ones first: they may have paid.")
 
     for group in groups.values():
         first = group[0]
@@ -1065,6 +1069,9 @@ def use(rule_id: int, subject: str, body: str, actor: str) -> int:
 # -- upstream's own runs -------------------------------------------------------
 
 
+_after_a_break: ContextVar[bool] = ContextVar("edition_reminders_after_a_break", default=False)
+
+
 def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
     """For each reminder a run of upstream's would send: why it must not, by
     what was decided or sent here. It reads "2 " in front on its page."""
@@ -1079,6 +1086,7 @@ def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
 
     went = _recent(db, _Who(get_all_settings(db)), ours, gap, today, theirs=False)
     used, out = {(r.invoice_id, r.rule_id) for r in ours}, []
+    newest, told = bank_money.behind(db, today), set()  # whom this run writes to already
     for s in sends:
         hold = kept.holds.get(s["invoice"].id)
         if _runs(hold, today):
@@ -1091,7 +1099,12 @@ def _passed_over(db, sends: list[dict], today: date) -> list[str | None]:
             out.append(f"emailed for the first time less than {gap} day{'' if gap == 1 else 's'} ago")
         elif money := came.asks(s["invoice"].id):
             out.append(f"may be paid already: {money[0].short}")
+        elif newest:
+            out.append(f"may be paid already: the newest line from your bank is of {cards.day(newest)}")
+        elif _after_a_break.get() and told & _mail(s["to"]).keys:
+            out.append("another reminder goes to them today")
         else:
+            told |= _mail(s["to"]).keys
             out.append(None)
     return out
 
@@ -1143,7 +1156,15 @@ def _run_if_due(theirs, db, today):
     """"Pause all automation" is for upstream's own reminders too."""
     if store.setting("paused") == "1":
         return {"ran": False, "reason": "paused"}
-    return theirs(db, today)
+    from app.services.settings_service import get_all_settings
+
+    last = get_all_settings(db).get(upstream.LAST_RUN_KEY) or ""
+    # the app was closed for weeks: what came due meanwhile is not all sent at once
+    mark = _after_a_break.set(bool(last) and last < (today - timedelta(days=GAP)).isoformat())
+    try:
+        return theirs(db, today)
+    finally:
+        _after_a_break.reset(mark)
 
 
 def _send_email(theirs, *args, **named):

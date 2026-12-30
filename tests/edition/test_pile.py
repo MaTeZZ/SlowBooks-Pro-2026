@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 from pypdf import PdfReader, PdfWriter
 
 from app.edition import documents, folder
-from app.edition.reading import Page, Word, fields, pictures, statement, worker
+from app.edition.reading import Facts, Page, Value, Word, fields, pictures, statement, worker
 from app.models.accounts import Account, AccountType
 from app.models.banking import BankAccount
 from app.models.transactions import Transaction
@@ -396,7 +396,6 @@ def test_no_assistant_takes_a_file_apart(world, ai, two_bills):  # noqa: F811
 def _got(**given):
     """As page_ai.Facts: None for what was not read."""
     from app.edition import page_ai
-    from app.edition.reading import Value
 
     return page_ai.Facts(kind="receipt", adds=True, currency="USD", sure=dict.fromkeys(given, True), **{k: Value(str(v), v, 1, ()) for k, v in given.items()})
 
@@ -720,3 +719,21 @@ def test_a_long_chart_of_accounts_is_never_cut(client, seed_accounts, db_session
     finally:
         program.close()
     assert len(asked) == 4 and all(room >= 16384 for _, room in asked) and max(words for words, _ in asked) > 5000
+
+
+def test_an_ai_that_read_another_paper(monkeypatch):
+    """A clear page of Summit Power, and the answer is another receipt's: what
+    the page says itself stays."""
+    from types import SimpleNamespace
+
+    page = lay(["Summit Power & Light", "Total 190.12"])
+    own = Facts(kind="bill", total=Value("190.12", Decimal("190.12"), 1, (0, 0, 0, 0)))
+    wrong = _got(vendor="Fern & Oak Office", date=date(2026, 12, 9), total=Decimal("63.20"))
+    monkeypatch.setattr(documents, "_asked", lambda *a: [(page, wrong)])
+    wrong.sure = {}
+    out, how, looks = documents._ask_ai("REF", b"", SimpleNamespace(pages=[page]), own, None)
+    assert out is own and how == "app"
+    assert looks == [["two_readings", "The AI read something else on it: Fern & Oak Office, $63.20. None of that is on this paper, so it was not used."]]
+    # one thing of it on the page, and it counts as before
+    wrong.sure = {"total": True}
+    assert documents._ask_ai("REF", b"", SimpleNamespace(pages=[page]), own, None)[1] == "ai"

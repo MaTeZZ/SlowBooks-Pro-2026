@@ -419,7 +419,15 @@ def get(ref: str) -> dict:
         if not row:
             raise Refused("There is no such item in this company's Inbox.", 404)
         steps = [_step(s) for s in c.execute(sa.select(T).where(T.c.proposal_id == row.id).order_by(T.c.position))]
-    return _item(row, steps)
+        return _as_it_stands(c, row, _item(row, steps))
+
+
+def _as_it_stands(c, row, item: dict) -> dict:
+    """Which lines of a statement still wait is another answer each week, and
+    not the one of the day of the yes."""
+    if row.kind == "statement" and row.state == "applied" and statements.WAIT_THERE in (row.reason or ""):
+        item["reason"] = statements.how_it_ended(c, row)
+    return item
 
 
 def listed(states, limit: int = 200, before: int | None = None) -> list[dict]:
@@ -428,7 +436,7 @@ def listed(states, limit: int = 200, before: int | None = None) -> list[dict]:
             return []
         q = sa.select(P).where(P.c.state.in_(states)).order_by(P.c.id.desc()).limit(limit)
         rows = c.execute(q if before is None else q.where(P.c.id < before)).all()
-        return [_item(r, []) for r in rows]
+        return [_as_it_stands(c, r, _item(r, [])) for r in rows]
 
 
 def waiting() -> dict:
@@ -1061,6 +1069,29 @@ def settle() -> None:
     for row in lost:
         with store.write() as c:
             _conclude(c, c.execute(sa.select(P).where(P.c.id == row.id)).first(), "system")
+        _find_on_the_bank_page(get(row.ref))
+    _bank_lines_of_the_last_start()
+
+
+_looked_after: set = set()  # the companies this start has done it for
+
+
+def _bank_lines_of_the_last_start() -> None:
+    """The entry was made and said so, and the app was closed before its line
+    on the bank page was found. Looked for once more, once in each start."""
+    from app.services import served_companies
+
+    company = served_companies.current_file() or ""
+    if company in _looked_after:
+        return
+    _looked_after.add(company)
+    with store.read() as c:
+        found = c.execute(sa.select(P.c.ref).where(P.c.state == "applied", P.c.decided_at >= _minutes_ago(3 * 24 * 60), P.c.decided_at <= _STARTED)).scalars().all()
+    for ref in found:
+        try:
+            _find_on_the_bank_page(get(ref))
+        except Exception:  # the next yes, or the next lines of the bank, find it
+            log.exception("The bank line of item %s could not be looked for", ref)
 
 
 def _makes(method: str, template: str) -> str | None:

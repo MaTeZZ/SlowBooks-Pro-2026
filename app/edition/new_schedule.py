@@ -96,7 +96,8 @@ def effect(books, step) -> list:
             out.append(f"It ends on {day(data.end_date)}")
     if words := [str(w) for w in books.for_the_customer({k: v for k, v in (step["body"] or {}).items() if k != "terms"}) if w]:
         out.append(f"Your customer reads: {'; '.join(words)}")
-    out.append("No invoice is made and nothing is sent by this yes")
+    alone = all(books.kind(s) in ("schedule", "customer") for s in books.steps)
+    out.append("No invoice is made and nothing is sent by this yes" if alone else "The recurring invoice itself makes and sends nothing yet")
     return out
 
 

@@ -356,8 +356,9 @@ def test_a_customers_payment_that_was_entered_as_income(shop):
     shop.invoice("Miller", "2026-11-03", 80)
     line, entry_ = from_the_bank(shop, "2026-11-22", 1250, "ACH QUARRY TOOLS", shop.advice)
     from_the_bank(shop, "2026-11-22", 80, "CASH SALE", shop.advice)  # the amount, and nobody's name
-    from_the_bank(shop, "2026-11-23", 75, "MILLER", shop.advice)  # the name, and another amount
-    from_the_bank(shop, "2026-11-02", 80, "MILLER", shop.advice)  # before the invoice
+    part = from_the_bank(shop, "2026-11-23", 75, "MILLER", shop.advice)[1]  # the name, and a part of it
+    early = from_the_bank(shop, "2026-11-02", 80, "MILLER", shop.advice)[1]  # the day before the invoice
+    from_the_bank(shop, "2026-11-23", 95, "MILLER", shop.advice)  # more than Miller owes
     key = f"income:{entry_}"
     for n in range(12):  # dearer things do not push it off the list
         for day in ("2026-11-09", "2026-11-10"):
@@ -365,7 +366,8 @@ def test_a_customers_payment_that_was_entered_as_income(shop):
     first = shop.get(f"{NOV}/unusual")["rows"][0]
     assert (first["key"], first["hash"], first["amount"]) == (key, f"#/banking/{shop.bank}", "1250.00")
     assert first["text"].startswith(f"$1,250.00 from ACH QUARRY TOOLS went to Advice on Nov 22. Invoice {made['invoice_number']} to Quarry Tools is open for the same amount.")
-    assert "Void the entry on the bank page." in first["text"] and [k for k in odd(shop) if k.startswith("income:")] == [key]
+    assert "Void the entry on the bank page." in first["text"] and {k for k in odd(shop) if k.startswith("income:")} == {key, f"income:{part}", f"income:{early}"}
+    assert "went to Advice on Nov 23. Miller owes you $80.00 for Invoice" in odd(shop)[f"income:{part}"]["text"]
     assert not [k for k in odd(shop, "2026-12") if k.startswith("income:")]
     shop.mark(key, "fine", seen="1250.00")
     assert key not in odd(shop)
@@ -374,3 +376,66 @@ def test_a_customers_payment_that_was_entered_as_income(shop):
     assert answer.status_code == 200, answer.text
     shop.post(f"/api/banking/transactions/{line}/receive-payment", customer_id=shop.customer("Quarry Tools"), allocations=[{"invoice_id": made["id"], "amount": 1250}])
     assert key not in odd(shop) and Decimal(str(shop.get(f"/api/invoices/{made['id']}")["balance_due"])) == 0
+
+
+def texts(shop, kind, month="2026-11"):
+    return {k: r["text"] for k, r in odd(shop, month).items() if k.startswith(f"{kind}:")}
+
+
+def test_a_bills_payment_that_was_entered_as_a_cost(shop):
+    """The bank's line of an open bill got a category: the cost is there
+    twice, and the owner reads that the bill is still to be paid."""
+    made = shop.bill("Summit Power & Light", "2026-11-05", 196.44, shop.rent, due="2026-11-15")
+    line, entry_ = from_the_bank(shop, "2026-11-20", -196.44, "SUMMIT POWER AUTOPAY", shop.rent)
+    from_the_bank(shop, "2026-11-20", -196.44, "CITY WATER", shop.rent)  # the amount, and another name
+    from_the_bank(shop, "2026-11-21", -19, "SUMMIT POWER SHOP", shop.rent)  # another amount
+    key = f"cost:{entry_}"
+    assert list(texts(shop, "cost")) == [key]
+    said = texts(shop, "cost")[key]
+    assert said.startswith(f"$196.44 to SUMMIT POWER AUTOPAY went to Rent on Nov 20. Bill {made['bill_number']} of Summit Power & Light is open for the same amount. If this paid it, the cost counts twice.")
+    assert shop.get(f"{NOV}/unusual")["rows"][0]["key"] == key and "press Match on it, and then Pay bills" in said
+    # paid by another entry as well
+    shop.pay("Summit Power & Light", "2026-11-28", made["id"])
+    assert "is paid by another entry" in texts(shop, "cost")[key]
+    shop.mark(key, "fine", seen="196.44")
+    assert texts(shop, "cost") == {}
+    shop.mark(key, None)
+    assert shop.client.post(f"/api/banking/entries/{entry_}/void").status_code == 200
+    assert texts(shop, "cost") == {}
+    assert line
+
+
+def test_a_slip_and_the_banks_line_of_days_later(shop):
+    shop.expense("Paper House", "2026-11-05", 142.5, shop.fuel)
+    _, entry_ = from_the_bank(shop, "2026-11-14", -142.5, "PAPER HOUSE 0044", shop.fuel)
+    from_the_bank(shop, "2026-11-14", -142.5, "SOMEBODY ELSE", shop.fuel)
+    assert texts(shop, "from_bank") == {f"from_bank:{entry_}": "Paper House: $142.50 is there on Nov 5, and again from your bank page on Nov 14. Is it the same one? If it is, void the entry on the bank page. The line then waits there again: press Match on it."}
+
+
+def test_a_payment_typed_and_its_line_added_as_income(shop):
+    made = shop.invoice("Quarry Tools", "2026-11-03", 1250)
+    shop.paid("Quarry Tools", "2026-11-20", 1250, made["id"])
+    _, entry_ = from_the_bank(shop, "2026-11-22", 1250, "ACH QUARRY TOOLS", shop.advice)
+    assert "you entered a payment of Quarry Tools for the same amount on Nov 20" in texts(shop, "income")[f"income:{entry_}"]
+
+
+def test_a_sale_typed_as_an_invoice_and_as_a_receipt(shop):
+    shop.invoice("Vance Optical", "2026-11-03", 313)
+    shop.post("/api/sales-receipts", customer_id=shop.customer("Vance Optical"), date="2026-11-12", lines=[{"description": "x", "quantity": 1, "rate": 313}])
+    [(key, said)] = texts(shop, "income").items()
+    assert key.startswith("income:receipt") and said.startswith("A sales receipt of $313.00 to Vance Optical is dated Nov 12")
+    shop.mark(key, "fine", seen="313.00")
+
+
+def test_two_bills_and_two_invoices_for_one_thing(shop):
+    one, two = shop.bill("Oakview", "2026-10-28", 2000, shop.rent), shop.bill("Oakview", "2026-11-01", 2000, shop.rent)
+    shop.bill("Oakview", "2026-11-28", 2000, shop.rent)  # the next month's
+    assert list(texts(shop, "bills")) == [f"bills:{one['id']}:{two['id']}"]
+    by_hand = shop.invoice("Miller", "2026-10-28", 500)
+    rid = shop.post("/api/recurring", customer_id=shop.customer("Miller"), frequency="monthly", start_date="2026-11-05", lines=[{"description": "x", "quantity": 1, "rate": 500}])["id"]
+    made = shop.post(f"/api/recurring/{rid}/generate")["invoice_ids"][0]
+    said = texts(shop, "billed")
+    assert list(said) == [f"billed:{by_hand['id']}:{made}"] and "Miller was billed $500.00 twice" in said[f"billed:{by_hand['id']}:{made}"]
+    assert texts(shop, "billed", "2026-12") == {}
+    shop.mark(f"billed:{by_hand['id']}:{made}", "fine", seen="500.00")
+    assert texts(shop, "billed") == {}

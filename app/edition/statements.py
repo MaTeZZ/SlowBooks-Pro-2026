@@ -420,6 +420,11 @@ class _Booked:
                 line.entry, line.named, line.pays = entry, what, paper
             more = f"; and {len(may) - most} more" if len(may) > most else ""
             return one if len(may) == 1 else f"Your books have {len(may)} for this amount: {'; '.join(m[2] for m in may[:most])}{more}. Is it one of these?"
+        said_no = {self.db.get(Invoice, int(key[1:])).customer_id for key in line.denied if re.fullmatch(r"i\d+", key) and self.db.get(Invoice, int(key[1:]))}
+        for i, who, owed in self.owing(line) if coming else ():
+            if f"c{i}" not in line.denied and i not in said_no:
+                line.asked, line.pays = [f"c{i}"], f"a part of what {who} owes"
+                return f"{who} owes you {money_text(owed)}. Is this {'a part of it' if amount < owed else 'their payment'}?"
         # paid in together, perhaps less the card company's fee
         near = [v for _, on, v, _ in self.waiting if -UNCLEARED <= (on - line.date).days <= NEAR] if coming else []
         if len(near) > 1 and min(near) < amount <= sum(near) and "sum" not in line.denied:
@@ -430,6 +435,19 @@ class _Booked:
                 line.asked = ["inbox"]
                 return f"Another item in the Inbox has this amount: {card.get('title')}. Is it this payment? If it is, decide that one first: this line then finds it by itself."
         return None
+
+    def owing(self, line) -> list:
+        """[(customer id, name, what they owe)] of those the line's words name."""
+        from app.edition import bank_money
+
+        if self._owing is None:
+            waiting = bank_money.Waiting(self.db)
+            self._owing = waiting.people, {i: sum(b.balance for b in bills if b.home) for i, bills in waiting.of.items()}
+        people, owed = self._owing
+        found = people.named(bank_money.Line(None, line.date, line.amount, bank_money._text(line.payee, line.words)))
+        return sorted((i, people.name(i), owed[i]) for i in found if owed.get(i))[:1]
+
+    _owing = None
 
     def doubted(self, bt, held: set, others) -> bool:
         """Whether the app's match of this bank line may be wrong. It goes by
@@ -1243,6 +1261,9 @@ def waiting(document_ref: str) -> tuple[int, int]:
     return sum(s not in ("unmatched", "excluded") for s in states), states.count("unmatched")
 
 
+WAIT_THERE = " on your bank page."
+
+
 def how_it_ended(c, proposal) -> str | None:
     """What still waits, for an item that is done. Read through the open
     connection: this is asked while the answer is being written down."""
@@ -1256,12 +1277,23 @@ def how_it_ended(c, proposal) -> str | None:
         waiting += c.execute(sa.select(sa.func.count()).where(B.id.in_(back), B.match_status == "unmatched")).scalar()
     S = store.steps.c
     refused = c.execute(sa.select(S.error).where(S.proposal_id == proposal.id, S.state == "refused", S.error.isnot(None)).order_by(S.position)).scalars().all()
-    said = f"{_lines(waiting)} wait{'s' if waiting == 1 else ''} on your bank page." if waiting else ""
+    said = f"{_lines(waiting)} wait{'s' if waiting == 1 else ''}{WAIT_THERE}" if waiting else ""
     if refused:
         said += f" {_lines(len(refused))} could not be entered: {refused[0]}"
     if waiting:
-        said += f" {_to_pay(fates)}"
+        said += f" {_to_pay([f for f in fates if _still_waits(c, row, f)])}"
     return said.strip() or None
+
+
+def _still_waits(c, row, fate: dict) -> bool:
+    B = BankTransaction.__table__.c
+    if fate.get("import_id"):
+        where = sa.and_(B.bank_account_id == row.bank_account_id, B.import_id == fate["import_id"])
+    elif fate.get("line_id"):
+        where = B.id == fate["line_id"]
+    else:
+        return False
+    return c.execute(sa.select(B.match_status).where(where)).scalar() == "unmatched"
 
 
 # -- taken back ----------------------------------------------------------------
@@ -1568,23 +1600,31 @@ LEFT_OPEN = "It may be in your books already, or it was left open on its stateme
 
 def _add_all(db, bank_account, picks=None, only=None):
     """"Add all" leaves out what a person was asked about, or kept off the
-    books, on a statement: the import gave it the category of a rule all the
-    same. One they gave a category themselves goes in."""
-    if only is not None or not inspect(db.connection()).has_table(table.name):
+    books, on a statement, and what the books, a bill or an invoice may have
+    the other side of (bank_money.not_unasked): the import gave it the
+    category of a rule all the same. One they gave a category themselves goes
+    in, and so does each that is added by itself."""
+    if only is not None:
         return _apps_add_all(db, bank_account, picks, only)
+    from app.edition import bank_money
+
     ids = set()
-    for (data,) in db.execute(sa.select(table.c.data).where(table.c.bank_account_id == bank_account.id)):
-        for f in json.loads(data).get("fates", {}).values():
-            if f.get("how") in ("double", "chosen", "doubt") and _is_new(f):
-                ids |= {f.get("line_id"), f.get("import_id")} - {None}
+    if inspect(db.connection()).has_table(table.name):
+        for (data,) in db.execute(sa.select(table.c.data).where(table.c.bank_account_id == bank_account.id)):
+            for f in json.loads(data).get("fates", {}).values():
+                if f.get("how") in ("double", "chosen", "doubt") and _is_new(f):
+                    ids |= {f.get("line_id"), f.get("import_id")} - {None}
     B = BankTransaction
     lines = db.query(B).filter(B.bank_account_id == bank_account.id, B.match_status == "unmatched", B.category_account_id.isnot(None)).order_by(B.date, B.id).all()
-    kept = [bt for bt in lines if bt.category_rule_id is not None and ids & {bt.id, bt.import_id}]
+    by_rule = [bt for bt in lines if bt.category_rule_id is not None]
+    why = {bt.id: LEFT_OPEN for bt in by_rule if ids & {bt.id, bt.import_id}}
+    why = bank_money.not_unasked(db, [bt for bt in by_rule if bt.id not in why]) | why
+    kept = [bt for bt in lines if bt.id in why]
     if not kept:
         return _apps_add_all(db, bank_account, picks, None)
     left = {bt.id for bt in kept}
     out = _apps_add_all(db, bank_account, picks, [bt.id for bt in lines if bt.id not in left])
-    out["skipped"] += [{"id": bt.id, "reason": LEFT_OPEN, "date": bt.date.isoformat(), "payee": bt.payee or bt.description or None, "amount": str(bt.amount)} for bt in kept]
+    out["skipped"] += [{"id": bt.id, "reason": why[bt.id], "date": bt.date.isoformat(), "payee": bt.payee or bt.description or None, "amount": str(bt.amount)} for bt in kept]
     return out
 
 

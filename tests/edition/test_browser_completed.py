@@ -135,6 +135,10 @@ def test_a_file_from_the_bank_is_asked_about_and_goes_to_the_bank_page(open_inbo
     _says(page, "went to the bank page" if answer else "Nothing was taken from this file.")
     assert asked[0].startswith("december.ofx is a file from your bank with 23 lines of Checking, ending 4417. Put them on the bank page of that account?")
     assert [u.rsplit("/", 1)[1] for u in sent] == (["3"] if answer else [])
+    # found without dragging, and heard as what it is
+    assert ".ofx" in page.get_attribute("#ed-files", "accept") and "or your bank's OFX, QFX or QBO file" in page.inner_text("#ed-drop")
+    heard = page.text_content("#ed-drop-heard")
+    assert ("21 lines went to the bank page" in heard and "not taken as usual" not in heard) if answer else "1 not taken as usual, see the list." in heard
     if answer:
         _says(page, "21 lines went to the bank page of Checking, ending 4417. 2 were there already. 1 belongs to an entry in your books.")
         assert page.get_attribute("#ed-drop-now a", "href") == "#/banking/7"

@@ -328,3 +328,39 @@ def test_the_invoice_form_asks_before_it_bills_what_a_schedule_bills(open_page):
     assert page.evaluate("async () => InvoicesPage.creditLimitOk({ id: 1, name: 'Miller' }, 500, 9)") is True and len(asked) == 2
     page.route("**/api/edition/schedules/same**", lambda r: r.fulfill(status=500, json={"detail": "no"}))
     assert page.evaluate("async () => InvoicesPage.creditLimitOk({ id: 1, name: 'Miller' }, 500, null)") is True and len(asked) == 2
+
+
+def test_duplicate_asks_before_it_bills_what_a_schedule_bills(open_page):
+    """The quickest way to bill last month's customer again."""
+    fake, copied, asked = Inbox(), [], []
+    page = open_page("#/recurring", fake)
+    page.route("**/api/invoices/7", lambda r: r.fulfill(json={"id": 7, "customer_id": 1, "invoice_number": "1001", "total": "500.00", "is_sales_receipt": False}))
+    page.route("**/api/invoices/8", lambda r: r.fulfill(json={"id": 8, "customer_id": 1, "invoice_number": "S-1", "total": "500.00", "is_sales_receipt": True}))
+    page.route("**/api/invoices/*/duplicate", lambda r: (copied.append(r.request.url), r.fulfill(json={"id": 9, "invoice_number": "1002", "is_sales_receipt": False})))
+    fake.same = "Miller has a recurring invoice of $500.00, next on Jan 31, 2027. Do you want both?"
+    on_question(page, lambda q: (asked.append(q.message), q.dismiss() if len(asked) == 1 else q.accept()))
+    page.evaluate("async () => { await InvoicesPage.duplicate(7); }")
+    questions_answered(page)
+    assert asked == [fake.same + " Press OK to make this one too."] and copied == []
+    page.evaluate("async () => { await InvoicesPage.duplicate(7); }")
+    questions_answered(page)
+    assert len(asked) == 2 and len(copied) == 1
+    page.evaluate("async () => { await InvoicesPage.duplicate(8); }")
+    assert len(asked) == 2 and len(copied) == 2, "a receipt is no bill"
+
+
+def test_a_second_schedule_of_the_customer_is_said_when_it_gets_a_choice(open_page):
+    fake, asked = Inbox(), []
+    page = open_page("#/recurring", fake)
+    fake.same = "Anders Cafe has a recurring invoice of $450.00, next on Jan 31, 2027. Do you want both?"
+    on_question(page, lambda q: (asked.append(q.message), q.dismiss() if len(asked) == 1 else q.accept()))
+    dialog = _dialog(page, 3)
+    dialog.get_by_label("Prepare and ask me").check()
+    dialog.get_by_role("button", name="Save").click()
+    questions_answered(page)
+    page.wait_for_timeout(200)
+    assert asked == [fake.same + " Press OK to have both go on. Each makes invoices of its own."] and fake.calls == []
+    assert fake.asked_about == [{"customer_id": "1", "amount": "450.00", "besides": "3"}]
+    dialog.get_by_role("button", name="Save").click()
+    page.wait_for_function("() => document.querySelector('button[data-schedule=\"3\"]').innerText === 'Prepare and ask me'")
+    assert len(asked) == 2 and [c[:2] for c in fake.calls] == [("PUT", "/schedules/3")]

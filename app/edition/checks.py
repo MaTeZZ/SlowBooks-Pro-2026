@@ -46,6 +46,7 @@ from app.services.possible_duplicates import payee_words, similar_payees
 from app.services.voids import voided_transaction_ids
 
 NEAR = timedelta(days=7)
+TWIN = timedelta(days=1)  # two recurring invoices of one customer for the same amount
 PAID_LATER = timedelta(days=60)  # how long after its date a bill may have been paid by card or bank
 OLD = timedelta(days=365)
 LATE_ALREADY = timedelta(days=3)  # a weekend: an invoice due on receipt, looked at on Monday
@@ -211,6 +212,8 @@ class _Check:
                 self.say("stop", "refused", "The category is the account it was paid from. Choose another category.", step, f"body.{place}")
         self.asked(step)
         self.again(step)
+        self.enters_itself(step)
+        self.waits_at_the_bank(step, self.books.get(Account, data.paid_from_account_id), self.books.party(step), -self.books.money(step).total)
 
     def _money_back(self, step):
         """Money a shop gave back: the only entry of the bank's register that
@@ -272,6 +275,17 @@ class _Check:
             self.refuses("due", refuse_due_before_date, data.date, data.due_date, "bill", step=step, field="body.due_date")
         self.number(step, data)
         self.again(step)
+        self.enters_itself(step)
+
+    def enters_itself(self, step) -> None:
+        """A bill or an entry of Memorized Transactions that comes on its own
+        in these days: the landlord's paper and that are one rent."""
+        from app.edition import memorized
+
+        on, total = self.books.dated(step), self.books.money(step).total
+        if found := memorized.near(self.db, self.vendors(step), {a.id for a, v in self.books.money(step).lines if a is not None and v > 0}, total, on):
+            how = "is entered by itself" if found.mode == "auto" else "is due"
+            self.say("look", "memorized", f"{found.name}, {money_text(total)}, {how} on {day(found.next_date)}. Is this the same one? If it is, change its next date under Memorized Transactions, or it counts twice.", links=[{"text": "Memorized Transactions", "hash": "#/memorized"}])
 
     def _vendor_credit(self, step):
         from app.routes.invoices.helpers import warn_or_refuse_oversell
@@ -405,11 +419,7 @@ class _Check:
         if made is not None:
             self.say("look", "made", f"This schedule already made invoice {made.invoice_number} for that date.", links=[_link(f"Invoice {made.invoice_number}", "invoices", made.id)])
         elif not any(c["level"] == "stop" for c in self.found):
-            # billed by hand meanwhile. What a schedule made, this one or another of theirs, is an invoice of its own
-            by_hand = sa.and_(Invoice.status != InvoiceStatus.VOID, Invoice.recurring_invoice_id.is_(None))
-            for near in dict.fromkeys((on or rec.next_due, self.books.dated(step) or rec.next_due)):  # its own date still counts when it is given another
-                if not any(c["code"] == "same_amount" for c in self.found):
-                    self.same_document(step, Invoice, Invoice.total, by_hand, rec.customer_id, near, money.total, "invoices")
+            self.billed_meanwhile(step, rec, on or rec.next_due, money.total)
         if (dated := self.books.dated(step)) and (due := schedules.owed_by(self.db, rec, dated)) < date.today() - LATE_ALREADY:
             self.say("look", "late_already", f"{schedules.late_already(dated, due)} To give them the usual time, change the invoice date.", step, "body.dated")
         with store.read() as c:
@@ -422,6 +432,28 @@ class _Check:
             self.say("look", "inactive", f"{customer.name} is not an active customer any more. Is this schedule still wanted?")
         if over := self.books.over_limit(customer, money.amount):  # upstream makes it without asking
             self.say("look", "credit_limit", over)
+
+    def billed_meanwhile(self, step, rec, on, amount) -> None:
+        """An invoice made by hand since the installment before this one, up
+        to today: a copy of last month's is the quickest way to bill twice.
+        And one another schedule made for just now, once."""
+        from app.edition import schedules
+
+        live, them = Invoice.status != InvoiceStatus.VOID, Invoice.customer_id.in_(schedules.family(self.db, rec.customer_id))
+        dated = self.books.dated(step) or on
+        q = self.db.query(Invoice).filter(them, live, Invoice.total == amount)
+        near = lambda inv: abs((inv.date - on).days)  # noqa: E731
+        by_hand = q.filter(Invoice.recurring_invoice_id.is_(None), Invoice.date.between(schedules.since_the_one_before(rec, on), max(date.today(), on + NEAR, dated + NEAR))).all()
+        if by_hand:
+            same = min(by_hand, key=lambda inv: (near(inv), inv.id))
+            whose = "This customer" if same.customer_id == rec.customer_id else same.customer.full_name
+            self.say("look", "same_amount", f"{whose} already has invoice {same.invoice_number} for {money_text(amount)}, dated {day(same.date)}.", links=[_link(f"Invoice {same.invoice_number}", "invoices", same.id)])
+        others = q.filter(Invoice.recurring_invoice_id.is_not(None), Invoice.recurring_invoice_id != rec.id, Invoice.date.between(min(on, dated) - TWIN, max(on, dated) + TWIN)).all()
+        if others and not schedules.other_one_sent(rec):
+            same = min(others, key=lambda inv: (near(inv), inv.id))
+            self.say("look", "other_schedule", f"Another recurring invoice of {same.customer.full_name} made invoice {same.invoice_number} for {money_text(amount)}, dated {day(same.date)}. Do you want both? You are asked this once.", links=[_link(f"Invoice {same.invoice_number}", "invoices", same.id)])
+        if said := bank_money.came_early(self.db, rec.customer_id, amount, on, dated):
+            self.say("look", "bank_line", said[0], links=[{"text": "Open your bank page", "hash": said[1]}])
 
     def held_up(self, rec) -> str | None:
         """Why the installment that comes first cannot have a yes as it waits
@@ -476,6 +508,8 @@ class _Check:
         self.same_document(step, Payment, Payment.amount, Payment.is_voided.isnot(True), data.customer_id, data.date, data.amount, "payments")
         if into is not None and into.bank_kind and (said := bank_money.in_the_books(self.db, into.id, books.id(data.customer_id), data.amount, data.date)):
             self.say("look", "bank_line", said, links=[_link("Open your bank page", "banking", into.id)])
+        elif into is not None and into.bank_kind:
+            self.waits_at_the_bank(step, into, books.get(Customer, data.customer_id), data.amount)
 
     def _bill_payment(self, step):
         books, data = self.books, self.books.parsed(step)
@@ -486,6 +520,16 @@ class _Check:
             self.say("stop", "insurance", f"{vendor.name}'s certificate of insurance expired on {day(vendor.coi_expires)}. Get a current one first.")
         self.asked(step)
         self.again(step)
+        oldest = min((b.date for a in data.allocations if (b := books.get(Bill, a.bill_id)) is not None), default=None)
+        self.waits_at_the_bank(step, books.pays_from(data), vendor, -data.amount, oldest)
+
+    def waits_at_the_bank(self, step, account, party, amount, since=None) -> None:
+        """The bank has this money already, on a day too far from this one."""
+        called = [party] if isinstance(party, str) else [getattr(party, "name", None), getattr(party, "company", None)]
+        if account is None or not getattr(account, "id", None) or not any(called):
+            return
+        if said := bank_money.on_another_day(self.db, account.id, called, amount, self.books.dated(step), since):
+            self.say("look", "bank_line", said[0], step, "body.date", links=[{"text": "Open your bank page", "hash": said[1]}])
 
     def settles(self, step, data, model, key, theirs, party):
         """The bills or invoices a payment is for are open and owe enough."""

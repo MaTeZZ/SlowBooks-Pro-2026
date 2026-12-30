@@ -740,7 +740,7 @@ def test_who_may_ask(open_page):
 WISH = "Enter $42.50 at Shell, $18 at Costco and invoice Miller 3 hours"
 
 
-def _wished(inbox, *cards, asks=None, stopped=None, answer="Prepared.", wish="WSH234"):
+def _wished(inbox, *cards, asks=None, stopped=None, answer="Prepared.", wish="WSH234", left=None):
     """What the server says of a wish, and its cards in the Inbox."""
 
     def said(body):
@@ -751,7 +751,7 @@ def _wished(inbox, *cards, asks=None, stopped=None, answer="Prepared.", wish="WS
             inbox.items.insert(len(made), one)  # above what was there: the newest come first
             made.append({k: one[k] for k in ("ref", "title", "amount", "state", "reason", "tier")})
         return 200, {"answer": answer, "used": [], "where_text": "Sent to OpenAI", "as_of": "2026-12-24", "wish": wish if made or asks else None,
-                     "cards": made, "asks": asks, "stopped": stopped}  # fmt: skip
+                     "cards": made, "asks": asks, "stopped": stopped, "left": left}  # fmt: skip
 
     return said
 
@@ -846,6 +846,17 @@ def test_one_that_stopped_early_says_so_above_its_cards(wishing):
     _ask(page, WISH)
     said = _text(page, ".ed-answer")
     assert "The AI stopped before it was finished. What it prepared is below. Prepared, not entered yet: 1 card" in said and "gave no answer" not in said
+
+
+def test_what_was_not_prepared_stands_under_the_cards(wishing):
+    """The AI says that it did both."""
+    page = wishing(THREE[0], answer="I prepared both.", left='Not prepared: "<b>$18 at Costco</b>".')
+    _ask(page, WISH)
+    said = _text(page, ".ed-answer")
+    assert said.index("I prepared both.") < said.index("1 card") < said.index('Not prepared: "<b>$18 at Costco</b>".')
+    page.ai.answer = _wished(page.inbox, answer="Prepared.", left="Nothing was prepared.")
+    _ask(page, "Invoice Ash Garden $1200 for the year, one each month")
+    assert "Prepared. Nothing was prepared." in " ".join(page.locator(".ed-answer").first.inner_text().split())
 
 
 def test_a_question_asked_back_is_answered_with_a_press(wishing):
