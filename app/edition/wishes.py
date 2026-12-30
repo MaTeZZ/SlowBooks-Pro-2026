@@ -111,7 +111,7 @@ _SEND = re.compile(r"\b(?:e-?mail(?:ed)?|mail(?:ed)?|send|sent|forward)\b", re.I
 _A_DAYS_NAME = re.compile(r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.I)
 _BETWEEN = frozenset("for of at on in the a an and to with from by per x each hour hours hr hrs h".split())
 # nothing a customer should read on an invoice
-_NOT_FOR_THEM = re.compile(r"(?i)\b(?:he|she|they|him|them|his|their|hers?|we|us|our|i|me|my|because|since|hurry|please|invoice[sd]?|charge[sd]?|enter|not|never|don['\u2019]?t|crook|idiot|slow|late)\b|[$\u20ac\u00a3]\s?\d")
+_NOT_FOR_THEM = re.compile(r"(?i)\b(?:he|she|they|him|them|his|their|hers?|we|us|our|i|me|my|because|since|hurry|please|invoice[sd]?|charge[sd]?|enter|not|never|don['\u2019]?t)\b|[$\u20ac\u00a3]\s?\d")
 _PAY_THIS_WAY = re.compile(r"(?i)\b(?:iban|swift|bic|routing|aba|wire|bank|account|zelle|paypal|venmo|cash ?app|pay to|send (?:the )?(?:money|payment))\b|https?:|www\.|@|\d[\d -]{6,}\d")
 _OTHER_WAY = re.compile(r"\b(?:paypal|venmo|zelle|cash ?app|apple ?pay|google ?pay|klarna|gift ?card|petty cash|(?:my|his|her|their) own (?:money|pocket|account|card)|own pocket|out of pocket|myself)\b", re.I)
 # what is bought, and no part of a shop's name typed in small letters
@@ -123,12 +123,12 @@ _GOODS = frozenset("groceries diesel gasoline petrol snacks snack coffee breakfa
 _SAYS_NOTHING = frozenset(
     "a an and at by for from in of on to with per x the as is are was were it its this that these those them be been being am i we you my our your us me his her their s "
     "invoice invoices invoiced invoicing bill bills billed billing charge charged make made create created prepare prepared draft write enter add record put set new next up do does did done performed completed "
-    "please kindly thanks thank hi hello hey dear can could would want need like let lets have has had just also then ok okay so now here there today "
-    "send sent email emailed mail mailed e out off get gets got give gave "
+    "please kindly thanks thank hi hello hey dear can could would want need like let lets have has had just also then ok okay now here there today "
+    "send sent email emailed mail mailed e get gets got give gave "
     "hour hours hr hrs h hourly rate rates price prices priced each piece apiece total altogether all sum amount only one usd dollar dollars buck bucks cent cents "
     "customer client company vendor supplier mr mrs ms dr number nr num due terms net day days date dated within payable upon receipt "
     "work works worked job service services item items line lines".split()
-) - {"off", "so"}
+)
 _OF_A_PAYMENT = frozenset("paid pays pay payment payments received receive check checks cheque chk cash card credit debit visa deposited into account bank transfer ach wire mark marked settle settled full balance they he she customer's via towards".split())
 _OF_A_SCHEDULE = frozenset("start starts starting begin begins beginning first last recurring repeating repeat schedule scheduled automatic automatically ongoing regular regularly standing subscription time times until till end ends ending stop stops after that month months monthly week weekly year yearly quarter quarterly every on".split())
 # what stands before a name without being part of it
@@ -247,7 +247,7 @@ def _on_no_card(words: list, refs: list) -> list[str]:
     if any(i["origin"] == "schedule" for i in items):
         return []  # "the recurring invoices": which ones is not in the words
     there, repeats = numbers_on(refs), any(i["kind"] == "schedule" for i in items)
-    texts = {w for i in items for s in i["steps"] for v in _texts(s["body"]) for w in words_of(v)}
+    texts = {w for i in items for s in i["steps"] for v in _texts(s["body"]) for w in words_of(v)}  # "3 hours of consulting" in one line
     parties = [i["card"].get("party") or "" for i in items]
     db = database.SessionLocal()
     try:
@@ -257,7 +257,7 @@ def _on_no_card(words: list, refs: list) -> list[str]:
     said = Said(rhythm.read(words).text.split("\n") if repeats else words, [n for own in called for n in own], who={w for own in called for n in own for w in telling(n)})
 
     def on_a_card(f) -> bool:
-        if (f.values | f.bare) & there or set(words_of(f.text)) & texts:
+        if (f.values | f.bare) & there or f.kind == "quantity" and words_of(f.text)[:1] and words_of(f.text)[0] in texts:
             return True
         return repeats and any(v and n and v % n == 0 for v in f.values for n in there)  # "$6,000 over 12 months"
 
@@ -273,12 +273,13 @@ def _on_no_card(words: list, refs: list) -> list[str]:
     return out
 
 
-def _texts(value) -> list:
+def _texts(value, key: str = "") -> list:
+    """What is written on a card, without its dates and numbers."""
     if isinstance(value, dict):
-        return [t for v in value.values() for t in _texts(v)]
+        return [t for k, v in value.items() for t in _texts(v, k)]
     if isinstance(value, list):
-        return [t for v in value for t in _texts(v)]
-    return [value] if isinstance(value, str) else []
+        return [t for v in value for t in _texts(v, key)]
+    return [value] if isinstance(value, str) and key in ("description", "memo", "notes") else []
 
 
 class Wish:

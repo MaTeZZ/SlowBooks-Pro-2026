@@ -964,6 +964,9 @@ def test_what_was_left_out_is_said(any_helper, box):  # noqa: F811
     assert says(both, shell, costco) == (2, None)
     assert says("Invoice Miller 3 hours of consulting and Jones 2 jars of honey", hours) == (1, 'Not prepared: "Jones 2 jars of honey".')
     assert says("Invoice Miller and Jones 3 hours of consulting each", hours) == (1, 'Not prepared: "Jones Bakery".')
+    # a figure that is only a part of the card's date
+    day = f"${TODAY.day} at Costco"
+    assert says(f"Enter $442.50 at Shell and {day}", (E, {"payee": "Shell", "amount": 442.5})) == (1, f'Not prepared: "{day}".')
     # refused, whatever the AI writes then
     nobody = (E, {"payee": "Nobody Known", "amount": 18})
     assert says("Enter $18 at Nobody Known", nobody) == (0, "Nothing was prepared.")

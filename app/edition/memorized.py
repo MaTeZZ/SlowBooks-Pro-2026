@@ -53,7 +53,7 @@ def already(db, mem, on: date) -> str | None:
     first, last = on - near, on + near
     # what these schedules entered themselves is no second one
     own = {k: {i for (i,) in db.query(MemorizedTransaction.last_document_id).filter(MemorizedTransaction.kind == k, MemorizedTransaction.last_document_id.isnot(None))} for k in (KIND_BILL, KIND_JOURNAL)}
-    entries = db.query(Transaction).filter(Transaction.date.between(first, last))
+    entries = db.query(Transaction).filter(Transaction.date.between(first, last), ~sa.func.coalesce(Transaction.source_type, "").like("%\\_void", escape="\\"))
     if mem.kind == KIND_BILL:
         bills = db.query(Bill).filter(Bill.vendor_id == mem.vendor_id, Bill.status != BillStatus.VOID, Bill.total == amount, Bill.date.between(first, last)).order_by(Bill.date, Bill.id)
         if bill := next((b for b in bills if b.id not in own[KIND_BILL]), None):
@@ -67,7 +67,6 @@ def already(db, mem, on: date) -> str | None:
         found = entries.join(TransactionLine, TransactionLine.transaction_id == Transaction.id)
         found = found.filter(sa.or_(*(sa.and_(TransactionLine.account_id == a, TransactionLine.debit == v) for a, v in costs.items())))
     rows = [t for t in found.order_by(Transaction.date, Transaction.id).all() if t.source_type != "journal" or t.id not in own[KIND_JOURNAL]]
-    rows = [t for t in rows if not (t.source_type or "").endswith("_void")]
     gone = voided_transaction_ids(db, {t.id for t in rows}) if rows else set()
     if t := next((t for t in rows if t.id not in gone), None):
         what = " ".join((t.description or "").split())[:80]

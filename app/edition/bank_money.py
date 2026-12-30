@@ -525,17 +525,15 @@ class Waiting:
         """Why money that came in must not go to a category unasked: whose
         it may be, or what the books have for it already."""
         exact = [b for b in self.bills.values() if line.amount == b.balance]
-        them = [i for i in {*self._named_now(line), line.customer_id} if i is not None and self.of.get(i)]
+        theirs = {*self.people.named(line), line.customer_id} - {None}
+        them = sorted(i for i in theirs if self.of.get(i))
         if them:
             owed = sum((b.balance for b in self.of[them[0]] if b.home), Decimal(0))
             return f"{self.people.name(them[0])} owes you {money_text(owed)}. If this is their payment, press Match on it and then Receive payment"
         if exact:
             return f"Invoice {exact[0].number} to {self.people.name(exact[0].customer_id)} is open for this amount. If this is its payment, press Match on it and then Receive payment"
-        there = self._there(line, set(self._named_now(line)) | ({line.customer_id} if line.customer_id else set()))
+        there = self._there(line, theirs)
         return there and there.rstrip(".")
-
-    def _named_now(self, line: Line) -> dict:
-        return self.people.named(line)
 
     def bill_of_income(self, line: Line) -> Bill | None:
         """The open invoice this entry was the payment of, the oldest first."""
