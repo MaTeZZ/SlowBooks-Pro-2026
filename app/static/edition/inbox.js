@@ -95,7 +95,7 @@ const EditionInbox = {
         const alone = ready.some(i => EditionInbox._onItsOwn(i));
         return page(`${ready.length ? `<section class="ed-group" aria-labelledby="ed-h-ready">
                 <h3 id="ed-h-ready">Ready (${ready.length})</h3>
-                <p class="ed-lead">Every check passed. Nothing is in your books until you say yes.${alone ? ' What an AI prepared in its own window is not ticked for you: look at it first.' : ''}</p>
+                <p class="ed-lead">Every check passed. Nothing is in your books until you say yes.${alone ? ' What an AI prepared without a paper is not ticked for you: look at it first.' : ''}</p>
                 <div class="ed-batch" data-write>
                     <label><input type="checkbox" id="ed-all" onchange="EditionInbox.pickAll(this.checked)"> All</label>
                     <span id="ed-sum" role="status"></span>
@@ -265,9 +265,10 @@ const EditionInbox = {
         return Number(whole + (part + '0000').slice(0, 4));
     },
 
-    // Prepared by an assistant of the person's own (Claude Code), from no
-    // paper and no words typed here: nothing the checks could hold it against.
-    _onItsOwn(i) { return i.origin === 'ai' && !i.document && !i.wish; },
+    // An AI's own figures: from words typed here, which can be read in more
+    // than one way, or prepared in its own window (Claude Code) from no paper.
+    // No check can say that it is what the person meant, so a person looks.
+    _onItsOwn(i) { return !!i.wish || (i.origin === 'ai' && !i.document); },
 
     // As many as one yes may take, bar the ones the tick was taken from, and
     // those a person has to tick.
@@ -327,7 +328,7 @@ const EditionInbox = {
             : sum > EditionInbox._units(batch_total) ? `One yes covers at most ${formatCurrency(batch_total)}. Untick some, or say yes to large ones one at a time.` : '';
         $('#ed-sum').textContent = n ? `${n} of ${every} chosen${sum ? `, ${formatCurrency(text)} in all` : ''}.${over ? ` ${over}` : ''}` : 'Tick the ones you want to say yes to.';
         $('#ed-sum').classList.toggle('ed-why', !!over);
-        button.textContent = !n ? 'Yes to these' : n === every ? `Yes to all ${n}` : `Yes to these ${n}`;
+        button.textContent = !n ? 'Yes to these' : n === 1 ? 'Yes to this one' : n === every ? `Yes to all ${n}` : `Yes to these ${n}`;
         button.disabled = !n || !!over;
     },
 

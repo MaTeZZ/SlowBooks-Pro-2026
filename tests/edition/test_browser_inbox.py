@@ -179,6 +179,8 @@ def test_what_another_part_adds_is_drawn_and_counted(open_inbox):
 def test_yes_to_all_sends_what_was_shown(open_inbox):
     inbox = Inbox()
     page = open_inbox(inbox)
+    assert page.text_content("#ed-sum") == "1 of 3 chosen, $450.00 in all.", "the two an AI made from typed words wait for a tick"
+    page.check("#ed-all")
     assert page.text_content("#ed-sum") == "3 of 3 chosen, $810.70 in all."
     assert page.text_content("#ed-yes") == "Yes to all 3"
     page.uncheck('[data-ref="DEPOT3"] .ed-pick')
@@ -197,7 +199,7 @@ def test_yes_to_all_sends_what_was_shown(open_inbox):
 
 
 def test_one_yes_stays_within_the_limits(open_inbox):
-    many = [item(f"M{n:05}", f"Expense {n}", "300.10", []) for n in range(30)]
+    many = [item(f"M{n:05}", f"Expense {n}", "300.10", [], origin="bank") for n in range(30)]
     inbox = Inbox(many)
     page = open_inbox(inbox)
     # 25 at most, and the total to the cent
@@ -214,8 +216,9 @@ def test_one_yes_stays_within_the_limits(open_inbox):
     assert page.is_disabled("#ed-yes")
 
 
-def test_what_claude_code_prepared_by_itself_waits_for_a_tick(open_inbox):
-    """Nothing here can say whose figures those are, so a person looks first."""
+def test_what_an_ai_prepared_without_a_paper_waits_for_a_tick(open_inbox):
+    """Typed words can be read in more than one way, and what comes from another
+    window was never here: no check can say it is what was meant."""
     own = item("CLAUD2", "Expense: Quarry, $90.00", "90.00", [], wish=None)
     paper = item("PAPER3", "Expense: Shell, $42.50", "42.50", [], wish=None, document="DOC234")
     asked = item("ASKED4", "Expense: Costco, $18.00", "18.00", [])
@@ -225,10 +228,9 @@ def test_what_claude_code_prepared_by_itself_waits_for_a_tick(open_inbox):
     def ticked():
         return page.eval_on_selector_all(".ed-pick:checked", "all => all.map(b => b.closest('[data-ref]').dataset.ref)")
 
-    assert ticked() == ["PAPER3", "ASKED4"] and page.text_content("#ed-yes") == "Yes to these 2"
-    assert "What an AI prepared in its own window is not ticked for you: look at it first." in page.inner_text(".ed-group .ed-lead")
+    assert ticked() == ["PAPER3"] and page.text_content("#ed-yes") == "Yes to this one"
+    assert "What an AI prepared without a paper is not ticked for you: look at it first." in page.inner_text(".ed-group .ed-lead")
     page.check('[data-ref="CLAUD2"] .ed-pick')
-    page.uncheck('[data-ref="ASKED4"] .ed-pick')
     page.click('[data-ref="PAPER3"] >> text=Yes')
     _gone(page, "PAPER3")
     assert ticked() == ["CLAUD2"], "what the person ticked, and unticked, stays when the list is drawn again"
@@ -241,8 +243,8 @@ def test_what_claude_code_prepared_by_itself_waits_for_a_tick(open_inbox):
 
 
 def test_no_word_about_it_where_nothing_waits_for_a_tick(open_inbox):
-    page = open_inbox(Inbox())
-    assert "not ticked for you" not in page.inner_text("#ed-open")
+    page = open_inbox(Inbox([item("PAPER3", "Expense: Shell, $42.50", "42.50", [], wish=None, document="DOC234")]))
+    assert page.is_checked(".ed-pick") and "not ticked for you" not in page.inner_text("#ed-open")
 
 
 def test_a_batch_that_stops_says_why_and_shows_what_is_left(open_inbox):
@@ -255,6 +257,7 @@ def test_a_batch_that_stops_says_why_and_shows_what_is_left(open_inbox):
 
     inbox.approve = approve
     page = open_inbox(inbox)
+    page.check("#ed-all")
     page.click("#ed-yes")
     _gone(page, "SHELL2")
     assert "2 of 3 done. Harbor Paper Co. was made inactive." in page.inner_text("#toast-container")
@@ -305,6 +308,7 @@ def test_undo_is_offered_only_for_what_can_be_taken_back(open_inbox):
     assert toasts.get_by_role("button").count() == 0
     # of several, the ones that can be are
     on_question(page, lambda d: d.accept())
+    page.check("#ed-all")
     page.click("#ed-yes")
     _gone(page, "SHELL5")
     toasts.get_by_role("button", name="Undo").click()
@@ -654,7 +658,9 @@ def test_an_administrator_sets_the_limits(open_inbox):
     assert "One yes covers at most is required." in page.inner_text("#ed-limits")
     most.fill("500")
     page.click("#ed-limits [type=submit]")
-    page.wait_for_function("() => document.getElementById('ed-sum')?.textContent.startsWith('2 of 3')")
+    page.wait_for_function("() => document.getElementById('ed-sum')?.textContent.startsWith('1 of 3')")
+    page.check("#ed-all")
+    assert "One yes covers at most $500.00." in page.text_content("#ed-sum")
     assert inbox.calls == [("PUT", "/settings", {"batch_total": "500", "password_from": None})]
 
 

@@ -58,7 +58,7 @@ def test_all_of_it_stands_there_and_is_counted_once(full):
     assert "3 customers are late" in page.text_content("[data-late]") and SAID in page.text_content("#ed-open")
     assert page.get_attribute(LINK, "aria-label") == "Inbox, 7 waiting" and page.get_attribute("#ed-open", "data-waiting") == "7"
     assert page.is_hidden("#ed-news"), "the page and the menu count alike"
-    assert page.text_content("#ed-sum") == "2 of 3 chosen, $492.50 in all.", "what Claude Code prepared by itself waits for a tick"
+    assert page.text_content("#ed-sum") == "Tick the ones you want to say yes to.", "what an AI prepared without a paper waits for a tick"
 
 
 def test_a_yes_draws_the_list_again_beside_a_tax_date(full):

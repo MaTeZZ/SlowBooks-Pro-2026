@@ -794,7 +794,7 @@ def test_a_wish_is_answered_with_its_cards(wishing):
     assert page.get_attribute(".ed-count", "data-n") == "3", "the menu's number is as new"
     card = _text(page, '.ed-card[data-ref="WISHA2"] .ed-meta')
     assert card.startswith(f'Dated Dec 22, 2026. Asked for by ana: "{WISH}", Dec 24, 2026,') and "Prepared by" not in card
-    assert page.is_checked('[data-ref="WISHA2"] .ed-pick'), "the person's own words were what it was held against"
+    assert not page.is_checked('[data-ref="WISHA2"] .ed-pick'), "words can be read in two ways: the person looks at the total first"
 
 
 def test_look_at_them_and_yes_and_next_stay_inside_the_wish(wishing):
