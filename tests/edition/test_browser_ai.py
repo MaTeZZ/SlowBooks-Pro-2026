@@ -422,6 +422,9 @@ def test_find_it_try_it_use_it(settings):
     ai.config |= {"endpoint_url": "https://gateway.example.test/v1"}
     page = settings(ai, "local")
     assert page.is_disabled("#ed-ai-try") and page.is_disabled("#ed-ai-use")
+    # said before the press, also to who hears the page
+    assert page.get_attribute("#ed-ai-try", "aria-describedby") == "ed-ai-long"
+    assert _text(page, "#ed-ai-long") == '"Try it" can take several minutes on a computer without a graphics card.' and page.is_visible("#ed-ai-long")
     page.click("text=Find it")
     page.wait_for_selector("#ed-ai-model:not([disabled])")
     assert page.evaluate("document.activeElement.id") == "ed-ai-model"
@@ -1100,7 +1103,7 @@ def test_the_ai_in_use_is_tried_where_it_is_named(settings):
     ai = AI("local", "gemma-3-12b", test=(200, {"insights": True, "ask": True, "prepare": True, "sentence": "Good for all."}))
     ai.local["url"] = STUDIO
     page = settings(ai)
-    assert "It has not shown yet that it can prepare entries, so it only answers questions." in _text(page, "#ed-ai-now")
+    assert "It has not shown yet that it can prepare entries, so it only answers questions. Trying it can take several minutes on a computer without a graphics card." in _text(page, "#ed-ai-now")
     page.click("text=Try it now")
     page.wait_for_function("() => !document.getElementById('ed-ai-now').textContent.includes('has not shown')")
     assert page.inner_text("#ed-ai-said") == "Good for all."

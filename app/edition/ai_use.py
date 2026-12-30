@@ -316,7 +316,7 @@ class Client:
                 # it was sent, and is paid for: all the room may be used up
                 _note(provider, model, None, asked, 0 if provider == ai_local.KEY else 4 * _room(body))
             not_there = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
-            raise _sentence(_no_answer(provider, name, exc), "busy" if not_there else "lost") from None
+            raise _sentence(_no_answer(provider, name, exc, model), "busy" if not_there else "lost") from None
         except (httpx.InvalidURL, UnicodeError, ValueError):
             # a key or a model name with a character no address or header takes
             raise _sentence(f"The key or the model name has a character that cannot be sent. Enter it again under {_WHERE}.", "off") from None
@@ -366,11 +366,13 @@ def _dumped(body) -> str:
 # -- what came back, in words --------------------------------------------------
 
 
-def _no_answer(provider: str, name: str, exc: Exception) -> str:
+def _no_answer(provider: str, name: str, exc: Exception, model: str = "") -> str:
     local = provider == ai_local.KEY
     if isinstance(exc, ai_local.TooMuch):
         return f"{name} sent far more than an answer. Nothing was used."
     if isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
+        if local and ai_local.thinks(model):
+            return ai_local.THINKS
         return f"{name} took too long to answer. " + ("Try a smaller model, or a computer with a graphics card." if local else "Try again in a few minutes.")
     if local:
         return ai_local.NOT_THERE
@@ -491,7 +493,9 @@ def _must_answer(provider: str, name: str, body: dict) -> None:
         raise _sentence(f"{name} used up its room thinking and did not get to the answer. Try again, or choose another model.", "cut")
     if ai_service._refused(body) or any(c["message"].get("refusal") for c in body.get("choices") or []):
         raise _sentence(f"{name} declined to answer.", "refused")
-    raise _sentence(f"{name} sent an empty answer. Try again, or choose another model.")
+    empty = _sentence(f"{name} sent an empty answer. Try again, or choose another model.")
+    empty.wrote = (usage(body) or (0, 0))[1]  # what the model wrote and nobody was given
+    raise empty
 
 
 def _no_key_in_the_log(record) -> bool:
